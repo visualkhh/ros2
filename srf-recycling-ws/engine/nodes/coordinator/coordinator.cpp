@@ -559,6 +559,7 @@ void Coordinator::sort(const std::string& target, const std::string& where, cons
     const std::string r = "#" + std::to_string(round + 1) + " ";
     const std::size_t s_nav = add_step(r + (here ? "지금 자리에서" : "작업 매트로 이동")),
                       s_select = add_step(r + "VLM 고르기 (보류면 멈춤)"), s_pick = add_step(r + "VLA 집기"),
+                      s_pick_verify = add_step(r + "집기 확인 (새 관측)"),
                       s_bin = add_step(r + "바구니로 이동"), s_place = add_step(r + "VLA 넣기"),
                       s_verify = add_step(r + "배치 확인 (새 관측)");
     step(s_nav, "running");
@@ -647,6 +648,19 @@ void Coordinator::sort(const std::string& target, const std::string& where, cons
                                .dump(),
                            error)
                    .has_value();
+      if (picked && !cancelled()) {
+        // 정책이 멈췄다고 끝난 게 아니다: 새 관측으로 손에 쥐었는지 확인한다 (발제 결과 확인).
+        srf::Json verification;
+        std::string verify_error;
+        picked = verify_pick(category, verification, verify_error);
+        if (!picked) {
+          error = verify_error.empty() ? "집기 확인 실패" : verify_error;
+          report("pick_unverified", fields({{"category", category}, {"attempt", static_cast<std::int64_t>(pick_attempts + 1)},
+                                            {"vlm", verification}}));
+        } else {
+          step(s_pick_verify, "done", verification);
+        }
+      }
       if (picked || cancelled()) break;
       if (pick_attempts < 2) {
         // 다시 본다: 놓친 뒤 물체가 굴렀거나 처음 위치가 틀렸을 수 있다. 같은 분류면 새 위치로 고친다.
@@ -709,6 +723,25 @@ void Coordinator::sort(const std::string& target, const std::string& where, cons
     report("placed", summary({{"verified", true}}));
   }
   report("done", summary({{"finished", "limit"}}));
+}
+
+bool Coordinator::verify_pick(const std::string& category, srf::Json& detail, std::string& error) {
+  const std::string question =
+      "Is the robot holding the " + std::string(category_word(category)) + " in its gripper? Answer yes or no.";
+  error.clear();
+  const std::string answer = ask("vlm/query", question, 30.0, error, [this] { return cancelled(); });
+  if (!error.empty()) {
+    return false;
+  }
+  std::string lowered = answer;
+  for (char& character : lowered) {
+    character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+  }
+  const bool verified = lowered.find("yes") != std::string::npos ||
+                        lowered.find("true") != std::string::npos ||
+                        lowered.find("예") != std::string::npos;
+  detail = fields({{"question", question}, {"answer", answer}, {"verified", verified}});
+  return verified;
 }
 
 bool Coordinator::verify_place(const std::string& category, srf::Json& detail, std::string& error) {
