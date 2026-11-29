@@ -1,0 +1,17 @@
+{
+  "data": "artifacts/datasets/v3/train.jsonl",
+  "out": "artifacts/models/vlm/runs/v3",
+  "model": "HuggingFaceTB/SmolVLM2-256M-Video-Instruct",
+  "epochs": "4",
+  "lr": "0.0002",
+  "accum": "8",
+  "rank": "16",
+  "limit": "0",
+  "threads": "0",
+  "device": "cpu",
+  "seed": "0",
+  "val": "artifacts/datasets/v3/val.jsonl",
+  "val_limit": "64",
+  "val_generate": "24",
+  "train_rows": 8000
+}
