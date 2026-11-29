@@ -107,7 +107,7 @@ std::optional<srf::Json> rule_plan(const std::string& text) {
   if (has("분리수거") || has("정리해")) {
     const char* target = has("페트") ? "pet" : has("종이") ? "paper" : has("캔") ? "can" : "all";
     srf::Json plan = fields({{"intent", "sort"}, {"target", target}});
-    if (has("앞에") || has("지금")) {
+    if (has("앞에") || has("지금") || has("넣어")) {
       plan["where"] = "here";
     }
     if (has("비워") || has("꽉") || has("차면") || has("치워")) {
