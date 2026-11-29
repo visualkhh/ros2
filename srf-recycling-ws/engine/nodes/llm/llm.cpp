@@ -1,74 +1,18 @@
 #include "llm.hpp"
 
-#include <algorithm>
-#include <cctype>
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <string>
+#include <set>
+#include <sstream>
 #include <utility>
-#include <vector>
-
-#include "srf/msgs.hpp"
 
 #include "srf/util/base64.hpp"
-#include "srf/util/json.hpp"
 #include "srf/util/strings.hpp"
 
-#include "command_rules.hpp"
 #include "llm_plan.hpp"
 
 namespace srf_recycling_ws {
 
 namespace {
 
-constexpr const char* kSchema = R"({
-  "type": "object",
-  "properties": {
-    "intent": {"type": "string", "enum": ["drive", "arm_preset", "stop", "buzzer", "pick", "place", "hide", "approach", "dance", "vlm_query", "vla_pick", "sort", "explore", "unsupported"]},
-    "meters": {"type": "number", "description": "forward/backward distance in meters; 0 otherwise"},
-    "degrees": {"type": "number", "description": "turn angle in degrees for left/right; 0 otherwise"},
-    "direction": {"type": "string", "enum": ["forward", "backward", "left", "right"]},
-    "preset": {"type": "string", "enum": ["home", "stow"]},
-    "melody": {"type": "string", "enum": ["mario_death", "success", "alarm", "beep"]},
-    "style": {"type": "string", "enum": ["dance", "spin", "wiggle", "bow", "celebrate", "show", "wave"]},
-    "question": {"type": "string"},
-    "target": {"type": "string"}
-  },
-  "required": ["intent", "meters"]
-})";
-
-constexpr const char* kSystemPrompt = R"(You are the command parser for a TurtleBot3 Waffle Pi with an OpenMANIPULATOR-X arm.
-Convert the user's Korean or English request into exactly one intent.
-- drive: move or turn the base. direction = forward|backward|left|right. meters is REQUIRED and must be a number ("1m" -> 1.0, "50cm" -> 0.5; 0 for left/right turns).
-  For left/right, turn in place and put the angle in degrees (default 90 if the user did not say).
-  Examples: "뒤로 0.5m" -> direction backward, meters 0.5; "왼쪽으로 90도" -> direction left, degrees 90, meters 0.
-- arm_preset: move the arm to a preset. preset must be "home" or "stow".
-- stop: stop the robot immediately.
-- buzzer: play a buzzer melody. melody = "mario_death" for Mario death/game over, "success", "alarm", or "beep".
-- pick: pick up a puck with the manipulator. Put the color (yellow/red/blue) in target.
-- place: put the held puck down. target = floor (default) or body (on the robot's own deck).
-  Use body ONLY for "내 몸/몸 위" (on me). "내려놔/바닥/다시 내려놔" must be floor.
-- hide: move to a place that is not visible from here (behind a wall/cover). No arguments.
-- approach: drive forward close to the visible wall or object ahead using the lidar. No arguments.
-- dance: entertainment motion. style = dance (default), spin (turn in place), wiggle (shake side to side), bow (greet), celebrate (success melody + dance), show (roam + arm wave + melody), wave (arm wave in place).
-  Examples: "춤춰" -> dance style dance; "빙글빙글 돌아" -> spin; "흔들어" -> wiggle; "인사해" -> bow; "축하해" -> celebrate; "노래부르면서 춤춰" -> show; "손 흔들어" -> wave.
-- vlm_query: use ONLY when the user asks what the camera sees, asks to describe/identify the scene, or asks a visual question. Put the question in question.
-  Examples: "지금 카메라에 뭐가 보여?" -> vlm_query; "앞에 뭐 있어?" -> vlm_query.
-  Do NOT use vlm_query for weather, math, general knowledge, battery, or robot internal status. Those are unsupported.
-- vla_pick: use the learned VLA policy when the user asks to pick/place a red or blue cube, asks for a VLA/learned policy, or asks for an AI/learned pick. Put the color/object in target.
-- pick: deterministic manipulator pick, normally for the yellow puck or known objects. Red/blue cube or "VLA" requests should use vla_pick.
-- sort: the recycling mission. Put recyclables on the work mat into their bins. target = can | pet | paper | all.
-  Examples: "캔 넣어" -> sort target can; "페트병 치워" -> sort target pet; "종이 분리수거해" -> sort target paper; "전부 분리수거해" -> sort target all.
-- explore: drive around to build a new map (SLAM) and record what the camera sees as map markers. No arguments.
-  Examples: "주변을 둘러보며 환경을 조사해" -> explore; "여기 지도 만들어" -> explore; "탐색해봐" -> explore.
-- unsupported: multiple actions, missing distance/preset, or anything else.
-The user message includes a compact JSON snapshot of the robot state (pose/TF, lidar, camera/depth, arm, wheels, battery). Before choosing, use it to check reachability, obstacles, stale sensors, and whether the manipulator is already holding something. If the requested action is unsafe or impossible from the current state, return unsupported.
-When the user asks about the camera/scene, choose vlm_query. When the user asks for a red/blue cube, VLA, or a learned pick, choose vla_pick. Use pick for the deterministic yellow puck/known object.
-Always include meters in the JSON. Use 0 when the intent is not drive.
-Return only the JSON object. Do not explain.)";
-
-// 실패 응답 {"ok":false,"error":…}
 std::string failure(const std::string& error) {
   srf::Json out = srf::Json::object();
   out["ok"] = false;
@@ -76,258 +20,168 @@ std::string failure(const std::string& error) {
   return out.dump();
 }
 
-// LLM이 "오른쪽으로 45도"를 arm_preset으로 오분류하는 경우가 있어,
-// 방향/회전 문구는 결정적으로 drive로 보정한다.
-void apply_direction_hint(const std::string& text, llm::Plan& plan) {
-  const std::string lowered = srf::strings::lower(text);
-  if (lowered.find("팔") != std::string::npos ||
-      lowered.find("매니") != std::string::npos ||
-      lowered.find("arm") != std::string::npos) {
-    return;
-  }
-  const bool left = lowered.find("왼") != std::string::npos ||
-                    lowered.find("좌") != std::string::npos ||
-                    lowered.find("left") != std::string::npos;
-  const bool right = lowered.find("오른") != std::string::npos ||
-                     lowered.find("우") != std::string::npos ||
-                     lowered.find("right") != std::string::npos;
-  const bool turn = lowered.find("돌") != std::string::npos ||
-                    lowered.find("회전") != std::string::npos ||
-                    lowered.find("turn") != std::string::npos ||
-                    lowered.find("rotate") != std::string::npos;
-  const bool backward = lowered.find("뒤") != std::string::npos ||
-                        lowered.find("후진") != std::string::npos ||
-                        lowered.find("back") != std::string::npos;
-
-  double value = -1.0;
-  for (std::size_t index = 0; index < text.size(); ++index) {
-    if (std::isdigit(static_cast<unsigned char>(text[index])) == 0) {
-      continue;
-    }
-    const char* begin = text.c_str() + index;
-    char* end = nullptr;
-    value = std::strtod(begin, &end);
-    if (end != begin) {
-      break;
-    }
-  }
-
-  if ((left || right) && (turn || value >= 0.0)) {
-    plan.intent = "drive";
-    plan.direction = left ? "left" : "right";
-    plan.meters = 0.0;
-    plan.degrees = value >= 0.0 ? value : 90.0;
-    plan.preset.clear();
-    return;
-  }
-  if (backward && !left && !right) {
-    plan.intent = "drive";
-    plan.direction = "backward";
-    if (plan.meters <= 0.0 && value >= 0.0) {
-      plan.meters = value;
-    }
-    plan.preset.clear();
-  }
-}
-
-// gemma3:12b가 intent만 맞고 필수 파라미터를 비워 보내는 경우를 보정한다.
-// 예: "팔 접어" -> intent=arm_preset, preset 누락.
-void apply_parameter_hints(const std::string& text, llm::Plan& plan,
-                           const std::optional<llm::Plan>& rule,
-                           std::string& source) {
-  const std::string lowered = srf::strings::lower(text);
-  const auto has = [&lowered](std::initializer_list<const char*> words) {
-    for (const char* word : words) {
-      if (lowered.find(word) != std::string::npos) {
-        return true;
-      }
-    }
-    return false;
-  };
-  if (plan.intent == "arm_preset") {
-    if (plan.preset != "home" && plan.preset != "stow") {
-      if (rule && rule->intent == "arm_preset" &&
-          (rule->preset == "home" || rule->preset == "stow")) {
-        plan = *rule;
-        source = "llm+rule";
-      } else if (has({"접", "숨", "fold", "stow", "내려", "집어넣"})) {
-        plan.preset = "stow";
-      } else if (has({"펴", "홈", "home", "기본", "원위치", "초기", "올려"})) {
-        plan.preset = "home";
-      }
-    }
-  } else if (plan.intent == "buzzer") {
-    if (plan.melody.empty()) {
-      if (has({"마리오", "mario", "죽을", "게임오버"})) {
-        plan.melody = "mario_death";
-      } else if (has({"성공", "축하", "success"})) {
-        plan.melody = "success";
-      } else if (has({"경고", "알람", "alarm"})) {
-        plan.melody = "alarm";
-      } else {
-        plan.melody = "beep";
-      }
-    }
-  } else if (plan.intent == "dance") {
-    if (plan.style.empty()) {
-      if (has({"빙글", "spin"})) plan.style = "spin";
-      else if (has({"흔들", "wiggle"})) plan.style = "wiggle";
-      else if (has({"인사", "절", "bow"})) plan.style = "bow";
-      else if (has({"축하", "celebrate"})) plan.style = "celebrate";
-      else if (has({"노래", "show"})) plan.style = "show";
-      else if (has({"손", "wave"})) plan.style = "wave";
-      else plan.style = "dance";
-    }
-  } else if (plan.intent == "vlm_query") {
-    if (plan.question.empty()) {
-      plan.question = text;
-    }
-  } else if (plan.intent == "vla_pick") {
-    if (plan.target.empty()) {
-      if (lowered.find("파") != std::string::npos ||
-          lowered.find("blue") != std::string::npos) {
-        plan.target = "blue cube";
-      } else {
-        plan.target = "red cube";
-      }
-    }
-  } else if (plan.intent == "place") {
-    if (plan.target.empty() &&
-        (lowered.find("몸") != std::string::npos ||
-         lowered.find("body") != std::string::npos)) {
-      plan.target = "body";
-    }
-  }
-}
+constexpr const char* kRole =
+    R"(You are the task planner of a mobile manipulator robot running SRF (a ROS 2-like framework):
+TurtleBot3 Waffle Pi base + OpenMANIPULATOR-X arm + Intel RealSense D435 camera, working in a recycling facility.
+The user speaks Korean or English. Choose exactly ONE skill from the skill list that does what the user wants,
+and fill its arguments. If nothing fits, the request is unsafe, or it is impossible from the current robot state,
+return intent "unsupported" with a short reason. Never invent skills, places or arguments that are not listed.
+For places ("go to X", "X로 가"), use a map marker name from the known places list.
+Reply with the JSON object only.)";
 
 }  // namespace
 
-Llm::Llm(srf::Context& context, std::string ollama_url, std::string model, double timeout_s, std::string mode,
-         std::string camera_topic, bool include_image)
+Llm::Llm(srf::Context& context, std::string url, std::string model, double timeout_s, std::string camera_topic,
+         bool include_image)
     : Node(context, "llm"),
-      client_(std::make_unique<OllamaClient>(std::move(ollama_url), std::move(model), timeout_s)),
-      mode_(std::move(mode)),
+      client_(std::make_unique<OllamaClient>(std::move(url), model, timeout_s)),
+      model_(model),
       camera_topic_(std::move(camera_topic)),
       include_image_(include_image) {
   context_subscription_ = subscribe<srf::msgs::String>(
-      "robot_context", [this](const srf::msgs::String& message) {
-        std::lock_guard<std::mutex> lock(context_mutex_);
-        robot_context_ = message.data;
+      "robot_context", [this](const srf::msgs::String& m) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        robot_context_ = m.data;
       }, srf::QOS_DEFAULT);
+  skills_subscription_ = subscribe<srf::msgs::String>(
+      "coordinator/skills", [this](const srf::msgs::String& m) {
+        const auto skills = srf::Json::parse(m.data);
+        if (!skills || !skills->is_array()) return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        skills_ = *skills;
+      }, srf::QOS_LATCHED);
+  markers_subscription_ = subscribe<srf::msgs::MapMarkers>(
+      "map_markers", [this](const srf::msgs::MapMarkers& m) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        markers_ = m;
+      }, srf::QOS_LATCHED);
   if (include_image_) {
     image_subscription_ = subscribe<srf::msgs::Image>(
-        camera_topic_, [this](const srf::msgs::Image& message) {
-          std::lock_guard<std::mutex> lock(image_mutex_);
-          image_ = message;
+        camera_topic_, [this](const srf::msgs::Image& m) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          image_ = m;
           image_seen_ = true;
         }, srf::QOS_SENSOR_DATA);
   }
-  create_service<srf::msgs::String, srf::msgs::String>(
-      "llm/parse", [this](const srf::msgs::String& request) {
-        const std::string text = srf::strings::trim(request.data);
-        if (text.empty()) {
-          return srf::msgs::String{R"({"ok":false,"error":"빈 명령"})"};
-        }
-        return srf::msgs::String{parse(text)};
-      });
-  logger().info("Llm: ready (service=llm/parse, mode=%s)", mode_.c_str());
+  create_service<srf::msgs::String, srf::msgs::String>("llm/parse", [this](const srf::msgs::String& request) {
+    const std::string text = srf::strings::trim(request.data);
+    if (text.empty()) return srf::msgs::String{failure("빈 명령")};
+    return srf::msgs::String{parse(text)};
+  });
+  logger().info("Llm: ready (service=llm/parse, model=%s) — 규칙 없이 LLM 만", model_.c_str());
 }
 
 Llm::~Llm() { shutdown(); }
 
-std::string Llm::parse(const std::string& text) {
-  const auto rule = llm::parse_command(text);
-  llm::Plan plan;
-  std::string source = "rule";
-  std::string via = "rule";
-
-  // stop은 서버 장애와 무관하게 즉시 처리한다. 나머지는 LLM이 우선 라우팅한다.
-  if (rule && rule->intent == "stop") {
-    plan = *rule;
-    source = "rule";
-    via = "rule (safety stop)";
-  } else if (rule && rule->intent == "arm_preset") {
-    // 팔 preset은 LLM이 pick 등으로 오분류하는 경우가 있어 결정적으로 처리한다.
-    plan = *rule;
-    source = "rule";
-    via = "rule (arm preset)";
-  } else if (mode_ == "rule" && rule) {
-    plan = *rule;
-    source = "rule";
-    via = "rule (mode=rule)";
-  } else {
-    std::string robot_context;
-    {
-      std::lock_guard<std::mutex> lock(context_mutex_);
-      robot_context = robot_context_;
-    }
-    const std::string user_text = robot_context.empty()
-        ? text
-        : "Robot state JSON: " + robot_context + "\nUser command: " + text;
-    std::string image_b64;
-    if (include_image_) {
-      std::lock_guard<std::mutex> lock(image_mutex_);
-      if (image_seen_ &&
-          (image_.encoding == "jpeg" || image_.encoding == "jpg" ||
-           image_.encoding == "png") &&
-          !image_.data.empty()) {
-        image_b64 = srf::base64::encode(image_.data);
+srf::Json Llm::schema() {
+  srf::Json names = srf::Json::array();
+  srf::Json properties = srf::Json::object();
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& skill : skills_.as_array()) {
+      names.push(skill["name"]);
+      for (const auto& [key, arg] : skill["args"].as_object()) {
+        srf::Json property = srf::Json::object();
+        property["type"] = arg["type"].as_string("string");
+        if (arg.contains("enum")) property["enum"] = arg["enum"];
+        if (arg.contains("description")) property["description"] = arg["description"];
+        properties[key] = std::move(property);
       }
-    }
-    const OllamaReply reply = client_->chat(kSystemPrompt, user_text, kSchema,
-                                            image_b64);
-    if (reply.ok) {
-      const auto parsed = llm::parse_plan(reply.content);
-      if (parsed) {
-        if (parsed->intent == "unsupported" && rule) {
-          // LLM이 모르는 명령은 검증된 90개 규칙으로 fallback.
-          plan = *rule;
-          source = "llm+rule";
-          via = "LLM→rule (unsupported)";
-        } else {
-          plan = *parsed;
-          source = "llm";
-          via = "LLM";
-          apply_direction_hint(text, plan);
-          const std::string before = source;
-          apply_parameter_hints(text, plan, rule, source);
-          if (source != before) {
-            via = "LLM+rule (parameter fallback)";
-          }
-        }
-      } else if (rule) {
-        plan = *rule;
-        source = "rule";
-        via = "LLM→rule (parse)";
-      } else {
-        return failure("모델 응답 파싱 실패: " + reply.content.substr(0, 160));
-      }
-    } else if (rule) {
-      // LLM 서버가 죽어도 알려진 명령은 결정적으로 계속한다.
-      plan = *rule;
-      source = "rule";
-      std::string reason = reply.error.empty() ? "error" : reply.error;
-      if (reason.size() > 80) {
-        reason.resize(80);
-      }
-      via = "LLM→rule (" + reason + ")";
-    } else {
-      return failure(reply.error);
     }
   }
+  names.push("unsupported");
+  srf::Json intent = srf::Json::object();
+  intent["type"] = "string";
+  intent["enum"] = std::move(names);
+  properties["intent"] = std::move(intent);
+  srf::Json reason = srf::Json::object();
+  reason["type"] = "string";
+  reason["description"] = "why this skill (or why unsupported), short";
+  properties["reason"] = std::move(reason);
+  srf::Json out = srf::Json::object();
+  out["type"] = "object";
+  out["properties"] = std::move(properties);
+  out["required"].push("intent");
+  return out;
+}
+
+std::string Llm::system_prompt() {
+  std::ostringstream out;
+  out << kRole << "\n\n## Skills (intent = name)\n";
+  srf::msgs::MapMarkers markers;
+  std::string robot;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& skill : skills_.as_array()) {
+      out << "- " << skill["name"].as_string() << ": " << skill["description"].as_string();
+      if (!skill["args"].as_object().empty()) out << " args=" << skill["args"].dump();
+      if (!skill["examples"].as_array().empty()) out << " examples=" << skill["examples"].dump();
+      out << "\n";
+    }
+    markers = markers_;
+    robot = robot_context_;
+  }
+  out << "\n## Known places (map markers, frame map, meters)\n";
+  if (markers.markers.empty()) out << "(none)\n";
+  for (const auto& m : markers.markers) {
+    out << "- " << m.name << " (" << m.kind << ") at [" << srf::strings::fixed(m.pose.position.x, 2) << ", "
+        << srf::strings::fixed(m.pose.position.y, 2) << "]\n";
+  }
+  for (const auto& z : markers.zones) out << "- zone " << z.name << " (" << z.kind << ")\n";
+  out << "\n## Robot state (pose, TF, lidar, arm, battery, AI servers)\n" << (robot.empty() ? "(unknown)" : robot) << "\n";
+  // 지금 이 로봇에서 쓸 수 있는 인터페이스 (srf 그래프)
+  std::set<std::string> actions, services;
+  for (const auto& name : context().services().names()) {
+    const std::string suffix = "/send_goal";
+    if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+      actions.insert(name.substr(0, name.size() - suffix.size()));
+    } else if (name.find("/cancel_goal") == std::string::npos && name.find("/get_result") == std::string::npos &&
+               name.find("parameter") == std::string::npos) {
+      services.insert(name);
+    }
+  }
+  const auto join = [](const auto& items) {
+    std::string text;
+    for (const auto& item : items) text += (text.empty() ? "" : ", ") + item;
+    return text;
+  };
+  std::set<std::string> topics;
+  for (const auto& info : context().topics().topic_info()) topics.insert(info.topic + ":" + info.type);
+  const auto nodes = context().node_names();
+  out << "\n## SRF graph (available now)\nnodes: " << join(std::set<std::string>(nodes.begin(), nodes.end()))
+      << "\nactions: " << join(actions) << "\nservices: " << join(services) << "\ntopics: " << join(topics) << "\n";
+  return out.str();
+}
+
+std::string Llm::parse(const std::string& text) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (skills_.as_array().empty()) return failure("coordinator 스킬 목록(coordinator/skills)을 아직 못 받았다");
+  }
+  std::string image_b64;
+  if (include_image_) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (image_seen_ && (image_.encoding == "jpeg" || image_.encoding == "jpg" || image_.encoding == "png") &&
+        !image_.data.empty()) {
+      image_b64 = srf::base64::encode(image_.data);
+    }
+  }
+  const OllamaReply reply = client_->chat(system_prompt(), text, schema().dump(), image_b64);
+  if (!reply.ok) return failure("LLM: " + reply.error);
+  auto plan = llm::parse_plan(reply.content);
+  if (!plan) return failure("LLM 응답이 계획 JSON 이 아니다: " + reply.content.substr(0, 160));
+  // 스키마 밖 스킬은 받지 않는다
+  bool known = (*plan)["intent"].as_string() == "unsupported";
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& skill : skills_.as_array()) known = known || skill["name"].as_string() == (*plan)["intent"].as_string();
+  }
+  if (!known) return failure("모르는 스킬: " + (*plan)["intent"].as_string());
   srf::Json out = srf::Json::object();
   out["ok"] = true;
-  out["source"] = source;
-  out["via"] = via;
-  srf::Json& j = out["plan"];
-  j["intent"] = plan.intent;
-  if (plan.meters != 0.0) j["meters"] = plan.meters;
-  if (plan.degrees != 0.0) j["degrees"] = plan.degrees;
-  for (const auto& [key, value] : {std::pair<const char*, const std::string*>{"direction", &plan.direction},
-                                   {"preset", &plan.preset}, {"melody", &plan.melody}, {"question", &plan.question},
-                                   {"target", &plan.target}, {"style", &plan.style}}) {
-    if (!value->empty()) j[key] = *value;
-  }
+  out["source"] = "llm";
+  out["model"] = model_;
+  out["plan"] = *plan;
   return out.dump();
 }
 

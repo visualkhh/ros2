@@ -126,7 +126,7 @@ void usage() {
                "env: OPENCR_PORT (/dev/opencr), LIDAR_PORT (auto), SRF_RECYCLING_WS_SERVER_PORT (9000), SRF_RECYCLING_WS_MAPS_DIR,\n"
                "     SRF_RECYCLING_WS_SCAN_TOPIC (scan), SRF_RECYCLING_WS_IMU_TOPIC (imu), SRF_RECYCLING_WS_CAMERA (1), SRF_RECYCLING_WS_CAMERA_SERIAL,\n"
                "     SRF_RECYCLING_WS_CAMERA_RATE (5), SRF_RECYCLING_WS_CAMERA_DEPTH_RATE (2), SRF_RECYCLING_WS_EXECUTOR_THREADS (10),\n"
-               "     SRF_RECYCLING_WS_GRASP_DETECTOR (1), SRF_RECYCLING_WS_OLLAMA_URL, SRF_RECYCLING_WS_OLLAMA_MODEL, SRF_RECYCLING_WS_LLM_MODE (llm|hybrid|rule),\n"
+               "     SRF_RECYCLING_WS_GRASP_DETECTOR (1), SRF_RECYCLING_WS_OLLAMA_URL, SRF_RECYCLING_WS_OLLAMA_MODEL,\n"
                "     SRF_RECYCLING_WS_VLA_URL (http://127.0.0.1:8765/act), SRF_RECYCLING_WS_VLM_URL (http://127.0.0.1:8766/query)\n";
 }
 
@@ -339,7 +339,6 @@ int main(int argc, char** argv) {
   engine_options.llm_ollama_url =
       srf::env::get("SRF_RECYCLING_WS_OLLAMA_URL", engine_options.llm_ollama_url);
   engine_options.llm_model = srf::env::get("SRF_RECYCLING_WS_OLLAMA_MODEL", engine_options.llm_model);
-  engine_options.llm_mode = srf::env::get("SRF_RECYCLING_WS_LLM_MODE", engine_options.llm_mode);
   engine_options.llm_include_image = srf::env::flag("SRF_RECYCLING_WS_LLM_IMAGE", true);
   engine_options.llm_timeout = std::max(1.0, srf::env::get("SRF_RECYCLING_WS_LLM_TIMEOUT", engine_options.llm_timeout));
   engine_options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", engine_options.vla_url);

@@ -1,6 +1,8 @@
 // coordinator 흐름 시험: prompt_input → coordinator → llm / vlm / vla / Nav.
 // 대역은 진짜 노드와 1:1 (같은 노드 이름·서비스·액션 이름, 각자 따로 교체 가능).
+#include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <chrono>
 #include <deque>
 #include <mutex>
@@ -9,10 +11,12 @@
 #include <vector>
 
 #include "nodes/coordinator/coordinator.hpp"
+#include "nodes/llm/llm.hpp"
 #include "nodes/prompt_input/prompt_input.hpp"
 #include "srf/action.hpp"
 #include "srf/context.hpp"
 #include "srf/msgs/nav2_msgs.hpp"
+#include "srf/msgs/nav2_srv.hpp"
 #include "srf/node.hpp"
 #include "srf/nodes/map/map_marker.hpp"
 #include "srf/util/json.hpp"
@@ -26,11 +30,17 @@ using NavServer = srf::ActionServer<srf::msgs::nav2::NavigateToPoseGoal, srf::ms
 
 // llm 노드 대역: llm/parse 가 정해진 plan 을 돌려준다
 struct FakeLlm : srf::Node {
+  std::mutex mutex;
   std::string plan;
   explicit FakeLlm(srf::Context& c, std::string p) : Node(c, "llm"), plan(std::move(p)) {
     create_service<srf::msgs::String, srf::msgs::String>("llm/parse", [this](const srf::msgs::String&) {
-      return srf::msgs::String{"{\"ok\":true,\"source\":\"rule\",\"via\":\"rule\",\"plan\":" + plan + "}"};
+      std::lock_guard<std::mutex> lock(mutex);
+      return srf::msgs::String{"{\"ok\":true,\"source\":\"llm\",\"model\":\"fake\",\"plan\":" + plan + "}"};
     });
+  }
+  void set(std::string p) {
+    std::lock_guard<std::mutex> lock(mutex);
+    plan = std::move(p);
   }
 };
 
@@ -96,7 +106,8 @@ srf::msgs::MapMarkers markers() {
 
 // prompt/status 에서 끝(done/error/hold) 이 올 때까지
 std::string run_prompt(srf::Context& context, const std::string& text) {
-  srf::Node client(context, "test_client");
+  static std::atomic<int> calls{0};
+  srf::Node client(context, "test_client_" + std::to_string(calls++));
   std::mutex mutex;
   std::string final_status;
   auto sub = client.subscribe<srf::msgs::String>("prompt/status", [&](const srf::msgs::String& m) {
@@ -173,11 +184,20 @@ SRF_TEST(coordinator_hold_blocks_vla) {
 
 namespace {
 
-// map_catalog 대역: set_slam_mode 를 기록
+// map_catalog 대역: set_slam_mode·save_map 을 기록
 struct FakeMapCatalog : srf::Node {
   std::mutex mutex;
   std::vector<std::string> modes;
+  std::vector<std::string> saved;
   explicit FakeMapCatalog(srf::Context& c) : Node(c, "map_catalog") {
+    create_service<srf::msgs::nav2::SaveMapRequest, srf::msgs::nav2::SaveMapResponse>(
+        "map_catalog/save_map", [this](const srf::msgs::nav2::SaveMapRequest& r) {
+          std::lock_guard<std::mutex> lock(mutex);
+          saved.push_back(r.map_url);
+          srf::msgs::nav2::SaveMapResponse response;
+          response.result = true;
+          return response;
+        });
     create_service<srf::msgs::String, srf::msgs::Bool>("map_catalog/set_slam_mode", [this](const srf::msgs::String& r) {
       std::lock_guard<std::mutex> lock(mutex);
       modes.push_back(r.data);
@@ -186,12 +206,17 @@ struct FakeMapCatalog : srf::Node {
   }
 };
 
-// explore(FrontierExplorer) 대역: 1.5초 돌다가 끝
+// explore(FrontierExplorer) 대역: ticks × 0.1초 돌다가 끝 (프론티어가 없어짐 = 닫힌 공간)
 struct FakeExplorer : srf::Node {
   std::unique_ptr<StringServer> server;
-  explicit FakeExplorer(srf::Context& c) : Node(c, "explore") {
-    server = std::make_unique<StringServer>(c, "explore", [](auto& handle) {
-      for (int i = 0; i < 15 && !handle.is_cancel_requested(); ++i) {
+  std::atomic<bool> cancelled{false};
+  explicit FakeExplorer(srf::Context& c, int ticks = 15) : Node(c, "explore") {
+    server = std::make_unique<StringServer>(c, "explore", [this, ticks](auto& handle) {
+      for (int i = 0; i < ticks; ++i) {
+        if (handle.is_cancel_requested()) {
+          cancelled = true;
+          return srf::msgs::String{R"({"ok":false,"reason":"cancelled"})"};
+        }
         handle.publish_feedback(srf::msgs::String{R"({"frontiers":3})"});
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
       }
@@ -264,4 +289,128 @@ SRF_TEST(coordinator_explore_maps_and_marks_what_vlm_sees) {
     CHECK_EQ(std::string("observed"), can->kind);
   }
   CHECK(vlm.calls.load() >= 2);
+  {
+    std::lock_guard<std::mutex> lock(catalog.mutex);
+    CHECK_EQ(std::size_t{1}, catalog.saved.size());  // 닫힌 공간(complete) → 자동 저장
+  }
+  CHECK(!result["saved"].as_string().empty());
+}
+
+namespace {
+
+void publish_robot_at(srf::Node& node, double x, double y) {
+  srf::msgs::TFMessage tf;
+  srf::msgs::TransformStamped t;
+  t.header = srf::msgs::Header{0.0, "map"};
+  t.child_frame_id = "base_footprint";
+  t.transform.translation = {x, y, 0.0};
+  t.transform.rotation.w = 1.0;
+  tf.transforms.push_back(t);
+  node.publish("tf_static", tf, srf::QOS_LATCHED);
+}
+
+}  // namespace
+
+SRF_TEST(coordinator_remember_place_then_go_to_with_plan_steps) {
+  srf::Context context;
+  srf::Node world(context, "world");
+  publish_robot_at(world, 1.5, -2.0);
+  FakeLlm llm(context, R"({"intent":"remember_place","name":"start"})");
+  FakeNav nav(context);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::mutex mutex;
+  srf::Json last_plan;
+  srf::Node viewer(context, "viewer");
+  auto sub = viewer.subscribe<srf::msgs::String>("coordinator/plan", [&](const srf::msgs::String& m) {
+    std::lock_guard<std::mutex> lock(mutex);
+    last_plan = srf::Json::parse(m.data).value_or(srf::Json());
+  }, srf::QOS_LATCHED);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+  // "지금 위치를 기억해" → 지금 TF 위치에 마커
+  CHECK_EQ(std::string("done"), srf::Json::parse(run_prompt(context, "지금 위치를 start로 기억해")).value_or(srf::Json())["stage"].as_string());
+  const auto remembered = markers.markers();  // 값으로 받아 둔다 (임시 객체 안을 가리키지 않게)
+  const auto* start = srf::nodes::find_marker(remembered, "start");
+  CHECK(start != nullptr);
+  if (start != nullptr) {
+    CHECK_NEAR(1.5, start->pose.position.x, 1e-9);
+    CHECK_NEAR(-2.0, start->pose.position.y, 1e-9);
+  }
+  // "start 로 가" → 그 마커로 Nav
+  publish_robot_at(world, 5.0, 5.0);
+  llm.set(R"({"intent":"go_to","name":"start"})");
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));  // coordinator 가 map_markers 를 받게
+  CHECK_EQ(std::string("done"), srf::Json::parse(run_prompt(context, "start 로 가")).value_or(srf::Json())["stage"].as_string());
+  {
+    std::lock_guard<std::mutex> lock(nav.mutex);
+    CHECK_EQ(std::size_t{1}, nav.xs.size());
+    if (!nav.xs.empty()) CHECK_NEAR(1.5, nav.xs.back(), 1e-9);
+  }
+  // 계획 목록: 단계 두 개가 다 끝남
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  std::lock_guard<std::mutex> lock(mutex);
+  CHECK_EQ(std::string("go_to"), last_plan["intent"].as_string());
+  CHECK_EQ(std::string("done"), last_plan["state"].as_string());
+  CHECK_EQ(std::size_t{2}, last_plan["steps"].as_array().size());
+  for (const auto& item : last_plan["steps"].as_array()) CHECK_EQ(std::string("done"), item["state"].as_string());
+}
+
+SRF_TEST(coordinator_new_command_preempts_running_task) {
+  srf::Context context;
+  FakeLlm llm(context, R"({"intent":"explore"})");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context, 100);  // 10초 탐사
+  FakeVlmDetect vlm(context);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.2}});
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  CHECK((context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"탐사해"})
+             .data.find("\"accepted\":true") != std::string::npos));
+  std::this_thread::sleep_for(std::chrono::milliseconds(800));
+  // 탐사 중 "지금까지 한 거 저장해" → 탐사를 멈추고 저장
+  llm.set(R"({"intent":"save_map","name":"half"})");
+  (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit",
+                                                                       srf::msgs::String{"지금까지 한 거 저장해"});
+  bool saved = false;
+  for (int i = 0; i < 100 && !saved; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    std::lock_guard<std::mutex> lock(catalog.mutex);
+    saved = std::find(catalog.saved.begin(), catalog.saved.end(), "half") != catalog.saved.end();
+  }
+  CHECK(saved);
+  CHECK(explorer.cancelled.load());  // 하던 탐사는 취소됐다
+}
+
+SRF_TEST(llm_system_prompt_has_skills_places_and_graph) {
+  srf::Context context;
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::Coordinator coordinator(context);  // coordinator/skills 를 낸다
+  srf_recycling_ws::Llm llm(context, "http://127.0.0.1:1", "gemma3:4b", 1.0, "camera/color/image_raw", false);
+  srf::msgs::MapMarkers place;
+  srf::msgs::MapMarker kitchen;
+  kitchen.name = "kitchen";
+  kitchen.kind = "place";
+  kitchen.pose.position = {3.0, 4.0, 0.0};
+  kitchen.pose.orientation.w = 1.0;
+  place.markers.push_back(kitchen);
+  markers.upsert(place);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const std::string prompt = llm.system_prompt();
+  for (const char* expected : {"remember_place", "go_to", "explore", "save_map", "sort", "kitchen (place) at [3.00, 4.00]",
+                               "actions:", "coordinator/task", "services:", "topics:", "nodes:"}) {
+    if (prompt.find(expected) == std::string::npos) std::fprintf(stderr, "프롬프트에 없음: %s\n", expected);
+    CHECK(prompt.find(expected) != std::string::npos);
+  }
+  const auto schema = llm.schema();
+  bool has_go_to = false, has_unsupported = false;
+  for (const auto& name : schema["properties"]["intent"]["enum"].as_array()) {
+    has_go_to = has_go_to || name.as_string() == "go_to";
+    has_unsupported = has_unsupported || name.as_string() == "unsupported";
+  }
+  CHECK(has_go_to && has_unsupported);
+  // LLM 서버가 없으면 규칙으로 넘어가지 않고 실패를 알린다
+  CHECK(!srf::Json::parse(llm.parse("앞으로 가")).value_or(srf::Json())["ok"].as_bool(true));
 }

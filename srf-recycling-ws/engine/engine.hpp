@@ -73,13 +73,10 @@ struct EngineOptions {
   bool enable_llm = true;
   // prompt_input + coordinator (사람 지시 → 여러 노드를 불러 계획·실행)
   bool enable_coordinator = true;
-  // llm 노드가 직접 호출하는 Ollama 서버. 원격 서버는 SRF_RECYCLING_WS_OLLAMA_URL로 덮어쓴다.
-  std::string llm_ollama_url = "http://127.0.0.1:11434";
-  std::string llm_model = "gemma3:12b";
-  // llm: Ollama가 intent를 결정(규칙은 실패/unsupported fallback)
-  // hybrid: Ollama 호출 + 알려진 규칙 명령은 규칙 결과 우선
-  // rule: 규칙 우선, 규칙에 없을 때만 Ollama
-  std::string llm_mode = "llm";
+  // llm 노드가 호출하는 LLM 게이트웨이(PC 의 tools/llm_server.py → Ollama). 로봇(Pi)에서는
+  // SRF_RECYCLING_WS_OLLAMA_URL=http://<PC-IP>:8767 로 덮어쓴다 (tools/ai-sidecars.sh 가 알려 준다).
+  std::string llm_ollama_url = "http://127.0.0.1:8767";
+  std::string llm_model = "gemma3:4b";
   // LLM 라우터 프롬프트에도 최신 color 이미지를 포함할지.
   bool llm_include_image = true;
   double llm_timeout = 30.0;

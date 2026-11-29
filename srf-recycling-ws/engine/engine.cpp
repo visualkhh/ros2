@@ -224,7 +224,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   // 사람 지시 → prompt_input → coordinator(계획·실행) → llm(해석) / vlm(고르기) / vla(움직임) / Nav / map_marker
   if (options_.enable_llm) {
     llm_ = std::make_unique<Llm>(context_, options_.llm_ollama_url, options_.llm_model, options_.llm_timeout,
-                                 options_.llm_mode, options_.camera_color_topic, options_.llm_include_image);
+                                 options_.camera_color_topic, options_.llm_include_image);
   }
   if (options_.enable_vla) {
     VlaNode::Options vla;
@@ -551,7 +551,7 @@ void Engine::publish_ai_info() {
                                     : options_.llm_model;
   out << "{\"llm\":{\"enabled\":" << (options_.enable_llm ? "true" : "false")
       << ",\"url\":\"" << options_.llm_ollama_url << "\",\"model\":\""
-      << llm_model << "\",\"mode\":\"" << options_.llm_mode
+      << llm_model << "\",\"mode\":\"llm"
       << "\",\"image\":" << (options_.llm_include_image ? "true" : "false")
       << "},"
       << "\"vlm\":{\"enabled\":" << (options_.enable_vlm ? "true" : "false")

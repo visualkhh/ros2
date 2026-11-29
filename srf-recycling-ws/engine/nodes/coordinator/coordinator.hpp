@@ -8,12 +8,16 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "srf/action.hpp"
 #include "srf/msgs.hpp"
 #include "srf/msgs/moveit_msgs.hpp"
 #include "srf/msgs/nav2_msgs.hpp"
+#include "srf/msgs/nav2_srv.hpp"
 #include "srf/node.hpp"
+#include "srf/tf/tf.hpp"
+#include "srf/tf/tf_ros.hpp"
 #include "srf/util/json.hpp"
 
 namespace srf_recycling_ws {
@@ -29,8 +33,15 @@ namespace srf_recycling_ws {
 //               Nav → 해당 바구니 접근점 · vla/execute place }  대상이 없어질 때까지
 //   3) 진행은 action feedback 으로, 끝은 result 로 (모두 String JSON). 취소하면 하던 동작을 전부 멈춘다.
 //
+//      remember_place(이름) = 지금 위치를 지도 마커로, go_to(이름) = 그 마커로 이동, save_map(이름) = 지도·마커 저장
+//   4) 계획: 실행 전에 단계 목록을 만들어 coordinator/plan(래치)·feedback 으로 내고 단계마다 상태를 고친다
+//      (pending → running → done | failed | skipped). viz 가 이걸 그대로 보여 준다.
+//   5) 선점: 실행 중 새 명령이 오면 하던 작업을 취소(주행·VLA·탐사까지)하고 새 명령을 계획한다.
+//
 // action:  coordinator/task (goal String 문장 → feedback String JSON → result String JSON)
 // service: coordinator/stop (Trigger) — 즉시 정지 (하던 goal 취소 + 주행·pick·nav·vla 정지)
+// topic:   coordinator/skills (String JSON, 래치) — 할 수 있는 스킬 (llm 이 시스템 프롬프트로 쓴다)
+//          coordinator/plan   (String JSON, 래치) — 지금 작업의 단계 목록과 상태
 class Coordinator final : public srf::Node {
  public:
   explicit Coordinator(srf::Context& context, std::map<std::string, srf::ParamValue> parameters = {});
@@ -66,13 +77,24 @@ class Coordinator final : public srf::Node {
   srf::msgs::String execute(TaskHandle& handle);
   // 진행·결과를 action feedback 으로: {"task_id","stage", ...fields}
   void report(const std::string& stage, srf::Json fields = srf::Json::object());
+  void dispatch(const srf::Json& plan);
   void dispatch(const std::string& intent, double meters, double degrees, const std::string& direction,
                 const std::string& preset, const std::string& melody, const std::string& question,
                 const std::string& target, const std::string& style);
+  // 계획 단계
+  void begin_plan(const std::string& text, const srf::Json& plan, const std::vector<std::string>& steps);
+  std::size_t add_step(const std::string& name);
+  void step(std::size_t index, const std::string& state, srf::Json detail = srf::Json());
+  void finish_plan(const std::string& state);
+  void publish_plan();
+  static srf::Json skills();
 
   // ---- 스킬 ----
   void sort(const std::string& target);
   void explore();
+  void remember_place(const std::string& name);
+  void go_to(const std::string& name);
+  bool save_map(std::string name, std::string& saved_as);
   bool navigate_to_marker(const std::string& marker, std::string& error);
   std::optional<std::string> vla_execute(const std::string& goal_json, std::string& error);
   std::string play_melody(const std::string& name, std::string& error);
@@ -116,6 +138,11 @@ class Coordinator final : public srf::Node {
   std::mutex action_mutex_;
   std::condition_variable action_cv_;
   std::map<std::string, ActionStatus> action_status_;
+
+  std::mutex plan_mutex_;
+  srf::Json plan_ = srf::Json::object();
+  srf::Buffer tf_buffer_;
+  std::unique_ptr<srf::TransformListener> tf_listener_;
 
   std::mutex markers_mutex_;
   srf::msgs::MapMarkers markers_;

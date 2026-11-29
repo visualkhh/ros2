@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""VLM sidecar: 엔진 vlm 노드(vlm/query·vlm/select·vlm/detect)가 HTTP 로 묻는다.
+"""VLM sidecar (PC): 엔진 vlm 노드(vlm/query·vlm/select·vlm/detect)가 HTTP 로 묻는다. 로봇(Pi)은 모델을 돌리지 않는다.
 
-  ml/vlm/.venv/bin/python ml/vlm/serve.py --model artifacts/models/vlm/runs/v1/merged     # torch
-  ml/vlm/.venv/bin/python ml/vlm/serve.py --onnx artifacts/models/vlm/onnx/v1             # ONNX (export_onnx.py)
+  ml/vlm/.venv/bin/python tools/vlm_server.py --model artifacts/models/vlm/runs/v1/merged   # torch
+  ml/vlm/.venv/bin/python tools/vlm_server.py --onnx artifacts/models/vlm/onnx/v1           # ONNX (export_onnx.py)
 
   GET  /health → {"ok":true,"model":...}
   POST /query  {"image_b64","encoding":"jpeg|png|rgb8|bgr8","width","height","question"} → {"ok":true,"answer":...}
@@ -15,9 +15,13 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from pathlib import Path
+
 import numpy as np
-import smol
 from PIL import Image
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "ml" / "vlm"))  # smol.py, export_onnx.py
+import smol  # noqa: E402
 
 
 def image_from(payload):
@@ -71,7 +75,7 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--model", help="torch 모델 (train.py 의 RUN/merged 또는 HF 이름)")
     group.add_argument("--onnx", help="export_onnx.py 결과 폴더")
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default="0.0.0.0")  # 로봇(Pi)이 LAN 으로 붙는다
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--threads", type=int, default=0)
     args = parser.parse_args()

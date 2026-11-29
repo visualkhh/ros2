@@ -20,22 +20,22 @@ SRF_TEST(llm_extracts_ollama_message_content) {
 SRF_TEST(llm_parses_drive_plan) {
   const auto plan = srf_recycling_ws::llm::parse_plan(R"({"intent":"drive","meters":0.5})");
   CHECK(plan.has_value());
-  CHECK_EQ(std::string("drive"), plan->intent);
-  CHECK_NEAR(0.5, plan->meters, 1e-9);
+  CHECK_EQ(std::string("drive"), (*plan)["intent"].as_string());
+  CHECK_NEAR(0.5, (*plan)["meters"].as_double(), 1e-9);
 }
 
 SRF_TEST(llm_parses_arm_preset_plan) {
   const auto plan = srf_recycling_ws::llm::parse_plan(R"({"intent":"arm_preset","preset":"home"})");
   CHECK(plan.has_value());
-  CHECK_EQ(std::string("arm_preset"), plan->intent);
-  CHECK_EQ(std::string("home"), plan->preset);
+  CHECK_EQ(std::string("arm_preset"), (*plan)["intent"].as_string());
+  CHECK_EQ(std::string("home"), (*plan)["preset"].as_string());
 }
 
 SRF_TEST(llm_strips_markdown_fence) {
   const auto plan =
       srf_recycling_ws::llm::parse_plan("```json\n{\"intent\":\"stop\"}\n```");
   CHECK(plan.has_value());
-  CHECK_EQ(std::string("stop"), plan->intent);
+  CHECK_EQ(std::string("stop"), (*plan)["intent"].as_string());
 }
 
 SRF_TEST(llm_rejects_plan_without_intent) {
@@ -46,6 +46,6 @@ SRF_TEST(llm_parses_unicode_escape) {
   const auto plan = srf_recycling_ws::llm::parse_plan(
       R"({"intent":"vlm_query","question":"\ubb50 \ubcf4\uc5ec?"})");
   CHECK(plan.has_value());
-  CHECK_EQ(std::string("vlm_query"), plan->intent);
-  CHECK_EQ(std::string("뭐 보여?"), plan->question);
+  CHECK_EQ(std::string("vlm_query"), (*plan)["intent"].as_string());
+  CHECK_EQ(std::string("뭐 보여?"), (*plan)["question"].as_string());
 }

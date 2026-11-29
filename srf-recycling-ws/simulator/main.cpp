@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "srf/util/args.hpp"
+#include "srf/util/env.hpp"
 #include "srf/util/json.hpp"
 #include "srf/context.hpp"
 #include "srf/msgs.hpp"
@@ -256,6 +257,11 @@ int main(int argc, char** argv) {
   options.camera_depth_hfov_deg = 69.0;
   options.camera_depth_vfov_deg = 2.0 * std::atan(std::tan(34.5 * 3.141592653589793 / 180.0) * camera_height / camera_width) *
                                   180.0 / 3.141592653589793;
+  // AI 서버(PC 의 tools/ai-sidecars.sh): 실기 엔진과 같은 환경 변수
+  options.llm_ollama_url = srf::env::get("SRF_RECYCLING_WS_OLLAMA_URL", options.llm_ollama_url);
+  options.llm_model = srf::env::get("SRF_RECYCLING_WS_OLLAMA_MODEL", options.llm_model);
+  options.vlm_url = srf::env::get("SRF_RECYCLING_WS_VLM_URL", options.vlm_url);
+  options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", options.vla_url);
   options.enable_robot_state_publisher = true;
   options.enable_camera = true;
   options.wheel_radius = srf_recycling_ws::sim::WafflePiArm::kWheelRadius;

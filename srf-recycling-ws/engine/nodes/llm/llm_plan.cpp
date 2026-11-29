@@ -23,21 +23,10 @@ std::optional<std::string> ollama_content(std::string_view response) {
   return strip_code_fence((*doc)["message"]["content"].as_string());
 }
 
-std::optional<Plan> parse_plan(std::string_view content) {
-  const auto doc = srf::Json::parse(strip_code_fence(content));
-  if (!doc || (*doc)["intent"].as_string().empty()) return std::nullopt;
-  const srf::Json& j = *doc;
-  Plan plan;
-  plan.intent = j["intent"].as_string();
-  plan.meters = j["meters"].as_double();
-  plan.degrees = j["degrees"].as_double();
-  plan.direction = j["direction"].as_string();
-  plan.preset = j["preset"].as_string();
-  plan.question = j["question"].as_string();
-  plan.target = j["target"].as_string();
-  plan.melody = j["melody"].as_string();
-  plan.style = j["style"].as_string();
-  return plan;
+std::optional<srf::Json> parse_plan(std::string_view content) {
+  auto doc = srf::Json::parse(strip_code_fence(content));
+  if (!doc || !doc->is_object() || (*doc)["intent"].as_string().empty()) return std::nullopt;
+  return doc;
 }
 
 }  // namespace srf_recycling_ws::llm
