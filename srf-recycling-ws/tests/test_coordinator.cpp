@@ -437,9 +437,14 @@ SRF_TEST(llm_system_prompt_has_skills_places_and_graph) {
   }
   const auto schema = llm.schema();
   bool has_go_to = false, has_unsupported = false;
-  for (const auto& name : schema["properties"]["intent"]["enum"].as_array()) {
-    has_go_to = has_go_to || name.as_string() == "go_to";
-    has_unsupported = has_unsupported || name.as_string() == "unsupported";
+  for (const auto& option : schema["anyOf"].as_array()) {
+    const std::string name = option["properties"]["intent"]["enum"].as_array().front().as_string();
+    has_go_to = has_go_to || name == "go_to";
+    has_unsupported = has_unsupported || name == "unsupported";
+    // intent 가 첫 키·첫 필수 → 모델이 무엇을 할지 먼저 고른다
+    CHECK_EQ(std::string("intent"), option["properties"].as_object().front().first);
+    CHECK_EQ(std::string("intent"), option["required"].as_array().front().as_string());
+    if (name == "drive") CHECK_EQ(std::string("direction"), option["required"].as_array().back().as_string());
   }
   CHECK(has_go_to && has_unsupported);
   // LLM 서버가 없으면 규칙으로 넘어가지 않고 실패를 알린다
@@ -476,6 +481,13 @@ SRF_TEST(coordinator_cancel_stops_current_task_only) {
   srf::nodes::MapMarker markers(context, "map_marker");
   srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.2}});
   srf_recycling_ws::PromptInput prompt(context);
+  std::atomic<bool> saw_cancelled{false}, saw_error{false};
+  srf::Node viewer(context, "cancel_viewer");
+  auto sub = viewer.subscribe<srf::msgs::String>("prompt/status", [&](const srf::msgs::String& m) {
+    const std::string stage = srf::Json::parse(m.data).value_or(srf::Json())["stage"].as_string();
+    if (stage == "cancelled") saw_cancelled.store(true);
+    if (stage == "error") saw_error.store(true);
+  });
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"탐사해"});
   std::this_thread::sleep_for(std::chrono::milliseconds(600));
@@ -483,6 +495,7 @@ SRF_TEST(coordinator_cancel_stops_current_task_only) {
   for (int i = 0; i < 60 && !explorer.cancelled.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
   CHECK(explorer.cancelled.load());
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK(saw_cancelled.load() && !saw_error.load());  // 취소는 실패(error)가 아니다
   // 하던 작업이 없으면 취소할 것도 없다
   CHECK((!context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/cancel", {}).success));
 }
@@ -515,4 +528,19 @@ SRF_TEST(coordinator_remember_start_position_keeps_one_start) {
     CHECK(!srf::nodes::marker_property(old->properties, "role").has_value());  // 출발 위치는 하나
     CHECK_NEAR(0.5, start->pose.position.x, 1e-9);
   }
+}
+
+SRF_TEST(coordinator_rejects_plan_missing_required_argument) {
+  srf::Context context;
+  FakeLlm llm(context, R"({"intent":"drive","meters":20})");  // 뒤로? 앞으로? direction 이 없다
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto preview = srf::Json::parse(context.services()
+                                            .call<srf::msgs::String, srf::msgs::String>(
+                                                "prompt/preview", srf::msgs::String{"뒤로 20센티"})
+                                            .data)
+                           .value_or(srf::Json());
+  CHECK_EQ(std::string("unsupported"), preview["plan"]["intent"].as_string());
+  CHECK(preview["plan"]["reason"].as_string().find("direction") != std::string::npos);
 }

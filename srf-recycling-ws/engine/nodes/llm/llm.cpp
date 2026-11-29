@@ -27,7 +27,9 @@ TurtleBot3 Waffle Pi base + OpenMANIPULATOR-X arm + Intel RealSense D435 camera,
 The user speaks Korean or English. Choose exactly ONE skill from the skill list that does what the user wants,
 and fill its arguments. If nothing fits, the request is unsafe, or it is impossible from the current robot state,
 return intent "unsupported" with a short reason. Never invent skills, places or arguments that are not listed.
-For places ("go to X", "X로 가"), use a map marker name from the known places list.
+go_to needs a name from the known places list; remember_place and save_map take the NEW name the user said
+(never copy a known place name for them). Follow the examples: they show the exact JSON for typical requests.
+Example of something no skill does: "오늘 날씨 어때?" -> {"intent":"unsupported","reason":"날씨는 알 수 없어요"}
 Reply with the JSON object only.)";
 
 }  // namespace
@@ -75,35 +77,42 @@ Llm::Llm(srf::Context& context, std::string url, std::string model, double timeo
 
 Llm::~Llm() { shutdown(); }
 
+// 출력 스키마: 스킬마다 객체 하나를 anyOf 로 → 고른 스킬의 인자만 쓸 수 있고 필수 인자(required)를 빠뜨릴 수 없다.
+//   키 순서 = 생성 순서 (Ollama format 문법은 required 키를 properties 순서대로 먼저 쓰게 한다):
+//   intent 를 맨 앞에 → 무엇을 할지 먼저 고르고, 그다음 그 스킬의 필수 인자, 나머지 인자.
 srf::Json Llm::schema() {
-  srf::Json names = srf::Json::array();
-  srf::Json properties = srf::Json::object();
+  const auto object = [](const std::string& name, const srf::Json& args) {
+    srf::Json properties = srf::Json::object();
+    srf::Json required = srf::Json::array();
+    properties["intent"]["type"] = "string";
+    properties["intent"]["enum"].push(name);
+    required.push("intent");
+    for (const auto& [key, arg] : args.as_object()) {
+      srf::Json property = srf::Json::object();
+      property["type"] = arg["type"].as_string("string");
+      if (arg.contains("enum")) property["enum"] = arg["enum"];
+      if (arg.contains("description")) property["description"] = arg["description"];
+      properties[key] = std::move(property);
+      if (arg["required"].as_bool()) required.push(key);
+    }
+    srf::Json out = srf::Json::object();
+    out["type"] = "object";
+    out["properties"] = std::move(properties);
+    out["required"] = std::move(required);
+    return out;
+  };
+  srf::Json any = srf::Json::array();
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& skill : skills_.as_array()) {
-      names.push(skill["name"]);
-      for (const auto& [key, arg] : skill["args"].as_object()) {
-        srf::Json property = srf::Json::object();
-        property["type"] = arg["type"].as_string("string");
-        if (arg.contains("enum")) property["enum"] = arg["enum"];
-        if (arg.contains("description")) property["description"] = arg["description"];
-        properties[key] = std::move(property);
-      }
-    }
+    for (const auto& skill : skills_.as_array()) any.push(object(skill["name"].as_string(), skill["args"]));
   }
-  names.push("unsupported");
-  srf::Json intent = srf::Json::object();
-  intent["type"] = "string";
-  intent["enum"] = std::move(names);
-  properties["intent"] = std::move(intent);
-  srf::Json reason = srf::Json::object();
-  reason["type"] = "string";
-  reason["description"] = "why this skill (or why unsupported), short";
-  properties["reason"] = std::move(reason);
+  srf::Json unsupported = srf::Json::object();
+  unsupported["reason"]["type"] = "string";
+  unsupported["reason"]["description"] = "why no skill fits, short, in the user's language";
+  unsupported["reason"]["required"] = true;
+  any.push(object("unsupported", unsupported));
   srf::Json out = srf::Json::object();
-  out["type"] = "object";
-  out["properties"] = std::move(properties);
-  out["required"].push("intent");
+  out["anyOf"] = std::move(any);
   return out;
 }
 
@@ -117,8 +126,10 @@ std::string Llm::system_prompt() {
     for (const auto& skill : skills_.as_array()) {
       out << "- " << skill["name"].as_string() << ": " << skill["description"].as_string();
       if (!skill["args"].as_object().empty()) out << " args=" << skill["args"].dump();
-      if (!skill["examples"].as_array().empty()) out << " examples=" << skill["examples"].dump();
       out << "\n";
+      for (const auto& e : skill["examples"].as_array()) {
+        out << "    \"" << e["say"].as_string() << "\" -> " << e["plan"].dump() << "\n";
+      }
     }
     markers = markers_;
     robot = robot_context_;
@@ -127,7 +138,9 @@ std::string Llm::system_prompt() {
   if (markers.markers.empty()) out << "(none)\n";
   for (const auto& m : markers.markers) {
     out << "- " << m.name << " (" << m.kind << ") at [" << srf::strings::fixed(m.pose.position.x, 2) << ", "
-        << srf::strings::fixed(m.pose.position.y, 2) << "]\n";
+        << srf::strings::fixed(m.pose.position.y, 2) << "]";
+    for (const auto& p : m.properties) out << " " << p.key << "=" << p.value;  // role=start 등
+    out << "\n";
   }
   for (const auto& z : markers.zones) out << "- zone " << z.name << " (" << z.kind << ")\n";
   out << "\n## TF\n";

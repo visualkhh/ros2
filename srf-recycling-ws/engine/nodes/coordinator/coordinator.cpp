@@ -132,8 +132,9 @@ Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::Param
               fields({{"ok", false}, {"error", error.empty() ? reply["error"] : srf::Json("llm 노드 없음: " + error)}}).dump()};
         }
         srf::Json steps = srf::Json::array();
-        for (const auto& name : steps_for(reply["plan"])) steps.push(name);
-        return srf::msgs::String{fields({{"ok", true}, {"plan", reply["plan"]}, {"steps", steps}}).dump()};
+        const srf::Json plan = checked(reply["plan"]);
+        for (const auto& name : steps_for(plan)) steps.push(name);
+        return srf::msgs::String{fields({{"ok", true}, {"plan", plan}, {"steps", steps}}).dump()};
       });
   logger().info("Coordinator: ready (action=coordinator/task, service=coordinator/stop|cancel|preview)");
 }
@@ -169,13 +170,15 @@ void Coordinator::emergency_stop() {
   explore_goal_id_.clear();
 }
 
-void Coordinator::report(const std::string& stage, srf::Json fields) {
+void Coordinator::report(const std::string& requested, srf::Json fields) {
+  // 취소(사람의 취소·새 명령의 선점)로 끝난 것은 실패가 아니다 → 스킬마다 고치지 않고 여기서 한 번에
+  const std::string stage = requested == "error" && cancelled() ? "cancelled" : requested;
   srf::Json out = fields.is_object() ? std::move(fields) : srf::Json::object();
   out["task_id"] = static_cast<std::int64_t>(task_id_);
   out["stage"] = stage;
   const std::string json = out.dump();
   std::lock_guard<std::mutex> lock(task_mutex_);
-  if (stage == "done" || stage == "error" || stage == "hold") final_json_ = json;
+  if (stage == "done" || stage == "error" || stage == "hold" || stage == "cancelled") final_json_ = json;
   if (current_ != nullptr) current_->publish_feedback(srf::msgs::String{json});
 }
 
@@ -208,7 +211,7 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
   if (!error.empty() || !reply["ok"].as_bool()) {
     report("error", fields({{"error", error.empty() ? reply["error"].as_string("llm 실패") : "llm 노드 없음: " + error}}));
   } else {
-    const srf::Json& plan = reply["plan"];
+    const srf::Json plan = checked(reply["plan"]);
     report("plan", fields({{"source", reply["source"]}, {"model", reply["model"]}, {"plan", plan}}));
     {
       std::lock_guard<std::mutex> lock(plan_mutex_);
@@ -537,53 +540,78 @@ void Coordinator::explore() {
 
 // llm 이 고를 수 있는 스킬 (이름·인자·설명·예시). 여기 없는 것은 실행하지 않는다.
 srf::Json Coordinator::skills() {
-  const auto arg = [](const char* type, const char* description, std::vector<const char*> choices = {}) {
+  // required: 안전한 기본값이 없는 인자 — 빠지면 coordinator 가 실행하지 않는다 (checked)
+  const auto arg = [](const char* type, const char* description, std::vector<const char*> choices = {},
+                      bool required = false) {
     srf::Json out = fields({{"type", type}, {"description", description}});
     for (const auto* c : choices) out["enum"].push(c);
+    if (required) out["required"] = true;
     return out;
   };
-  const auto skill = [](const char* name, const char* description, srf::Json args, std::vector<const char*> examples) {
+  // examples: (사람 말 → 이 스킬의 출력) 쌍. 작은 모델은 설명보다 예시를 따라 한다.
+  const auto skill = [](const char* name, const char* description, srf::Json args,
+                        std::vector<std::pair<const char*, const char*>> examples) {
     srf::Json out = fields({{"name", name}, {"description", description}, {"args", std::move(args)}});
     out["examples"] = srf::Json::array();
-    for (const auto* e : examples) out["examples"].push(e);
+    for (const auto& [say, plan] : examples) {
+      out["examples"].push(fields({{"say", say}, {"plan", srf::Json::parse(plan).value_or(srf::Json())}}));
+    }
     return out;
   };
   srf::Json list = srf::Json::array();
   list.push(skill("drive", "move or turn the base. left/right turns in place by degrees (default 90)",
-                  fields({{"direction", arg("string", "", {"forward", "backward", "left", "right"})},
-                          {"meters", arg("number", "distance for forward/backward")},
+                  fields({{"direction", arg("string", "", {"forward", "backward", "left", "right"}, true)},
+                          {"meters", arg("number", "distance in METERS for forward/backward (50cm = 0.5)")},
                           {"degrees", arg("number", "angle for left/right")}}),
-                  {"앞으로 1m 가", "왼쪽으로 90도 돌아"}));
-  list.push(skill("stop", "stop everything now (current task, base, arm)", srf::Json::object(), {"멈춰", "그만"}));
+                  {{"앞으로 1m 가", R"({"intent":"drive","direction":"forward","meters":1})"},
+                   {"뒤로 20센티 가", R"({"intent":"drive","direction":"backward","meters":0.2})"},
+                   {"왼쪽으로 90도 돌아", R"({"intent":"drive","direction":"left","degrees":90})"}}));
+  list.push(skill("stop", "stop everything now (current task, base, arm)", srf::Json::object(),
+                  {{"멈춰", R"({"intent":"stop"})"}}));
   list.push(skill("arm_preset", "move the arm to a preset pose",
-                  fields({{"preset", arg("string", "", {"home", "stow"})}}), {"팔 접어", "팔 펴"}));
-  list.push(skill("buzzer", "play a buzzer melody",
-                  fields({{"melody", arg("string", "", {"beep", "success", "alarm", "mario_death"})}}), {"삐 소리 내"}));
-  list.push(skill("dance", "entertainment motion",
-                  fields({{"style", arg("string", "", {"dance", "spin", "wiggle", "bow", "celebrate", "show", "wave"})}}),
-                  {"춤춰", "인사해"}));
-  list.push(skill("vlm_query", "ask the camera VLM a visual question about what the robot sees now",
-                  fields({{"question", arg("string", "the question in the user's words")}}), {"앞에 뭐가 보여?"}));
+                  fields({{"preset", arg("string", "", {"home", "stow"}, true)}}),
+                  {{"팔 접어", R"({"intent":"arm_preset","preset":"stow"})"},
+                   {"팔 펴", R"({"intent":"arm_preset","preset":"home"})"}}));
+  list.push(skill("buzzer", "play a sound or melody on the buzzer (singing = melody)",
+                  fields({{"melody", arg("string", "", {"beep", "success", "alarm", "mario_death"}, true)}}),
+                  {{"삐 소리 내", R"({"intent":"buzzer","melody":"beep"})"},
+                   {"노래 불러줘", R"({"intent":"buzzer","melody":"success"})"}}));
+  list.push(skill("dance", "body motion for fun (moves the base and arm)",
+                  fields({{"style", arg("string", "", {"dance", "spin", "wiggle", "bow", "celebrate", "show", "wave"}, true)}}),
+                  {{"춤춰", R"({"intent":"dance","style":"dance"})"}, {"인사해", R"({"intent":"dance","style":"bow"})"}}));
+  list.push(skill("vlm_query", "ask the camera VLM about what the robot sees right now (only questions the camera "
+                               "can answer; not weather, time or general knowledge)",
+                  fields({{"question", arg("string", "the question in the user's words", {}, true)}}),
+                  {{"앞에 뭐가 보여?", R"({"intent":"vlm_query","question":"앞에 뭐가 보여?"})"}}));
   list.push(skill("sort", "recycling mission: put recyclables on the work mat into their bins until none is left",
-                  fields({{"target", arg("string", "", {"can", "pet", "paper", "all"})}}),
-                  {"캔 넣어", "전부 분리수거해"}));
+                  fields({{"target", arg("string", "", {"can", "pet", "paper", "all"}, true)}}),
+                  {{"캔 넣어", R"({"intent":"sort","target":"can"})"},
+                   {"전부 분리수거해", R"({"intent":"sort","target":"all"})"}}));
   list.push(skill("explore", "drive around, build a new map with SLAM and record what the camera sees as map markers; "
                              "saves the map automatically when the area is closed",
-                  srf::Json::object(), {"주변을 둘러보며 환경을 조사해", "여기 지도 만들어"}));
+                  srf::Json::object(), {{"주변을 둘러보며 환경을 조사해", R"({"intent":"explore"})"}}));
   list.push(skill("save_map", "save the current map and its markers (stops exploring first)",
-                  fields({{"name", arg("string", "map name; empty = automatic name")}}),
-                  {"지금까지 한 거 저장해", "지도를 작업장으로 저장해"}));
+                  fields({{"name", arg("string", "map name the user said; empty = automatic name")}}),
+                  {{"지금까지 한 거 저장해", R"({"intent":"save_map","name":""})"},
+                   {"지도를 작업장으로 저장해", R"({"intent":"save_map","name":"작업장"})"}}));
   list.push(skill("remember_place",
-                  "remember the robot's current position as a named place (map marker). role start = the initial "
-                  "position of this map: when the map is loaded later, the robot assumes it starts there",
-                  fields({{"name", arg("string", "place name, e.g. 충전소, 작업대 (role start: empty = start)")},
-                          {"role", arg("string", "start = initial position, place = ordinary place", {"place", "start"})}}),
-                  {"지금 위치를 기억해", "여기를 충전소로 기억해", "지금 위치를 초기 위치로 기억해"}));
-  list.push(skill("go_to", "navigate to a known place (map marker name)",
-                  fields({{"name", arg("string", "a map marker name from the known places")}}),
-                  {"충전소로 가", "초기 위치로 이동해"}));
-  list.push(skill("hide", "move somewhere not visible from here (behind cover)", srf::Json::object(), {"숨어"}));
-  list.push(skill("approach", "drive forward close to the wall/object ahead", srf::Json::object(), {"앞에 붙어"}));
+                  "remember the robot's current position as a NEW named place (map marker) with the name the user "
+                  "said. role start = the initial position of this map: when the map is loaded later, the robot "
+                  "assumes it starts there",
+                  fields({{"name", arg("string", "the new place name in the user's words (role start: empty = start)")},
+                          {"role", arg("string", "start = initial position, place = ordinary place (default)", {"place", "start"})}}),
+                  {{"여기를 충전소로 기억해", R"({"intent":"remember_place","name":"충전소","role":"place"})"},
+                   {"이 자리를 작업대라고 기억해", R"({"intent":"remember_place","name":"작업대","role":"place"})"},
+                   {"지금 위치를 기억해", R"({"intent":"remember_place","name":"","role":"place"})"},
+                   {"지금 위치를 초기 위치로 기억해", R"({"intent":"remember_place","name":"","role":"start"})"}}));
+  list.push(skill("go_to", "navigate to a known place (a name from the known places list; the start position is the "
+                           "place whose role is start)",
+                  fields({{"name", arg("string", "a map marker name from the known places", {}, true)}}),
+                  {{"작업대로 가", R"({"intent":"go_to","name":"작업대"})"}}));
+  list.push(skill("hide", "move somewhere not visible from here (behind cover)", srf::Json::object(),
+                  {{"숨어", R"({"intent":"hide"})"}}));
+  list.push(skill("approach", "drive forward close to the wall/object ahead", srf::Json::object(),
+                  {{"앞에 붙어", R"({"intent":"approach"})"}}));
   return list;
 }
 
@@ -765,6 +793,22 @@ bool Coordinator::save_map(std::string name, std::string& saved_as) {
 }
 
 // llm 계획 → 단계 목록을 먼저 보이고 실행
+// LLM 계획 검사: 스킬 표의 필수 인자(required)가 빠졌으면 실행하지 않는다 (기본값으로 움직이지 않게).
+srf::Json Coordinator::checked(const srf::Json& plan) {
+  const std::string intent = plan["intent"].as_string("unsupported");
+  const srf::Json table = skills();  // 임시 객체를 range-for 로 돌면 C++20 에서 dangling
+  for (const auto& skill : table.as_array()) {
+    if (skill["name"].as_string() != intent) continue;
+    for (const auto& [key, arg] : skill["args"].as_object()) {
+      const auto& value = plan[key];
+      if (arg["required"].as_bool() && (value.is_null() || (value.is_string() && value.as_string().empty()))) {
+        return fields({{"intent", "unsupported"}, {"reason", "LLM 이 " + intent + " 의 " + key + " 를 빠뜨렸다"}, {"llm", plan}});
+      }
+    }
+  }
+  return plan;
+}
+
 // 계획 → 단계 목록. 실행(dispatch)과 미리 보기(coordinator/preview)가 같이 쓴다 → 미리 본 것과 실제가 같다.
 std::vector<std::string> Coordinator::steps_for(const srf::Json& plan) {
   const std::string intent = plan["intent"].as_string("unsupported");
@@ -785,7 +829,12 @@ std::vector<std::string> Coordinator::steps_for(const srf::Json& plan) {
   if (intent == "go_to") return {"장소 찾기: " + name, "이동 (Nav2)"};
   if (intent == "save_map") return {"지도·마커 저장: " + (name.empty() ? std::string("(자동 이름)") : name)};
   if (intent == "unsupported") return {"할 수 없는 요청: " + plan["reason"].as_string()};
-  return {intent};
+  std::string args;  // 그 밖의 스킬은 한 단계: "drive (direction=forward, meters=0.3)"
+  for (const auto& [key, value] : plan.as_object()) {
+    if (key == "intent") continue;
+    args += (args.empty() ? "" : ", ") + key + "=" + (value.is_string() ? value.as_string() : value.dump());
+  }
+  return {intent + (args.empty() ? "" : " (" + args + ")")};
 }
 
 // llm 계획 → 단계 목록을 먼저 보이고 실행

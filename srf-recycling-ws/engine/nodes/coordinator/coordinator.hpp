@@ -91,6 +91,7 @@ class Coordinator final : public srf::Node {
   void publish_plan();
   static srf::Json skills();
   static std::vector<std::string> steps_for(const srf::Json& plan);
+  static srf::Json checked(const srf::Json& plan);
   void notify(const std::string& message, const std::string& melody);
 
   // ---- 스킬 ----
