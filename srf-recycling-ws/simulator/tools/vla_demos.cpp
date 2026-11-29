@@ -31,6 +31,8 @@
 #include "robot/waffle_pi_arm.hpp"
 #include "srf/manipulation/arm_chain.hpp"
 #include "srf/urdf.hpp"
+#include "srf/util/args.hpp"
+#include "srf/util/json.hpp"
 #include "world/agents.hpp"
 #include "world/recycling_world.hpp"
 
@@ -64,22 +66,9 @@ struct Base {  // 월드 → base_link 2D
   }
 };
 
-std::string json_array(const double* v, std::size_t n, int precision = 4) {
-  std::ostringstream o;
-  o.setf(std::ios::fixed);
-  o.precision(precision);
-  o << '[';
-  for (std::size_t i = 0; i < n; ++i) o << (i ? "," : "") << v[i];
-  o << ']';
-  return o.str();
-}
-
-std::string escape(const std::string& s) {
-  std::string out;
-  for (const char ch : s) {
-    if (ch == '"' || ch == '\\') out += '\\';
-    out += ch;
-  }
+srf::Json numbers(const double* v, std::size_t n) {
+  srf::Json out = srf::Json::array();
+  for (std::size_t i = 0; i < n; ++i) out.push(std::round(v[i] * 1e4) / 1e4);  // 0.1 mm · 0.0001 rad
   return out;
 }
 
@@ -133,21 +122,30 @@ int main(int argc, char** argv) {
   std::uint32_t width = 424, height = 240;
   double dart_ratio = 0.5;
   int max_steps = 140;  // 35초
-  for (int i = 1; i < argc; ++i) {
-    const std::string arg = argv[i];
-    if (arg == "--out" && i + 1 < argc) out_dir = argv[++i];
-    else if (arg == "--episodes" && i + 1 < argc) episodes = std::stoi(argv[++i]);
-    else if (arg == "--seed" && i + 1 < argc) seed = static_cast<std::uint32_t>(std::stoul(argv[++i]));
-    else if (arg == "--camera" && i + 1 < argc) {
-      const std::string size = argv[++i];
-      width = static_cast<std::uint32_t>(std::stoul(size.substr(0, size.find('x'))));
-      height = static_cast<std::uint32_t>(std::stoul(size.substr(size.find('x') + 1)));
-    } else if (arg == "--dart" && i + 1 < argc) dart_ratio = std::stod(argv[++i]);
-    else if (arg == "--max-steps" && i + 1 < argc) max_steps = std::stoi(argv[++i]);
-    else if (arg == "-h" || arg == "--help") {
-      std::cout << "usage: srf_recycling_ws_vla_demos --out DIR [--episodes 20] [--seed 1] [--camera 424x240]\n"
-                   "       [--dart 0.5 (잡음 넣는 회차 비율)] [--max-steps 140]\n";
-      return 0;
+  const srf::Args args(argc, argv);
+  if (args.help()) {
+    std::cout << "usage: srf_recycling_ws_vla_demos --out DIR [--episodes 20] [--seed 1] [--camera 424x240]\n"
+                 "       [--dart 0.5 (잡음 넣는 회차 비율)] [--max-steps 140]\n";
+    return 0;
+  }
+  try {
+    out_dir = args.get("--out", out_dir);
+    episodes = args.get("--episodes", episodes);
+    seed = args.get("--seed", seed);
+    if (const auto v = args.numbers("--camera", 'x'); v && v->size() == 2) {
+      width = static_cast<std::uint32_t>((*v)[0]);
+      height = static_cast<std::uint32_t>((*v)[1]);
+    }
+    dart_ratio = args.get("--dart", dart_ratio);
+    max_steps = args.get("--max-steps", max_steps);
+  } catch (const std::invalid_argument& error) {
+    std::cerr << error.what() << "\n";
+    return 2;
+  }
+  for (const auto& list : {args.unknown(), args.positional()}) {
+    if (!list.empty()) {
+      std::cerr << "알 수 없는 인자: " << list.front() << " (--help)\n";
+      return 2;
     }
   }
 
@@ -395,29 +393,41 @@ int main(int argc, char** argv) {
       step_toward(a.joints, goal);  // 한 번에 0.2 rad 까지
 
       // ---- 기록 ----
-      std::ostringstream line;
-      line.setf(std::ios::fixed);
-      line.precision(4);
       const double ee[5] = {tcp.x, tcp.y, tcp.z, chain->pitch_down(q4), chain->tool_yaw(q4)};
-      const double action_joints[5] = {a.joints[0], a.joints[1], a.joints[2], a.joints[3], a.gripper};
+      const double action_joints[4] = {a.joints[0], a.joints[1], a.joints[2], a.joints[3]};
       const double robot_pose[3] = {robot->pose.x, robot->pose.y, robot->pose.theta};
       const double bin_xyz[3] = {bin_local[0], bin_local[1], (bin ? bin->height : 0.1) - kBaseLinkZ};
-      line << "{\"step\":" << k << ",\"time\":" << world.time() << ",\"phase\":\"" << phase_names[static_cast<int>(phase)]
-           << "\",\"rgb\":\"" << rgb_name << "\",\"depth\":\"" << depth_name << "\",\"state\":{"
-           << "\"odom\":{\"v\":" << odom_v << ",\"w\":" << odom_w << "},"
-           << "\"wheels\":{\"left\":" << wheel_l << ",\"right\":" << wheel_r << "},"
-           << "\"arm\":{\"position\":" << json_array(status.position.data(), 5)
-           << ",\"velocity\":" << json_array(status.velocity.data(), 5)
-           << ",\"current\":" << json_array(status.current.data(), 5) << "},"
-           << "\"ee\":" << json_array(ee, 5) << ",\"scan_front_min\":" << front
-           << ",\"target_xyz\":" << json_array(target_seen.data(), 3) << ",\"bin_xyz\":" << json_array(bin_xyz, 3)
-           << "},\"truth\":{\"target_xyz\":" << json_array(target_truth.data(), 3)
-           << ",\"holding\":" << (robot->holding() ? "true" : "false") << ",\"blocked\":\""
-           << escape(robot->arm_blocked_by()) << "\",\"person_min\":" << std::min(person, 99.0)
-           << ",\"robot\":" << json_array(robot_pose, 3) << "},"
-           << "\"action\":{\"v\":" << a.v << ",\"w\":" << a.w << ",\"joints\":" << json_array(action_joints, 4)
-           << ",\"gripper\":" << a.gripper << ",\"buzzer\":" << a.buzzer << "}}\n";
-      steps << line.str();
+      srf::Json line = srf::Json::object();
+      line["step"] = k;
+      line["time"] = world.time();
+      line["phase"] = phase_names[static_cast<int>(phase)];
+      line["rgb"] = rgb_name;
+      line["depth"] = depth_name;
+      srf::Json& state = line["state"];
+      state["odom"]["v"] = odom_v;
+      state["odom"]["w"] = odom_w;
+      state["wheels"]["left"] = wheel_l;
+      state["wheels"]["right"] = wheel_r;
+      state["arm"]["position"] = numbers(status.position.data(), 5);
+      state["arm"]["velocity"] = numbers(status.velocity.data(), 5);
+      state["arm"]["current"] = numbers(status.current.data(), 5);
+      state["ee"] = numbers(ee, 5);
+      state["scan_front_min"] = front;
+      state["target_xyz"] = numbers(target_seen.data(), 3);
+      state["bin_xyz"] = numbers(bin_xyz, 3);
+      srf::Json& truth = line["truth"];
+      truth["target_xyz"] = numbers(target_truth.data(), 3);
+      truth["holding"] = robot->holding();
+      truth["blocked"] = robot->arm_blocked_by();
+      truth["person_min"] = std::min(person, 99.0);
+      truth["robot"] = numbers(robot_pose, 3);
+      srf::Json& action = line["action"];
+      action["v"] = a.v;
+      action["w"] = a.w;
+      action["joints"] = numbers(action_joints, 4);
+      action["gripper"] = a.gripper;
+      action["buzzer"] = a.buzzer;
+      steps << line.dump() << "\n";
 
       // ---- 실행 (DART: 잡음 섞은 행동을 실행, 라벨은 위의 깨끗한 행동) ----
       Action run = a;
@@ -431,11 +441,17 @@ int main(int argc, char** argv) {
     opencr.write(srf::msgs::Twist{});
     ++written;
     successes += success ? 1 : 0;
-    index << "{\"episode\":\"" << name << "\",\"kind\":\"" << kind << "\",\"instruction\":\"" << escape(instruction)
-          << "\",\"category\":\"" << srf_recycling_ws::sim::category_name(item.category) << "\",\"variant\":\""
-          << item.variant << "\",\"lying\":" << (item.lying ? "true" : "false") << ",\"success\":"
-          << (success ? "true" : "false") << ",\"reason\":\"" << reason << "\",\"dart\":" << (dart ? "true" : "false")
-          << "}\n";
+    srf::Json summary = srf::Json::object();
+    summary["episode"] = name;
+    summary["kind"] = kind;
+    summary["instruction"] = instruction;
+    summary["category"] = srf_recycling_ws::sim::category_name(item.category);
+    summary["variant"] = item.variant;
+    summary["lying"] = item.lying;
+    summary["success"] = success;
+    summary["reason"] = reason;
+    summary["dart"] = dart;
+    index << summary.dump() << "\n";
     index.flush();
     return success;
   };

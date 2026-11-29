@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "srf/node.hpp"
+#include "srf/util/json.hpp"
 
 namespace srf_default_ws {
 
@@ -43,8 +44,7 @@ class VlaNode final : public srf::Node {
   void tick();
   void apply_action(const Action& action);
   void stop_motion();
-  void publish_status(std::uint64_t id, const std::string& stage,
-                      const std::string& extra_json = {});
+  void publish_status(std::uint64_t id, const std::string& stage, srf::Json extra = srf::Json::object());
   bool request_plan(std::uint64_t id, const std::string& target,
                     std::vector<Action>& actions, std::string& instruction,
                     std::string& error);

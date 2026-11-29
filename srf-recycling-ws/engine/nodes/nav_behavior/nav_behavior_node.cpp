@@ -14,21 +14,27 @@
 #include "srf/msgs.hpp"
 #include "srf/tf/math.hpp"
 
-#include "nodes/common/llm_json.hpp"
+#include "srf/util/json.hpp"
 
 namespace srf_recycling_ws {
 
 namespace {
 
-std::string number(double value) {
-  char buffer[32];
-  std::snprintf(buffer, sizeof(buffer), "%.3f", value);
-  return buffer;
+using Fields = std::initializer_list<std::pair<const char*, srf::Json>>;
+
+srf::Json xy(double x, double y) {
+  srf::Json out = srf::Json::array();
+  out.push(x);
+  out.push(y);
+  return out;
 }
 
-std::string json_quoted(const std::string& value) {
-  return "\"" + llm::escape_json(value) + "\"";
+srf::Json fields(Fields items) {
+  srf::Json out = srf::Json::object();
+  for (const auto& [key, value] : items) out[key] = value;
+  return out;
 }
+
 
 double wrap_angle(double angle) { return std::atan2(std::sin(angle), std::cos(angle)); }
 
@@ -156,9 +162,9 @@ void NavBehaviorNode::worker_loop() {
     std::string error;
     const bool ok = action == "approach" ? run_approach(error) : run_hide(error);
     if (!ok) {
-      publish_status(id, "error", ",\"error\":" + json_quoted(error));
+      publish_status(id, "error", fields({{"error", error}}));
     } else {
-      publish_status(id, "done", ",\"action\":" + json_quoted(action));
+      publish_status(id, "done", fields({{"action", action}}));
     }
     active_id_.store(0);
   }
@@ -280,13 +286,11 @@ bool NavBehaviorNode::run_hide(std::string& error) {
   goal.pose.pose.position = {goal_x, goal_y, 0.0};
   goal.pose.pose.orientation = srf::tfmath::from_yaw(0.0);
   const std::uint64_t id = active_id_.load();
-  publish_status(id, "navigating",
-                 ",\"goal\":[" + number(goal_x) + "," + number(goal_y) + "]");
+  publish_status(id, "navigating", fields({{"goal", xy(goal_x, goal_y)}}));
   try {
     const auto handle = nav_->send_goal(
         goal, [this](const srf::msgs::nav2::NavigateToPoseFeedback& feedback) {
-          publish_status(active_id_.load(), "navigating",
-                         ",\"remaining\":" + number(feedback.distance_remaining));
+          publish_status(active_id_.load(), "navigating", fields({{"remaining", feedback.distance_remaining}}));
         });
     {
       std::lock_guard<std::mutex> lock(nav_mutex_);
@@ -368,7 +372,7 @@ bool NavBehaviorNode::run_approach(std::string& error) {
     publish<srf::msgs::Twist>(
         "cmd_vel_nav",
         srf::msgs::Twist{{0.12, 0.0, 0.0}, {0.0, 0.0, 0.0}});
-    publish_status(id, "approaching", ",\"front\":" + number(front));
+    publish_status(id, "approaching", fields({{"front", front}}));
     const auto current = std::chrono::steady_clock::now();
     if (front < last_distance - 0.01) {
       last_distance = front;
@@ -403,16 +407,11 @@ bool NavBehaviorNode::run_approach(std::string& error) {
   return true;
 }
 
-void NavBehaviorNode::publish_status(std::uint64_t id, const std::string& stage,
-                                     const std::string& extra_json) {
-  std::string json = "{\"request_id\":" + std::to_string(id) + ",\"stage\":" +
-                     json_quoted(stage);
-  if (!extra_json.empty()) {
-    json += extra_json;
-  }
-  json += "}";
-  publish<srf::msgs::String>("nav/status",
-                               srf::msgs::String{std::move(json)});
+void NavBehaviorNode::publish_status(std::uint64_t id, const std::string& stage, srf::Json extra) {
+  srf::Json out = extra.is_object() ? std::move(extra) : srf::Json::object();
+  out["request_id"] = static_cast<std::int64_t>(id);
+  out["stage"] = stage;
+  publish<srf::msgs::String>("nav/status", srf::msgs::String{out.dump()});
 }
 
 }  // namespace srf_recycling_ws

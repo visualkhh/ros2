@@ -11,9 +11,10 @@
 #include "srf/nodes/map/map_marker.hpp"
 #include "srf/tf/math.hpp"
 #include "srf/urdf.hpp"
+#include "srf/util/base64.hpp"
+#include "srf/util/http.hpp"
+#include "srf/util/json.hpp"
 
-#include "nodes/common/http_client.hpp"
-#include "nodes/common/llm_json.hpp"
 
 namespace srf_recycling_ws {
 
@@ -30,47 +31,19 @@ constexpr double kMaxV = 0.10;  // VLA 접근 속도 상한 (m/s) — Nav 보다
 constexpr double kMaxW = 0.50;  // rad/s
 constexpr double kBaseLinkZ = 0.010;
 
-std::string json_quoted(const std::string& value) { return "\"" + llm::escape_json(value) + "\""; }
-
-std::string base64_encode(const std::vector<std::uint8_t>& data) {
-  static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string out;
-  out.reserve((data.size() + 2U) / 3U * 4U);
-  for (std::size_t i = 0; i < data.size(); i += 3U) {
-    const unsigned a = data[i], b = i + 1U < data.size() ? data[i + 1U] : 0U, c = i + 2U < data.size() ? data[i + 2U] : 0U;
-    out.push_back(kTable[a >> 2U]);
-    out.push_back(kTable[((a & 0x03U) << 4U) | (b >> 4U)]);
-    out.push_back(i + 1U < data.size() ? kTable[((b & 0x0FU) << 2U) | (c >> 6U)] : '=');
-    out.push_back(i + 2U < data.size() ? kTable[c & 0x3FU] : '=');
-  }
+srf::Json numbers(const double* v, std::size_t n) {
+  srf::Json out = srf::Json::array();
+  for (std::size_t i = 0; i < n; ++i) out.push(std::isfinite(v[i]) ? v[i] : 0.0);
   return out;
 }
 
-std::string array_json(const double* v, std::size_t n) {
-  std::string out = "[";
-  char buffer[32];
-  for (std::size_t i = 0; i < n; ++i) {
-    std::snprintf(buffer, sizeof(buffer), "%s%.5f", i ? "," : "", std::isfinite(v[i]) ? v[i] : 0.0);
-    out += buffer;
-  }
-  return out + "]";
-}
-
-// "key":[x,y,z] 숫자 배열
-std::optional<std::array<double, 3>> vec3_field(const std::string& json, const std::string& key) {
-  const auto at = json.find("\"" + key + "\"");
-  if (at == std::string::npos) return std::nullopt;
-  const auto open = json.find('[', at);
-  if (open == std::string::npos) return std::nullopt;
-  std::array<double, 3> out{};
-  const char* p = json.c_str() + open + 1;
-  for (auto& value : out) {
-    char* end = nullptr;
-    value = std::strtod(p, &end);
-    if (end == p) return std::nullopt;
-    p = end;
-    while (*p == ',' || *p == ' ') ++p;
-  }
+srf::Json image_json(const srf::msgs::Image& image) {
+  srf::Json out = srf::Json::object();
+  out["b64"] = srf::base64::encode(image.data);
+  out["encoding"] = image.encoding;
+  out["width"] = static_cast<std::int64_t>(image.width);
+  out["height"] = static_cast<std::int64_t>(image.height);
+  out["step"] = static_cast<std::int64_t>(image.step);
   return out;
 }
 
@@ -144,7 +117,7 @@ void VlaNode::emergency_stop() {
 
 void VlaNode::stop_motion() { publish<srf::msgs::Twist>("cmd_vel_nav", srf::msgs::Twist{}); }
 
-std::optional<std::string> VlaNode::state_json(const std::optional<srf::msgs::Point>& target_odom,
+std::optional<srf::Json> VlaNode::state_json(const std::optional<srf::msgs::Point>& target_odom,
                                                const std::string& bin, std::string& error) {
   srf::msgs::JointState joints;
   double v = 0.0, w = 0.0, front = 3.5;
@@ -194,15 +167,21 @@ std::optional<std::string> VlaNode::state_json(const std::optional<srf::msgs::Po
     return std::nullopt;
   }
   if (target_odom == std::nullopt) target = bin_xyz;  // place: 목표 = 바구니 (시범 데이터와 같다)
-  char head[160];
-  std::snprintf(head, sizeof(head), "{\"odom\":{\"v\":%.5f,\"w\":%.5f},\"scan_front_min\":%.4f,", v, w, front);
-  return std::string(head) + "\"arm\":{\"position\":" + array_json(q.data(), 5) + ",\"velocity\":" +
-         array_json(dq.data(), 5) + ",\"current\":" + array_json(cur.data(), 5) + "},\"ee\":" + array_json(ee.data(), 5) +
-         ",\"target_xyz\":" + array_json(target.data(), 3) + ",\"bin_xyz\":" + array_json(bin_xyz.data(), 3) + "}";
+  srf::Json state = srf::Json::object();
+  state["odom"]["v"] = v;
+  state["odom"]["w"] = w;
+  state["scan_front_min"] = front;
+  state["arm"]["position"] = numbers(q.data(), 5);
+  state["arm"]["velocity"] = numbers(dq.data(), 5);
+  state["arm"]["current"] = numbers(cur.data(), 5);
+  state["ee"] = numbers(ee.data(), 5);
+  state["target_xyz"] = numbers(target.data(), 3);
+  state["bin_xyz"] = numbers(bin_xyz.data(), 3);
+  return state;
 }
 
 std::optional<std::vector<VlaNode::Action>> VlaNode::request(const std::string& instruction,
-                                                             const std::string& state, std::string& error) {
+                                                             const srf::Json& state, std::string& error) {
   srf::msgs::Image color, depth;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -213,48 +192,31 @@ std::optional<std::vector<VlaNode::Action>> VlaNode::request(const std::string& 
     color = color_;
     depth = depth_;
   }
-  const std::string body = "{\"instruction\":" + json_quoted(instruction) + ",\"state\":" + state +
-                           ",\"rgb\":{\"b64\":\"" + base64_encode(color.data) + "\",\"encoding\":" +
-                           json_quoted(color.encoding) + ",\"width\":" + std::to_string(color.width) +
-                           ",\"height\":" + std::to_string(color.height) + "},\"depth\":{\"b64\":\"" +
-                           base64_encode(depth.data) + "\",\"encoding\":" + json_quoted(depth.encoding) +
-                           ",\"width\":" + std::to_string(depth.width) + ",\"height\":" + std::to_string(depth.height) +
-                           ",\"step\":" + std::to_string(depth.step) + "}}";
-  const HttpResponse response = http_post_json(options_.url, body, options_.request_timeout_s);
+  srf::Json body = srf::Json::object();
+  body["instruction"] = instruction;
+  body["state"] = state;
+  body["rgb"] = image_json(color);
+  body["depth"] = image_json(depth);
+  const srf::http::Response response = srf::http::post_json(options_.url, body.dump(), options_.request_timeout_s);
   if (!response.ok) {
     error = "sidecar: " + response.error;
     return std::nullopt;
   }
-  // "actions":[[8],[8],...]
-  const auto at = response.body.find("\"actions\"");
-  if (at == std::string::npos) {
+  const auto reply = srf::Json::parse(response.body);
+  if (!reply || !(*reply)["actions"].is_array() || (*reply)["actions"].as_array().empty()) {
     error = "sidecar 응답에 actions 가 없다";
     return std::nullopt;
   }
   std::vector<Action> actions;
-  const char* p = response.body.c_str() + response.body.find('[', at) + 1;
-  while (*p != '\0' && *p != ']') {
-    while (*p == ' ' || *p == ',' || *p == '\n') ++p;
-    if (*p != '[') break;
-    ++p;
-    Action a{};
-    for (auto& value : a) {
-      char* end = nullptr;
-      value = std::strtod(p, &end);
-      if (end == p) {
-        error = "actions 파싱 실패";
-        return std::nullopt;
-      }
-      p = end;
-      while (*p == ',' || *p == ' ') ++p;
+  for (const auto& step : (*reply)["actions"].as_array()) {
+    const auto& values = step.as_array();
+    if (values.size() != 8) {
+      error = "actions 한 스텝은 8개 (v, w, j1-4, gripper, buzzer)";
+      return std::nullopt;
     }
-    while (*p != '\0' && *p != ']') ++p;
-    if (*p == ']') ++p;
+    Action a{};
+    for (std::size_t i = 0; i < 8; ++i) a[i] = values[i].as_double();
     actions.push_back(a);
-  }
-  if (actions.empty()) {
-    error = "actions 가 비었다";
-    return std::nullopt;
   }
   return actions;
 }
@@ -285,31 +247,38 @@ void VlaNode::apply(const Action& a, bool& buzzer_on, std::string& clipped) {
 
 srf::msgs::String VlaNode::execute(Handle& handle) {
   stop_.store(false);
-  const std::string goal = handle.goal().data;
-  const std::string kind = llm::string_field(goal, "kind").value_or("pick");
-  const std::string instruction = llm::string_field(goal, "instruction").value_or("pick up the can");
-  const std::string bin = llm::string_field(goal, "bin").value_or("");
-  const auto feedback = [&](const std::string& json) { handle.publish_feedback(srf::msgs::String{json}); };
-  const auto result = [&](bool ok, const std::string& extra) {
+  const srf::Json goal = srf::Json::parse(handle.goal().data).value_or(srf::Json::object());
+  const std::string kind = goal["kind"].as_string("pick");
+  const std::string instruction = goal["instruction"].as_string("pick up the can");
+  const std::string bin = goal["bin"].as_string();
+  const auto result = [&](bool ok, srf::Json extra) {
     stop_motion();
     std::string error;
     (void)switch_arm(false, error);
-    return srf::msgs::String{"{\"ok\":" + std::string(ok ? "true" : "false") + ",\"kind\":" + json_quoted(kind) + extra + "}"};
+    srf::Json out = extra.is_object() ? std::move(extra) : srf::Json::object();
+    out["ok"] = ok;
+    out["kind"] = kind;
+    return srf::msgs::String{out.dump()};
+  };
+  const auto failure = [&](const std::string& error) {
+    srf::Json extra = srf::Json::object();
+    extra["error"] = error;
+    return result(false, std::move(extra));
   };
   // 대상(base_link) → odom 에 고정: 로봇이 다가가도 같은 물체를 가리킨다
   std::optional<srf::msgs::Point> target_odom;
   if (kind == "pick") {
-    const auto xyz = vec3_field(goal, "target_xyz");
-    if (!xyz) return result(false, ",\"error\":\"pick 에 target_xyz 가 없다\"");
+    const auto& xyz = goal["target_xyz"].as_array();
+    if (xyz.size() != 3) return failure("pick 에 target_xyz 가 없다");
     try {
       const auto t = tf_buffer_.lookup_transform("odom", "base_link", now() - 0.05);
-      target_odom = srf::tfmath::apply(t.transform, srf::msgs::Point{(*xyz)[0], (*xyz)[1], (*xyz)[2]});
+      target_odom = srf::tfmath::apply(t.transform, srf::msgs::Point{xyz[0].as_double(), xyz[1].as_double(), xyz[2].as_double()});
     } catch (const std::exception& exception) {
-      return result(false, ",\"error\":" + json_quoted(std::string("TF odom<-base_link: ") + exception.what()));
+      return failure(std::string("TF odom<-base_link: ") + exception.what());
     }
   }
   std::string error;
-  if (!switch_arm(true, error)) return result(false, ",\"error\":" + json_quoted("컨트롤러 전환: " + error));
+  if (!switch_arm(true, error)) return failure("컨트롤러 전환: " + error);
 
   const auto started = std::chrono::steady_clock::now();
   const auto period = std::chrono::duration<double>(options_.period_s);
@@ -317,13 +286,17 @@ srf::msgs::String VlaNode::execute(Handle& handle) {
   bool buzzer_on = false;
   std::string clipped_log;
   while (true) {
-    if (handle.is_cancel_requested() || stop_.load()) return result(false, ",\"error\":\"취소\"");
-    if (std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() > options_.timeout_s)
-      return result(false, ",\"error\":\"시간 초과\",\"steps\":" + std::to_string(step));
+    if (handle.is_cancel_requested() || stop_.load()) return failure("취소");
+    if (std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() > options_.timeout_s) {
+      srf::Json extra = srf::Json::object();
+      extra["error"] = "시간 초과";
+      extra["steps"] = step;
+      return result(false, std::move(extra));
+    }
     const auto state = state_json(target_odom, bin, error);
-    if (!state) return result(false, ",\"error\":" + json_quoted(error));
+    if (!state) return failure(error);
     const auto chunk = request(instruction, *state, error);
-    if (!chunk) return result(false, ",\"error\":" + json_quoted(error));
+    if (!chunk) return failure(error);
     ++requests;
     // 청크가 "멈춤"(바퀴 0, 관절·그리퍼 변화 없음)이면 할 일이 끝난 것
     bool static_chunk = true;
@@ -335,22 +308,29 @@ srf::msgs::String VlaNode::execute(Handle& handle) {
     }
     still = static_chunk ? still + 1 : 0;
     if (still >= 2) {
-      return result(true, ",\"steps\":" + std::to_string(step) + ",\"requests\":" + std::to_string(requests) +
-                              (clipped_log.empty() ? "" : ",\"clipped\":" + json_quoted(clipped_log)));
+      srf::Json extra = srf::Json::object();
+      extra["steps"] = step;
+      extra["requests"] = requests;
+      if (!clipped_log.empty()) extra["clipped"] = clipped_log;
+      return result(true, std::move(extra));
     }
     const std::size_t run = std::min(options_.replan_steps == 0 ? chunk->size() : options_.replan_steps, chunk->size());
     for (std::size_t k = 0; k < run; ++k) {
-      if (handle.is_cancel_requested() || stop_.load()) return result(false, ",\"error\":\"취소\"");
+      if (handle.is_cancel_requested() || stop_.load()) return failure("취소");
       const auto tick = std::chrono::steady_clock::now();
       std::string clipped;
-      apply((*chunk)[k], buzzer_on, clipped);
+      const Action& a = (*chunk)[k];
+      apply(a, buzzer_on, clipped);
       if (!clipped.empty()) clipped_log = clipped;  // 마지막으로 범위 밖이었던 것
-      char json[256];
-      std::snprintf(json, sizeof(json),
-                    "{\"kind\":\"%s\",\"step\":%d,\"v\":%.3f,\"w\":%.3f,\"gripper\":%.4f,\"buzzer\":%d%s%s%s}",
-                    kind.c_str(), step, (*chunk)[k][0], (*chunk)[k][1], (*chunk)[k][6], (*chunk)[k][7] > 0.5 ? 1 : 0,
-                    clipped.empty() ? "" : ",\"clipped\":\"", clipped.c_str(), clipped.empty() ? "" : "\"");
-      feedback(json);
+      srf::Json feedback = srf::Json::object();
+      feedback["kind"] = kind;
+      feedback["step"] = step;
+      feedback["v"] = a[0];
+      feedback["w"] = a[1];
+      feedback["gripper"] = a[6];
+      feedback["buzzer"] = a[7] > 0.5;
+      if (!clipped.empty()) feedback["clipped"] = clipped;
+      handle.publish_feedback(srf::msgs::String{feedback.dump()});
       ++step;
       std::this_thread::sleep_until(tick + std::chrono::duration_cast<std::chrono::steady_clock::duration>(period));
     }

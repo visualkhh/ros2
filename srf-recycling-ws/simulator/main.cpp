@@ -19,6 +19,8 @@
 #include <thread>
 #include <utility>
 
+#include "srf/util/args.hpp"
+#include "srf/util/json.hpp"
 #include "srf/context.hpp"
 #include "srf/msgs.hpp"
 #include "srf/msgs/nav2_srv.hpp"
@@ -123,11 +125,21 @@ std::optional<std::pair<double, double>> find_deck_free(
 }  // namespace
 
 int main(int argc, char** argv) {
-  // --headless: 창 없이 돈다 (서버·CI·데이터 생성). 시뮬레이션·카메라·네트워크·토픽은 그대로라 viz web으로 본다.
-  bool headless = false;
-  for (int i = 1; i < argc; ++i) {
-    headless = headless || std::string(argv[i]) == "--headless";
+  const srf::Args args(argc, argv);
+  if (args.help()) {
+    std::cout << "usage: srf_recycling_ws_simulator [--port 9000] [--duration SEC] [--seed N]\n"
+                 "         [--scene normal|multi|ambiguous|absent] [--target can|pet|paper] [--items N]\n"
+                 "         [--distractors N] [--people 0-4] [--forklifts 0-1]\n"
+                 "         [--no-auto-supply] [--no-auto-empty] [--bin-capacity 5] [--supply-items 4]\n"
+                 "  협동 작업: recycling/request 서비스 (String JSON {\"action\":\"supply\"} | {\"action\":\"empty\",\"bin\":\"can\"})\n"
+                 "         [--camera 424x240] [--no-noise] [--slam] [--arm] [--screenshot PATH] [--headless]\n"
+                 "         [--map recycling_facility | --no-map]   (지도 + 지도 마커·구역을 불러오고 시작 위치를 알려 준다)\n"
+                 "  재배치: srf/recycling/reset 서비스 (String JSON {\"seed\":7,\"scene\":\"multi\",\"target\":\"can\",\"items\":5})\n"
+                 "  진실값: recycling/truth 토픽 (String JSON, 2Hz)\n";
+    return 0;
   }
+  // --headless: 창 없이 돈다 (서버·CI·데이터 생성). 시뮬레이션·카메라·네트워크·토픽은 그대로라 viz web으로 본다.
+  const bool headless = args.flag("--headless");
   if (headless) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
   }
@@ -144,69 +156,48 @@ int main(int argc, char** argv) {
   bool noisy = true;
   bool slam = false;
   bool arm = true;  // srf_recycling_ws 로봇은 매니퓰레이터/MoveIt 포함이 기본
-
-  for (int i = 1; i < argc; ++i) {
-    const std::string arg = argv[i];
-    if (arg == "--port" && i + 1 < argc) {
-      port = std::stoi(argv[++i]);
-    } else if (arg == "--duration" && i + 1 < argc) {
-      duration = std::stod(argv[++i]);
-    } else if (arg == "--scene" && i + 1 < argc) {
-      const auto parsed = srf_recycling_ws::sim::parse_scene(argv[++i]);
+  try {
+    port = args.get("--port", port);
+    duration = args.get("--duration", duration);
+    if (const auto text = args.value("--scene")) {
+      const auto parsed = srf_recycling_ws::sim::parse_scene(*text);
       if (!parsed) {
         std::cerr << "--scene은 normal|multi|ambiguous|absent\n";
         return 2;
       }
       scene.scene = *parsed;
-    } else if (arg == "--target" && i + 1 < argc) {
-      scene.target = srf_recycling_ws::sim::parse_category(argv[++i]);
-    } else if (arg == "--items" && i + 1 < argc) {
-      scene.items = std::stoi(argv[++i]);
-    } else if (arg == "--distractors" && i + 1 < argc) {
-      scene.distractors = std::stoi(argv[++i]);
-    } else if (arg == "--people" && i + 1 < argc) {
-      scene.people = std::stoi(argv[++i]);
-    } else if (arg == "--forklifts" && i + 1 < argc) {
-      scene.forklifts = std::stoi(argv[++i]);
-    } else if (arg == "--no-auto-supply") {
-      scene.auto_supply = false;
-    } else if (arg == "--no-auto-empty") {
-      scene.auto_empty = false;
-    } else if (arg == "--bin-capacity" && i + 1 < argc) {
-      scene.bin_capacity = std::stoi(argv[++i]);
-    } else if (arg == "--supply-items" && i + 1 < argc) {
-      scene.supply_items = std::stoi(argv[++i]);
-    } else if (arg == "--camera" && i + 1 < argc) {
-      const std::string size = argv[++i];
-      camera_width = static_cast<std::uint32_t>(std::stoul(size.substr(0, size.find('x'))));
-      camera_height = static_cast<std::uint32_t>(std::stoul(size.substr(size.find('x') + 1)));
-    } else if (arg == "--map" && i + 1 < argc) {
-      map_name = argv[++i];
-    } else if (arg == "--no-map") {
-      map_name.clear();
-    } else if (arg == "--screenshot" && i + 1 < argc) {
-      screenshot = argv[++i];
-    } else if (arg == "--seed" && i + 1 < argc) {
-      seed = static_cast<std::uint32_t>(std::stoul(argv[++i]));
-    } else if (arg == "--no-noise") {
-      noisy = false;
-    } else if (arg == "--slam") {
-      slam = true;
-    } else if (arg == "--arm") {
-      arm = true;
-    } else if (arg == "--headless") {
-      // 위에서 이미 처리
-    } else if (arg == "-h" || arg == "--help") {
-      std::cout << "usage: srf_recycling_ws_simulator [--port 9000] [--duration SEC] [--seed N]\n"
-                   "         [--scene normal|multi|ambiguous|absent] [--target can|pet|paper] [--items N]\n"
-                   "         [--distractors N] [--people 0-4] [--forklifts 0-1]\n"
-                   "         [--no-auto-supply] [--no-auto-empty] [--bin-capacity 5] [--supply-items 4]\n"
-                   "  협동 작업: recycling/request 서비스 (String JSON {\"action\":\"supply\"} | {\"action\":\"empty\",\"bin\":\"can\"})\n"
-                   "         [--camera 424x240] [--no-noise] [--slam] [--arm] [--screenshot PATH] [--headless]\n"
-                   "         [--map recycling_facility | --no-map]   (지도 + 지도 마커·구역을 불러오고 시작 위치를 알려 준다)\n"
-                   "  재배치: srf/recycling/reset 서비스 (String JSON {\"seed\":7,\"scene\":\"multi\",\"target\":\"can\",\"items\":5})\n"
-                   "  진실값: recycling/truth 토픽 (String JSON, 2Hz)\n";
-      return 0;
+    }
+    if (const auto text = args.value("--target")) scene.target = srf_recycling_ws::sim::parse_category(*text);
+    scene.items = args.get("--items", scene.items);
+    scene.distractors = args.get("--distractors", scene.distractors);
+    scene.people = args.get("--people", scene.people);
+    scene.forklifts = args.get("--forklifts", scene.forklifts);
+    scene.auto_supply = !args.flag("--no-auto-supply");
+    scene.auto_empty = !args.flag("--no-auto-empty");
+    scene.bin_capacity = args.get("--bin-capacity", scene.bin_capacity);
+    scene.supply_items = args.get("--supply-items", scene.supply_items);
+    if (const auto size = args.numbers("--camera", 'x')) {
+      if (size->size() != 2 || (*size)[0] <= 0 || (*size)[1] <= 0) {
+        std::cerr << "--camera 는 WxH (예: 424x240)\n";
+        return 2;
+      }
+      camera_width = static_cast<std::uint32_t>((*size)[0]);
+      camera_height = static_cast<std::uint32_t>((*size)[1]);
+    }
+    map_name = args.flag("--no-map") ? std::string() : args.get("--map", map_name);
+    screenshot = args.get("--screenshot", screenshot);
+    seed = args.get("--seed", seed);
+    noisy = !args.flag("--no-noise");
+    slam = args.flag("--slam");
+    arm = args.flag("--arm") || arm;
+  } catch (const std::invalid_argument& error) {
+    std::cerr << error.what() << "\n";
+    return 2;
+  }
+  for (const auto& list : {args.unknown(), args.positional()}) {
+    if (!list.empty()) {
+      std::cerr << "알 수 없는 인자: " << list.front() << " (--help)\n";
+      return 2;
     }
   }
 
@@ -317,14 +308,13 @@ int main(int argc, char** argv) {
   ui_node.create_service<srf::msgs::String, srf::msgs::String>(
       "recycling/request", [&simulator](const srf::msgs::String& request) {
         // {"action":"supply"} | {"action":"empty","bin":"can|pet|paper"} — 셀 담당 작업자에게 일을 맡긴다
-        const auto& text = request.data;
-        const bool supply = text.find("\"supply\"") != std::string::npos;
+        const srf::Json command = srf::Json::parse(request.data).value_or(srf::Json());
+        const std::string action = command["action"].as_string();
+        const bool supply = action == "supply";
         std::optional<srf_recycling_ws::sim::Category> bin;
-        for (const char* name : {"can", "pet", "paper"}) {
-          if (text.find(std::string("\"bin\":\"") + name + "\"") != std::string::npos ||
-              text.find(std::string("\"bin\": \"") + name + "\"") != std::string::npos) {
-            bin = srf_recycling_ws::sim::parse_category(name);
-          }
+        if (action == "empty") {
+          const std::string name = command["bin"].as_string();
+          if (name == "can" || name == "pet" || name == "paper") bin = srf_recycling_ws::sim::parse_category(name);
         }
         if (!supply && !bin) {
           return srf::msgs::String{R"json({"ok":false,"error":"action은 supply 또는 empty(+bin: can|pet|paper)"})json"};
@@ -361,27 +351,20 @@ int main(int argc, char** argv) {
   ui_node.create_service<srf::msgs::String, srf::msgs::String>(
       "recycling/reset", [&simulator, &truth](const srf::msgs::String& request) {
         // {"seed":7,"scene":"multi","target":"can","items":5} — 빠진 값은 지금 값을 쓴다.
-        const auto field = [&](const std::string& key) -> std::string {
-          const auto at = request.data.find("\"" + key + "\"");
-          if (at == std::string::npos) return {};
-          auto begin = request.data.find(':', at) + 1;
-          while (begin < request.data.size() && (request.data[begin] == ' ' || request.data[begin] == '"')) ++begin;
-          auto end = begin;
-          while (end < request.data.size() && request.data[end] != ',' && request.data[end] != '}' && request.data[end] != '"') ++end;
-          return request.data.substr(begin, end - begin);
-        };
-        simulator.runner().post([field, &truth](srf::simulator::World& current) {
+        const srf::Json request_json = srf::Json::parse(request.data).value_or(srf::Json::object());
+        simulator.runner().post([request_json, &truth](srf::simulator::World& current) {
           auto& recycling = static_cast<srf_recycling_ws::sim::RecyclingWorld&>(current);
           auto config = recycling.scene();
-          if (const auto v = field("seed"); !v.empty()) config.seed = static_cast<std::uint32_t>(std::stoul(v));
-          if (const auto v = field("scene"); !v.empty()) config.scene = srf_recycling_ws::sim::parse_scene(v).value_or(config.scene);
-          if (const auto v = field("target"); !v.empty()) config.target = srf_recycling_ws::sim::parse_category(v);
-          if (const auto v = field("items"); !v.empty()) config.items = std::stoi(v);
-          if (const auto v = field("distractors"); !v.empty()) config.distractors = std::stoi(v);
-          if (const auto v = field("people"); !v.empty()) config.people = std::stoi(v);
-          if (const auto v = field("forklifts"); !v.empty()) config.forklifts = std::stoi(v);
-          if (const auto v = field("bin_capacity"); !v.empty()) config.bin_capacity = std::stoi(v);
-          if (const auto v = field("supply_items"); !v.empty()) config.supply_items = std::stoi(v);
+          const srf::Json& r = request_json;
+          if (r["seed"].is_number()) config.seed = static_cast<std::uint32_t>(r["seed"].as_int());
+          if (r["scene"].is_string()) config.scene = srf_recycling_ws::sim::parse_scene(r["scene"].as_string()).value_or(config.scene);
+          if (r["target"].is_string()) config.target = srf_recycling_ws::sim::parse_category(r["target"].as_string());
+          config.items = static_cast<int>(r["items"].as_int(config.items));
+          config.distractors = static_cast<int>(r["distractors"].as_int(config.distractors));
+          config.people = static_cast<int>(r["people"].as_int(config.people));
+          config.forklifts = static_cast<int>(r["forklifts"].as_int(config.forklifts));
+          config.bin_capacity = static_cast<int>(r["bin_capacity"].as_int(config.bin_capacity));
+          config.supply_items = static_cast<int>(r["supply_items"].as_int(config.supply_items));
           recycling.randomize(config);
           truth.next_time = 0.0;  // 다음 스텝에 진실값을 다시 만든다
         });
@@ -393,11 +376,12 @@ int main(int argc, char** argv) {
           return srf::msgs::String{
               R"({"ok":false,"error":"상판에 빈 자리가 없다"})"};
         }
-        char buffer[128];
-        std::snprintf(buffer, sizeof(buffer),
-                      "{\"ok\":true,\"x\":%.4f,\"y\":%.4f,\"yaw\":0}",
-                      deck_free.x.load(), deck_free.y.load());
-        return srf::msgs::String{buffer};
+        srf::Json spot = srf::Json::object();
+        spot["ok"] = true;
+        spot["x"] = deck_free.x.load();
+        spot["y"] = deck_free.y.load();
+        spot["yaw"] = 0;
+        return srf::msgs::String{spot.dump()};
       });
   auto* arm_panel = new srf_recycling_ws::sim::ArmPanel(*robot_model);
   auto* camera_panel = new srf_recycling_ws::sim::CameraPanel(camera);

@@ -15,8 +15,10 @@
 #include "srf/control/controller_manager.hpp"
 #include "srf/msgs.hpp"
 
-#include "nodes/common/http_client.hpp"
-#include "nodes/common/llm_json.hpp"
+#include "srf/util/base64.hpp"
+#include "srf/util/http.hpp"
+#include "srf/util/json.hpp"
+#include "srf/util/strings.hpp"
 
 namespace srf_default_ws {
 
@@ -38,79 +40,15 @@ constexpr std::array<JointLimit, 5> kJointLimits{{
     {-0.010, 0.019},
 }};
 
-std::string number(double value) {
-  char buffer[32];
-  std::snprintf(buffer, sizeof(buffer), "%.4f", value);
-  return buffer;
-}
+using Fields = std::initializer_list<std::pair<const char*, srf::Json>>;
 
-std::string json_quoted(const std::string& value) {
-  return "\"" + llm::escape_json(value) + "\"";
-}
-
-double clamp(double value, double lower, double upper) {
-  return std::clamp(value, lower, upper);
-}
-
-std::string lower_copy(std::string text) {
-  std::transform(text.begin(), text.end(), text.begin(), [](unsigned char character) {
-    return static_cast<char>(std::tolower(character));
-  });
-  return text;
-}
-
-std::string base64_encode(const std::vector<std::uint8_t>& data) {
-  static constexpr char kTable[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string out;
-  out.reserve((data.size() + 2U) / 3U * 4U);
-  for (std::size_t index = 0; index < data.size(); index += 3U) {
-    const unsigned first = data[index];
-    const unsigned second = index + 1U < data.size() ? data[index + 1U] : 0U;
-    const unsigned third = index + 2U < data.size() ? data[index + 2U] : 0U;
-    out.push_back(kTable[first >> 2U]);
-    out.push_back(kTable[((first & 0x03U) << 4U) | (second >> 4U)]);
-    out.push_back(index + 1U < data.size()
-                      ? kTable[((second & 0x0FU) << 2U) | (third >> 6U)]
-                      : '=');
-    out.push_back(index + 2U < data.size() ? kTable[third & 0x3FU] : '=');
-  }
+srf::Json fields(Fields items) {
+  srf::Json out = srf::Json::object();
+  for (const auto& [key, value] : items) out[key] = value;
   return out;
 }
 
-std::vector<double> number_array_field(const std::string& json,
-                                       const std::string& key) {
-  const std::string needle = "\"" + key + "\"";
-  const std::size_t key_position = json.find(needle);
-  if (key_position == std::string::npos) {
-    return {};
-  }
-  const std::size_t begin = json.find('[', key_position + needle.size());
-  if (begin == std::string::npos) {
-    return {};
-  }
-  std::vector<double> values;
-  std::size_t index = begin + 1U;
-  while (index < json.size()) {
-    while (index < json.size() &&
-           (std::isspace(static_cast<unsigned char>(json[index])) != 0 ||
-            json[index] == ',')) {
-      ++index;
-    }
-    if (index >= json.size() || json[index] == ']') {
-      break;
-    }
-    const char* start = json.c_str() + index;
-    char* end = nullptr;
-    const double value = std::strtod(start, &end);
-    if (end == start) {
-      break;
-    }
-    values.push_back(value);
-    index = static_cast<std::size_t>(end - json.c_str());
-  }
-  return values;
-}
+
 
 }  // namespace
 
@@ -193,7 +131,7 @@ VlaNode::~VlaNode() {
 }
 
 srf::msgs::String VlaNode::handle_command(const srf::msgs::String& request) {
-  std::string target = llm::string_field(request.data, "target").value_or("");
+  std::string target = srf::Json::parse(request.data).value_or(srf::Json())["target"].as_string();
   if (target.empty()) {
     target = request.data.empty() ? "red block" : request.data;
   }
@@ -268,7 +206,7 @@ void VlaNode::worker_loop() {
       stop_motion();
       std::string ignored;
       (void)switch_arm(false, ignored);
-      publish_status(id, "error", ",\"error\":" + json_quoted(error));
+      publish_status(id, "error", fields({{"error", error}}));
       continue;
     }
     bool cancelled = false;
@@ -289,8 +227,7 @@ void VlaNode::worker_loop() {
           actions_.clear();
         }
       }
-      publish_status(id, "error",
-                     ",\"error\":" + json_quoted("controller switch: " + switch_error));
+      publish_status(id, "error", fields({{"error", "controller switch: " + switch_error}}));
       continue;
     }
     {
@@ -316,9 +253,7 @@ void VlaNode::worker_loop() {
       (void)switch_arm(false, ignored);
       continue;
     }
-    publish_status(id, "executing",
-                   ",\"steps\":" + std::to_string(actions.size()) +
-                       ",\"instruction\":" + json_quoted(instruction));
+    publish_status(id, "executing", fields({{"steps", static_cast<std::int64_t>(actions.size())}, {"instruction", instruction}}));
   }
 }
 
@@ -354,31 +289,27 @@ void VlaNode::tick() {
   }
   if (replan) {
     stop_motion();
-    publish_status(id, "replanning",
-                   ",\"index\":" + std::to_string(index) +
-                       ",\"steps\":" + std::to_string(total));
+    publish_status(id, "replanning", fields({{"index", static_cast<std::int64_t>(index)}, {"steps", static_cast<std::int64_t>(total)}}));
     condition_.notify_one();
     return;
   }
   apply_action(action);
-  publish_status(id, "executing",
-                 ",\"index\":" + std::to_string(index) +
-                     ",\"steps\":" + std::to_string(total));
+  publish_status(id, "executing", fields({{"index", static_cast<std::int64_t>(index)}, {"steps", static_cast<std::int64_t>(total)}}));
   if (index >= total) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       plan_active_ = false;
     }
     stop_motion();
-    publish_status(id, "done", ",\"steps\":" + std::to_string(total));
+    publish_status(id, "done", fields({{"steps", static_cast<std::int64_t>(total)}}));
     std::string error;
     (void)switch_arm(false, error);
   }
 }
 
 void VlaNode::apply_action(const Action& action) {
-  const double linear = clamp(action.value[0], -0.26, 0.26);
-  const double angular = clamp(action.value[1], -1.82, 1.82);
+  const double linear = std::clamp(action.value[0], -0.26, 0.26);
+  const double angular = std::clamp(action.value[1], -1.82, 1.82);
   publish<srf::msgs::Twist>(
       "cmd_vel_nav",
       srf::msgs::Twist{{linear, 0.0, 0.0}, {0.0, 0.0, angular}});
@@ -388,7 +319,7 @@ void VlaNode::apply_action(const Action& action) {
   command.position.reserve(5);
   for (std::size_t index = 0; index < kJointNames.size(); ++index) {
     command.position.push_back(
-        clamp(action.value[2 + index], kJointLimits[index].lower,
+        std::clamp(action.value[2 + index], kJointLimits[index].lower,
               kJointLimits[index].upper));
   }
   publish<srf::msgs::JointState>("arm_joint_command", std::move(command));
@@ -400,16 +331,11 @@ void VlaNode::stop_motion() {
       srf::msgs::Twist{{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}});
 }
 
-void VlaNode::publish_status(std::uint64_t id, const std::string& stage,
-                             const std::string& extra_json) {
-  std::string json = "{\"request_id\":" + std::to_string(id) + ",\"stage\":" +
-                     json_quoted(stage);
-  if (!extra_json.empty()) {
-    json += extra_json;
-  }
-  json += "}";
-  publish<srf::msgs::String>("vla/status",
-                               srf::msgs::String{std::move(json)});
+void VlaNode::publish_status(std::uint64_t id, const std::string& stage, srf::Json extra) {
+  srf::Json out = extra.is_object() ? std::move(extra) : srf::Json::object();
+  out["request_id"] = static_cast<std::int64_t>(id);
+  out["stage"] = stage;
+  publish<srf::msgs::String>("vla/status", srf::msgs::String{out.dump()});
 }
 
 bool VlaNode::request_plan(std::uint64_t, const std::string& target,
@@ -445,7 +371,7 @@ bool VlaNode::request_plan(std::uint64_t, const std::string& target,
     yaw_rate = yaw_rate_;
   }
 
-  const std::string lowered = lower_copy(target);
+  const std::string lowered = srf::strings::lower(target);
   if (lowered.find("red") != std::string::npos || target.find("빨") != std::string::npos) {
     instruction = "Pick up the red cube and place it on the green square.";
   } else if (lowered.find("blue") != std::string::npos ||
@@ -456,29 +382,32 @@ bool VlaNode::request_plan(std::uint64_t, const std::string& target,
                                  : target;
   }
 
-  std::string state = "[" + number(linear) + "," + number(yaw_rate);
-  for (double value : joints) {
-    state += "," + number(value);
-  }
-  state += "]";
+  srf::Json state = srf::Json::array();
+  state.push(linear);
+  state.push(yaw_rate);
+  for (double value : joints) state.push(value);
   std::string robot_context;
   {
     std::lock_guard<std::mutex> lock(context_mutex_);
     robot_context = robot_context_;
   }
-  const std::string body =
-      "{\"image_b64\":\"" + base64_encode(image.data) + "\",\"encoding\":" +
-      json_quoted(image.encoding) + ",\"width\":" + std::to_string(image.width) +
-      ",\"height\":" + std::to_string(image.height) + ",\"instruction\":" +
-      json_quoted(instruction) + ",\"state\":" + state +
-      ",\"context\":" + json_quoted(robot_context) + "}";
+  srf::Json request_body = srf::Json::object();
+  request_body["image_b64"] = srf::base64::encode(image.data);
+  request_body["encoding"] = image.encoding;
+  request_body["width"] = static_cast<std::int64_t>(image.width);
+  request_body["height"] = static_cast<std::int64_t>(image.height);
+  request_body["instruction"] = instruction;
+  request_body["state"] = std::move(state);
+  request_body["context"] = robot_context;
+  const std::string body = request_body.dump();
 
-  const HttpResponse response = http_post_json(url_, body, timeout_s_);
+  const srf::http::Response response = srf::http::post_json(url_, body, timeout_s_);
   if (!response.ok) {
     error = response.error;
     return false;
   }
-  const std::vector<double> flat = number_array_field(response.body, "actions_flat");
+  const srf::Json reply = srf::Json::parse(response.body).value_or(srf::Json());
+  const auto& flat = reply["actions_flat"].as_array();
   if (flat.empty() || flat.size() % 7U != 0U) {
     error = "sidecar 응답에 actions_flat이 없다: " + response.body.substr(0, 160);
     return false;
@@ -488,14 +417,12 @@ bool VlaNode::request_plan(std::uint64_t, const std::string& target,
   for (std::size_t index = 0; index + 7U <= flat.size(); index += 7U) {
     Action action;
     for (std::size_t value = 0; value < 7U; ++value) {
-      action.value[value] = flat[index + value];
+      action.value[value] = flat[index + value].as_double();
     }
     actions.push_back(action);
   }
-  if (const auto from_reply = llm::string_field(response.body, "instruction")) {
-    if (!from_reply->empty()) {
-      instruction = *from_reply;
-    }
+  if (const std::string from_reply = reply["instruction"].as_string(); !from_reply.empty()) {
+    instruction = from_reply;
   }
   return true;
 }

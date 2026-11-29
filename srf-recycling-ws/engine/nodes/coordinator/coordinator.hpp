@@ -14,6 +14,7 @@
 #include "srf/msgs/moveit_msgs.hpp"
 #include "srf/msgs/nav2_msgs.hpp"
 #include "srf/node.hpp"
+#include "srf/util/json.hpp"
 
 namespace srf_recycling_ws {
 
@@ -61,7 +62,8 @@ class Coordinator final : public srf::Node {
   };
 
   srf::msgs::String execute(TaskHandle& handle);
-  void report(const std::string& stage, const std::string& extra_json = {});
+  // 진행·결과를 action feedback 으로: {"task_id","stage", ...fields}
+  void report(const std::string& stage, srf::Json fields = srf::Json::object());
   void dispatch(const std::string& intent, double meters, double degrees, const std::string& direction,
                 const std::string& preset, const std::string& melody, const std::string& question,
                 const std::string& target, const std::string& style);

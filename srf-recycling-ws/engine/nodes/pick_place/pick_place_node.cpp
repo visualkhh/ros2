@@ -16,7 +16,8 @@
 #include "srf/msgs.hpp"
 #include "srf/tf/math.hpp"
 
-#include "nodes/common/llm_json.hpp"
+#include "srf/util/json.hpp"
+#include "srf/util/strings.hpp"
 
 namespace srf_recycling_ws {
 
@@ -36,21 +37,19 @@ double close_grip_for(double width) {
   return std::clamp((width - 0.002 - kGripperBaseGap) / 2.0, 0.006, 0.0175);
 }
 
-std::string number(double value) {
-  char buffer[32];
-  std::snprintf(buffer, sizeof(buffer), "%.3f", value);
-  return buffer;
+using Fields = std::initializer_list<std::pair<const char*, srf::Json>>;
+
+srf::Json xy(double x, double y) {
+  srf::Json out = srf::Json::array();
+  out.push(x);
+  out.push(y);
+  return out;
 }
 
-std::string json_quoted(const std::string& value) {
-  return "\"" + llm::escape_json(value) + "\"";
-}
-
-std::string lower_copy(std::string text) {
-  std::transform(text.begin(), text.end(), text.begin(), [](unsigned char character) {
-    return static_cast<char>(std::tolower(character));
-  });
-  return text;
+srf::Json fields(Fields items) {
+  srf::Json out = srf::Json::object();
+  for (const auto& [key, value] : items) out[key] = value;
+  return out;
 }
 
 double wrap_angle(double angle) { return std::atan2(std::sin(angle), std::cos(angle)); }
@@ -74,16 +73,10 @@ PickPlaceNode::PickPlaceNode(srf::Context& context, std::string objects_topic,
       });
   info_subscription_ = subscribe<srf::msgs::String>(
       info_topic_, [this](const srf::msgs::String& message) {
-        std::lock_guard<std::mutex> lock(info_mutex_);
-        if (const auto width = llm::number_field(message.data, "width")) {
-          object_width_ = *width;
-        }
-        if (const auto height = llm::number_field(message.data, "height")) {
-          object_height_ = *height;
-        }
-        if (const auto color = llm::string_field(message.data, "color")) {
-          object_color_ = *color;
-        }
+        std::lock_guard<std::mutex> lock(info_mutex_);        const srf::Json info = srf::Json::parse(message.data).value_or(srf::Json());
+        if (info["width"].is_number()) object_width_ = info["width"].as_double();
+        if (info["height"].is_number()) object_height_ = info["height"].as_double();
+        if (info["color"].is_string()) object_color_ = info["color"].as_string();
       });
   odom_subscription_ = subscribe<srf::msgs::Odometry>(
       "odom", [this](const srf::msgs::Odometry& message) {
@@ -141,11 +134,10 @@ void PickPlaceNode::emergency_stop() {
 }
 
 srf::msgs::String PickPlaceNode::handle_command(
-    const srf::msgs::String& request) {
-  std::string action = llm::string_field(request.data, "action").value_or("pick");
-  std::string color = llm::string_field(request.data, "color").value_or("yellow");
-  std::string target = llm::string_field(request.data, "target").value_or(
-      action == "place" ? "floor" : color);
+    const srf::msgs::String& request) {  const srf::Json command = srf::Json::parse(request.data).value_or(srf::Json());
+  std::string action = command["action"].as_string("pick");
+  std::string color = command["color"].as_string("yellow");
+  std::string target = command["target"].as_string(action == "place" ? "floor" : color);
   if (action != "pick" && action != "place") {
     return srf::msgs::String{
         R"({"accepted":false,"error":"action은 pick|place"})"};
@@ -204,19 +196,16 @@ void PickPlaceNode::worker_loop() {
     std::string error;
     publish_status(id, "switching");
     if (!switch_arm(error)) {
-      publish_status(id, "error",
-                     ",\"error\":" + json_quoted("controller switch: " + error));
+      publish_status(id, "error", fields({{"error", "controller switch: " + error}}));
       continue;
     }
-    publish_status(id, "executing",
-                   ",\"action\":" + json_quoted(action) +
-                       ",\"target\":" + json_quoted(target));
+    publish_status(id, "executing", fields({{"action", action}, {"target", target}}));
     const bool ok = action == "place" ? place(id, target, error) : pick(id, color, error);
     if (!ok) {
-      publish_status(id, "error", ",\"error\":" + json_quoted(error));
+      publish_status(id, "error", fields({{"error", error}}));
       continue;
     }
-    publish_status(id, "done", ",\"action\":" + json_quoted(action));
+    publish_status(id, "done", fields({{"action", action}}));
   }
 }
 
@@ -260,9 +249,7 @@ bool PickPlaceNode::move_to(std::uint64_t id, const std::string& stage,
     try {
       const auto handle = move_->send_goal(
           goal, [this, id, stage](const srf::msgs::moveit::MoveGroupFeedback& feedback) {
-            publish_status(id, stage,
-                           ",\"progress\":" + number(feedback.progress) +
-                               ",\"state\":" + json_quoted(feedback.state));
+            publish_status(id, stage, fields({{"progress", feedback.progress}, {"state", feedback.state}}));
           });
       {
         std::lock_guard<std::mutex> lock(move_mutex_);
@@ -522,13 +509,11 @@ bool PickPlaceNode::navigate_to_puck(std::uint64_t id, std::string& error) {
   goal.pose.pose.position = {goal_x, goal_y, 0.0};
   goal.pose.pose.orientation =
       srf::tfmath::from_yaw(std::atan2(oy - goal_y, ox - goal_x));
-  publish_status(id, "navigating",
-                 ",\"goal\":[" + number(goal_x) + "," + number(goal_y) + "]");
+  publish_status(id, "navigating", fields({{"goal", xy(goal_x, goal_y)}}));
   try {
     const auto handle = nav_->send_goal(
         goal, [this, id](const srf::msgs::nav2::NavigateToPoseFeedback& feedback) {
-          publish_status(id, "navigating",
-                         ",\"remaining\":" + number(feedback.distance_remaining));
+          publish_status(id, "navigating", fields({{"remaining", feedback.distance_remaining}}));
         });
     {
       std::lock_guard<std::mutex> lock(nav_mutex_);
@@ -577,8 +562,8 @@ bool PickPlaceNode::pick(std::uint64_t id, const std::string& color,
     return false;
   }
   if (x < 0.12 || x > 0.40 || std::abs(y) > 0.22) {
-    error = "물체가 팔 작업영역 밖이다 (base x=" + number(x) +
-            " y=" + number(y) + ")";
+    error = "물체가 팔 작업영역 밖이다 (base x=" + srf::strings::fixed(x) +
+            " y=" + srf::strings::fixed(y) + ")";
     return false;
   }
 
@@ -599,8 +584,8 @@ bool PickPlaceNode::pick(std::uint64_t id, const std::string& color,
     detected_color = object_color_;
   }
   if (width > kMaxObjectWidth) {
-    error = "물체 폭 " + number(width) + "m가 허용 폭(" +
-            number(kMaxObjectWidth) + "m)보다 크다";
+    error = "물체 폭 " + srf::strings::fixed(width) + "m가 허용 폭(" +
+            srf::strings::fixed(kMaxObjectWidth) + "m)보다 크다";
     return false;
   }
   const double close_grip = width > 0.030 ? close_grip_for(width) : kPuckGrip;
@@ -637,7 +622,7 @@ bool PickPlaceNode::place(std::uint64_t id, const std::string& target,
     return false;
   }
   const double hold_grip = holding_grip_ > 0.0 ? holding_grip_ : kPuckGrip;
-  const std::string where = lower_copy(target);
+  const std::string where = srf::strings::lower(target);
   if (where == "body" || where == "deck" || where == "robot" ||
       where == "내몸" || where == "몸") {
     // 로봇 상판 위. 시뮬레이터의 sim/deck_free가 고정물/기존 payload를 피한
@@ -647,21 +632,13 @@ bool PickPlaceNode::place(std::uint64_t id, const std::string& target,
     try {
       const srf::msgs::String response =
           call_service<srf::msgs::String, srf::msgs::String>(
-              "sim/deck_free", srf::msgs::String{"{}"});
-      if (const auto x = llm::number_field(response.data, "x")) {
-        body_x = *x;
-      }
-      if (const auto y = llm::number_field(response.data, "y")) {
-        body_y = *y;
-      }
+              "sim/deck_free", srf::msgs::String{"{}"});      const srf::Json spot = srf::Json::parse(response.data).value_or(srf::Json());
+      body_x = spot["x"].as_double(body_x);
+      body_y = spot["y"].as_double(body_y);
     } catch (const std::exception&) {
       // 시뮬레이터가 없거나 상판 정보를 못 받으면 기본 자리.
     }
-    const auto run_body = [&](double x, double y) {
-      char extra[96];
-      std::snprintf(extra, sizeof(extra),
-                    ",\"target\":\"body\",\"x\":%.3f,\"y\":%.3f", x, y);
-      publish_status(id, "body_approach", extra);
+    const auto run_body = [&](double x, double y) {      publish_status(id, "body_approach", fields({{"target", "body"}, {"x", x}, {"y", y}}));
       if (!move_to(id, "body_approach", x, y, 0.26, 30.0, hold_grip, error)) {
         return false;
       }
@@ -682,8 +659,7 @@ bool PickPlaceNode::place(std::uint64_t id, const std::string& target,
       }
       // 빈 자리가 팔 도달 범위 밖일 수 있다. 기본 자리로 한 번 더.
       error.clear();
-      publish_status(id, "body_retry",
-                     ",\"target\":\"body\",\"x\":0.05,\"y\":0.0");
+      publish_status(id, "body_retry", fields({{"target", "body"}, {"x", 0.05}, {"y", 0.0}}));
       if (!run_body(0.05, 0.0)) {
         return false;
       }
@@ -715,16 +691,11 @@ bool PickPlaceNode::place(std::uint64_t id, const std::string& target,
   return true;
 }
 
-void PickPlaceNode::publish_status(std::uint64_t id, const std::string& stage,
-                                   const std::string& extra_json) {
-  std::string json = "{\"request_id\":" + std::to_string(id) + ",\"stage\":" +
-                     json_quoted(stage);
-  if (!extra_json.empty()) {
-    json += extra_json;
-  }
-  json += "}";
-  publish<srf::msgs::String>("pick/status",
-                               srf::msgs::String{std::move(json)});
+void PickPlaceNode::publish_status(std::uint64_t id, const std::string& stage, srf::Json extra) {
+  srf::Json out = extra.is_object() ? std::move(extra) : srf::Json::object();
+  out["request_id"] = static_cast<std::int64_t>(id);
+  out["stage"] = stage;
+  publish<srf::msgs::String>("pick/status", srf::msgs::String{out.dump()});
 }
 
 }  // namespace srf_recycling_ws

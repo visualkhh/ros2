@@ -1,6 +1,6 @@
 #include <string>
 
-#include "nodes/common/llm_json.hpp"
+#include "nodes/llm_input/llm_plan.hpp"
 
 #include "test_framework.hpp"
 
@@ -40,14 +40,6 @@ SRF_TEST(llm_strips_markdown_fence) {
 
 SRF_TEST(llm_rejects_plan_without_intent) {
   CHECK(!srf_default_ws::llm::parse_plan(R"({"meters":1.0})").has_value());
-}
-
-SRF_TEST(llm_escapes_json_strings) {
-  const std::string text = "앞으로 \"1m\"\n전진";
-  const std::string escaped = srf_default_ws::llm::escape_json(text);
-  CHECK(escaped.find("\\\"") != std::string::npos);
-  CHECK(escaped.find("\\n") != std::string::npos);
-  CHECK(escaped.find("앞으로") != std::string::npos);
 }
 
 SRF_TEST(llm_parses_unicode_escape) {

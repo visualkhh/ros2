@@ -9,6 +9,7 @@
 
 #include "hardwares/lds03/lds_device.hpp"
 #include "hardwares/opencr/opencr_device.hpp"
+#include "srf/util/strings.hpp"
 #include "srf/msgs.hpp"
 #include "srf/qos.hpp"
 
@@ -16,14 +17,6 @@ namespace srf_default_ws {
 
 namespace {
 
-std::string number(double value) {
-  if (!std::isfinite(value)) {
-    return "nan";
-  }
-  char buffer[64];
-  std::snprintf(buffer, sizeof(buffer), "%.3f", value);
-  return buffer;
-}
 
 void add_value(srf::msgs::DiagnosticStatus& status, const std::string& key, const std::string& value) {
   status.values.push_back(srf::msgs::KeyValue{key, value});
@@ -268,14 +261,14 @@ void RobotStatus::publish_diagnostics() {
   add_value(drive, "bad_lines", std::to_string(opencr.bad_lines()));
   add_value(drive, "errors", std::to_string(opencr.error_count()));
   add_value(drive, "last_error", opencr.last_error().empty() ? "-" : opencr.last_error());
-  add_value(drive, "status_age", number(status_age));
+  add_value(drive, "status_age", srf::strings::fixed(status_age));
   if (board) {
-    add_value(drive, "battery", number(board->battery_voltage));
-    add_value(drive, "left_temperature", number(board->left_temperature));
-    add_value(drive, "right_temperature", number(board->right_temperature));
-    add_value(drive, "left_current", number(board->left_current));
-    add_value(drive, "right_current", number(board->right_current));
-    add_value(drive, "uptime_ms", number(board->uptime_ms));
+    add_value(drive, "battery", srf::strings::fixed(board->battery_voltage));
+    add_value(drive, "left_temperature", srf::strings::fixed(board->left_temperature));
+    add_value(drive, "right_temperature", srf::strings::fixed(board->right_temperature));
+    add_value(drive, "left_current", srf::strings::fixed(board->left_current));
+    add_value(drive, "right_current", srf::strings::fixed(board->right_current));
+    add_value(drive, "uptime_ms", srf::strings::fixed(board->uptime_ms));
   }
   array.status.push_back(std::move(drive));
 
@@ -302,7 +295,7 @@ void RobotStatus::publish_diagnostics() {
     add_value(lidar_status, "port", lidar.port());
     add_value(lidar_status, "scans", std::to_string(lidar.scans()));
     add_value(lidar_status, "bad_packets", std::to_string(lidar.bad_packets()));
-    add_value(lidar_status, "scan_age", number(scan_age));
+    add_value(lidar_status, "scan_age", srf::strings::fixed(scan_age));
   }
   array.status.push_back(std::move(lidar_status));
   publish("diagnostics", std::move(array));

@@ -16,7 +16,8 @@
 #include "srf/nodes/map/map_marker.hpp"
 #include "srf/tf/math.hpp"
 
-#include "nodes/common/llm_json.hpp"
+#include "srf/util/json.hpp"
+#include "srf/util/strings.hpp"
 
 namespace srf_recycling_ws {
 
@@ -24,51 +25,19 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-std::string trim(std::string text) {
-  const auto not_space = [](unsigned char character) { return std::isspace(character) == 0; };
-  text.erase(text.begin(), std::find_if(text.begin(), text.end(), not_space));
-  text.erase(std::find_if(text.rbegin(), text.rend(), not_space).base(), text.end());
-  return text;
-}
-
-std::string lower(std::string text) {
-  std::transform(text.begin(), text.end(), text.begin(),
-                 [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
-  return text;
-}
-
-std::string number(double value) {
-  char buffer[32];
-  std::snprintf(buffer, sizeof(buffer), "%.3f", value);
-  return buffer;
-}
-
-std::string json_quoted(const std::string& value) { return "\"" + llm::escape_json(value) + "\""; }
-
 double wrap_angle(double angle) { return std::atan2(std::sin(angle), std::cos(angle)); }
 
-// JSON 안의 "key":{...} / "key":[...] 를 그대로 잘라낸다 (중첩 괄호·문자열을 센다).
-std::string raw_field(const std::string& json, const std::string& key) {
-  const std::string needle = "\"" + key + "\"";
-  auto at = json.find(needle);
-  if (at == std::string::npos) return {};
-  at = json.find_first_of("{[", at + needle.size());
-  if (at == std::string::npos) return {};
-  int depth = 0;
-  bool in_string = false;
-  for (std::size_t i = at; i < json.size(); ++i) {
-    const char c = json[i];
-    if (in_string) {
-      if (c == '\\') ++i;
-      else if (c == '"') in_string = false;
-      continue;
-    }
-    if (c == '"') in_string = true;
-    else if (c == '{' || c == '[') ++depth;
-    else if ((c == '}' || c == ']') && --depth == 0) return json.substr(at, i - at + 1);
-  }
-  return {};
+using Fields = std::initializer_list<std::pair<const char*, srf::Json>>;
+
+// {"키", 값} 목록 → Json 객체
+srf::Json fields(Fields items) {
+  srf::Json out = srf::Json::object();
+  for (const auto& [key, value] : items) out[key] = value;
+  return out;
 }
+
+// 다른 노드가 준 JSON 문자열 → Json (JSON 이 아니면 문자열 그대로)
+srf::Json parsed(const std::string& text) { return srf::Json::parse(text).value_or(srf::Json(text)); }
 
 const char* category_word(const std::string& category) {
   if (category == "can") return "can";
@@ -105,9 +74,9 @@ Coordinator::Coordinator(srf::Context& context)
   const auto bind_action_status = [this](const std::string& topic, auto& subscription) {
     subscription = subscribe<srf::msgs::String>(
         topic, [this, topic](const srf::msgs::String& message) {
-          ActionStatus status;
-          status.id = static_cast<std::uint64_t>(llm::number_field(message.data, "request_id").value_or(0.0));
-          status.stage = llm::string_field(message.data, "stage").value_or("");
+          ActionStatus status;          const srf::Json doc = parsed(message.data);
+          status.id = static_cast<std::uint64_t>(doc["request_id"].as_int(0));
+          status.stage = doc["stage"].as_string();
           status.json = message.data;
           {
             std::lock_guard<std::mutex> lock(action_mutex_);
@@ -160,17 +129,18 @@ void Coordinator::emergency_stop() {
   vla_goal_id_.clear();
 }
 
-void Coordinator::report(const std::string& stage, const std::string& extra_json) {
-  std::string json = "{\"task_id\":" + std::to_string(task_id_) + ",\"stage\":" + json_quoted(stage);
-  if (!extra_json.empty()) json += extra_json;
-  json += "}";
+void Coordinator::report(const std::string& stage, srf::Json fields) {
+  srf::Json out = fields.is_object() ? std::move(fields) : srf::Json::object();
+  out["task_id"] = static_cast<std::int64_t>(task_id_);
+  out["stage"] = stage;
+  const std::string json = out.dump();
   std::lock_guard<std::mutex> lock(task_mutex_);
   if (stage == "done" || stage == "error" || stage == "hold") final_json_ = json;
   if (current_ != nullptr) current_->publish_feedback(srf::msgs::String{json});
 }
 
 srf::msgs::String Coordinator::execute(TaskHandle& handle) {
-  const std::string text = trim(handle.goal().data);
+  const std::string text = srf::strings::trim(handle.goal().data);
   {
     std::lock_guard<std::mutex> lock(task_mutex_);
     current_ = &handle;
@@ -181,7 +151,7 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
   dance_cancel_.store(false);
   {
     std::lock_guard<std::mutex> lock(context_mutex_);
-    action_front_baseline_.store(llm::number_field(robot_context_, "front").value_or(0.0));
+    action_front_baseline_.store(parsed(robot_context_)["lidar"]["front"].as_double(0.0));
   }
   // 취소 요청을 하던 동작에도 전한다
   std::atomic<bool> finished{false};
@@ -191,28 +161,24 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
   });
-  report("thinking", ",\"text\":" + json_quoted(text));
+  report("thinking", fields({{"text", text}}));
   std::string error;
-  const std::string parsed = call_optional("llm/parse", text, error);
-  if (!error.empty() || !llm::bool_field(parsed, "ok").value_or(false)) {
-    report("error", ",\"error\":" + json_quoted(error.empty() ? llm::string_field(parsed, "error").value_or("llm 실패")
-                                                               : "llm 노드 없음: " + error));
+  const std::string parsed_text = call_optional("llm/parse", text, error);
+  const srf::Json reply = parsed(parsed_text);
+  if (!error.empty() || !reply["ok"].as_bool()) {
+    report("error", fields({{"error", error.empty() ? reply["error"].as_string("llm 실패") : "llm 노드 없음: " + error}}));
   } else {
-    const std::string plan = raw_field(parsed, "plan");
-    report("plan", ",\"source\":" + json_quoted(llm::string_field(parsed, "source").value_or("")) +
-                       ",\"via\":" + json_quoted(llm::string_field(parsed, "via").value_or("")) +
-                       ",\"plan\":" + (plan.empty() ? "{}" : plan));
-    dispatch(llm::string_field(plan, "intent").value_or("unsupported"), llm::number_field(plan, "meters").value_or(0.0),
-             llm::number_field(plan, "degrees").value_or(0.0), llm::string_field(plan, "direction").value_or(""),
-             llm::string_field(plan, "preset").value_or(""), llm::string_field(plan, "melody").value_or(""),
-             llm::string_field(plan, "question").value_or(""), llm::string_field(plan, "target").value_or(""),
-             llm::string_field(plan, "style").value_or(""));
+    const srf::Json& plan = reply["plan"];
+    report("plan", fields({{"source", reply["source"]}, {"via", reply["via"]}, {"plan", plan}}));
+    dispatch(plan["intent"].as_string("unsupported"), plan["meters"].as_double(), plan["degrees"].as_double(),
+             plan["direction"].as_string(), plan["preset"].as_string(), plan["melody"].as_string(),
+             plan["question"].as_string(), plan["target"].as_string(), plan["style"].as_string());
   }
   finished.store(true);
   watcher.join();
   std::lock_guard<std::mutex> lock(task_mutex_);
   current_ = nullptr;
-  if (final_json_.empty()) final_json_ = "{\"task_id\":" + std::to_string(task_id_) + ",\"stage\":\"done\"}";
+  if (final_json_.empty()) final_json_ = fields({{"task_id", static_cast<std::int64_t>(task_id_)}, {"stage", "done"}}).dump();
   return srf::msgs::String{final_json_};
 }
 
@@ -235,10 +201,10 @@ bool Coordinator::navigate_to_marker(const std::string& marker, std::string& err
   srf::msgs::nav2::NavigateToPoseGoal goal;
   goal.pose.header = srf::msgs::Header{now(), target.frame_id.empty() ? "map" : target.frame_id};
   goal.pose.pose = target.pose;
-  report("navigating", ",\"marker\":" + json_quoted(marker));
+  report("navigating", fields({{"marker", marker}}));
   try {
     const auto handle = nav_->send_goal(goal, [this, marker](const srf::msgs::nav2::NavigateToPoseFeedback& feedback) {
-      report("navigating", ",\"marker\":" + json_quoted(marker) + ",\"remaining\":" + number(feedback.distance_remaining));
+      report("navigating", fields({{"marker", marker}, {"remaining", feedback.distance_remaining}}));
     });
     {
       std::lock_guard<std::mutex> lock(move_mutex_);
@@ -264,7 +230,7 @@ bool Coordinator::navigate_to_marker(const std::string& marker, std::string& err
 std::optional<std::string> Coordinator::vla_execute(const std::string& goal_json, std::string& error) {
   try {
     const auto handle = vla_->send_goal(srf::msgs::String{goal_json}, [this](const srf::msgs::String& feedback) {
-      report("vla", ",\"vla\":" + (feedback.data.empty() ? std::string("{}") : feedback.data));
+      report("vla", fields({{"vla", parsed(feedback.data)}}));
     });
     {
       std::lock_guard<std::mutex> lock(move_mutex_);
@@ -276,9 +242,9 @@ std::optional<std::string> Coordinator::vla_execute(const std::string& goal_json
       vla_goal_id_.clear();
     }
     const auto* data = std::any_cast<srf::msgs::String>(&result.result);
-    const std::string json = data != nullptr ? data->data : std::string{};
-    if (result.status == srf::GoalStatus::Succeeded && llm::bool_field(json, "ok").value_or(false)) return json;
-    error = cancelled() ? "취소" : llm::string_field(json, "error").value_or("vla 실패");
+    const std::string json = data != nullptr ? data->data : std::string{};    const srf::Json reply = parsed(json);
+    if (result.status == srf::GoalStatus::Succeeded && reply["ok"].as_bool()) return json;
+    error = cancelled() ? "취소" : reply["error"].as_string("vla 실패");
   } catch (const std::exception& exception) {
     error = std::string("vla 노드 없음: ") + exception.what();
   }
@@ -287,71 +253,72 @@ std::optional<std::string> Coordinator::vla_execute(const std::string& goal_json
 
 // 분리수거 미션: 대상이 없어질 때까지 [매트로 → 고르기 → 집기 → 바구니로 → 넣기]. 보류는 멈추고 이유를 남긴다.
 void Coordinator::sort(const std::string& target) {
-  std::map<std::string, int> placed;
-  std::string holds = "[";
-  const auto summary = [&](const std::string& extra) {
-    std::string counts = "{";
-    for (const auto& [category, n] : placed) counts += (counts.size() > 1 ? "," : "") + json_quoted(category) + ":" + std::to_string(n);
-    return ",\"tool\":\"sort\",\"target\":" + json_quoted(target) + ",\"placed\":" + counts + "},\"holds\":" + holds + "]" + extra;
+  srf::Json placed = srf::Json::object();
+  srf::Json holds = srf::Json::array();
+  // 끝 보고: 넣은 개수·보류 목록 + extra
+  const auto summary = [&](Fields extra) {
+    srf::Json out = fields({{"tool", "sort"}, {"target", target}, {"placed", placed}, {"holds", holds}});
+    for (const auto& [key, value] : extra) out[key] = value;
+    return out;
   };
   constexpr int kMaxItems = 12;  // 무한 반복 방지 (매트 하나에 이보다 많이 놓이지 않는다)
   for (int round = 0; round < kMaxItems; ++round) {
     std::string error;
     if (cancelled()) {
-      report("error", summary(",\"error\":\"취소\""));
+      report("error", summary({{"error", "취소"}}));
       return;
     }
     if (!navigate_to_marker("work_mat_approach", error)) {
-      report("error", summary(",\"error\":" + json_quoted(error)));
+      report("error", summary({{"error", error}}));
       return;
     }
-    report("selecting", ",\"round\":" + std::to_string(round + 1) + ",\"target\":" + json_quoted(target));
-    const std::string selected = call_optional("vlm/select", "{\"target\":" + json_quoted(target) + "}", error);
+    report("selecting", fields({{"round", round + 1}, {"target", target}}));
+    const srf::Json selected = parsed(call_optional("vlm/select", fields({{"target", target}}).dump(), error));
     if (!error.empty()) {
-      report("error", summary(",\"error\":" + json_quoted("vlm 노드 없음: " + error)));
+      report("error", summary({{"error", "vlm 노드 없음: " + error}}));
       return;
     }
-    const std::string decision = llm::string_field(selected, "decision").value_or("hold");
-    const std::string reason = llm::string_field(selected, "reason").value_or("unknown");
+    const std::string decision = selected["decision"].as_string("hold");
+    const std::string reason = selected["reason"].as_string("unknown");
     if (decision != "select") {
-      holds += (holds.size() > 1 ? "," : "") + selected;
+      holds.push(selected);
       if (reason == "absent") {  // 더 없다 → 끝
-        report("done", summary(",\"finished\":\"absent\""));
+        report("done", summary({{"finished", "absent"}}));
       } else {                   // 모호·불확실 → 뒤 동작을 막고 사람에게 알린다 (발제 필수)
-        report("hold", summary(",\"reason\":" + json_quoted(reason) + ",\"vlm\":" + selected));
+        report("hold", summary({{"reason", reason}, {"vlm", selected}}));
       }
       return;
     }
-    const std::string item = raw_field(selected, "target");
-    const std::string category = llm::string_field(item, "category").value_or("can");
-    const std::string target_xyz = raw_field(selected, "target_xyz");
-    if (target_xyz.empty()) {
-      report("hold", summary(",\"reason\":\"no_depth\",\"vlm\":" + selected));
+    const std::string category = selected["target"]["category"].as_string("can");
+    if (selected["target_xyz"].as_array().size() != 3) {
+      report("hold", summary({{"reason", "no_depth"}, {"vlm", selected}}));
       return;
     }
-    report("picking", ",\"category\":" + json_quoted(category) + ",\"vlm\":" + selected);
-    if (!vla_execute("{\"kind\":\"pick\",\"instruction\":" + json_quoted(std::string("pick up the ") + category_word(category)) +
-                         ",\"target_xyz\":" + target_xyz + ",\"bin\":" + json_quoted("bin_" + category) + "}",
+    report("picking", fields({{"category", category}, {"vlm", selected}}));
+    if (!vla_execute(fields({{"kind", "pick"}, {"instruction", std::string("pick up the ") + category_word(category)},
+                             {"target_xyz", selected["target_xyz"]}, {"bin", "bin_" + category}})
+                         .dump(),
                      error)) {
-      report("error", summary(",\"error\":" + json_quoted("집기 실패: " + error)));
+      report("error", summary({{"error", "집기 실패: " + error}}));
       return;
     }
     if (!navigate_to_marker("bin_" + category + "_approach", error)) {
-      report("error", summary(",\"error\":" + json_quoted(error)));
+      report("error", summary({{"error", error}}));
       return;
     }
-    report("placing", ",\"category\":" + json_quoted(category));
-    if (!vla_execute("{\"kind\":\"place\",\"instruction\":" +
-                         json_quoted(std::string("put the ") + category_word(category) + " in the " + category + " bin") +
-                         ",\"bin\":" + json_quoted("bin_" + category) + "}",
+    report("placing", fields({{"category", category}}));
+    if (!vla_execute(fields({{"kind", "place"},
+                             {"instruction", std::string("put the ") + category_word(category) + " in the " + category + " bin"},
+                             {"bin", "bin_" + category}})
+                         .dump(),
                      error)) {
-      report("error", summary(",\"error\":" + json_quoted("넣기 실패: " + error)));
+      report("error", summary({{"error", "넣기 실패: " + error}}));
       return;
     }
-    ++placed[category];
-    report("placed", summary(""));
+    placed[category] = placed[category].as_double() + 1;
+    report("placed", summary({}));
   }
-  report("done", summary(",\"finished\":\"limit\""));
+  report("done", summary({{"finished", "limit"}}));
 }
 
 void Coordinator::dispatch(const std::string& intent, double meters,
@@ -360,18 +327,18 @@ void Coordinator::dispatch(const std::string& intent, double meters,
                         const std::string& question, const std::string& target,
                         const std::string& style) {
   if (intent == "drive") {
-    const std::string heading = lower(direction.empty() ? "forward" : direction);
+    const std::string heading = srf::strings::lower(direction.empty() ? "forward" : direction);
     if (heading == "left" || heading == "right") {
       start_turn(heading, degrees > 0.0 ? degrees : 90.0);
       wait_drive();
       return;
     }
     if (heading != "forward" && heading != "backward") {
-      report("error", ",\"error\":\"direction은 forward|backward|left|right\"");
+      report("error", fields({{"error", "direction은 forward|backward|left|right"}}));
       return;
     }
     if (!(meters > 0.0)) {
-      report("error", ",\"error\":\"drive에 meters가 없다\"");
+      report("error", fields({{"error", "drive에 meters가 없다"}}));
       return;
     }
     start_drive(std::clamp(meters, 0.05, 5.0), heading == "forward" ? 1.0 : -1.0);
@@ -379,9 +346,9 @@ void Coordinator::dispatch(const std::string& intent, double meters,
     return;
   }
   if (intent == "arm_preset") {
-    const std::string mode = lower(preset);
+    const std::string mode = srf::strings::lower(preset);
     if (mode != "home" && mode != "stow") {
-      report("error", ",\"error\":\"preset은 home|stow\"");
+      report("error", fields({{"error", "preset은 home|stow"}}));
       return;
     }
     send_arm_preset(mode);
@@ -389,111 +356,76 @@ void Coordinator::dispatch(const std::string& intent, double meters,
   }
   if (intent == "stop") {
     emergency_stop();
-    report("done", ",\"tool\":\"stop\"");
+    report("done", fields({{"tool", "stop"}}));
     return;
   }
   if (intent == "dance") {
-    dance(lower(style.empty() ? "dance" : style));
+    dance(srf::strings::lower(style.empty() ? "dance" : style));
     return;
   }
   if (intent == "buzzer") {
-    const std::string name = lower(melody.empty() ? "beep" : melody);
+    const std::string name = srf::strings::lower(melody.empty() ? "beep" : melody);
     std::string error;
     (void)play_melody(name, error);
     if (!error.empty()) {
-      report("error", ",\"error\":" + json_quoted("버저 실패: " + error));
+      report("error", fields({{"error", "버저 실패: " + error}}));
       return;
     }
-    report("done", ",\"tool\":\"buzzer\",\"melody\":" + json_quoted(name));
+    report("done", fields({{"tool", "buzzer"}, {"melody", name}}));
     return;
   }
   if (intent == "pick" || intent == "place") {
-    const std::string normalized = lower(target);
+    const std::string normalized = srf::strings::lower(target);
     const bool body_place =
         normalized == "body" || normalized == "deck" || normalized == "robot" ||
         target.find("몸") != std::string::npos;
     const std::string place_target = body_place ? "body" : "floor";
     const std::string color = intent == "pick"
                                   ? (target.empty() ? "yellow" : target)
-                                  : "yellow";
-    const std::string payload = "{\"action\":" + json_quoted(intent) +
-                                ",\"color\":" + json_quoted(color) +
-                                ",\"target\":" +
-                                json_quoted(intent == "place" ? place_target : color) + "}";
+                                  : "yellow";    const std::string where = intent == "place" ? place_target : color;
+    const std::string payload = fields({{"action", intent}, {"color", color}, {"target", where}}).dump();
     std::string error;
     const std::string result = call_optional("pick/command", payload, error);
-    if (!error.empty()) {
-      report("error",
-                     ",\"error\":" + json_quoted("pick node 없음: " + error));
+    if (!error.empty()) {      report("error", fields({{"error", "pick node 없음: " + error}}));
       return;
-    }
-    const auto action_id = static_cast<std::uint64_t>(
-        llm::number_field(result, "request_id").value_or(0.0));
-    report("executing",
-                   ",\"tool\":" + json_quoted(intent) +
-                       ",\"target\":" +
-                       json_quoted(intent == "place" ? place_target : color) +
-                       ",\"action\":" + result);
+    }    const auto action_id = static_cast<std::uint64_t>(parsed(result)["request_id"].as_int(0));    report("executing", fields({{"tool", intent}, {"target", where}, {"action", parsed(result)}}));
     const ActionResult outcome =
         wait_action(intent, "pick/status", action_id, 120.0);
-    if (outcome.stage == "done") {
-      report("done", ",\"tool\":" + json_quoted(intent) +
-                                     ",\"target\":" +
-                                     json_quoted(intent == "place" ? place_target : color) +
-                                     ",\"result\":" + outcome.json);
+    if (outcome.stage == "done") {      report("done", fields({{"tool", intent}, {"target", where}, {"result", parsed(outcome.json)}}));
       return;
-    }
-    report("error",
-                   ",\"tool\":" + json_quoted(intent) +
-                       ",\"error\":" +
-                       json_quoted(outcome.detail.empty() ? outcome.stage : outcome.detail) +
-                       ",\"result\":" + outcome.json);
+    }    report("error", fields({{"tool", intent},
+                            {"error", outcome.detail.empty() ? outcome.stage : outcome.detail},
+                            {"result", parsed(outcome.json)}}));
     return;
   }
   if (intent == "hide" || intent == "approach") {
     const std::string service = intent == "hide" ? "nav/hide" : "nav/approach";
     std::string error;
     const std::string result = call_optional(service, "{}", error);
-    if (!error.empty()) {
-      report("error",
-                     ",\"error\":" + json_quoted("nav behavior 없음: " + error));
+    if (!error.empty()) {      report("error", fields({{"error", "nav behavior 없음: " + error}}));
       return;
-    }
-    const auto action_id = static_cast<std::uint64_t>(
-        llm::number_field(result, "request_id").value_or(0.0));
-    report("executing",
-                   ",\"tool\":" + json_quoted(intent) +
-                       ",\"action\":" + result);
+    }    const auto action_id = static_cast<std::uint64_t>(parsed(result)["request_id"].as_int(0));    report("executing", fields({{"tool", intent}, {"action", parsed(result)}}));
     const ActionResult outcome =
         wait_action(intent, "nav/status", action_id, 120.0);
-    if (outcome.stage == "done") {
-      report("done", ",\"tool\":" + json_quoted(intent) +
-                                     ",\"result\":" + outcome.json);
+    if (outcome.stage == "done") {      report("done", fields({{"tool", intent}, {"result", parsed(outcome.json)}}));
       return;
-    }
-    report("error",
-                   ",\"tool\":" + json_quoted(intent) +
-                       ",\"error\":" +
-                       json_quoted(outcome.detail.empty() ? outcome.stage : outcome.detail) +
-                       ",\"result\":" + outcome.json);
+    }    report("error", fields({{"tool", intent},
+                            {"error", outcome.detail.empty() ? outcome.stage : outcome.detail},
+                            {"result", parsed(outcome.json)}}));
     return;
   }
   if (intent == "vlm_query") {
-    std::string error;
-    const std::string payload = "{\"question\":" + json_quoted(question) + "}";
+    std::string error;    const std::string payload = fields({{"question", question}}).dump();
     const std::string answer = call_optional("vlm/query", payload, error);
-    if (!error.empty()) {
-      report("error", ",\"error\":" + json_quoted("VLM node 없음: " + error));
+    if (!error.empty()) {      report("error", fields({{"error", "VLM node 없음: " + error}}));
       return;
-    }
-    report("done", ",\"tool\":\"vlm_query\",\"answer\":" + json_quoted(answer));
+    }    report("done", fields({{"tool", "vlm_query"}, {"answer", answer}}));
     return;
   }
   if (intent == "sort") {
-    sort(lower(target.empty() ? "all" : target));
+    sort(srf::strings::lower(target.empty() ? "all" : target));
     return;
-  }
-  report("done", ",\"tool\":\"unsupported\"");
+  }  report("done", fields({{"tool", "unsupported"}}));
 }
 
 void Coordinator::dance(const std::string& style) {
@@ -536,9 +468,7 @@ void Coordinator::dance(const std::string& style) {
     duration = 8.0;
   } else if (style == "wave") {
     duration = 3.0;
-  }
-  report("dancing",
-                 ",\"tool\":\"dance\",\"style\":" + json_quoted(style));
+  }  report("dancing", fields({{"tool", "dance"}, {"style", style}}));
   int step = 0;
   while (!dance_cancel_.load()) {
     const double elapsed =
@@ -593,13 +523,9 @@ void Coordinator::dance(const std::string& style) {
   if (use_arm) {
     switch_arm(false);
   }
-  if (dance_cancel_.load()) {
-    report("error", ",\"error\":\"dance cancelled\"");
+  if (dance_cancel_.load()) {    report("error", fields({{"error", "dance cancelled"}}));
     return;
-  }
-  report("done",
-                 ",\"tool\":\"dance\",\"style\":" + json_quoted(style) +
-                     ",\"seconds\":" + number(duration));
+  }  report("done", fields({{"tool", "dance"}, {"style", style}, {"seconds", duration}}));
 }
 
 void Coordinator::start_drive(double meters, double sign) {
@@ -612,8 +538,7 @@ void Coordinator::start_drive(double meters, double sign) {
     y = odom_y_;
     seen = odom_seen_;
   }
-  if (!seen) {
-    report("error", ",\"error\":\"odom이 아직 없다\"");
+  if (!seen) {    report("error", fields({{"error", "odom이 아직 없다"}}));
     return;
   }
   stop_drive();
@@ -625,11 +550,7 @@ void Coordinator::start_drive(double meters, double sign) {
   drive_started_ = now();
   drive_last_distance_ = 0.0;
   drive_progress_time_ = drive_started_;
-  drive_active_.store(true);
-  report("executing",
-                 ",\"tool\":\"drive\",\"direction\":" +
-                     json_quoted(sign >= 0.0 ? "forward" : "backward") +
-                     ",\"meters\":" + number(meters));
+  drive_active_.store(true);  report("executing", fields({{"tool", "drive"}, {"direction", sign >= 0.0 ? "forward" : "backward"}, {"meters", meters}}));
 }
 
 void Coordinator::start_turn(const std::string& direction, double degrees) {
@@ -640,8 +561,7 @@ void Coordinator::start_turn(const std::string& direction, double degrees) {
     yaw = odom_yaw_;
     seen = odom_seen_;
   }
-  if (!seen) {
-    report("error", ",\"error\":\"odom이 아직 없다\"");
+  if (!seen) {    report("error", fields({{"error", "odom이 아직 없다"}}));
     return;
   }
   const double angle = std::clamp(degrees, 5.0, 360.0);
@@ -654,10 +574,7 @@ void Coordinator::start_turn(const std::string& direction, double degrees) {
   drive_started_ = now();
   drive_last_distance_ = 0.0;
   drive_progress_time_ = drive_started_;
-  drive_active_.store(true);
-  report("executing",
-                 ",\"tool\":\"turn\",\"direction\":" + json_quoted(direction) +
-                     ",\"degrees\":" + number(angle));
+  drive_active_.store(true);  report("executing", fields({{"tool", "turn"}, {"direction", direction}, {"degrees", angle}}));
 }
 
 void Coordinator::drive_tick() {
@@ -666,15 +583,11 @@ void Coordinator::drive_tick() {
   }
   const std::string safety = safety_stop_reason("drive");
   if (!safety.empty()) {
-    stop_drive();
-    report("error",
-                   ",\"error\":" + json_quoted("안전 정지: " + safety));
+    stop_drive();    report("error", fields({{"error", "안전 정지: " + safety}}));
     return;
   }
   if (now() - drive_started_ > drive_timeout_) {
-    stop_drive();
-    report("error",
-                   ",\"error\":\"drive timeout\"");
+    stop_drive();    report("error", fields({{"error", "drive timeout"}}));
     return;
   }
   if (drive_mode_ == 1) {
@@ -694,9 +607,7 @@ void Coordinator::drive_tick_linear() {
   }
   const double distance = std::hypot(x - drive_start_x_, y - drive_start_y_);
   if (distance >= drive_target_) {
-    stop_drive();
-    report("done",
-                   ",\"tool\":\"drive\",\"distance\":" + number(distance));
+    stop_drive();    report("done", fields({{"tool", "drive"}, {"distance", distance}}));
     return;
   }
   // 충돌 모니터/벽에 막히면 명령은 나가는데 odom이 안 늘어난다. 2초 정체면 멈춘다.
@@ -704,10 +615,7 @@ void Coordinator::drive_tick_linear() {
     drive_last_distance_ = distance;
     drive_progress_time_ = now();
   } else if (now() - drive_progress_time_ > 2.0) {
-    stop_drive();
-    report("error",
-                   ",\"error\":\"drive stalled (collision?)\",\"distance\":" +
-                       number(distance));
+    stop_drive();    report("error", fields({{"error", "drive stalled (collision?)"}, {"distance", distance}}));
     return;
   }
   publish<srf::msgs::Twist>(
@@ -723,20 +631,14 @@ void Coordinator::drive_tick_turn() {
   }
   const double turned = std::abs(wrap_angle(yaw - turn_start_yaw_));
   if (turned + 0.02 >= turn_target_) {
-    stop_drive();
-    report("done",
-                   ",\"tool\":\"turn\",\"degrees\":" +
-                       number(turned * 180.0 / kPi));
+    stop_drive();    report("done", fields({{"tool", "turn"}, {"degrees", turned * 180.0 / kPi}}));
     return;
   }
   if (turned > drive_last_distance_ + 0.02) {
     drive_last_distance_ = turned;
     drive_progress_time_ = now();
   } else if (now() - drive_progress_time_ > 2.0) {
-    stop_drive();
-    report("error",
-                   ",\"error\":\"turn stalled (collision?)\",\"degrees\":" +
-                       number(turned * 180.0 / kPi));
+    stop_drive();    report("error", fields({{"error", "turn stalled (collision?)"}, {"degrees", turned * 180.0 / kPi}}));
     return;
   }
   publish<srf::msgs::Twist>(
@@ -752,8 +654,7 @@ void Coordinator::stop_drive() {
 }
 
 void Coordinator::send_arm_preset(const std::string& preset) {
-  if (!move_) {
-    report("error", ",\"error\":\"MoveIt client 없음\"");
+  if (!move_) {    report("error", fields({{"error", "MoveIt client 없음"}}));
     return;
   }
   // VLA/pick이 arm_command_controller를 켜 둘 수 있다. MoveIt 전에 trajectory로 되돌린다.
@@ -776,17 +677,12 @@ void Coordinator::send_arm_preset(const std::string& preset) {
   goal.grip = -1.0;
   try {
     const auto handle = move_->send_goal(
-        goal, [this](const srf::msgs::moveit::MoveGroupFeedback& feedback) {
-          report("moveit",
-                         ",\"tool\":\"arm_preset\",\"progress\":" + number(feedback.progress) +
-                             ",\"state\":" + json_quoted(feedback.state));
+        goal, [this](const srf::msgs::moveit::MoveGroupFeedback& feedback) {          report("moveit", fields({{"tool", "arm_preset"}, {"progress", feedback.progress}, {"state", feedback.state}}));
         });
     {
       std::lock_guard<std::mutex> lock(move_mutex_);
       move_goal_id_ = handle->goal_id();
-    }
-    report("executing",
-                   ",\"tool\":\"arm_preset\",\"preset\":" + json_quoted(preset));
+    }    report("executing", fields({{"tool", "arm_preset"}, {"preset", preset}}));
     // MoveGroup 결과가 올 때까지 워커에서 기다린다. 도중에 정지 요청이 오면
     // handle_command의 fast-path가 goal을 취소하고, 여기서는 결과만 정리한다.
     const auto result = handle->result(60.0);
@@ -796,9 +692,7 @@ void Coordinator::send_arm_preset(const std::string& preset) {
         move_goal_id_.clear();
       }
     }
-    if (result.status == srf::GoalStatus::Succeeded) {
-      report("done",
-                     ",\"tool\":\"arm_preset\",\"preset\":" + json_quoted(preset));
+    if (result.status == srf::GoalStatus::Succeeded) {      report("done", fields({{"tool", "arm_preset"}, {"preset", preset}}));
       return;
     }
     std::string detail = "MoveIt 실패";
@@ -811,10 +705,8 @@ void Coordinator::send_arm_preset(const std::string& preset) {
         }
       } catch (const std::bad_any_cast&) {
       }
-    }
-    report("error", ",\"error\":" + json_quoted(detail));
-  } catch (const std::exception& error) {
-    report("error", ",\"error\":" + json_quoted(error.what()));
+    }    report("error", fields({{"error", detail}}));
+  } catch (const std::exception& error) {    report("error", fields({{"error", error.what()}}));
   }
 }
 
@@ -842,16 +734,22 @@ std::string Coordinator::safety_stop_reason(const std::string& tool) const {
   }
   if (context.empty()) {
     return {};
-  }
-  const auto battery = llm::number_field(context, "percent");
+  }  const srf::Json state = parsed(context);
+  const auto number = [](double value) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%.1f", value);
+    return std::string(buffer);
+  };
+  const std::optional<double> battery =
+      state["battery"]["percent"].is_number() ? std::optional<double>(state["battery"]["percent"].as_double()) : std::nullopt;
   if (battery && *battery < 10.0) {
     return "배터리 부족 (" + number(*battery) + "%)";
-  }
-  const auto arm_temperature = llm::number_field(context, "max_temperature");
+  }  const std::optional<double> arm_temperature =
+      state["arm"]["max_temperature"].is_number() ? std::optional<double>(state["arm"]["max_temperature"].as_double()) : std::nullopt;
   if (arm_temperature && *arm_temperature >= 75.0) {
     return "매니퓰레이터 과열 (" + number(*arm_temperature) + "°C)";
-  }
-  const auto front = llm::number_field(context, "front");
+  }  const std::optional<double> front =
+      state["lidar"]["front"].is_number() ? std::optional<double>(state["lidar"]["front"].as_double()) : std::nullopt;
   const bool moving = tool == "drive" || tool == "nav" || tool == "vla";
   // 팔이 라이다 전방을 가리는 경우가 있어, 시작 시점보다 새로 가까워진 경우만
   // 장애물로 판단한다. (정지 상태에서 0.05m로 보이는 것은 팔 occlusion)
@@ -903,14 +801,9 @@ Coordinator::ActionResult Coordinator::wait_action(const std::string& tool,
       if (action_id == 0 || status_id == action_id) {
         result.stage = stage;
         result.json = json;
-        if (stage == "done" || stage == "error" || stage == "cancelled") {
-          result.detail = llm::string_field(json, "error").value_or("");
+        if (stage == "done" || stage == "error" || stage == "cancelled") {          result.detail = parsed(json)["error"].as_string();
           return result;
-        }
-        report("executing",
-                       ",\"tool\":" + json_quoted(tool) +
-                           ",\"action_stage\":" + json_quoted(stage) +
-                           ",\"action\":" + json);
+        }        report("executing", fields({{"tool", tool}, {"action_stage", stage}, {"action", parsed(json)}}));
       }
     }
     std::unique_lock<std::mutex> lock(action_mutex_);

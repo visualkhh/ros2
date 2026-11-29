@@ -27,7 +27,7 @@
 
 - ML은 시뮬레이터 전용이 아니다: 실물 사진 수집·실물 평가·로봇/PC 추론까지 다룬다. 시뮬레이터는 **데이터 출처 하나**.
 - 시뮬레이터는 공개된 입구로만 쓴다 — `simulator/tools/`의 스냅샷·데이터셋 도구(렌더러·월드 내부가 필요한 것은 거기), `srf bag` 기록, 토픽(`camera/*`, `recycling/truth`, `map_markers`). `ml/`이 시뮬레이터 코드를 직접 링크하지 않는다.
-- 추론 노드(`engine/nodes/vlm`, `vla`, `llm_input`)는 엔진에 있다. `ml/`은 모델을 **만드는** 쪽 (데이터 → 학습 → 평가 → `artifacts/models/`로 내보내기).
+- 추론 노드(`engine/nodes/llm`, `vlm`, `vla`)와 지휘자(`prompt_input` → `coordinator`)는 엔진에 있다. `ml/`은 모델을 **만드는** 쪽 (데이터 → 학습 → 평가 → `artifacts/models/`로 내보내기).
 
 ```
 srf-recycling-ws/
@@ -57,12 +57,16 @@ ml/<이름>/
 
 Python 환경은 CPU 전용 PyTorch(`pip install torch --index-url https://download.pytorch.org/whl/cpu`) 하나로 맞춘다. 모델 파일은 `artifacts/models/<이름>/` (기존 규약).
 
-## 엔진에 이미 있는 연결 지점 (srf-default-ws에서 복사)
+## 엔진 연결 지점
 
-| 노드 | 인터페이스 | 지금 하는 일 |
+사람 지시 → `prompt_input` → `coordinator`(계획·실행) → `llm` / `vlm` / `vla` / Nav / map_marker
+
+| 노드 | 인터페이스 | 하는 일 |
 |---|---|---|
-| `engine/nodes/llm_input` | service `llm/command`, topic `llm/status` | Ollama `/api/chat`로 intent 추출, 규칙(`command_rules`) 우선 |
-| `engine/nodes/vlm` | service `vlm/query` | 최신 카메라 프레임을 SmolVLM2 sidecar(HTTP)에 질문 |
-| `engine/nodes/vla` | service `vla/command`, `vla/stop`, topic `vla/status` | VLA sidecar(HTTP)를 4 Hz로 호출해 청크 실행, 주기·안전·컨트롤러 전환 소유 |
+| `engine/nodes/prompt_input` | service `prompt/submit`, topic `prompt/status` | 사람 입력 → `coordinator/task` goal, 진행·결과를 화면으로 |
+| `engine/nodes/coordinator` | action `coordinator/task`, service `coordinator/stop` | 여러 노드를 불러 계획·실행 (분리수거 반복, 보류면 차단), 진행은 feedback |
+| `engine/nodes/llm` | service `llm/parse` | 말 → intent (규칙 우선, Ollama 폴백) — 해석만 |
+| `engine/nodes/vlm` | service `vlm/query`, `vlm/select` | SmolVLM2 sidecar(`ml/vlm`)에 질문, 고르기(select/hold + bbox → 3D) |
+| `engine/nodes/vla` | action `vla/execute`, service `vla/stop` | VLA sidecar(`ml/vla`)를 4 Hz 로 호출해 바퀴·팔·그리퍼·부저 청크 실행 |
 
-ml/ 작업은 이 노드들의 **모델 쪽**을 채운다. 노드 인터페이스는 가능한 한 유지한다.
+ml/ 작업은 이 노드들의 **모델 쪽**을 채운다.

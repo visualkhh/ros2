@@ -22,9 +22,8 @@ set(SRF_DEFAULT_WS_REAL_SOURCES
   engine/nodes/robot_status/robot_status.cpp
   engine/nodes/llm_input/llm_input.cpp
   engine/nodes/llm_input/llm_client.cpp
-  engine/nodes/common/llm_json.cpp
+  engine/nodes/llm_input/llm_plan.cpp
   engine/nodes/llm_input/command_rules.cpp
-  engine/nodes/common/http_client.cpp
   engine/nodes/vla/vla_node.cpp
   engine/nodes/vlm/vlm_node.cpp
   engine/nodes/pick_place/pick_place_node.cpp
@@ -217,9 +216,8 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/robot_status/robot_status.cpp
     engine/nodes/llm_input/llm_input.cpp
     engine/nodes/llm_input/llm_client.cpp
-    engine/nodes/common/llm_json.cpp
+    engine/nodes/llm_input/llm_plan.cpp
     engine/nodes/llm_input/command_rules.cpp
-    engine/nodes/common/http_client.cpp
     engine/nodes/vla/vla_node.cpp
     engine/nodes/vlm/vlm_node.cpp
     engine/nodes/pick_place/pick_place_node.cpp
@@ -289,7 +287,7 @@ if(SRF_DEFAULT_WS_BUILD_TESTS)
     tests/test_rl_nav_plugin.cpp
     tests/test_llm.cpp
     tests/test_commands.cpp
-    engine/nodes/common/llm_json.cpp
+    engine/nodes/llm_input/llm_plan.cpp
     engine/nodes/llm_input/command_rules.cpp
     engine/ml/onnx_policy.cpp
     engine/nodes/rl_nav/rl_nav_controller.cpp

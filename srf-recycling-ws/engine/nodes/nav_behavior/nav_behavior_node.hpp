@@ -11,6 +11,7 @@
 #include "srf/action.hpp"
 #include "srf/msgs/nav2_msgs.hpp"
 #include "srf/node.hpp"
+#include "srf/util/json.hpp"
 #include "srf/tf/tf.hpp"
 #include "srf/tf/tf_ros.hpp"
 
@@ -45,8 +46,7 @@ class NavBehaviorNode final : public srf::Node {
   bool hide_goal(double& x, double& y, std::string& error) const;
   bool line_of_sight_blocked(const srf::msgs::OccupancyGrid& grid,
                              double x0, double y0, double x1, double y1) const;
-  void publish_status(std::uint64_t id, const std::string& stage,
-                      const std::string& extra_json = {});
+  void publish_status(std::uint64_t id, const std::string& stage, srf::Json extra = srf::Json::object());
 
   std::string costmap_topic_;
   std::string scan_topic_;

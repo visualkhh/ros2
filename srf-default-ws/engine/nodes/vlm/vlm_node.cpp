@@ -11,34 +11,24 @@
 #include "srf/msgs.hpp"
 #include "srf/qos.hpp"
 
-#include "nodes/common/http_client.hpp"
-#include "nodes/common/llm_json.hpp"
+#include "srf/util/base64.hpp"
+#include "srf/util/http.hpp"
+#include "srf/util/json.hpp"
 
 namespace srf_default_ws {
 
 namespace {
 
-std::string json_quoted(const std::string& value) {
-  return "\"" + llm::escape_json(value) + "\"";
-}
-
-std::string base64_encode(const std::vector<std::uint8_t>& data) {
-  static constexpr char kTable[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string out;
-  out.reserve((data.size() + 2U) / 3U * 4U);
-  for (std::size_t index = 0; index < data.size(); index += 3U) {
-    const unsigned first = data[index];
-    const unsigned second = index + 1U < data.size() ? data[index + 1U] : 0U;
-    const unsigned third = index + 2U < data.size() ? data[index + 2U] : 0U;
-    out.push_back(kTable[first >> 2U]);
-    out.push_back(kTable[((first & 0x03U) << 4U) | (second >> 4U)]);
-    out.push_back(index + 1U < data.size()
-                      ? kTable[((second & 0x0FU) << 2U) | (third >> 6U)]
-                      : '=');
-    out.push_back(index + 2U < data.size() ? kTable[third & 0x3FU] : '=');
-  }
-  return out;
+// sidecar /query 요청 본문
+std::string query_body(const srf::msgs::Image& image, const std::string& question, const std::string& context) {
+  srf::Json body = srf::Json::object();
+  body["image_b64"] = srf::base64::encode(image.data);
+  body["encoding"] = image.encoding;
+  body["width"] = static_cast<std::int64_t>(image.width);
+  body["height"] = static_cast<std::int64_t>(image.height);
+  body["question"] = question;
+  if (!context.empty()) body["context"] = context;
+  return body.dump();
 }
 
 }  // namespace
@@ -68,21 +58,15 @@ VlmNode::VlmNode(srf::Context& context, std::string url, std::string camera_topi
 }
 
 srf::msgs::String VlmNode::handle_query(const srf::msgs::String& request) {
-  const auto publish_status = [this](const std::string& stage,
-                                     const std::string& key,
-                                     const std::string& value) {
-    std::string json = "{\"stage\":\"" + stage + "\"";
-    if (!key.empty()) {
-      json += ",\"" + key + "\":\"" + llm::escape_json(value) + "\"";
-    }
-    json += "}";
-    publish<srf::msgs::String>("vlm/status", srf::msgs::String{json},
-                                 srf::QOS_DEFAULT);
+  const auto publish_status = [this](const std::string& stage, const std::string& key, const std::string& value) {
+    srf::Json status = srf::Json::object();
+    status["stage"] = stage;
+    if (!key.empty()) status[key] = value;
+    publish<srf::msgs::String>("vlm/status", srf::msgs::String{status.dump()}, srf::QOS_DEFAULT);
   };
-  std::string question = llm::string_field(request.data, "question").value_or("");
-  if (question.empty()) {
-    question = request.data.empty() ? "What do you see?" : request.data;
-  }
+  const auto doc = srf::Json::parse(request.data);
+  std::string question = doc ? (*doc)["question"].as_string() : request.data;
+  if (question.empty()) question = "What do you see?";
   srf::msgs::Image image;
   {
     std::lock_guard<std::mutex> lock(image_mutex_);
@@ -98,23 +82,19 @@ srf::msgs::String VlmNode::handle_query(const srf::msgs::String& request) {
     robot_context = robot_context_;
   }
   publish_status("querying", "question", question);
-  const std::string body =
-      "{\"image_b64\":\"" + base64_encode(image.data) + "\",\"encoding\":" +
-      json_quoted(image.encoding) + ",\"width\":" + std::to_string(image.width) +
-      ",\"height\":" + std::to_string(image.height) + ",\"question\":" +
-      json_quoted(question) + ",\"context\":" + json_quoted(robot_context) + "}";
-  const HttpResponse response = http_post_json(url_, body, timeout_s_);
+  const srf::http::Response response = srf::http::post_json(url_, query_body(image, question, robot_context), timeout_s_);
   if (!response.ok) {
     publish_status("error", "error", response.error);
     return srf::msgs::String{"VLM 오류: " + response.error};
   }
-  const auto answer = llm::string_field(response.body, "answer");
-  if (!answer) {
+  const auto reply = srf::Json::parse(response.body);
+  if (!reply || !(*reply)["answer"].is_string()) {
     publish_status("error", "error", "응답 파싱 실패");
     return srf::msgs::String{"VLM 오류: 응답 파싱 실패"};
   }
-  publish_status("done", "answer", *answer);
-  return srf::msgs::String{*answer};
+  const std::string answer = (*reply)["answer"].as_string();
+  publish_status("done", "answer", answer);
+  return srf::msgs::String{answer};
 }
 
 }  // namespace srf_default_ws

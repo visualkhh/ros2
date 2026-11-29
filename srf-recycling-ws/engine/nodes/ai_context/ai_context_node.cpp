@@ -16,31 +16,25 @@
 #include "srf/qos.hpp"
 #include "srf/tf/math.hpp"
 
-#include "nodes/common/http_client.hpp"
+#include "srf/util/http.hpp"
+#include "srf/util/json.hpp"
 
 namespace srf_recycling_ws {
 
 namespace {
 
-std::string escape_json(const std::string& value) {
-  std::string out;
-  out.reserve(value.size() + 8);
-  for (const char character : value) {
-    if (character == '"' || character == '\\') out.push_back('\\');
-    if (character == '\n') { out += "\\n"; continue; }
-    if (character == '\r') continue;
-    out.push_back(character);
-  }
-  return out;
+// 소수 digits 자리로 반올림한 Json 숫자 (사람·LLM 이 읽기 쉽게, NaN 은 null)
+srf::Json rounded(double value, int digits = 3) {
+  if (!std::isfinite(value)) return srf::Json();
+  const double scale = std::pow(10.0, digits);
+  return srf::Json(std::round(value * scale) / scale);
 }
 
-std::string fixed(double value, int digits = 3) {
-  if (!std::isfinite(value)) {
-    return "0";
-  }
-  char buffer[40];
-  std::snprintf(buffer, sizeof(buffer), "%.*f", digits, value);
-  return buffer;
+template <class Container>
+srf::Json rounded_list(const Container& values, int digits) {
+  srf::Json out = srf::Json::array();
+  for (const double value : values) out.push(rounded(value, digits));
+  return out;
 }
 
 double yaw_of(const srf::msgs::Quaternion& q) {
@@ -133,24 +127,12 @@ std::vector<int> int_list(const std::string& text) {
   return values;
 }
 
-std::string health_detail(const HttpResponse& response) {
+std::string health_detail(const srf::http::Response& response) {
   if (!response.ok) {
     return response.error.empty() ? "연결 실패" : response.error;
   }
-  const std::string& body = response.body;
-  const std::size_t key = body.find("\"model\"");
-  if (key == std::string::npos) {
-    return "ok";
-  }
-  const std::size_t start = body.find('"', key + 7);
-  if (start == std::string::npos) {
-    return "ok";
-  }
-  const std::size_t end = body.find('"', start + 1);
-  if (end == std::string::npos) {
-    return "ok";
-  }
-  return body.substr(start + 1, end - start - 1);
+  // sidecar /health → {"model": ...}
+  return srf::Json::parse(response.body).value_or(srf::Json())["model"].as_string("ok");
 }
 
 double value_of(const srf::msgs::DiagnosticStatus& status, const std::string& key,
@@ -360,7 +342,7 @@ void AiContextNode::probe_servers() {
   AiServerHealth llm;
   llm.enabled = servers_.llm_enabled && !servers_.llm_url.empty();
   if (llm.enabled) {
-    const HttpResponse response = http_get(tags_url(servers_.llm_url), 0.8);
+    const srf::http::Response response = srf::http::get(tags_url(servers_.llm_url), 0.8);
     // 모델 선택은 llm_server.py가 소유한다. Pi가 모델을 모르면 연결만 확인한다.
     const bool check_model = !servers_.llm_model.empty();
     const bool model_found = response.ok &&
@@ -378,7 +360,7 @@ void AiContextNode::probe_servers() {
   AiServerHealth vlm;
   vlm.enabled = servers_.vlm_enabled && !servers_.vlm_url.empty();
   if (vlm.enabled) {
-    const HttpResponse response = http_get(health_url(servers_.vlm_url), 0.8);
+    const srf::http::Response response = srf::http::get(health_url(servers_.vlm_url), 0.8);
     vlm.ok = response.ok;
     vlm.detail = health_detail(response);
   } else {
@@ -389,7 +371,7 @@ void AiContextNode::probe_servers() {
   AiServerHealth vla;
   vla.enabled = servers_.vla_enabled && !servers_.vla_url.empty();
   if (vla.enabled) {
-    const HttpResponse response = http_get(health_url(servers_.vla_url), 0.8);
+    const srf::http::Response response = srf::http::get(health_url(servers_.vla_url), 0.8);
     vla.ok = response.ok;
     vla.detail = health_detail(response);
   } else {
@@ -405,9 +387,8 @@ void AiContextNode::probe_servers() {
 
 void AiContextNode::update() {
   const double current = now();
-  std::ostringstream out;
-  out << "{\"stamp\":" << fixed(current, 3);
-
+  srf::Json out = srf::Json::object();
+  out["stamp"] = rounded(current, 3);
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     double pose_x = odom_x_;
@@ -463,103 +444,86 @@ void AiContextNode::update() {
     } catch (const std::exception&) {
     }
 
-    out << ",\"pose\":{\"frame\":\"" << frame << "\",\"x\":" << fixed(pose_x)
-        << ",\"y\":" << fixed(pose_y) << ",\"yaw\":" << fixed(pose_yaw)
-        << "},\"velocity\":{\"linear\":" << fixed(odom_linear_)
-        << ",\"angular\":" << fixed(odom_angular_) << "}"
-        << ",\"robot\":{\"footprint\":[" << fixed(geometry_.footprint[0], 3) << ","
-        << fixed(geometry_.footprint[1], 3) << "],\"height\":"
-        << fixed(geometry_.footprint[2], 3) << ",\"arm_base\":["
-        << fixed(geometry_.arm_base[0], 3) << "," << fixed(geometry_.arm_base[1], 3)
-        << "," << fixed(geometry_.arm_base[2], 3) << "],\"arm_reach\":"
-        << fixed(geometry_.arm_reach, 3) << ",\"from_urdf\":"
-        << (geometry_.from_urdf ? "true" : "false") << "}"
-        << ",\"tf\":{\"map_base\":" << (map_ok ? "true" : "false")
-        << ",\"odom_base\":" << (odom_ok ? "true" : "false")
-        << ",\"camera_link\":" << (camera_tf ? "true" : "false")
-        << ",\"tcp_link\":" << (tcp_tf ? "true" : "false")
-        << ",\"camera\":[" << fixed(camera_x) << "," << fixed(camera_y) << ","
-        << fixed(camera_z) << "],\"tcp\":[" << fixed(tcp_x) << "," << fixed(tcp_y)
-        << "," << fixed(tcp_z) << "]}"
-        << ",\"lidar\":{\"ok\":" << (scan_seen_ ? "true" : "false")
-        << ",\"age\":" << fixed(scan_stamp_ > 0.0 ? current - scan_stamp_ : 999.0, 2)
-        << ",\"front\":" << fixed(scan_front_, 3) << ",\"left\":" << fixed(scan_left_, 3)
-        << ",\"right\":" << fixed(scan_right_, 3) << ",\"rear\":" << fixed(scan_rear_, 3)
-        << "}"
-        << ",\"camera\":{\"color_ok\":" << (color_seen_ ? "true" : "false")
-        << ",\"color\":\"" << color_width_ << "x" << color_height_ << "\""
-        << ",\"color_age\":" << fixed(color_stamp_ > 0.0 ? current - color_stamp_ : 999.0, 2)
-        << ",\"depth_ok\":" << (depth_seen_ ? "true" : "false")
-        << ",\"depth\":\"" << depth_width_ << "x" << depth_height_ << "\""
-        << ",\"depth_age\":" << fixed(depth_stamp_ > 0.0 ? current - depth_stamp_ : 999.0, 2)
-        << ",\"depth_min\":" << fixed(depth_min_, 3)
-        << ",\"depth_median\":" << fixed(depth_median_, 3) << "}"
-        << ",\"arm\":{\"ok\":" << (joints_seen_ ? "true" : "false")
-        << ",\"joints\":[";
-    for (std::size_t index = 0; index < arm_joints_.size(); ++index) {
-      if (index != 0) out << ",";
-      out << fixed(arm_joints_[index], 3);
-    }
-    out << "],\"gripper\":" << fixed(gripper_, 3)
-        << ",\"present\":" << (arm_present_ ? "true" : "false")
-        << ",\"status_age\":"
-        << fixed(arm_status_stamp_ > 0.0 ? current - arm_status_stamp_ : 999.0, 1)
-        << ",\"max_temperature\":";
+    srf::Json& pose = out["pose"];
+    pose["frame"] = frame;
+    pose["x"] = rounded(pose_x);
+    pose["y"] = rounded(pose_y);
+    pose["yaw"] = rounded(pose_yaw);
+    out["velocity"]["linear"] = rounded(odom_linear_);
+    out["velocity"]["angular"] = rounded(odom_angular_);
+    srf::Json& robot = out["robot"];
+    robot["footprint"] = rounded_list(std::array<double, 2>{geometry_.footprint[0], geometry_.footprint[1]}, 3);
+    robot["height"] = rounded(geometry_.footprint[2]);
+    robot["arm_base"] = rounded_list(geometry_.arm_base, 3);
+    robot["arm_reach"] = rounded(geometry_.arm_reach);
+    robot["from_urdf"] = geometry_.from_urdf;
+    srf::Json& tf = out["tf"];
+    tf["map_base"] = map_ok;
+    tf["odom_base"] = odom_ok;
+    tf["camera_link"] = camera_tf;
+    tf["tcp_link"] = tcp_tf;
+    tf["camera"] = rounded_list(std::array<double, 3>{camera_x, camera_y, camera_z}, 3);
+    tf["tcp"] = rounded_list(std::array<double, 3>{tcp_x, tcp_y, tcp_z}, 3);
+    srf::Json& lidar = out["lidar"];
+    lidar["ok"] = scan_seen_;
+    lidar["age"] = rounded(scan_stamp_ > 0.0 ? current - scan_stamp_ : 999.0, 2);
+    lidar["front"] = rounded(scan_front_);
+    lidar["left"] = rounded(scan_left_);
+    lidar["right"] = rounded(scan_right_);
+    lidar["rear"] = rounded(scan_rear_);
+    srf::Json& camera = out["camera"];
+    camera["color_ok"] = color_seen_;
+    camera["color"] = std::to_string(color_width_) + "x" + std::to_string(color_height_);
+    camera["color_age"] = rounded(color_stamp_ > 0.0 ? current - color_stamp_ : 999.0, 2);
+    camera["depth_ok"] = depth_seen_;
+    camera["depth"] = std::to_string(depth_width_) + "x" + std::to_string(depth_height_);
+    camera["depth_age"] = rounded(depth_stamp_ > 0.0 ? current - depth_stamp_ : 999.0, 2);
+    camera["depth_min"] = rounded(depth_min_);
+    camera["depth_median"] = rounded(depth_median_);
     double arm_max_temperature = 0.0;
     for (const double value : arm_temperature_) {
-      if (std::isfinite(value)) {
-        arm_max_temperature = std::max(arm_max_temperature, value);
-      }
+      if (std::isfinite(value)) arm_max_temperature = std::max(arm_max_temperature, value);
     }
-    out << fixed(arm_max_temperature, 1)
-        << ",\"temperature\":[";
-    for (std::size_t index = 0; index < arm_temperature_.size(); ++index) {
-      if (index != 0) out << ",";
-      out << fixed(arm_temperature_[index], 1);
-    }
-    out << "],\"current\":[";
-    for (std::size_t index = 0; index < arm_current_.size(); ++index) {
-      if (index != 0) out << ",";
-      out << fixed(arm_current_[index], 2);
-    }
-    out << "],\"error\":[";
-    for (std::size_t index = 0; index < arm_error_.size(); ++index) {
-      if (index != 0) out << ",";
-      out << arm_error_[index];
-    }
-    out << "]}"
-        << ",\"wheels\":{\"ok\":" << (wheel_seen_ ? "true" : "false")
-        << ",\"left_pos\":" << fixed(wheel_left_pos_, 3)
-        << ",\"right_pos\":" << fixed(wheel_right_pos_, 3)
-        << ",\"left_vel\":" << fixed(wheel_left_vel_, 3)
-        << ",\"right_vel\":" << fixed(wheel_right_vel_, 3)
-        << ",\"left_temperature\":" << fixed(wheel_left_temperature_, 1)
-        << ",\"right_temperature\":" << fixed(wheel_right_temperature_, 1)
-        << ",\"left_current\":" << fixed(wheel_left_current_, 2)
-        << ",\"right_current\":" << fixed(wheel_right_current_, 2) << "}"
-        << ",\"battery\":{\"voltage\":" << fixed(battery_voltage_, 2)
-        << ",\"percent\":" << fixed(battery_percent_, 1)
-        << ",\"opencr\":\"" << escape_json(opencr_message_) << "\"}";
+    srf::Json& arm = out["arm"];
+    arm["ok"] = joints_seen_;
+    arm["joints"] = rounded_list(arm_joints_, 3);
+    arm["gripper"] = rounded(gripper_);
+    arm["present"] = arm_present_;
+    arm["status_age"] = rounded(arm_status_stamp_ > 0.0 ? current - arm_status_stamp_ : 999.0, 1);
+    arm["max_temperature"] = rounded(arm_max_temperature, 1);
+    arm["temperature"] = rounded_list(arm_temperature_, 1);
+    arm["current"] = rounded_list(arm_current_, 2);
+    arm["error"] = srf::Json::array();
+    for (const auto code : arm_error_) arm["error"].push(static_cast<std::int64_t>(code));
+    srf::Json& wheels = out["wheels"];
+    wheels["ok"] = wheel_seen_;
+    wheels["left_pos"] = rounded(wheel_left_pos_);
+    wheels["right_pos"] = rounded(wheel_right_pos_);
+    wheels["left_vel"] = rounded(wheel_left_vel_);
+    wheels["right_vel"] = rounded(wheel_right_vel_);
+    wheels["left_temperature"] = rounded(wheel_left_temperature_, 1);
+    wheels["right_temperature"] = rounded(wheel_right_temperature_, 1);
+    wheels["left_current"] = rounded(wheel_left_current_, 2);
+    wheels["right_current"] = rounded(wheel_right_current_, 2);
+    out["battery"]["voltage"] = rounded(battery_voltage_, 2);
+    out["battery"]["percent"] = rounded(battery_percent_, 1);
+    out["battery"]["opencr"] = opencr_message_;
     {
       std::lock_guard<std::mutex> health_lock(health_mutex_);
-      const auto emit = [&](const char* name, const AiServerHealth& health) {
-        out << "\"" << name << "\":{\"enabled\":" << (health.enabled ? "true" : "false")
-            << ",\"ok\":" << (health.ok ? "true" : "false")
-            << ",\"age\":" << fixed(health.checked_at > 0.0 ? current - health.checked_at : 999.0, 1)
-            << ",\"detail\":\"" << escape_json(health.detail) << "\"}";
+      const auto health_json = [&](const AiServerHealth& health) {
+        srf::Json entry = srf::Json::object();
+        entry["enabled"] = health.enabled;
+        entry["ok"] = health.ok;
+        entry["age"] = rounded(health.checked_at > 0.0 ? current - health.checked_at : 999.0, 1);
+        entry["detail"] = health.detail;
+        return entry;
       };
-      out << ",\"servers\":{";
-      emit("llm", llm_health_);
-      out << ",";
-      emit("vlm", vlm_health_);
-      out << ",";
-      emit("vla", vla_health_);
-      out << "}";
+      out["servers"]["llm"] = health_json(llm_health_);
+      out["servers"]["vlm"] = health_json(vlm_health_);
+      out["servers"]["vla"] = health_json(vla_health_);
     }
-    out << "}";
   }
-  publish<srf::msgs::String>("robot_context",
-                               srf::msgs::String{out.str()}, srf::QOS_DEFAULT);
+  publish<srf::msgs::String>("robot_context", srf::msgs::String{out.dump()}, srf::QOS_DEFAULT);
 }
 
 }  // namespace srf_recycling_ws

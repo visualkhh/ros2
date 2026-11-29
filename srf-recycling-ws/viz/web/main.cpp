@@ -41,7 +41,7 @@ struct MoveState {
 void register_move_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
   auto state = std::make_shared<MoveState>(context);
   rpc.add("moveit/send_goal",
-          [state, &context](const srf::viz_web::Json& params,
+          [state, &context](const srf::Json& params,
                             const srf::viz_web::WebRpc::Notify& notify) {
             std::lock_guard<std::mutex> lock(state->mutex);
             // result 이벤트가 늦게 와도 다음 요청에서 상태를 정리한다.
@@ -52,7 +52,7 @@ void register_move_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
               state->active = false;
             }
             if (state->active) {
-              srf::viz_web::Json result = srf::viz_web::Json::object();
+              srf::Json result = srf::Json::object();
               result["accepted"] = false;
               result["error"] = "busy";
               return result;
@@ -75,12 +75,12 @@ void register_move_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
             }
             state->handle = state->client->send_goal(
                 goal, [notify](const srf::msgs::moveit::MoveGroupFeedback& feedback) {
-                  srf::viz_web::Json event = srf::viz_web::Json::object();
+                  srf::Json event = srf::Json::object();
                   event["progress"] = feedback.progress;
                   event["state"] = feedback.state;
                   notify("moveit/feedback", event);
                 });
-            srf::viz_web::Json result = srf::viz_web::Json::object();
+            srf::Json result = srf::Json::object();
             result["goal_id"] = state->handle->goal_id();
             result["accepted"] = state->handle->status() != srf::GoalStatus::Rejected;
             state->active = state->handle->status() == srf::GoalStatus::Accepted;
@@ -89,13 +89,13 @@ void register_move_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
           });
 
   rpc.add("moveit/cancel",
-          [state](const srf::viz_web::Json& params, const srf::viz_web::WebRpc::Notify&) {
+          [state](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
             std::lock_guard<std::mutex> lock(state->mutex);
             std::string goal_id = params["goal_id"].as_string();
             if (goal_id.empty() && state->handle) {
               goal_id = state->handle->goal_id();
             }
-            srf::viz_web::Json result = srf::viz_web::Json::object();
+            srf::Json result = srf::Json::object();
             result["ok"] = !goal_id.empty() && state->client->cancel(goal_id);
             if (result["ok"].as_bool()) {
               state->active = false;
@@ -104,11 +104,11 @@ void register_move_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
           });
 
   rpc.add("moveit/scrub",
-          [&context](const srf::viz_web::Json& params, const srf::viz_web::WebRpc::Notify&) {
+          [&context](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
             const auto response = context.services().call<srf::msgs::String, srf::msgs::Bool>(
                 "move_group/scrub",
                 srf::msgs::String{std::to_string(params["index"].as_int())});
-            srf::viz_web::Json result = srf::viz_web::Json::object();
+            srf::Json result = srf::Json::object();
             result["ok"] = response.data;
             return result;
           });
@@ -116,48 +116,48 @@ void register_move_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
 
 void register_arm_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
   rpc.add("arm/set_torque",
-          [&context](const srf::viz_web::Json& params, const srf::viz_web::WebRpc::Notify&) {
+          [&context](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
             const auto response = context.services().call<srf::msgs::SetBoolRequest,
                                                           srf::msgs::SetBoolResponse>(
                 "arm/set_torque", srf::msgs::SetBoolRequest{params["on"].as_bool()});
-            srf::viz_web::Json result = srf::viz_web::Json::object();
+            srf::Json result = srf::Json::object();
             result["success"] = response.success;
             result["message"] = response.message;
             return result;
           });
 
   rpc.add("arm/stop",
-          [&context](const srf::viz_web::Json&, const srf::viz_web::WebRpc::Notify&) {
+          [&context](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
             const auto response = context.services().call<srf::msgs::TriggerRequest,
                                                           srf::msgs::TriggerResponse>(
                 "arm/stop", srf::msgs::TriggerRequest{});
-            srf::viz_web::Json result = srf::viz_web::Json::object();
+            srf::Json result = srf::Json::object();
             result["success"] = response.success;
             result["message"] = response.message;
             return result;
           });
 
   rpc.add("arm/reset",
-          [&context](const srf::viz_web::Json& params, const srf::viz_web::WebRpc::Notify&) {
+          [&context](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
             const auto response = context.services().call<srf::msgs::ArmResetRequest,
                                                           srf::msgs::ArmResetResponse>(
                 "arm/reset",
                 srf::msgs::ArmResetRequest{params["target"].as_string("all")});
-            srf::viz_web::Json result = srf::viz_web::Json::object();
+            srf::Json result = srf::Json::object();
             result["success"] = response.success;
             result["message"] = response.message;
             return result;
           });
 
   rpc.add("buzzer",
-          [&context](const srf::viz_web::Json& params, const srf::viz_web::WebRpc::Notify&) {
+          [&context](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
             srf::msgs::BuzzerRequest request;
             request.frequency = static_cast<std::int32_t>(params["frequency"].as_int(2000));
             request.duration = static_cast<std::int32_t>(params["duration"].as_int(150));
             const auto response = context.services().call<srf::msgs::BuzzerRequest,
                                                           srf::msgs::BuzzerResponse>(
                 "buzzer", request);
-            srf::viz_web::Json result = srf::viz_web::Json::object();
+            srf::Json result = srf::Json::object();
             result["success"] = response.success;
             result["message"] = response.message;
             return result;
@@ -166,8 +166,8 @@ void register_arm_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
 
 void register_prompt_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
   rpc.add("prompt/submit",
-          [&context](const srf::viz_web::Json& params, const srf::viz_web::WebRpc::Notify&) {
-            srf::viz_web::Json result = srf::viz_web::Json::object();
+          [&context](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
+            srf::Json result = srf::Json::object();
             try {
               const auto response = context.services().call<srf::msgs::String,
                                                             srf::msgs::String>(

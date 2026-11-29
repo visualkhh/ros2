@@ -17,7 +17,11 @@
 #include "srf/msgs.hpp"
 #include "srf/tf/math.hpp"
 
-#include "nodes/common/llm_json.hpp"
+#include "srf/util/base64.hpp"
+#include "srf/util/json.hpp"
+#include "srf/util/strings.hpp"
+
+#include "llm_plan.hpp"
 #include "command_rules.hpp"
 
 namespace srf_default_ws {
@@ -66,47 +70,20 @@ When the user asks about the camera/scene, choose vlm_query. When the user asks 
 Always include meters in the JSON. Use 0 when the intent is not drive.
 Return only the JSON object. Do not explain.)";
 
-std::string trim(std::string text) {
-  const auto not_space = [](unsigned char character) { return std::isspace(character) == 0; };
-  text.erase(text.begin(), std::find_if(text.begin(), text.end(), not_space));
-  text.erase(std::find_if(text.rbegin(), text.rend(), not_space).base(), text.end());
-  return text;
-}
+using Fields = std::initializer_list<std::pair<const char*, srf::Json>>;
 
-std::string lower(std::string text) {
-  std::transform(text.begin(), text.end(), text.begin(), [](unsigned char character) {
-    return static_cast<char>(std::tolower(character));
-  });
-  return text;
-}
-
-std::string number(double value) {
-  char buffer[32];
-  std::snprintf(buffer, sizeof(buffer), "%.3f", value);
-  return buffer;
-}
-
-std::string json_quoted(const std::string& value) {
-  return "\"" + llm::escape_json(value) + "\"";
-}
-
-std::string base64_encode(const std::vector<std::uint8_t>& data) {
-  static constexpr char kTable[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string out;
-  out.reserve((data.size() + 2U) / 3U * 4U);
-  for (std::size_t index = 0; index < data.size(); index += 3U) {
-    const unsigned first = data[index];
-    const unsigned second = index + 1U < data.size() ? data[index + 1U] : 0U;
-    const unsigned third = index + 2U < data.size() ? data[index + 2U] : 0U;
-    out.push_back(kTable[first >> 2U]);
-    out.push_back(kTable[((first & 0x03U) << 4U) | (second >> 4U)]);
-    out.push_back(index + 1U < data.size()
-                      ? kTable[((second & 0x0FU) << 2U) | (third >> 6U)]
-                      : '=');
-    out.push_back(index + 2U < data.size() ? kTable[third & 0x3FU] : '=');
-  }
+// {"키", 값} 목록 → Json 객체
+srf::Json fields(Fields items) {
+  srf::Json out = srf::Json::object();
+  for (const auto& [key, value] : items) out[key] = value;
   return out;
+}
+
+// 다른 노드가 준 JSON 문자열 → Json (JSON 이 아니면 문자열 그대로)
+srf::Json parsed(const std::string& text) { return srf::Json::parse(text).value_or(srf::Json(text)); }
+
+std::optional<double> number_at(const srf::Json& value) {
+  return value.is_number() ? std::optional<double>(value.as_double()) : std::nullopt;
 }
 
 constexpr double kPi = 3.14159265358979323846;
@@ -116,7 +93,7 @@ double wrap_angle(double angle) { return std::atan2(std::sin(angle), std::cos(an
 // LLM이 "오른쪽으로 45도"를 arm_preset으로 오분류하는 경우가 있어,
 // 방향/회전 문구는 결정적으로 drive로 보정한다.
 void apply_direction_hint(const std::string& text, llm::Plan& plan) {
-  const std::string lowered = lower(text);
+  const std::string lowered = srf::strings::lower(text);
   if (lowered.find("팔") != std::string::npos ||
       lowered.find("매니") != std::string::npos ||
       lowered.find("arm") != std::string::npos) {
@@ -172,7 +149,7 @@ void apply_direction_hint(const std::string& text, llm::Plan& plan) {
 void apply_parameter_hints(const std::string& text, llm::Plan& plan,
                            const std::optional<llm::Plan>& rule,
                            std::string& source) {
-  const std::string lowered = lower(text);
+  const std::string lowered = srf::strings::lower(text);
   const auto has = [&lowered](std::initializer_list<const char*> words) {
     for (const char* word : words) {
       if (lowered.find(word) != std::string::npos) {
@@ -275,9 +252,8 @@ LlmInput::LlmInput(srf::Context& context, std::string ollama_url, std::string mo
     subscription = subscribe<srf::msgs::String>(
         topic, [this, topic](const srf::msgs::String& message) {
           ActionStatus status;
-          status.id = static_cast<std::uint64_t>(
-              llm::number_field(message.data, "request_id").value_or(0.0));
-          status.stage = llm::string_field(message.data, "stage").value_or("");
+          status.id = static_cast<std::uint64_t>(              parsed(message.data)["request_id"].as_int(0));
+          status.stage = parsed(message.data)["stage"].as_string();
           status.json = message.data;
           {
             std::lock_guard<std::mutex> lock(action_mutex_);
@@ -342,11 +318,11 @@ void LlmInput::emergency_stop() {
 }
 
 srf::msgs::String LlmInput::handle_command(const srf::msgs::String& request) {
-  const std::string text = trim(request.data);
+  const std::string text = srf::strings::trim(request.data);
   if (text.empty()) {
     return srf::msgs::String{R"({"accepted":false,"error":"빈 명령"})"};
   }
-  const std::string keyword = lower(text);
+  const std::string keyword = srf::strings::lower(text);
   if (keyword == "stop" || text == "정지" || text == "멈춰") {
     emergency_stop();
     return srf::msgs::String{R"({"accepted":true,"tool":"stop"})"};
@@ -386,8 +362,7 @@ void LlmInput::process(const Request& request) {
   action_cancel_.store(false);
   {
     std::lock_guard<std::mutex> lock(context_mutex_);
-    action_front_baseline_.store(
-        llm::number_field(robot_context_, "front").value_or(0.0));
+    action_front_baseline_.store(        parsed(robot_context_)["lidar"]["front"].as_double(0.0));
   }
   publish_status(request.id, "thinking");
   const auto rule = llm::parse_command(request.text);
@@ -425,7 +400,7 @@ void LlmInput::process(const Request& request) {
           (image_.encoding == "jpeg" || image_.encoding == "jpg" ||
            image_.encoding == "png") &&
           !image_.data.empty()) {
-        image_b64 = base64_encode(image_.data);
+        image_b64 = srf::base64::encode(image_.data);
       }
     }
     const OllamaReply reply = client_->chat(kSystemPrompt, user_text, kSchema,
@@ -454,8 +429,7 @@ void LlmInput::process(const Request& request) {
         source = "rule";
         via = "LLM→rule (parse)";
       } else {
-        publish_status(request.id, "error",
-                       ",\"error\":" + json_quoted("모델 응답 파싱 실패: " + reply.content.substr(0, 160)));
+        publish_status(request.id, "error", fields({{"error", "모델 응답 파싱 실패: " + reply.content.substr(0, 160)}}));
         return;
       }
     } else if (rule) {
@@ -468,40 +442,19 @@ void LlmInput::process(const Request& request) {
       }
       via = "LLM→rule (" + reason + ")";
     } else {
-      publish_status(request.id, "error", ",\"error\":" + json_quoted(reply.error));
+      publish_status(request.id, "error", fields({{"error", reply.error}}));
       return;
     }
   }
-  std::string plan_json = "{\"intent\":" + json_quoted(plan.intent);
-  if (plan.meters != 0.0) {
-    plan_json += ",\"meters\":" + number(plan.meters);
+  srf::Json plan_fields = fields({{"intent", plan.intent}});
+  if (plan.meters != 0.0) plan_fields["meters"] = plan.meters;
+  if (plan.degrees != 0.0) plan_fields["degrees"] = plan.degrees;
+  for (const auto& [key, value] : {std::pair<const char*, const std::string*>{"direction", &plan.direction},
+                                   {"preset", &plan.preset}, {"melody", &plan.melody}, {"question", &plan.question},
+                                   {"target", &plan.target}, {"style", &plan.style}}) {
+    if (!value->empty()) plan_fields[key] = *value;
   }
-  if (plan.degrees != 0.0) {
-    plan_json += ",\"degrees\":" + number(plan.degrees);
-  }
-  if (!plan.direction.empty()) {
-    plan_json += ",\"direction\":" + json_quoted(plan.direction);
-  }
-  if (!plan.preset.empty()) {
-    plan_json += ",\"preset\":" + json_quoted(plan.preset);
-  }
-  if (!plan.melody.empty()) {
-    plan_json += ",\"melody\":" + json_quoted(plan.melody);
-  }
-  if (!plan.question.empty()) {
-    plan_json += ",\"question\":" + json_quoted(plan.question);
-  }
-  if (!plan.target.empty()) {
-    plan_json += ",\"target\":" + json_quoted(plan.target);
-  }
-  if (!plan.style.empty()) {
-    plan_json += ",\"style\":" + json_quoted(plan.style);
-  }
-  plan_json += "}";
-  publish_status(request.id, "plan",
-                 ",\"source\":" + json_quoted(source) +
-                     ",\"via\":" + json_quoted(via) +
-                     ",\"plan\":" + plan_json);
+  publish_status(request.id, "plan", fields({{"source", source}, {"via", via}, {"plan", plan_fields}}));
   dispatch(request.id, plan.intent, plan.meters, plan.degrees, plan.direction,
            plan.preset, plan.melody, plan.question, plan.target, plan.style);
 }
@@ -512,26 +465,26 @@ void LlmInput::dispatch(std::uint64_t id, const std::string& intent, double mete
                         const std::string& question, const std::string& target,
                         const std::string& style) {
   if (intent == "drive") {
-    const std::string heading = lower(direction.empty() ? "forward" : direction);
+    const std::string heading = srf::strings::lower(direction.empty() ? "forward" : direction);
     if (heading == "left" || heading == "right") {
       start_turn(id, heading, degrees > 0.0 ? degrees : 90.0);
       return;
     }
     if (heading != "forward" && heading != "backward") {
-      publish_status(id, "error", ",\"error\":\"direction은 forward|backward|left|right\"");
+      publish_status(id, "error", fields({{"error", "direction은 forward|backward|left|right"}}));
       return;
     }
     if (!(meters > 0.0)) {
-      publish_status(id, "error", ",\"error\":\"drive에 meters가 없다\"");
+      publish_status(id, "error", fields({{"error", "drive에 meters가 없다"}}));
       return;
     }
     start_drive(id, std::clamp(meters, 0.05, 5.0), heading == "forward" ? 1.0 : -1.0);
     return;
   }
   if (intent == "arm_preset") {
-    const std::string mode = lower(preset);
+    const std::string mode = srf::strings::lower(preset);
     if (mode != "home" && mode != "stow") {
-      publish_status(id, "error", ",\"error\":\"preset은 home|stow\"");
+      publish_status(id, "error", fields({{"error", "preset은 home|stow"}}));
       return;
     }
     send_arm_preset(id, mode);
@@ -539,65 +492,50 @@ void LlmInput::dispatch(std::uint64_t id, const std::string& intent, double mete
   }
   if (intent == "stop") {
     emergency_stop();
-    publish_status(id, "done", ",\"tool\":\"stop\"");
+    publish_status(id, "done", fields({{"tool", "stop"}}));
     return;
   }
   if (intent == "dance") {
-    dance(id, lower(style.empty() ? "dance" : style));
+    dance(id, srf::strings::lower(style.empty() ? "dance" : style));
     return;
   }
   if (intent == "buzzer") {
-    const std::string name = lower(melody.empty() ? "beep" : melody);
+    const std::string name = srf::strings::lower(melody.empty() ? "beep" : melody);
     std::string error;
     (void)play_melody(name, error);
     if (!error.empty()) {
-      publish_status(id, "error", ",\"error\":" + json_quoted("버저 실패: " + error));
+      publish_status(id, "error", fields({{"error", "버저 실패: " + error}}));
       return;
     }
-    publish_status(id, "done", ",\"tool\":\"buzzer\",\"melody\":" + json_quoted(name));
+    publish_status(id, "done", fields({{"tool", "buzzer"}, {"melody", name}}));
     return;
   }
   if (intent == "pick" || intent == "place") {
-    const std::string normalized = lower(target);
+    const std::string normalized = srf::strings::lower(target);
     const bool body_place =
         normalized == "body" || normalized == "deck" || normalized == "robot" ||
         target.find("몸") != std::string::npos;
     const std::string place_target = body_place ? "body" : "floor";
     const std::string color = intent == "pick"
                                   ? (target.empty() ? "yellow" : target)
-                                  : "yellow";
-    const std::string payload = "{\"action\":" + json_quoted(intent) +
-                                ",\"color\":" + json_quoted(color) +
-                                ",\"target\":" +
-                                json_quoted(intent == "place" ? place_target : color) + "}";
+                                  : "yellow";    const std::string payload =
+        fields({{"action", intent}, {"color", color}, {"target", intent == "place" ? place_target : color}}).dump();
     std::string error;
     const std::string result = call_optional("pick/command", payload, error);
     if (!error.empty()) {
-      publish_status(id, "error",
-                     ",\"error\":" + json_quoted("pick node 없음: " + error));
+      publish_status(id, "error", fields({{"error", "pick node 없음: " + error}}));
       return;
     }
     const auto action_id = static_cast<std::uint64_t>(
-        llm::number_field(result, "request_id").value_or(0.0));
-    publish_status(id, "executing",
-                   ",\"tool\":" + json_quoted(intent) +
-                       ",\"target\":" +
-                       json_quoted(intent == "place" ? place_target : color) +
-                       ",\"action\":" + result);
+        parsed(result)["request_id"].as_int(0));
+    publish_status(id, "executing", fields({{"tool", intent}, {"target", intent == "place" ? place_target : color}, {"action", parsed(result)}}));
     const ActionResult outcome =
         wait_action(id, intent, "pick/status", action_id, 120.0);
     if (outcome.stage == "done") {
-      publish_status(id, "done", ",\"tool\":" + json_quoted(intent) +
-                                     ",\"target\":" +
-                                     json_quoted(intent == "place" ? place_target : color) +
-                                     ",\"result\":" + outcome.json);
+      publish_status(id, "done", fields({{"tool", intent}, {"target", intent == "place" ? place_target : color}, {"result", parsed(outcome.json)}}));
       return;
     }
-    publish_status(id, "error",
-                   ",\"tool\":" + json_quoted(intent) +
-                       ",\"error\":" +
-                       json_quoted(outcome.detail.empty() ? outcome.stage : outcome.detail) +
-                       ",\"result\":" + outcome.json);
+    publish_status(id, "error", fields({{"tool", intent}, {"error", outcome.detail.empty() ? outcome.stage : outcome.detail}, {"result", parsed(outcome.json)}}));
     return;
   }
   if (intent == "hide" || intent == "approach") {
@@ -605,66 +543,51 @@ void LlmInput::dispatch(std::uint64_t id, const std::string& intent, double mete
     std::string error;
     const std::string result = call_optional(service, "{}", error);
     if (!error.empty()) {
-      publish_status(id, "error",
-                     ",\"error\":" + json_quoted("nav behavior 없음: " + error));
+      publish_status(id, "error", fields({{"error", "nav behavior 없음: " + error}}));
       return;
     }
     const auto action_id = static_cast<std::uint64_t>(
-        llm::number_field(result, "request_id").value_or(0.0));
-    publish_status(id, "executing",
-                   ",\"tool\":" + json_quoted(intent) +
-                       ",\"action\":" + result);
+        parsed(result)["request_id"].as_int(0));
+    publish_status(id, "executing", fields({{"tool", intent}, {"action", parsed(result)}}));
     const ActionResult outcome =
         wait_action(id, intent, "nav/status", action_id, 120.0);
     if (outcome.stage == "done") {
-      publish_status(id, "done", ",\"tool\":" + json_quoted(intent) +
-                                     ",\"result\":" + outcome.json);
+      publish_status(id, "done", fields({{"tool", intent}, {"result", parsed(outcome.json)}}));
       return;
     }
-    publish_status(id, "error",
-                   ",\"tool\":" + json_quoted(intent) +
-                       ",\"error\":" +
-                       json_quoted(outcome.detail.empty() ? outcome.stage : outcome.detail) +
-                       ",\"result\":" + outcome.json);
+    publish_status(id, "error", fields({{"tool", intent}, {"error", outcome.detail.empty() ? outcome.stage : outcome.detail}, {"result", parsed(outcome.json)}}));
     return;
   }
   if (intent == "vlm_query") {
-    std::string error;
-    const std::string payload = "{\"question\":" + json_quoted(question) + "}";
+    std::string error;    const std::string payload = fields({{"question", question}}).dump();
     const std::string answer = call_optional("vlm/query", payload, error);
     if (!error.empty()) {
-      publish_status(id, "error", ",\"error\":" + json_quoted("VLM node 없음: " + error));
+      publish_status(id, "error", fields({{"error", "VLM node 없음: " + error}}));
       return;
     }
-    publish_status(id, "done", ",\"tool\":\"vlm_query\",\"answer\":" + json_quoted(answer));
+    publish_status(id, "done", fields({{"tool", "vlm_query"}, {"answer", answer}}));
     return;
   }
   if (intent == "vla_pick") {
-    std::string error;
-    const std::string payload = "{\"target\":" + json_quoted(target) + "}";
+    std::string error;    const std::string payload = fields({{"target", target}}).dump();
     const std::string result = call_optional("vla/command", payload, error);
     if (!error.empty()) {
-      publish_status(id, "error", ",\"error\":" + json_quoted("VLA node 없음: " + error));
+      publish_status(id, "error", fields({{"error", "VLA node 없음: " + error}}));
       return;
     }
     const auto action_id = static_cast<std::uint64_t>(
-        llm::number_field(result, "request_id").value_or(0.0));
-    publish_status(id, "executing",
-                   ",\"tool\":\"vla_pick\",\"action\":" + result);
+        parsed(result)["request_id"].as_int(0));
+    publish_status(id, "executing", fields({{"tool", "vla_pick"}, {"action", parsed(result)}}));
     const ActionResult outcome =
         wait_action(id, "vla", "vla/status", action_id, 180.0);
     if (outcome.stage == "done") {
-      publish_status(id, "done",
-                     ",\"tool\":\"vla_pick\",\"result\":" + outcome.json);
+      publish_status(id, "done", fields({{"tool", "vla_pick"}, {"result", parsed(outcome.json)}}));
       return;
     }
-    publish_status(id, "error",
-                   ",\"tool\":\"vla_pick\",\"error\":" +
-                       json_quoted(outcome.detail.empty() ? outcome.stage : outcome.detail) +
-                       ",\"result\":" + outcome.json);
+    publish_status(id, "error", fields({{"tool", "vla_pick"}, {"error", outcome.detail.empty() ? outcome.stage : outcome.detail}, {"result", parsed(outcome.json)}}));
     return;
   }
-  publish_status(id, "done", ",\"tool\":\"unsupported\"");
+  publish_status(id, "done", fields({{"tool", "unsupported"}}));
 }
 
 void LlmInput::dance(std::uint64_t id, const std::string& style) {
@@ -708,8 +631,7 @@ void LlmInput::dance(std::uint64_t id, const std::string& style) {
   } else if (style == "wave") {
     duration = 3.0;
   }
-  publish_status(id, "dancing",
-                 ",\"tool\":\"dance\",\"style\":" + json_quoted(style));
+  publish_status(id, "dancing", fields({{"tool", "dance"}, {"style", style}}));
   int step = 0;
   while (!dance_cancel_.load()) {
     const double elapsed =
@@ -765,12 +687,10 @@ void LlmInput::dance(std::uint64_t id, const std::string& style) {
     switch_arm(false);
   }
   if (dance_cancel_.load()) {
-    publish_status(id, "error", ",\"error\":\"dance cancelled\"");
+    publish_status(id, "error", fields({{"error", "dance cancelled"}}));
     return;
   }
-  publish_status(id, "done",
-                 ",\"tool\":\"dance\",\"style\":" + json_quoted(style) +
-                     ",\"seconds\":" + number(duration));
+  publish_status(id, "done", fields({{"tool", "dance"}, {"style", style}, {"seconds", duration}}));
 }
 
 void LlmInput::start_drive(std::uint64_t id, double meters, double sign) {
@@ -784,7 +704,7 @@ void LlmInput::start_drive(std::uint64_t id, double meters, double sign) {
     seen = odom_seen_;
   }
   if (!seen) {
-    publish_status(id, "error", ",\"error\":\"odom이 아직 없다\"");
+    publish_status(id, "error", fields({{"error", "odom이 아직 없다"}}));
     return;
   }
   stop_drive();
@@ -798,10 +718,7 @@ void LlmInput::start_drive(std::uint64_t id, double meters, double sign) {
   drive_last_distance_ = 0.0;
   drive_progress_time_ = drive_started_;
   drive_active_.store(true);
-  publish_status(id, "executing",
-                 ",\"tool\":\"drive\",\"direction\":" +
-                     json_quoted(sign >= 0.0 ? "forward" : "backward") +
-                     ",\"meters\":" + number(meters));
+  publish_status(id, "executing", fields({{"tool", "drive"}, {"direction", sign >= 0.0 ? "forward" : "backward"}, {"meters", meters}}));
 }
 
 void LlmInput::start_turn(std::uint64_t id, const std::string& direction,
@@ -814,7 +731,7 @@ void LlmInput::start_turn(std::uint64_t id, const std::string& direction,
     seen = odom_seen_;
   }
   if (!seen) {
-    publish_status(id, "error", ",\"error\":\"odom이 아직 없다\"");
+    publish_status(id, "error", fields({{"error", "odom이 아직 없다"}}));
     return;
   }
   const double angle = std::clamp(degrees, 5.0, 360.0);
@@ -829,9 +746,7 @@ void LlmInput::start_turn(std::uint64_t id, const std::string& direction,
   drive_last_distance_ = 0.0;
   drive_progress_time_ = drive_started_;
   drive_active_.store(true);
-  publish_status(id, "executing",
-                 ",\"tool\":\"turn\",\"direction\":" + json_quoted(direction) +
-                     ",\"degrees\":" + number(angle));
+  publish_status(id, "executing", fields({{"tool", "turn"}, {"direction", direction}, {"degrees", angle}}));
 }
 
 void LlmInput::drive_tick() {
@@ -841,14 +756,12 @@ void LlmInput::drive_tick() {
   const std::string safety = safety_stop_reason("drive");
   if (!safety.empty()) {
     stop_drive();
-    publish_status(drive_request_, "error",
-                   ",\"error\":" + json_quoted("안전 정지: " + safety));
+    publish_status(drive_request_, "error", fields({{"error", "안전 정지: " + safety}}));
     return;
   }
   if (now() - drive_started_ > drive_timeout_) {
     stop_drive();
-    publish_status(drive_request_, "error",
-                   ",\"error\":\"drive timeout\"");
+    publish_status(drive_request_, "error", fields({{"error", "drive timeout"}}));
     return;
   }
   if (drive_mode_ == 1) {
@@ -869,8 +782,7 @@ void LlmInput::drive_tick_linear() {
   const double distance = std::hypot(x - drive_start_x_, y - drive_start_y_);
   if (distance >= drive_target_) {
     stop_drive();
-    publish_status(drive_request_, "done",
-                   ",\"tool\":\"drive\",\"distance\":" + number(distance));
+    publish_status(drive_request_, "done", fields({{"tool", "drive"}, {"distance", distance}}));
     return;
   }
   // 충돌 모니터/벽에 막히면 명령은 나가는데 odom이 안 늘어난다. 2초 정체면 멈춘다.
@@ -879,9 +791,7 @@ void LlmInput::drive_tick_linear() {
     drive_progress_time_ = now();
   } else if (now() - drive_progress_time_ > 2.0) {
     stop_drive();
-    publish_status(drive_request_, "error",
-                   ",\"error\":\"drive stalled (collision?)\",\"distance\":" +
-                       number(distance));
+    publish_status(drive_request_, "error", fields({{"error", "drive stalled (collision?)"}, {"distance", distance}}));
     return;
   }
   publish<srf::msgs::Twist>(
@@ -898,9 +808,7 @@ void LlmInput::drive_tick_turn() {
   const double turned = std::abs(wrap_angle(yaw - turn_start_yaw_));
   if (turned + 0.02 >= turn_target_) {
     stop_drive();
-    publish_status(drive_request_, "done",
-                   ",\"tool\":\"turn\",\"degrees\":" +
-                       number(turned * 180.0 / kPi));
+    publish_status(drive_request_, "done", fields({{"tool", "turn"}, {"degrees", turned * 180.0 / kPi}}));
     return;
   }
   if (turned > drive_last_distance_ + 0.02) {
@@ -908,9 +816,7 @@ void LlmInput::drive_tick_turn() {
     drive_progress_time_ = now();
   } else if (now() - drive_progress_time_ > 2.0) {
     stop_drive();
-    publish_status(drive_request_, "error",
-                   ",\"error\":\"turn stalled (collision?)\",\"degrees\":" +
-                       number(turned * 180.0 / kPi));
+    publish_status(drive_request_, "error", fields({{"error", "turn stalled (collision?)"}, {"degrees", turned * 180.0 / kPi}}));
     return;
   }
   publish<srf::msgs::Twist>(
@@ -927,7 +833,7 @@ void LlmInput::stop_drive() {
 
 void LlmInput::send_arm_preset(std::uint64_t id, const std::string& preset) {
   if (!move_) {
-    publish_status(id, "error", ",\"error\":\"MoveIt client 없음\"");
+    publish_status(id, "error", fields({{"error", "MoveIt client 없음"}}));
     return;
   }
   // VLA/pick이 arm_command_controller를 켜 둘 수 있다. MoveIt 전에 trajectory로 되돌린다.
@@ -951,16 +857,13 @@ void LlmInput::send_arm_preset(std::uint64_t id, const std::string& preset) {
   try {
     const auto handle = move_->send_goal(
         goal, [this, id](const srf::msgs::moveit::MoveGroupFeedback& feedback) {
-          publish_status(id, "moveit",
-                         ",\"tool\":\"arm_preset\",\"progress\":" + number(feedback.progress) +
-                             ",\"state\":" + json_quoted(feedback.state));
+          publish_status(id, "moveit", fields({{"tool", "arm_preset"}, {"progress", feedback.progress}, {"state", feedback.state}}));
         });
     {
       std::lock_guard<std::mutex> lock(move_mutex_);
       move_goal_id_ = handle->goal_id();
     }
-    publish_status(id, "executing",
-                   ",\"tool\":\"arm_preset\",\"preset\":" + json_quoted(preset));
+    publish_status(id, "executing", fields({{"tool", "arm_preset"}, {"preset", preset}}));
     // MoveGroup 결과가 올 때까지 워커에서 기다린다. 도중에 정지 요청이 오면
     // handle_command의 fast-path가 goal을 취소하고, 여기서는 결과만 정리한다.
     const auto result = handle->result(60.0);
@@ -971,8 +874,7 @@ void LlmInput::send_arm_preset(std::uint64_t id, const std::string& preset) {
       }
     }
     if (result.status == srf::GoalStatus::Succeeded) {
-      publish_status(id, "done",
-                     ",\"tool\":\"arm_preset\",\"preset\":" + json_quoted(preset));
+      publish_status(id, "done", fields({{"tool", "arm_preset"}, {"preset", preset}}));
       return;
     }
     std::string detail = "MoveIt 실패";
@@ -986,9 +888,9 @@ void LlmInput::send_arm_preset(std::uint64_t id, const std::string& preset) {
       } catch (const std::bad_any_cast&) {
       }
     }
-    publish_status(id, "error", ",\"error\":" + json_quoted(detail));
+    publish_status(id, "error", fields({{"error", detail}}));
   } catch (const std::exception& error) {
-    publish_status(id, "error", ",\"error\":" + json_quoted(error.what()));
+    publish_status(id, "error", fields({{"error", error.what()}}));
   }
 }
 
@@ -1016,23 +918,21 @@ std::string LlmInput::safety_stop_reason(const std::string& tool) const {
   }
   if (context.empty()) {
     return {};
-  }
-  const auto battery = llm::number_field(context, "percent");
+  }  const srf::Json state = parsed(context);
+  const auto battery = number_at(state["battery"]["percent"]);
   if (battery && *battery < 10.0) {
-    return "배터리 부족 (" + number(*battery) + "%)";
-  }
-  const auto arm_temperature = llm::number_field(context, "max_temperature");
+    return "배터리 부족 (" + srf::strings::fixed(*battery) + "%)";
+  }  const auto arm_temperature = number_at(state["arm"]["max_temperature"]);
   if (arm_temperature && *arm_temperature >= 75.0) {
-    return "매니퓰레이터 과열 (" + number(*arm_temperature) + "°C)";
-  }
-  const auto front = llm::number_field(context, "front");
+    return "매니퓰레이터 과열 (" + srf::strings::fixed(*arm_temperature) + "°C)";
+  }  const auto front = number_at(state["lidar"]["front"]);
   const bool moving = tool == "drive" || tool == "nav" || tool == "vla";
   // 팔이 라이다 전방을 가리는 경우가 있어, 시작 시점보다 새로 가까워진 경우만
   // 장애물로 판단한다. (정지 상태에서 0.05m로 보이는 것은 팔 occlusion)
   const double baseline = action_front_baseline_.load();
   if (moving && front && *front > 0.0 && baseline > 0.0 &&
       *front < 0.12 && *front < baseline - 0.04) {
-    return "전방 장애물 (" + number(*front) + " m)";
+    return "전방 장애물 (" + srf::strings::fixed(*front) + " m)";
   }
   return {};
 }
@@ -1078,14 +978,10 @@ LlmInput::ActionResult LlmInput::wait_action(std::uint64_t command_id,
       if (action_id == 0 || status_id == action_id) {
         result.stage = stage;
         result.json = json;
-        if (stage == "done" || stage == "error" || stage == "cancelled") {
-          result.detail = llm::string_field(json, "error").value_or("");
+        if (stage == "done" || stage == "error" || stage == "cancelled") {          result.detail = parsed(json)["error"].as_string();
           return result;
         }
-        publish_status(command_id, "executing",
-                       ",\"tool\":" + json_quoted(tool) +
-                           ",\"action_stage\":" + json_quoted(stage) +
-                           ",\"action\":" + json);
+        publish_status(command_id, "executing", fields({{"tool", tool}, {"action_stage", stage}, {"action", parsed(json)}}));
       }
     }
     std::unique_lock<std::mutex> lock(action_mutex_);
@@ -1110,15 +1006,11 @@ std::string LlmInput::call_optional(const std::string& service,
   }
 }
 
-void LlmInput::publish_status(std::uint64_t id, const std::string& stage,
-                              const std::string& extra_json) {
-  std::string json = "{\"request_id\":" + std::to_string(id) + ",\"stage\":" +
-                     json_quoted(stage);
-  if (!extra_json.empty()) {
-    json += extra_json;
-  }
-  json += "}";
-  publish<srf::msgs::String>("llm/status", srf::msgs::String{std::move(json)});
+void LlmInput::publish_status(std::uint64_t id, const std::string& stage, srf::Json extra) {
+  srf::Json out = extra.is_object() ? std::move(extra) : srf::Json::object();
+  out["request_id"] = static_cast<std::int64_t>(id);
+  out["stage"] = stage;
+  publish<srf::msgs::String>("llm/status", srf::msgs::String{out.dump()});
 }
 
 }  // namespace srf_default_ws

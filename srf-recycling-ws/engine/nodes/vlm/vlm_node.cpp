@@ -14,34 +14,31 @@
 #include "srf/msgs.hpp"
 #include "srf/qos.hpp"
 #include "srf/tf/math.hpp"
+#include "srf/util/base64.hpp"
+#include "srf/util/http.hpp"
+#include "srf/util/json.hpp"
 
-#include "nodes/common/http_client.hpp"
-#include "nodes/common/llm_json.hpp"
 
 namespace srf_recycling_ws {
 
 namespace {
 
-std::string json_quoted(const std::string& value) {
-  return "\"" + llm::escape_json(value) + "\"";
+// sidecar /query 요청 본문
+std::string query_body(const srf::msgs::Image& image, const std::string& question, const std::string& context = {}) {
+  srf::Json body = srf::Json::object();
+  body["image_b64"] = srf::base64::encode(image.data);
+  body["encoding"] = image.encoding;
+  body["width"] = static_cast<std::int64_t>(image.width);
+  body["height"] = static_cast<std::int64_t>(image.height);
+  body["question"] = question;
+  if (!context.empty()) body["context"] = context;
+  return body.dump();
 }
 
-std::string base64_encode(const std::vector<std::uint8_t>& data) {
-  static constexpr char kTable[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string out;
-  out.reserve((data.size() + 2U) / 3U * 4U);
-  for (std::size_t index = 0; index < data.size(); index += 3U) {
-    const unsigned first = data[index];
-    const unsigned second = index + 1U < data.size() ? data[index + 1U] : 0U;
-    const unsigned third = index + 2U < data.size() ? data[index + 2U] : 0U;
-    out.push_back(kTable[first >> 2U]);
-    out.push_back(kTable[((first & 0x03U) << 4U) | (second >> 4U)]);
-    out.push_back(index + 1U < data.size()
-                      ? kTable[((second & 0x0FU) << 2U) | (third >> 6U)]
-                      : '=');
-    out.push_back(index + 2U < data.size() ? kTable[third & 0x3FU] : '=');
-  }
+srf::Json hold(const std::string& reason) {
+  srf::Json out = srf::Json::object();
+  out["decision"] = "hold";
+  out["reason"] = reason;
   return out;
 }
 
@@ -84,21 +81,15 @@ VlmNode::VlmNode(srf::Context& context, std::string url, std::string camera_topi
 }
 
 srf::msgs::String VlmNode::handle_query(const srf::msgs::String& request) {
-  const auto publish_status = [this](const std::string& stage,
-                                     const std::string& key,
-                                     const std::string& value) {
-    std::string json = "{\"stage\":\"" + stage + "\"";
-    if (!key.empty()) {
-      json += ",\"" + key + "\":\"" + llm::escape_json(value) + "\"";
-    }
-    json += "}";
-    publish<srf::msgs::String>("vlm/status", srf::msgs::String{json},
-                                 srf::QOS_DEFAULT);
+  const auto publish_status = [this](const std::string& stage, const std::string& key, const std::string& value) {
+    srf::Json status = srf::Json::object();
+    status["stage"] = stage;
+    if (!key.empty()) status[key] = value;
+    publish<srf::msgs::String>("vlm/status", srf::msgs::String{status.dump()}, srf::QOS_DEFAULT);
   };
-  std::string question = llm::string_field(request.data, "question").value_or("");
-  if (question.empty()) {
-    question = request.data.empty() ? "What do you see?" : request.data;
-  }
+  const auto doc = srf::Json::parse(request.data);
+  std::string question = doc ? (*doc)["question"].as_string() : request.data;
+  if (question.empty()) question = "What do you see?";
   srf::msgs::Image image;
   {
     std::lock_guard<std::mutex> lock(image_mutex_);
@@ -114,23 +105,19 @@ srf::msgs::String VlmNode::handle_query(const srf::msgs::String& request) {
     robot_context = robot_context_;
   }
   publish_status("querying", "question", question);
-  const std::string body =
-      "{\"image_b64\":\"" + base64_encode(image.data) + "\",\"encoding\":" +
-      json_quoted(image.encoding) + ",\"width\":" + std::to_string(image.width) +
-      ",\"height\":" + std::to_string(image.height) + ",\"question\":" +
-      json_quoted(question) + ",\"context\":" + json_quoted(robot_context) + "}";
-  const HttpResponse response = http_post_json(url_, body, timeout_s_);
+  const srf::http::Response response = srf::http::post_json(url_, query_body(image, question, robot_context), timeout_s_);
   if (!response.ok) {
     publish_status("error", "error", response.error);
     return srf::msgs::String{"VLM 오류: " + response.error};
   }
-  const auto answer = llm::string_field(response.body, "answer");
-  if (!answer) {
+  const auto reply = srf::Json::parse(response.body);
+  if (!reply || !(*reply)["answer"].is_string()) {
     publish_status("error", "error", "응답 파싱 실패");
     return srf::msgs::String{"VLM 오류: 응답 파싱 실패"};
   }
-  publish_status("done", "answer", *answer);
-  return srf::msgs::String{*answer};
+  const std::string answer = (*reply)["answer"].as_string();
+  publish_status("done", "answer", answer);
+  return srf::msgs::String{answer};
 }
 
 std::optional<std::string> VlmNode::ask(const std::string& question, srf::msgs::Image& image, std::string& error) {
@@ -142,21 +129,17 @@ std::optional<std::string> VlmNode::ask(const std::string& question, srf::msgs::
     }
     image = image_;
   }
-  const std::string body =
-      "{\"image_b64\":\"" + base64_encode(image.data) + "\",\"encoding\":" + json_quoted(image.encoding) +
-      ",\"width\":" + std::to_string(image.width) + ",\"height\":" + std::to_string(image.height) +
-      ",\"question\":" + json_quoted(question) + "}";
-  const HttpResponse response = http_post_json(url_, body, timeout_s_);
+  const srf::http::Response response = srf::http::post_json(url_, query_body(image, question), timeout_s_);
   if (!response.ok) {
     error = response.error;
     return std::nullopt;
   }
-  auto answer = llm::string_field(response.body, "answer");
-  if (!answer) {
+  const auto reply = srf::Json::parse(response.body);
+  if (!reply || !(*reply)["answer"].is_string()) {
     error = "응답 파싱 실패";
     return std::nullopt;
   }
-  return answer;
+  return (*reply)["answer"].as_string();
 }
 
 std::optional<srf::msgs::Vector3> VlmNode::locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox) {
@@ -206,7 +189,7 @@ std::optional<srf::msgs::Vector3> VlmNode::locate(const srf::msgs::Image& color,
 }
 
 srf::msgs::String VlmNode::handle_select(const srf::msgs::String& request) {
-  std::string target = llm::string_field(request.data, "target").value_or("all");
+  const std::string target = srf::Json::parse(request.data).value_or(srf::Json())["target"].as_string("all");
   static const std::map<std::string, std::string> kWords{{"can", "can"}, {"pet", "PET bottle"}, {"paper", "paper"}};
   const auto word = kWords.find(target);
   // ml/vlm/vqa.py 의 select 문장과 같게
@@ -216,54 +199,39 @@ srf::msgs::String VlmNode::handle_select(const srf::msgs::String& request) {
   std::string error;
   const auto answer = ask(question, image, error);
   if (!answer) {
-    return srf::msgs::String{"{\"decision\":\"hold\",\"reason\":\"error\",\"error\":" + json_quoted(error) + "}"};
+    srf::Json out = hold("error");
+    out["error"] = error;
+    return srf::msgs::String{out.dump()};
   }
-  const std::string decision = llm::string_field(*answer, "decision").value_or("");
-  const std::string reason = llm::string_field(*answer, "reason").value_or("low_confidence");
+  // 모델 답은 JSON 이어야 한다. 형식이 틀리면 보류 (뒤 동작을 막는다)
+  const srf::Json reply = srf::Json::parse(*answer).value_or(srf::Json());
+  const std::string decision = reply["decision"].as_string();
   if (decision != "select") {
-    // 형식이 틀린 답도 보류로 (뒤 동작을 막는다)
-    return srf::msgs::String{"{\"decision\":\"hold\",\"reason\":" + json_quoted(decision == "hold" ? reason : "invalid") +
-                             ",\"answer\":" + json_quoted(*answer) + "}"};
+    srf::Json out = hold(decision == "hold" ? reply["reason"].as_string("low_confidence") : "invalid");
+    out["answer"] = *answer;
+    return srf::msgs::String{out.dump()};
   }
-  const auto bbox_at = answer->find("\"bbox\"");
-  std::array<double, 4> bbox{};
-  bool box_ok = false;
-  if (bbox_at != std::string::npos) {
-    const auto open = answer->find('[', bbox_at);
-    if (open != std::string::npos) {
-      const char* p = answer->c_str() + open + 1;
-      char* end = nullptr;
-      int n = 0;
-      for (; n < 4; ++n) {
-        bbox[static_cast<std::size_t>(n)] = std::strtod(p, &end);
-        if (end == p) break;
-        p = end;
-        while (*p == ',' || *p == ' ') ++p;
-      }
-      box_ok = n == 4 && bbox[2] > bbox[0] && bbox[3] > bbox[1];
-    }
-  }
-  const std::string category = llm::string_field(*answer, "category").value_or("");
-  const std::string label = llm::string_field(*answer, "label").value_or("");
-  std::string json = "{\"decision\":\"select\",\"reason\":\"ok\",\"target\":{\"category\":" + json_quoted(category) +
-                     ",\"label\":" + json_quoted(label);
-  if (box_ok) {
-    char buffer[96];
-    std::snprintf(buffer, sizeof(buffer), ",\"bbox\":[%.0f,%.0f,%.0f,%.0f]", bbox[0], bbox[1], bbox[2], bbox[3]);
-    json += buffer;
-  }
-  json += "}";
-  if (box_ok) {
+  srf::Json out = srf::Json::object();
+  out["decision"] = "select";
+  out["reason"] = "ok";
+  out["target"]["category"] = reply["target"]["category"].as_string();
+  out["target"]["label"] = reply["target"]["label"].as_string();
+  const auto& box = reply["target"]["bbox"].as_array();
+  if (box.size() == 4 && box[2].as_double() > box[0].as_double() && box[3].as_double() > box[1].as_double()) {
+    const std::array<double, 4> bbox{box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()};
+    out["target"]["bbox"] = reply["target"]["bbox"];
     if (const auto point = locate(image, bbox)) {
-      char buffer[96];
-      std::snprintf(buffer, sizeof(buffer), ",\"target_xyz\":[%.4f,%.4f,%.4f]", point->x, point->y, point->z);
-      json += buffer;
+      out["target_xyz"].push(point->x);
+      out["target_xyz"].push(point->y);
+      out["target_xyz"].push(point->z);
     }
   }
-  json += ",\"answer\":" + json_quoted(*answer) + "}";
-  publish<srf::msgs::String>("vlm/status", srf::msgs::String{"{\"stage\":\"select\",\"result\":" + json + "}"},
-                             srf::QOS_DEFAULT);
-  return srf::msgs::String{json};
+  out["answer"] = *answer;
+  srf::Json status = srf::Json::object();
+  status["stage"] = "select";
+  status["result"] = out;
+  publish<srf::msgs::String>("vlm/status", srf::msgs::String{status.dump()}, srf::QOS_DEFAULT);
+  return srf::msgs::String{out.dump()};
 }
 
 }  // namespace srf_recycling_ws

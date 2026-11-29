@@ -11,8 +11,12 @@
 
 #include "srf/msgs.hpp"
 
-#include "nodes/common/llm_json.hpp"
+#include "srf/util/base64.hpp"
+#include "srf/util/json.hpp"
+#include "srf/util/strings.hpp"
+
 #include "command_rules.hpp"
+#include "llm_plan.hpp"
 
 namespace srf_recycling_ws {
 
@@ -62,53 +66,18 @@ When the user asks about the camera/scene, choose vlm_query. When the user asks 
 Always include meters in the JSON. Use 0 when the intent is not drive.
 Return only the JSON object. Do not explain.)";
 
-std::string trim(std::string text) {
-  const auto not_space = [](unsigned char character) { return std::isspace(character) == 0; };
-  text.erase(text.begin(), std::find_if(text.begin(), text.end(), not_space));
-  text.erase(std::find_if(text.rbegin(), text.rend(), not_space).base(), text.end());
-  return text;
-}
-
-std::string lower(std::string text) {
-  std::transform(text.begin(), text.end(), text.begin(), [](unsigned char character) {
-    return static_cast<char>(std::tolower(character));
-  });
-  return text;
-}
-
-std::string number(double value) {
-  char buffer[32];
-  std::snprintf(buffer, sizeof(buffer), "%.3f", value);
-  return buffer;
-}
-
-std::string json_quoted(const std::string& value) {
-  return "\"" + llm::escape_json(value) + "\"";
-}
-
-std::string base64_encode(const std::vector<std::uint8_t>& data) {
-  static constexpr char kTable[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string out;
-  out.reserve((data.size() + 2U) / 3U * 4U);
-  for (std::size_t index = 0; index < data.size(); index += 3U) {
-    const unsigned first = data[index];
-    const unsigned second = index + 1U < data.size() ? data[index + 1U] : 0U;
-    const unsigned third = index + 2U < data.size() ? data[index + 2U] : 0U;
-    out.push_back(kTable[first >> 2U]);
-    out.push_back(kTable[((first & 0x03U) << 4U) | (second >> 4U)]);
-    out.push_back(index + 1U < data.size()
-                      ? kTable[((second & 0x0FU) << 2U) | (third >> 6U)]
-                      : '=');
-    out.push_back(index + 2U < data.size() ? kTable[third & 0x3FU] : '=');
-  }
-  return out;
+// 실패 응답 {"ok":false,"error":…}
+std::string failure(const std::string& error) {
+  srf::Json out = srf::Json::object();
+  out["ok"] = false;
+  out["error"] = error;
+  return out.dump();
 }
 
 // LLM이 "오른쪽으로 45도"를 arm_preset으로 오분류하는 경우가 있어,
 // 방향/회전 문구는 결정적으로 drive로 보정한다.
 void apply_direction_hint(const std::string& text, llm::Plan& plan) {
-  const std::string lowered = lower(text);
+  const std::string lowered = srf::strings::lower(text);
   if (lowered.find("팔") != std::string::npos ||
       lowered.find("매니") != std::string::npos ||
       lowered.find("arm") != std::string::npos) {
@@ -164,7 +133,7 @@ void apply_direction_hint(const std::string& text, llm::Plan& plan) {
 void apply_parameter_hints(const std::string& text, llm::Plan& plan,
                            const std::optional<llm::Plan>& rule,
                            std::string& source) {
-  const std::string lowered = lower(text);
+  const std::string lowered = srf::strings::lower(text);
   const auto has = [&lowered](std::initializer_list<const char*> words) {
     for (const char* word : words) {
       if (lowered.find(word) != std::string::npos) {
@@ -253,7 +222,7 @@ Llm::Llm(srf::Context& context, std::string ollama_url, std::string model, doubl
   }
   create_service<srf::msgs::String, srf::msgs::String>(
       "llm/parse", [this](const srf::msgs::String& request) {
-        const std::string text = trim(request.data);
+        const std::string text = srf::strings::trim(request.data);
         if (text.empty()) {
           return srf::msgs::String{R"({"ok":false,"error":"빈 명령"})"};
         }
@@ -300,7 +269,7 @@ std::string Llm::parse(const std::string& text) {
           (image_.encoding == "jpeg" || image_.encoding == "jpg" ||
            image_.encoding == "png") &&
           !image_.data.empty()) {
-        image_b64 = base64_encode(image_.data);
+        image_b64 = srf::base64::encode(image_.data);
       }
     }
     const OllamaReply reply = client_->chat(kSystemPrompt, user_text, kSchema,
@@ -329,7 +298,7 @@ std::string Llm::parse(const std::string& text) {
         source = "rule";
         via = "LLM→rule (parse)";
       } else {
-        return "{\"ok\":false,\"error\":" + json_quoted("모델 응답 파싱 실패: " + reply.content.substr(0, 160)) + "}";
+        return failure("모델 응답 파싱 실패: " + reply.content.substr(0, 160));
       }
     } else if (rule) {
       // LLM 서버가 죽어도 알려진 명령은 결정적으로 계속한다.
@@ -341,37 +310,23 @@ std::string Llm::parse(const std::string& text) {
       }
       via = "LLM→rule (" + reason + ")";
     } else {
-      return "{\"ok\":false,\"error\":" + json_quoted(reply.error) + "}";
+      return failure(reply.error);
     }
   }
-  std::string plan_json = "{\"intent\":" + json_quoted(plan.intent);
-  if (plan.meters != 0.0) {
-    plan_json += ",\"meters\":" + number(plan.meters);
+  srf::Json out = srf::Json::object();
+  out["ok"] = true;
+  out["source"] = source;
+  out["via"] = via;
+  srf::Json& j = out["plan"];
+  j["intent"] = plan.intent;
+  if (plan.meters != 0.0) j["meters"] = plan.meters;
+  if (plan.degrees != 0.0) j["degrees"] = plan.degrees;
+  for (const auto& [key, value] : {std::pair<const char*, const std::string*>{"direction", &plan.direction},
+                                   {"preset", &plan.preset}, {"melody", &plan.melody}, {"question", &plan.question},
+                                   {"target", &plan.target}, {"style", &plan.style}}) {
+    if (!value->empty()) j[key] = *value;
   }
-  if (plan.degrees != 0.0) {
-    plan_json += ",\"degrees\":" + number(plan.degrees);
-  }
-  if (!plan.direction.empty()) {
-    plan_json += ",\"direction\":" + json_quoted(plan.direction);
-  }
-  if (!plan.preset.empty()) {
-    plan_json += ",\"preset\":" + json_quoted(plan.preset);
-  }
-  if (!plan.melody.empty()) {
-    plan_json += ",\"melody\":" + json_quoted(plan.melody);
-  }
-  if (!plan.question.empty()) {
-    plan_json += ",\"question\":" + json_quoted(plan.question);
-  }
-  if (!plan.target.empty()) {
-    plan_json += ",\"target\":" + json_quoted(plan.target);
-  }
-  if (!plan.style.empty()) {
-    plan_json += ",\"style\":" + json_quoted(plan.style);
-  }
-  plan_json += "}";
-  return "{\"ok\":true,\"source\":" + json_quoted(source) + ",\"via\":" + json_quoted(via) +
-         ",\"plan\":" + plan_json + "}";
+  return out.dump();
 }
 
 }  // namespace srf_recycling_ws

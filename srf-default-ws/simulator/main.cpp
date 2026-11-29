@@ -17,6 +17,7 @@
 #include <thread>
 #include <utility>
 
+#include "srf/util/args.hpp"
 #include "srf/context.hpp"
 #include "srf/msgs.hpp"
 #include "srf/node.hpp"
@@ -113,6 +114,12 @@ std::optional<std::pair<double, double>> find_deck_free(
 int main(int argc, char** argv) {
   QApplication application(argc, argv);
 
+  const srf::Args args(argc, argv);
+  if (args.help()) {
+    std::cout << "usage: srf_default_ws_simulator [--port 9000] [--duration SEC] [--pucks N]\n"
+                 "                          [--seed N] [--no-noise] [--slam] [--arm]\n";
+    return 0;
+  }
   int port = 9000;
   double duration = 0.0;
   int pucks = 10;
@@ -120,27 +127,22 @@ int main(int argc, char** argv) {
   bool noisy = true;
   bool slam = false;
   bool arm = true;  // srf_default_ws 로봇은 매니퓰레이터/MoveIt 포함이 기본
-
-  for (int i = 1; i < argc; ++i) {
-    const std::string arg = argv[i];
-    if (arg == "--port" && i + 1 < argc) {
-      port = std::stoi(argv[++i]);
-    } else if (arg == "--duration" && i + 1 < argc) {
-      duration = std::stod(argv[++i]);
-    } else if (arg == "--pucks" && i + 1 < argc) {
-      pucks = std::stoi(argv[++i]);
-    } else if (arg == "--seed" && i + 1 < argc) {
-      seed = static_cast<std::uint32_t>(std::stoul(argv[++i]));
-    } else if (arg == "--no-noise") {
-      noisy = false;
-    } else if (arg == "--slam") {
-      slam = true;
-    } else if (arg == "--arm") {
-      arm = true;
-    } else if (arg == "-h" || arg == "--help") {
-      std::cout << "usage: srf_default_ws_simulator [--port 9000] [--duration SEC] [--pucks N]\n"
-                   "                          [--seed N] [--no-noise] [--slam] [--arm]\n";
-      return 0;
+  try {
+    port = args.get("--port", port);
+    duration = args.get("--duration", duration);
+    pucks = args.get("--pucks", pucks);
+    seed = args.get("--seed", seed);
+    noisy = !args.flag("--no-noise");
+    slam = args.flag("--slam");
+    arm = args.flag("--arm") || arm;
+  } catch (const std::invalid_argument& error) {
+    std::cerr << error.what() << "\n";
+    return 2;
+  }
+  for (const auto& list : {args.unknown(), args.positional()}) {
+    if (!list.empty()) {
+      std::cerr << "알 수 없는 인자: " << list.front() << " (--help)\n";
+      return 2;
     }
   }
 

@@ -1,28 +1,22 @@
 #include "prompt_input.hpp"
 
-#include <algorithm>
-#include <any>
-#include <cctype>
-
-#include "nodes/common/llm_json.hpp"
+#include "srf/util/json.hpp"
+#include "srf/util/strings.hpp"
 
 namespace srf_recycling_ws {
 
 namespace {
 
-std::string trim(std::string text) {
-  const auto not_space = [](unsigned char c) { return std::isspace(c) == 0; };
-  text.erase(text.begin(), std::find_if(text.begin(), text.end(), not_space));
-  text.erase(std::find_if(text.rbegin(), text.rend(), not_space).base(), text.end());
-  return text;
+bool is_stop(const std::string& text) {
+  const std::string lowered = srf::strings::lower(text);
+  return lowered == "stop" || text == "정지" || text == "멈춰" || text == "그만";
 }
 
-std::string json_quoted(const std::string& value) { return "\"" + llm::escape_json(value) + "\""; }
-
-bool is_stop(const std::string& text) {
-  std::string lowered = text;
-  std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
-  return lowered == "stop" || text == "정지" || text == "멈춰" || text == "그만";
+std::string reply(bool accepted, const std::string& key, const std::string& value) {
+  srf::Json out = srf::Json::object();
+  out["accepted"] = accepted;
+  out[key] = value;
+  return out.dump();
 }
 
 }  // namespace
@@ -37,23 +31,29 @@ PromptInput::PromptInput(srf::Context& context)
 PromptInput::~PromptInput() { shutdown(); }
 
 void PromptInput::status(const std::string& goal_id, const std::string& text, const std::string& json) {
-  // coordinator JSON 앞에 goal_id·text 를 붙인다
-  std::string body = json.size() > 2 && json.front() == '{' ? json.substr(1) : std::string("\"raw\":") + json_quoted(json) + "}";
-  publish<srf::msgs::String>("prompt/status", srf::msgs::String{"{\"goal_id\":" + json_quoted(goal_id) + ",\"text\":" +
-                                                                json_quoted(text) + "," + body});
+  // coordinator 의 feedback/result JSON 에 goal_id·text 를 붙여 화면으로
+  srf::Json out = srf::Json::parse(json).value_or(srf::Json());
+  if (!out.is_object()) {
+    srf::Json raw = srf::Json::object();
+    raw["raw"] = json;
+    out = std::move(raw);
+  }
+  out["goal_id"] = goal_id;
+  out["text"] = text;
+  publish<srf::msgs::String>("prompt/status", srf::msgs::String{out.dump()});
 }
 
 srf::msgs::String PromptInput::submit(const srf::msgs::String& request) {
-  const std::string text = trim(request.data);
-  if (text.empty()) return srf::msgs::String{R"({"accepted":false,"error":"빈 명령"})"};
+  const std::string text = srf::strings::trim(request.data);
+  if (text.empty()) return srf::msgs::String{reply(false, "error", "빈 명령")};
   if (is_stop(text)) {
     try {
       (void)context().services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
           "coordinator/stop", srf::msgs::TriggerRequest{});
     } catch (const std::exception& error) {
-      return srf::msgs::String{"{\"accepted\":false,\"error\":" + json_quoted(error.what()) + "}"};
+      return srf::msgs::String{reply(false, "error", error.what())};
     }
-    return srf::msgs::String{R"({"accepted":true,"tool":"stop"})"};
+    return srf::msgs::String{reply(true, "tool", "stop")};
   }
   try {
     auto holder = std::make_shared<std::string>();
@@ -63,9 +63,9 @@ srf::msgs::String PromptInput::submit(const srf::msgs::String& request) {
     *holder = handle->goal_id();
     status(handle->goal_id(), text, R"({"stage":"queued"})");
     // 끝(done/error/hold)도 coordinator 가 feedback 으로 보낸다 → 그대로 prompt/status 로 간다
-    return srf::msgs::String{"{\"accepted\":true,\"goal_id\":" + json_quoted(handle->goal_id()) + "}"};
+    return srf::msgs::String{reply(true, "goal_id", handle->goal_id())};
   } catch (const std::exception& error) {
-    return srf::msgs::String{"{\"accepted\":false,\"error\":" + json_quoted(std::string("coordinator 없음: ") + error.what()) + "}"};
+    return srf::msgs::String{reply(false, "error", std::string("coordinator 없음: ") + error.what())};
   }
 }
 

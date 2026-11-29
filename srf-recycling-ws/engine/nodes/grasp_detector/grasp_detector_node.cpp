@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "srf/util/json.hpp"
 #include "srf/msgs.hpp"
 #include "srf/qos.hpp"
 #include "srf/tf/math.hpp"
@@ -27,17 +28,6 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kColorFxScale = 0.961;  // D435 color 640x480 fx≈615 -> 320x240 fx≈307.5
 
-[[maybe_unused]] std::string json_quoted(const std::string& value) {  // OpenCV 없이 빌드하면 안 쓰인다
-  std::string out = "\"";
-  for (const char character : value) {
-    if (character == '"' || character == '\\') {
-      out.push_back('\\');
-    }
-    out.push_back(character);
-  }
-  out.push_back('"');
-  return out;
-}
 
 }  // namespace
 
@@ -324,13 +314,15 @@ void GraspDetectorNode::detect() {
   path.poses.push_back(pose);
   publish<srf::msgs::Path>(objects_topic_, std::move(path));
 
-  char info[256];
-  std::snprintf(info, sizeof(info),
-                "{\"color\":%s,\"width\":%.4f,\"height\":%.4f,\"depth\":%.4f,"
-                "\"x\":%.4f,\"y\":%.4f,\"z\":%.4f}",
-                json_quoted(candidate->color).c_str(), width, height, center_depth,
-                point.x, point.y, point.z);
-  publish<srf::msgs::String>(info_topic_, srf::msgs::String{info});
+  srf::Json info = srf::Json::object();
+  info["color"] = candidate->color;
+  info["width"] = width;
+  info["height"] = height;
+  info["depth"] = center_depth;
+  info["x"] = point.x;
+  info["y"] = point.y;
+  info["z"] = point.z;
+  publish<srf::msgs::String>(info_topic_, srf::msgs::String{info.dump()});
 
   if (current - last_log_ >= 2.0) {
     last_log_ = current;

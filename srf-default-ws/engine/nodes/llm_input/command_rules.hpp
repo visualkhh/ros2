@@ -3,7 +3,7 @@
 #include <optional>
 #include <string_view>
 
-#include "nodes/common/llm_json.hpp"
+#include "llm_plan.hpp"
 
 namespace srf_default_ws::llm {
 

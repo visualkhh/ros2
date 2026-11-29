@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include "srf/util/args.hpp"
+#include "srf/util/env.hpp"
 #include "srf/bag/recorder.hpp"
 #include "srf/context.hpp"
 #ifdef SRF_RECYCLING_WS_WITH_ROS2
@@ -77,30 +79,6 @@ constexpr double kLidarMountX = 0.060;       // m, base_link 기준
 
 void request_stop(int) { g_stop.store(true); }
 
-std::string env_or(const char* name, const std::string& fallback) {
-  const char* value = std::getenv(name);
-  return value == nullptr ? fallback : std::string(value);
-}
-
-bool parse_count(const std::string& text, std::size_t& out) {
-  try {
-    const long value = std::stol(text);
-    if (value < 0 || value > 64) {
-      return false;
-    }
-    out = static_cast<std::size_t>(value);
-    return true;
-  } catch (...) {
-    return false;
-  }
-}
-
-std::size_t env_count(const char* name, std::size_t fallback) {
-  const std::string text = env_or(name, "");
-  std::size_t value = 0;
-  return parse_count(text, value) ? value : fallback;
-}
-
 std::vector<std::string> local_addresses() {
   std::vector<std::string> result;
   ifaddrs* addresses = nullptr;
@@ -149,36 +127,34 @@ void usage() {
                "     SRF_RECYCLING_WS_SCAN_TOPIC (scan), SRF_RECYCLING_WS_IMU_TOPIC (imu), SRF_RECYCLING_WS_CAMERA (1), SRF_RECYCLING_WS_CAMERA_SERIAL,\n"
                "     SRF_RECYCLING_WS_CAMERA_RATE (5), SRF_RECYCLING_WS_CAMERA_DEPTH_RATE (2), SRF_RECYCLING_WS_EXECUTOR_THREADS (10),\n"
                "     SRF_RECYCLING_WS_GRASP_DETECTOR (1), SRF_RECYCLING_WS_OLLAMA_URL, SRF_RECYCLING_WS_OLLAMA_MODEL, SRF_RECYCLING_WS_LLM_MODE (llm|hybrid|rule),\n"
-               "     SRF_RECYCLING_WS_VLA_URL (http://127.0.0.1:8765/plan), SRF_RECYCLING_WS_VLM_URL (http://127.0.0.1:8766/query)\n";
+               "     SRF_RECYCLING_WS_VLA_URL (http://127.0.0.1:8765/act), SRF_RECYCLING_WS_VLM_URL (http://127.0.0.1:8766/query)\n";
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string opencr_port = env_or("OPENCR_PORT", "/dev/opencr");
-  std::string lidar_port = env_or("LIDAR_PORT", "");
-  std::string urdf_path = SRF_RECYCLING_WS_URDF_PATH;
-  std::string maps_dir = env_or("SRF_RECYCLING_WS_MAPS_DIR", SRF_RECYCLING_WS_MAPS_DIR);
-  int server_port = 9000;
-  {
-    const std::string port_env = env_or("SRF_RECYCLING_WS_SERVER_PORT", "9000");
-    try {
-      server_port = std::stoi(port_env);
-    } catch (...) {
-      server_port = 9000;
-    }
+  const srf::Args args(argc, argv);
+  if (args.help()) {
+    usage();
+    return 0;
   }
+  // 인자 > 환경 변수 > 기본값
+  std::string opencr_port;
+  std::string lidar_port;
+  std::string urdf_path;
+  std::string maps_dir;
+  int server_port = 9000;
   bool enable_lidar = true;
-  bool enable_camera = env_or("SRF_RECYCLING_WS_CAMERA", "1") != "0";
+  bool enable_camera = true;
   bool slam = false;
-  bool enable_ros2 = env_or("SRF_RECYCLING_WS_ROS2", "0") != "0";
+  bool enable_ros2 = false;
   std::string record_path;
-  std::string token = env_or("SRF_RECYCLING_WS_TOKEN", "");
-  bool announce = env_or("SRF_RECYCLING_WS_ANNOUNCE", "1") != "0";
-  std::string ros2_namespace = env_or("SRF_RECYCLING_WS_ROS2_NAMESPACE", "");
-  std::string scan_topic = env_or("SRF_RECYCLING_WS_SCAN_TOPIC", "scan");
-  std::string imu_topic = env_or("SRF_RECYCLING_WS_IMU_TOPIC", "imu");
-  std::string camera_serial = env_or("SRF_RECYCLING_WS_CAMERA_SERIAL", "");
+  std::string token;
+  bool announce = true;
+  std::string ros2_namespace;
+  std::string scan_topic;
+  std::string imu_topic;
+  std::string camera_serial;
   double scan_rate = 10.0;
   double imu_rate = 50.0;
   double camera_rate = 5.0;
@@ -189,81 +165,50 @@ int main(int argc, char** argv) {
   [[maybe_unused]] int camera_quality = 70;
   int camera_color_decimation = 2;
   int camera_depth_decimation = 4;
+  int executor_threads = 10;
   try {
-    camera_rate = std::stod(env_or("SRF_RECYCLING_WS_CAMERA_RATE", "5"));
-    camera_depth_rate = std::stod(env_or("SRF_RECYCLING_WS_CAMERA_DEPTH_RATE", "2"));
-  } catch (...) {
-    camera_rate = 5.0;
-    camera_depth_rate = 2.0;
+    opencr_port = args.get("--opencr", srf::env::get("OPENCR_PORT", "/dev/opencr"));
+    lidar_port = args.get("--lidar", srf::env::get("LIDAR_PORT", ""));
+    urdf_path = args.get("--urdf", SRF_RECYCLING_WS_URDF_PATH);
+    maps_dir = args.get("--maps", srf::env::get("SRF_RECYCLING_WS_MAPS_DIR", SRF_RECYCLING_WS_MAPS_DIR));
+    server_port = args.get("--port", srf::env::get("SRF_RECYCLING_WS_SERVER_PORT", 9000));
+    enable_lidar = !args.flag("--no-lidar");
+    enable_camera = srf::env::flag("SRF_RECYCLING_WS_CAMERA", true) && !args.flag("--no-camera");
+    slam = args.flag("--slam");
+    enable_ros2 = srf::env::flag("SRF_RECYCLING_WS_ROS2", false) || args.flag("--ros2");
+    record_path = args.get("--record", "");
+    token = args.get("--token", srf::env::get("SRF_RECYCLING_WS_TOKEN", ""));
+    announce = srf::env::flag("SRF_RECYCLING_WS_ANNOUNCE", true) && !args.flag("--no-announce");
+    ros2_namespace = args.get("--ros2-namespace", srf::env::get("SRF_RECYCLING_WS_ROS2_NAMESPACE", ""));
+    scan_topic = args.get("--scan-topic", srf::env::get("SRF_RECYCLING_WS_SCAN_TOPIC", "scan"));
+    imu_topic = args.get("--imu-topic", srf::env::get("SRF_RECYCLING_WS_IMU_TOPIC", "imu"));
+    camera_serial = args.get("--camera-serial", srf::env::get("SRF_RECYCLING_WS_CAMERA_SERIAL", ""));
+    scan_rate = args.get("--scan-rate", scan_rate);
+    imu_rate = args.get("--imu-rate", imu_rate);
+    camera_rate = args.get("--camera-rate", srf::env::get("SRF_RECYCLING_WS_CAMERA_RATE", camera_rate));
+    camera_depth_rate = args.get("--camera-depth-rate", srf::env::get("SRF_RECYCLING_WS_CAMERA_DEPTH_RATE", camera_depth_rate));
+    camera_width = args.get("--camera-width", camera_width);
+    camera_height = args.get("--camera-height", camera_height);
+    camera_fps = args.get("--camera-fps", camera_fps);
+    camera_quality = args.get("--camera-quality", camera_quality);
+    camera_color_decimation = args.get("--camera-color-decimation", camera_color_decimation);
+    camera_depth_decimation = args.get("--camera-depth-decimation", camera_depth_decimation);
+    executor_threads = args.get("--executor-threads", srf::env::get("SRF_RECYCLING_WS_EXECUTOR_THREADS", executor_threads));
+  } catch (const std::invalid_argument& error) {
+    std::cerr << "[srf_recycling_ws] " << error.what() << "\n";
+    usage();
+    return 2;
   }
-  std::size_t executor_threads = env_count("SRF_RECYCLING_WS_EXECUTOR_THREADS", 10);
-  for (int i = 1; i < argc; ++i) {
-    const std::string argument = argv[i];
-    if (argument == "--opencr" && i + 1 < argc) {
-      opencr_port = argv[++i];
-    } else if (argument == "--lidar" && i + 1 < argc) {
-      lidar_port = argv[++i];
-    } else if (argument == "--port" && i + 1 < argc) {
-      server_port = std::stoi(argv[++i]);
-    } else if (argument == "--urdf" && i + 1 < argc) {
-      urdf_path = argv[++i];
-    } else if (argument == "--maps" && i + 1 < argc) {
-      maps_dir = argv[++i];
-    } else if (argument == "--scan-topic" && i + 1 < argc) {
-      scan_topic = argv[++i];
-    } else if (argument == "--scan-rate" && i + 1 < argc) {
-      scan_rate = std::stod(argv[++i]);
-    } else if (argument == "--imu-topic" && i + 1 < argc) {
-      imu_topic = argv[++i];
-    } else if (argument == "--imu-rate" && i + 1 < argc) {
-      imu_rate = std::stod(argv[++i]);
-    } else if (argument == "--camera-serial" && i + 1 < argc) {
-      camera_serial = argv[++i];
-    } else if (argument == "--camera-rate" && i + 1 < argc) {
-      camera_rate = std::stod(argv[++i]);
-    } else if (argument == "--camera-depth-rate" && i + 1 < argc) {
-      camera_depth_rate = std::stod(argv[++i]);
-    } else if (argument == "--camera-width" && i + 1 < argc) {
-      camera_width = std::stoi(argv[++i]);
-    } else if (argument == "--camera-height" && i + 1 < argc) {
-      camera_height = std::stoi(argv[++i]);
-    } else if (argument == "--camera-fps" && i + 1 < argc) {
-      camera_fps = std::stoi(argv[++i]);
-    } else if (argument == "--camera-quality" && i + 1 < argc) {
-      camera_quality = std::stoi(argv[++i]);
-    } else if (argument == "--camera-color-decimation" && i + 1 < argc) {
-      camera_color_decimation = std::stoi(argv[++i]);
-    } else if (argument == "--camera-depth-decimation" && i + 1 < argc) {
-      camera_depth_decimation = std::stoi(argv[++i]);
-    } else if (argument == "--executor-threads" && i + 1 < argc) {
-      if (!parse_count(argv[++i], executor_threads)) {
-        std::cerr << "[srf_recycling_ws] executor-threads는 0..64 범위여야 한다\n";
-        return 2;
-      }
-    } else if (argument == "--no-lidar") {
-      enable_lidar = false;
-    } else if (argument == "--no-camera") {
-      enable_camera = false;
-    } else if (argument == "--no-announce") {
-      announce = false;
-    } else if (argument == "--token" && i + 1 < argc) {
-      token = argv[++i];
-    } else if (argument == "--record" && i + 1 < argc) {
-      record_path = argv[++i];
-    } else if (argument == "--ros2") {
-      enable_ros2 = true;
-    } else if (argument == "--ros2-namespace" && i + 1 < argc) {
-      ros2_namespace = argv[++i];
-    } else if (argument == "--slam") {
-      slam = true;
-    } else if (argument == "-h" || argument == "--help") {
-      usage();
-      return 0;
-    } else {
-      std::cerr << "unknown argument: " << argument << "\n";
+  for (const auto& list : {args.unknown(), args.positional()}) {
+    if (!list.empty()) {
+      std::cerr << "unknown argument: " << list.front() << "\n";
       usage();
       return 2;
     }
+  }
+  if (executor_threads < 0 || executor_threads > 64) {
+    std::cerr << "[srf_recycling_ws] executor-threads는 0..64 범위여야 한다\n";
+    return 2;
   }
   if (!(scan_rate > 0.0) || !(imu_rate > 0.0) ||
       (enable_camera &&
@@ -279,7 +224,7 @@ int main(int argc, char** argv) {
 
   srf::Context::Options options;
   options.name = "srf_recycling_ws";
-  options.executor_threads = executor_threads;
+  options.executor_threads = static_cast<std::size_t>(executor_threads);
   options.time_source = std::make_shared<srf::SystemTimeSource>();
   if (server_port > 0) {
     options.network.name = "srf_recycling_ws";
@@ -389,28 +334,18 @@ int main(int argc, char** argv) {
   engine_options.camera_depth_period = 1.0 / camera_depth_rate;
   // 실기 D435 인식: color/depth에서 물체를 찾아 pick에 넘긴다.
   // 카메라가 없거나 인식만 끄고 싶으면 SRF_RECYCLING_WS_GRASP_DETECTOR=0.
-  engine_options.enable_grasp_detector = env_or("SRF_RECYCLING_WS_GRASP_DETECTOR", "1") != "0";
+  engine_options.enable_grasp_detector = srf::env::flag("SRF_RECYCLING_WS_GRASP_DETECTOR", true);
   // 사이드카/LLM은 Pi 밖(PC/GPU 서버)에서 돌릴 수 있다.
   engine_options.llm_ollama_url =
-      env_or("SRF_RECYCLING_WS_OLLAMA_URL", engine_options.llm_ollama_url);
-  engine_options.llm_model = env_or("SRF_RECYCLING_WS_OLLAMA_MODEL", engine_options.llm_model);
-  engine_options.llm_mode = env_or("SRF_RECYCLING_WS_LLM_MODE", engine_options.llm_mode);
-  engine_options.llm_include_image = env_or("SRF_RECYCLING_WS_LLM_IMAGE", "1") != "0";
-  try {
-    engine_options.llm_timeout = std::max(
-        1.0, std::stod(env_or("SRF_RECYCLING_WS_LLM_TIMEOUT", std::to_string(engine_options.llm_timeout))));
-  } catch (const std::exception&) {
-    // 기본값 유지
-  }
-  engine_options.vla_url = env_or("SRF_RECYCLING_WS_VLA_URL", engine_options.vla_url);
-  engine_options.vlm_url = env_or("SRF_RECYCLING_WS_VLM_URL", engine_options.vlm_url);
-  try {
-    engine_options.vla_replan_steps = static_cast<std::size_t>(
-        std::max(0, std::stoi(env_or("SRF_RECYCLING_WS_VLA_REPLAN_STEPS",
-                                     std::to_string(engine_options.vla_replan_steps)))));
-  } catch (const std::exception&) {
-    // 기본값 유지
-  }
+      srf::env::get("SRF_RECYCLING_WS_OLLAMA_URL", engine_options.llm_ollama_url);
+  engine_options.llm_model = srf::env::get("SRF_RECYCLING_WS_OLLAMA_MODEL", engine_options.llm_model);
+  engine_options.llm_mode = srf::env::get("SRF_RECYCLING_WS_LLM_MODE", engine_options.llm_mode);
+  engine_options.llm_include_image = srf::env::flag("SRF_RECYCLING_WS_LLM_IMAGE", true);
+  engine_options.llm_timeout = std::max(1.0, srf::env::get("SRF_RECYCLING_WS_LLM_TIMEOUT", engine_options.llm_timeout));
+  engine_options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", engine_options.vla_url);
+  engine_options.vlm_url = srf::env::get("SRF_RECYCLING_WS_VLM_URL", engine_options.vlm_url);
+  engine_options.vla_replan_steps = static_cast<std::size_t>(
+      std::max(0, srf::env::get("SRF_RECYCLING_WS_VLA_REPLAN_STEPS", static_cast<int>(engine_options.vla_replan_steps))));
   engine_options.control_read_period = 0.02;
   engine_options.control_write_period = 0.02;
   engine_options.control_period = 0.01;

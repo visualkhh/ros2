@@ -24,9 +24,8 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/coordinator/coordinator.cpp
   engine/nodes/prompt_input/prompt_input.cpp
   engine/nodes/llm/llm_client.cpp
-  engine/nodes/common/llm_json.cpp
+  engine/nodes/llm/llm_plan.cpp
   engine/nodes/llm/command_rules.cpp
-  engine/nodes/common/http_client.cpp
   engine/nodes/vla/vla_node.cpp
   engine/nodes/vlm/vlm_node.cpp
   engine/nodes/pick_place/pick_place_node.cpp
@@ -270,9 +269,8 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   engine/nodes/coordinator/coordinator.cpp
   engine/nodes/prompt_input/prompt_input.cpp
     engine/nodes/llm/llm_client.cpp
-    engine/nodes/common/llm_json.cpp
+    engine/nodes/llm/llm_plan.cpp
     engine/nodes/llm/command_rules.cpp
-    engine/nodes/common/http_client.cpp
     engine/nodes/vla/vla_node.cpp
     engine/nodes/vlm/vlm_node.cpp
     engine/nodes/pick_place/pick_place_node.cpp
@@ -346,7 +344,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_coordinator.cpp
     engine/nodes/coordinator/coordinator.cpp
     engine/nodes/prompt_input/prompt_input.cpp
-    engine/nodes/common/llm_json.cpp
+    engine/nodes/llm/llm_plan.cpp
     engine/nodes/llm/command_rules.cpp
     engine/ml/onnx_policy.cpp
     engine/nodes/rl_nav/rl_nav_controller.cpp

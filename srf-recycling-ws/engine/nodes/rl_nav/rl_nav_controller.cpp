@@ -9,6 +9,7 @@
 #include <sstream>
 #include <utility>
 
+#include "srf/util/strings.hpp"
 #include "srf/tf/math.hpp"
 #include "srf/nodes/nav2/controllers/dwb_local_planner.hpp"
 #include "srf/nodes/nav2/controllers/mppi_controller.hpp"
@@ -24,14 +25,6 @@ namespace srf_recycling_ws {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 
-std::string number(double value) {
-  if (!std::isfinite(value)) {
-    return "nan";
-  }
-  char buffer[64];
-  std::snprintf(buffer, sizeof(buffer), "%.3f", value);
-  return buffer;
-}
 
 std::string join(const std::vector<std::string>& values) {
   std::string text;
@@ -501,11 +494,11 @@ void RlNavController::publish_diagnostics_locked(const Velocity& command, int re
   add_value(status, "fallback", fallback_controller_.value());
   add_value(status, "active", active ? "true" : "false");
   add_value(status, "reason", std::to_string(reason));
-  add_value(status, "infer_ms", number(inference_ms));
+  add_value(status, "infer_ms", srf::strings::fixed(inference_ms));
   add_value(status, "scan", scan_ok ? "true" : "false");
-  add_value(status, "scan_age", number(scan_ok ? node_->now() - scan_time_ : -1.0));
-  add_value(status, "v", number(command.linear));
-  add_value(status, "w", number(command.angular));
+  add_value(status, "scan_age", srf::strings::fixed(scan_ok ? node_->now() - scan_time_ : -1.0));
+  add_value(status, "v", srf::strings::fixed(command.linear));
+  add_value(status, "w", srf::strings::fixed(command.angular));
   if (!policy_error_.empty()) {
     add_value(status, "error", policy_error_);
   }

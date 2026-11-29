@@ -14,6 +14,7 @@
 #include "render/scene_renderer.hpp"
 #include "srf/nodes/map/map_io.hpp"
 #include "srf/nodes/map/map_marker.hpp"
+#include "srf/util/args.hpp"
 #include "world/recycling_world.hpp"
 
 using namespace srf_recycling_ws::sim;
@@ -22,15 +23,6 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kHorizontalFov = 69.0 * kPi / 180.0;  // D435 color
-
-std::vector<double> numbers(const std::string& text) {
-  std::vector<double> out;
-  std::stringstream stream(text);
-  for (std::string part; std::getline(stream, part, ',');) {
-    out.push_back(std::stod(part));
-  }
-  return out;
-}
 
 void save_rgb(const render::Frame& frame, const std::string& path) {
   QImage image(frame.rgb.data(), frame.width, frame.height, frame.width * 3, QImage::Format_RGB888);
@@ -60,33 +52,48 @@ int main(int argc, char** argv) {
   srf::msgs::Pose2D robot{-1.0, 0.0, 0.0};  // 기본: 작업 영역 앞
   std::map<std::string, double> joints{{"joint1", 0.0}, {"joint2", -1.0}, {"joint3", 0.3}, {"joint4", 0.7},
                                        {"gripper_left_joint", 0.015}, {"gripper_right_joint", 0.015}};
-  for (int i = 1; i < argc; ++i) {
-    const std::string arg = argv[i];
-    const auto value = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
-    if (arg == "--seed") scene.seed = static_cast<std::uint32_t>(std::stoul(value()));
-    else if (arg == "--scene") scene.scene = parse_scene(value()).value_or(Scene::Normal);
-    else if (arg == "--target") scene.target = parse_category(value());
-    else if (arg == "--items") scene.items = std::stoi(value());
-    else if (arg == "--distractors") scene.distractors = std::stoi(value());
-    else if (arg == "--people") scene.people = std::stoi(value());
-    else if (arg == "--forklifts") scene.forklifts = std::stoi(value());
-    else if (arg == "--out") out_dir = value();
-    else if (arg == "--run") run_seconds = std::stod(value());
-    else if (arg == "--request") request = value();
-    else if (arg == "--export-map") export_map = value();
-    else if (arg == "--size") { const auto v = numbers(value()); width = static_cast<int>(v.at(0)); height = static_cast<int>(v.at(1)); }
-    else if (arg == "--robot") { const auto v = numbers(value()); robot = {v.at(0), v.at(1), v.at(2)}; }
-    else if (arg == "--arm") {
-      const auto v = numbers(value());
-      joints["joint1"] = v.at(0); joints["joint2"] = v.at(1); joints["joint3"] = v.at(2); joints["joint4"] = v.at(3);
-      if (v.size() > 4) joints["gripper_left_joint"] = joints["gripper_right_joint"] = v[4];
-    } else {
-      std::printf("usage: %s [--seed N] [--scene normal|multi|ambiguous|absent] [--target can|pet|paper]\n"
+  const srf::Args args(argc, argv);
+  const auto print_usage = [&] {
+    std::printf("usage: %s [--seed N] [--scene normal|multi|ambiguous|absent] [--target can|pet|paper]\n"
                   "          [--items N] [--distractors N] [--people 0-4] [--forklifts 0-1] [--out DIR]\n"
                   "          [--run SEC] [--request supply|empty:can|pet|paper] [--export-map DIR] [--size W,H] [--robot X,Y,YAW] [--arm J1,J2,J3,J4[,GRIP]]\n"
                   "  --robot 기본: 작업 영역 중심에서 0.55 m 앞에서 작업 영역을 본다\n", argv[0]);
-      return arg == "--help" || arg == "-h" ? 0 : 2;
+  };
+  if (args.help()) {
+    print_usage();
+    return 0;
+  }
+  try {
+    scene.seed = args.get("--seed", scene.seed);
+    if (const auto v = args.value("--scene")) scene.scene = parse_scene(*v).value_or(Scene::Normal);
+    if (const auto v = args.value("--target")) scene.target = parse_category(*v);
+    scene.items = args.get("--items", scene.items);
+    scene.distractors = args.get("--distractors", scene.distractors);
+    scene.people = args.get("--people", scene.people);
+    scene.forklifts = args.get("--forklifts", scene.forklifts);
+    out_dir = args.get("--out", out_dir);
+    run_seconds = args.get("--run", run_seconds);
+    request = args.get("--request", request);
+    export_map = args.get("--export-map", export_map);
+    if (const auto v = args.numbers("--size"); v && v->size() >= 2) {
+      width = static_cast<int>((*v)[0]);
+      height = static_cast<int>((*v)[1]);
     }
+    if (const auto v = args.numbers("--robot"); v && v->size() >= 3) robot = {(*v)[0], (*v)[1], (*v)[2]};
+    if (const auto v = args.numbers("--arm"); v && v->size() >= 4) {
+      joints["joint1"] = (*v)[0];
+      joints["joint2"] = (*v)[1];
+      joints["joint3"] = (*v)[2];
+      joints["joint4"] = (*v)[3];
+      if (v->size() > 4) joints["gripper_left_joint"] = joints["gripper_right_joint"] = (*v)[4];
+    }
+  } catch (const std::invalid_argument& error) {
+    std::fprintf(stderr, "%s\n", error.what());
+    return 2;
+  }
+  if (!args.unknown().empty() || !args.positional().empty()) {
+    print_usage();
+    return 2;
   }
   RecyclingWorld world;
   world.randomize(scene);

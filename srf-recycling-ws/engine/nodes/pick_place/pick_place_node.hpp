@@ -12,6 +12,7 @@
 #include "srf/msgs/moveit_msgs.hpp"
 #include "srf/msgs/nav2_msgs.hpp"
 #include "srf/node.hpp"
+#include "srf/util/json.hpp"
 
 namespace srf_recycling_ws {
 
@@ -41,8 +42,7 @@ class PickPlaceNode final : public srf::Node {
 
   srf::msgs::String handle_command(const srf::msgs::String& request);
   void worker_loop();
-  void publish_status(std::uint64_t id, const std::string& stage,
-                      const std::string& extra_json = {});
+  void publish_status(std::uint64_t id, const std::string& stage, srf::Json extra = srf::Json::object());
   bool switch_arm(std::string& error);
   bool move_to(std::uint64_t id, const std::string& stage, double x, double y,
                double z, double pitch_deg, double grip_m, std::string& error);

@@ -24,6 +24,7 @@
 
 #include "render/scene_renderer.hpp"
 #include "srf/nodes/map/map_marker.hpp"
+#include "srf/util/args.hpp"
 #include "world/recycling_world.hpp"
 
 using namespace srf_recycling_ws::sim;
@@ -93,28 +94,37 @@ int main(int argc, char** argv) {
   bool save_depth = false;
   std::string markers_path = SRF_RECYCLING_WS_MARKERS_PATH;
   int min_pixels = 40;  // 이보다 적게 보이면 visible=false
-  for (int i = 1; i < argc; ++i) {
-    const std::string arg = argv[i];
-    const auto value = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
-    if (arg == "--out") out_dir = value();
-    else if (arg == "--count") count = std::stoi(value());
-    else if (arg == "--seed") seed = static_cast<std::uint32_t>(std::stoul(value()));
-    else if (arg == "--size") {
-      const std::string v = value();
-      width = std::stoi(v.substr(0, v.find(',')));
-      height = std::stoi(v.substr(v.find(',') + 1));
-    } else if (arg == "--depth") save_depth = true;
-    else if (arg == "--markers") markers_path = value();
-    else if (arg == "--min-pixels") min_pixels = std::stoi(value());
-    else if (arg == "--headless") {  // 항상 헤드리스다 (옵션은 호환용)
-    } else {
-      std::printf(
+  const srf::Args args(argc, argv);
+  const auto print_usage = [&] {
+    std::printf(
           "usage: %s [--out DIR] [--count N] [--seed N] [--size W,H] [--depth] [--markers markers.yaml]\n"
           "          [--min-pixels N]   (항상 헤드리스)\n"
           "  출력: DIR/images/*.png, DIR/labels.jsonl (물품·지도 마커·구역 정답, 카메라)\n",
           argv[0]);
-      return arg == "--help" || arg == "-h" ? 0 : 2;
+  };
+  if (args.help()) {
+    print_usage();
+    return 0;
+  }
+  try {
+    out_dir = args.get("--out", out_dir);
+    count = args.get("--count", count);
+    seed = args.get("--seed", seed);
+    if (const auto v = args.numbers("--size"); v && v->size() >= 2) {
+      width = static_cast<int>((*v)[0]);
+      height = static_cast<int>((*v)[1]);
     }
+    save_depth = args.flag("--depth");
+    markers_path = args.get("--markers", markers_path);
+    min_pixels = args.get("--min-pixels", min_pixels);
+    (void)args.flag("--headless");  // 항상 헤드리스다 (옵션은 호환용)
+  } catch (const std::invalid_argument& error) {
+    std::fprintf(stderr, "%s\n", error.what());
+    return 2;
+  }
+  if (!args.unknown().empty() || !args.positional().empty()) {
+    print_usage();
+    return 2;
   }
   std::filesystem::create_directories(std::filesystem::path(out_dir) / "images");
   if (save_depth) std::filesystem::create_directories(std::filesystem::path(out_dir) / "depth");

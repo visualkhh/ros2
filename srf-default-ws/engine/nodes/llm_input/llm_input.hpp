@@ -14,6 +14,7 @@
 #include "srf/msgs.hpp"
 #include "srf/msgs/moveit_msgs.hpp"
 #include "srf/node.hpp"
+#include "srf/util/json.hpp"
 
 #include "llm_client.hpp"
 
@@ -62,8 +63,7 @@ class LlmInput final : public srf::Node {
   srf::msgs::String handle_command(const srf::msgs::String& request);
   void worker_loop();
   void process(const Request& request);
-  void publish_status(std::uint64_t id, const std::string& stage,
-                      const std::string& extra_json = {});
+  void publish_status(std::uint64_t id, const std::string& stage, srf::Json extra = srf::Json::object());
   void dispatch(std::uint64_t id, const std::string& intent, double meters,
                 double degrees, const std::string& direction,
                 const std::string& preset, const std::string& melody,

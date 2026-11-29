@@ -14,6 +14,7 @@
 #include "srf/node.hpp"
 #include "srf/tf/tf.hpp"
 #include "srf/tf/tf_ros.hpp"
+#include "srf/util/json.hpp"
 
 namespace srf_recycling_ws {
 
@@ -54,9 +55,9 @@ class VlaNode final : public srf::Node {
   using Action = std::array<double, 8>;  // v, w, j1, j2, j3, j4, gripper, buzzer
 
   srf::msgs::String execute(Handle& handle);
-  std::optional<std::vector<Action>> request(const std::string& instruction, const std::string& state_json,
+  std::optional<std::vector<Action>> request(const std::string& instruction, const srf::Json& state,
                                              std::string& error);
-  std::optional<std::string> state_json(const std::optional<srf::msgs::Point>& target_odom, const std::string& bin,
+  std::optional<srf::Json> state_json(const std::optional<srf::msgs::Point>& target_odom, const std::string& bin,
                                         std::string& error);
   void apply(const Action& action, bool& buzzer_on, std::string& clipped);
   void stop_motion();

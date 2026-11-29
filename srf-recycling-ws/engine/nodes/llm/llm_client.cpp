@@ -3,8 +3,10 @@
 #include <string>
 #include <utility>
 
-#include "nodes/common/http_client.hpp"
-#include "nodes/common/llm_json.hpp"
+#include "srf/util/http.hpp"
+#include "srf/util/json.hpp"
+
+#include "llm_plan.hpp"
 
 namespace srf_recycling_ws {
 
@@ -17,24 +19,35 @@ OllamaReply OllamaClient::chat(const std::string& system, const std::string& use
                                const std::string& format_schema,
                                const std::string& image_b64) const {
   OllamaReply reply;
-  std::string user_message =
-      "{\"role\":\"user\",\"content\":\"" + llm::escape_json(user) + "\"";
-  if (!image_b64.empty()) {
-    user_message += ",\"images\":[\"" + image_b64 + "\"]";
+  const auto schema = srf::Json::parse(format_schema);
+  if (!schema) {
+    reply.error = "format 스키마가 JSON 이 아니다";
+    return reply;
   }
-  user_message += "}";
-  const std::string body =
-      "{\"model\":\"" + llm::escape_json(model_) +
-      "\",\"stream\":false,\"format\":" + format_schema +
-      ",\"options\":{\"temperature\":0,\"num_predict\":160},\"messages\":["
-      "{\"role\":\"system\",\"content\":\"" + llm::escape_json(system) + "\"}," +
-      user_message + "]}";
+  srf::Json system_message = srf::Json::object();
+  system_message["role"] = "system";
+  system_message["content"] = system;
+  srf::Json user_message = srf::Json::object();
+  user_message["role"] = "user";
+  user_message["content"] = user;
+  if (!image_b64.empty()) {
+    user_message["images"].push(image_b64);
+  }
+  srf::Json request = srf::Json::object();
+  request["model"] = model_;
+  request["stream"] = false;
+  request["format"] = *schema;
+  request["options"]["temperature"] = 0;
+  request["options"]["num_predict"] = 160;
+  request["messages"].push(std::move(system_message));
+  request["messages"].push(std::move(user_message));
+  const std::string body = request.dump();
   std::string url = base_url_;
   while (!url.empty() && url.back() == '/') {
     url.pop_back();
   }
   url += "/api/chat";
-  const HttpResponse http = http_post_json(url, body, timeout_s_);
+  const srf::http::Response http = srf::http::post_json(url, body, timeout_s_);
   reply.http_status = http.status;
   if (!http.ok) {
     reply.error = http.error;

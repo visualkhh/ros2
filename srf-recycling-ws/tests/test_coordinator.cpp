@@ -13,6 +13,7 @@
 #include "srf/context.hpp"
 #include "srf/msgs/nav2_msgs.hpp"
 #include "srf/node.hpp"
+#include "srf/util/json.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -134,12 +135,18 @@ SRF_TEST(coordinator_sort_until_absent) {
 
   const std::string status = run_prompt(context, "캔 넣어");
   CHECK((status.find("\"stage\":\"done\"") != std::string::npos));
-  CHECK((status.find("\"placed\":{\"can\":2}") != std::string::npos));
-  CHECK((status.find("\"finished\":\"absent\"") != std::string::npos));
+  const auto result = srf::Json::parse(status).value_or(srf::Json());
+  CHECK_NEAR(2.0, result["placed"]["can"].as_double(), 1e-9);
+  CHECK_EQ(std::string("absent"), result["finished"].as_string());
   // 순서: 매트 → 집기 → 바구니 → 넣기 (×2) → 매트 (없음)
   CHECK_EQ(std::size_t{4}, vla.goals.size());
-  CHECK((vla.goals[0].find("\"kind\":\"pick\"") != std::string::npos && vla.goals[0].find("[0.2,0.0,0.03]") != std::string::npos));
-  CHECK((vla.goals[1].find("\"kind\":\"place\"") != std::string::npos && vla.goals[1].find("bin_can") != std::string::npos));
+  const auto pick = srf::Json::parse(vla.goals[0]).value_or(srf::Json());
+  const auto place = srf::Json::parse(vla.goals[1]).value_or(srf::Json());
+  CHECK_EQ(std::string("pick"), pick["kind"].as_string());
+  CHECK_NEAR(0.2, pick["target_xyz"].as_array().at(0).as_double(), 1e-9);
+  CHECK_NEAR(0.03, pick["target_xyz"].as_array().at(2).as_double(), 1e-9);
+  CHECK_EQ(std::string("place"), place["kind"].as_string());
+  CHECK_EQ(std::string("bin_can"), place["bin"].as_string());
   const std::vector<double> expected{1.0, 2.0, 1.0, 2.0, 1.0};
   CHECK((nav.xs == expected));
 }
