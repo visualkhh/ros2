@@ -280,7 +280,13 @@ export function init(host) {
     }
     setLevel(stateRow, STAGES[event.stage] || event.stage || '-', LEVEL[event.stage] || (FINAL.has(event.stage) ? '' : 'warn'));
     setLevel(progressRow, progressText(event), event.error && !FINAL.has(event.stage) ? 'warn' : LEVEL[event.stage] || '');
-    if (FINAL.has(event.stage)) addLog(`${id}${event.text || ''} → ${progressText(event)}`);
+    if (FINAL.has(event.stage)) {
+      // 최종 답은 '응답' 줄에 남긴다. 진행 줄에만 두면 접수 ID와 헷갈린다.
+      if (event.answer) setLevel(reply, `답: ${event.answer}`, 'ok');
+      else if (event.error) setLevel(reply, `오류: ${event.error}`, 'bad');
+      else setLevel(reply, STAGES[event.stage] || event.stage, LEVEL[event.stage] || '');
+      addLog(`${id}${event.text || ''} → ${progressText(event)}`);
+    }
   });
 
   host.onTopic('coordinator/skills', (message) => {
