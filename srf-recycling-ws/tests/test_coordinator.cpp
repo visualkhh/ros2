@@ -20,6 +20,7 @@
 #include "srf/msgs/nav2_srv.hpp"
 #include "srf/node.hpp"
 #include "srf/nodes/map/map_marker.hpp"
+#include "srf/nodes/scheduler/scheduler.hpp"
 #include "srf/util/json.hpp"
 #include "test_framework.hpp"
 
@@ -664,4 +665,47 @@ SRF_TEST(coordinator_rejects_unknown_place) {
   (void)run_prompt(context, "주방으로 가");
   std::lock_guard<std::mutex> lock(nav.mutex);
   CHECK(nav.xs.empty());  // 움직이지 않았다
+}
+
+SRF_TEST(coordinator_schedule_skills_register_list_and_run) {
+  srf::Context context;
+  FakeLlm llm(context, R"({"intent":"schedule_add","name":"daily_sort","when":"0 9 * * *","task":"삐 소리 내"})");
+  FakeBuzzer buzzer(context);
+  srf::nodes::Scheduler scheduler(context, "scheduler", {{"tick_period", 0.0}});
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  // "매일 아침 9시에 삐 소리 내" → 스케줄 등록
+  auto done = srf::Json::parse(run_prompt(context, "매일 아침 9시에 삐 소리 내")).value_or(srf::Json());
+  CHECK_EQ(std::string("done"), done["stage"].as_string());
+  CHECK(done["answer"].as_string().find("daily_sort: 0 9 * * *") != std::string::npos);
+  // "10분 뒤에 ..." → @in 10m 을 coordinator 가 @at 시각으로
+  llm.set(R"({"intent":"schedule_add","name":"later","when":"@in 10m","task":"삐 소리 내"})");
+  (void)run_prompt(context, "10분 뒤에 삐 소리 내");
+  const auto jobs = scheduler.call("list", srf::Json::object())["jobs"].as_array();
+  CHECK_EQ(std::size_t{2}, jobs.size());
+  CHECK(jobs.size() == 2 && jobs[1]["cron"].as_string().rfind("@at 20", 0) == 0);
+  // 목록을 말로
+  llm.set(R"({"intent":"schedule_list"})");
+  done = srf::Json::parse(run_prompt(context, "스케줄 뭐 있어?")).value_or(srf::Json());
+  CHECK(done["answer"].as_string().find("later: @at") != std::string::npos);
+  // 없는 이름은 실패로
+  llm.set(R"({"intent":"schedule_remove","name":"nope"})");
+  CHECK_EQ(std::string("error"), srf::Json::parse(run_prompt(context, "nope 지워")).value_or(srf::Json())["stage"].as_string());
+  // 강제 실행: scheduler → coordinator/task (action) → 그 문장을 해석·실행 → 결과가 기록에
+  llm.set(R"({"intent":"buzzer","melody":"beep"})");
+  srf::Json run = srf::Json::object();
+  run["name"] = "daily_sort";
+  CHECK(scheduler.call("run", run)["ok"].as_bool());
+  std::string state;
+  for (int i = 0; i < 100; ++i) {
+    scheduler.tick(std::time(nullptr));
+    const auto runs = scheduler.call("history", run)["runs"].as_array();
+    state = runs.empty() ? "" : runs.front()["state"].as_string();
+    if (state != "running") break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  CHECK_EQ(std::string("done"), state);
+  std::lock_guard<std::mutex> lock(buzzer.mutex);
+  CHECK((std::find(buzzer.melodies.begin(), buzzer.melodies.end(), "beep") != buzzer.melodies.end()));
 }

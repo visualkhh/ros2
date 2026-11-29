@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <QApplication>
 #include <QTimer>
 
@@ -245,6 +246,7 @@ int main(int argc, char** argv) {
   srf_recycling_ws::EngineOptions options;
   options.urdf_path = SRF_RECYCLING_WS_URDF_PATH;
   options.maps_dir = SRF_RECYCLING_WS_MAPS_DIR;
+  options.schedules_file = (std::filesystem::path(SRF_RECYCLING_WS_MAPS_DIR) / ".." / "schedules.json").lexically_normal().string();
   options.enable_moveit = true;
   // 맵 목록/로드/저장은 SLAM 여부와 무관하게 항상 쓸 수 있어야 한다.
   options.enable_map = true;

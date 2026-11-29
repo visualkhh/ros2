@@ -40,4 +40,5 @@ srf-default-ws/artifacts/models/vlm/hf-cache
 srf-recycling-ws/artifacts/models/
 srf-recycling-ws/artifacts/logs/
 srf-recycling-ws/artifacts/run/
+srf-recycling-ws/artifacts/schedules.json
 srf-recycling-ws/artifacts/datasets/

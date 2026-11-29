@@ -23,6 +23,7 @@
 #include "srf/nodes/map/map_catalog.hpp"
 #include "srf/nodes/map/map_saver.hpp"
 #include "srf/nodes/explore/frontier_explorer.hpp"
+#include "srf/nodes/scheduler/scheduler.hpp"
 #include "srf/nodes/map/map_marker.hpp"
 #include "srf/nodes/map/map_server.hpp"
 #include "srf/nodes/moveit/move_group.hpp"
@@ -466,6 +467,11 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   // 탐사: SLAM 지도의 프론티어를 따라 돈다 (coordinator explore 스킬이 부른다)
   explorer_ = std::make_unique<srf::nodes::FrontierExplorer>(
       context_, "explore", std::map<std::string, srf::ParamValue>{{"robot_base_frame", std::string("base_footprint")}});
+  // 스케줄: 정해진 시각에 coordinator/task 로 문장을 보낸다 ("매일 9시에 분리수거해")
+  scheduler_ = std::make_unique<srf::nodes::Scheduler>(
+      context_, "scheduler",
+      std::map<std::string, srf::ParamValue>{{"file", options_.schedules_file},
+                                             {"default_action", std::string("coordinator/task")}});
   mux_ = std::make_unique<srf::nodes::TwistMux>(
       context_, "twist_mux",
       std::map<std::string, srf::ParamValue>{

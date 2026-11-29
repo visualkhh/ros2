@@ -20,6 +20,7 @@ class Cartographer;
 class Ekf;
 class FrontierExplorer;
 class MapCatalog;
+class Scheduler;
 class MapMarker;
 class MapSaver;
 class MapServer;
@@ -62,6 +63,7 @@ class AiContextNode;
 struct EngineOptions {
   std::string urdf_path;
   std::string maps_dir;
+  std::string schedules_file;  // 스케줄(작업·기록) 저장 파일. 빈 문자열이면 저장 안 함
   bool slam = false;
   bool enable_moveit = true;
   bool enable_map = true;
@@ -195,6 +197,7 @@ class Engine {
   std::unique_ptr<srf::nodes::nav2::BehaviorServer> behavior_;
   std::unique_ptr<srf::nodes::nav2::BtNavigator> bt_navigator_;
   std::unique_ptr<srf::nodes::FrontierExplorer> explorer_;
+  std::unique_ptr<srf::nodes::Scheduler> scheduler_;
   std::unique_ptr<srf::nodes::TwistMux> mux_;
   std::unique_ptr<srf::nodes::VelocitySmoother> smoother_;
   std::unique_ptr<srf::nodes::CollisionMonitor> collision_;

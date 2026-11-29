@@ -1,5 +1,7 @@
 #include "ai_context_node.hpp"
 
+#include <ctime>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -338,6 +340,10 @@ AiContextNode::AiContextNode(srf::Context& context, std::string scan_topic,
     std::lock_guard<std::mutex> lock(state_mutex_);
     task_ = srf::Json::parse(m.data).value_or(srf::Json());
   }, srf::QOS_LATCHED);
+  schedules_subscription_ = subscribe<srf::msgs::String>("scheduler/status", [this](const srf::msgs::String& m) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    schedules_ = srf::Json::parse(m.data).value_or(srf::Json());
+  }, srf::QOS_LATCHED);
   timer_ = create_timer(0.2, [this] { update(); });
   logger().info("AiContextNode: ready scan=%s color=%s depth=%s",
                 scan_topic_.c_str(), color_topic_.c_str(), depth_topic_.c_str());
@@ -415,6 +421,15 @@ void AiContextNode::update() {
   const double current = now();
   srf::Json out = srf::Json::object();
   out["stamp"] = rounded(current, 3);
+  {
+    // 사람 시각 (스케줄 "10시에", "내일" 을 알아들으려면)
+    const std::time_t wall = std::time(nullptr);
+    std::tm local{};
+    localtime_r(&wall, &local);
+    char text[64];
+    std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M (%a)", &local);
+    out["time"] = text;
+  }
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     double pose_x = odom_x_;
@@ -585,6 +600,13 @@ void AiContextNode::update() {
       out["objects"]["items"] = objects_["objects"];
     }
     if (task_.is_object()) out["task"] = task_;
+    // 스케줄: 이름·cron·할 일·다음 실행·마지막 결과 (LLM 이 "그 스케줄"을 이름으로 찾게)
+    out["schedules"] = srf::Json::array();
+    for (const auto& job : schedules_["jobs"].as_array()) {
+      srf::Json j = srf::Json::object();
+      for (const char* key : {"name", "cron", "goal", "enabled", "next_run", "last_state", "running"}) j[key] = job[key];
+      out["schedules"].push(std::move(j));
+    }
   }
   {
     std::string frames;  // child<-parent

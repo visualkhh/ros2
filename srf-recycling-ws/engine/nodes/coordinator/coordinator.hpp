@@ -45,6 +45,7 @@ namespace srf_recycling_ws {
 // service: coordinator/stop (Trigger) — 비상 정지 (하던 작업 취소 + 바퀴·팔·VLA·Nav 즉시 정지)
 // topic:   coordinator/skills (String JSON, 래치) — 할 수 있는 스킬 (llm 이 시스템 프롬프트로 쓴다)
 //          coordinator/plan   (String JSON, 래치) — 지금 작업의 단계 목록과 상태
+//          coordinator/status (String JSON) — 진행·결과 (feedback 과 같은 내용 + goal_id·text, 누가 맡겼든)
 class Coordinator final : public srf::Node {
  public:
   explicit Coordinator(srf::Context& context, std::map<std::string, srf::ParamValue> parameters = {});
@@ -92,6 +93,7 @@ class Coordinator final : public srf::Node {
   bool navigate_to_marker(const std::string& marker, std::string& error);
   std::optional<std::string> vla_execute(const std::string& goal_json, std::string& error);
   void nav_behavior(const std::string& intent);
+  void schedule(const srf::Json& plan);
   std::string play_melody(const std::string& name, std::string& error);
   void start_drive(double meters, double sign);
   void start_turn(const std::string& direction, double degrees);
@@ -129,6 +131,7 @@ class Coordinator final : public srf::Node {
   std::atomic<std::uint64_t> next_id_{1};
   std::uint64_t task_id_ = 0;
   std::string goal_id_;  // 지금 coordinator/task goal (취소는 이 id 로)
+  std::string text_;     // 그 goal 의 문장
 
   mutable std::mutex context_mutex_;
   std::string robot_context_;

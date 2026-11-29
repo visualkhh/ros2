@@ -138,6 +138,7 @@ class AiContextNode final : public srf::Node {
   srf::Json objects_;  // vlm/objects 마지막 것
   double objects_stamp_ = 0.0;
   srf::Json task_;     // coordinator/plan 마지막 것
+  srf::Json schedules_;  // scheduler/status 마지막 것
 
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
@@ -148,6 +149,7 @@ class AiContextNode final : public srf::Node {
   srf::Subscription<srf::msgs::String> slam_subscription_;
   srf::Subscription<srf::msgs::String> objects_subscription_;
   srf::Subscription<srf::msgs::String> task_subscription_;
+  srf::Subscription<srf::msgs::String> schedules_subscription_;
   srf::Subscription<srf::msgs::Odometry> odom_subscription_;
   srf::Subscription<srf::msgs::LaserScan> scan_subscription_;
   srf::Subscription<srf::msgs::JointState> joint_subscription_;

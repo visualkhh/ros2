@@ -1,5 +1,9 @@
 #include "coordinator.hpp"
 
+#include <ctime>
+
+#include "srf/nodes/scheduler/cron.hpp"
+
 #include <algorithm>
 #include <any>
 #include <cctype>
@@ -169,6 +173,11 @@ void Coordinator::report(const std::string& requested, srf::Json fields) {
   last_stage_ = stage;
   last_report_ = t;
   if (current_ != nullptr) current_->publish_feedback(srf::msgs::String{json});
+  // 누가 맡긴 작업이든(사람·스케줄) 화면이 볼 수 있게 같은 내용을 토픽으로도 (goal_id·문장 포함)
+  srf::Json broadcast = parsed(json);
+  broadcast["goal_id"] = goal_id_;
+  broadcast["text"] = text_;
+  publish<srf::msgs::String>("coordinator/status", srf::msgs::String{broadcast.dump()});
 }
 
 srf::msgs::String Coordinator::execute(TaskHandle& handle) {
@@ -179,6 +188,7 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
     final_json_.clear();
     task_id_ = next_id_.fetch_add(1);
     goal_id_ = handle.goal_id();
+    text_ = srf::strings::trim(handle.goal().data);
   }
   action_cancel_.store(false);
   dance_cancel_.store(false);
@@ -307,6 +317,73 @@ std::optional<std::string> Coordinator::vla_execute(const std::string& goal_json
     error = std::string("vla 노드 없음: ") + exception.what();
   }
   return std::nullopt;
+}
+
+// 스케줄 스킬 → scheduler 서비스 (등록·수정·조회는 바로 끝나는 요청이라 서비스, 실행되는 작업은 action 으로 나에게 온다)
+void Coordinator::schedule(const srf::Json& plan) {
+  const std::string intent = plan["intent"].as_string();
+  const std::string method = intent.substr(std::string("schedule_").size());
+  srf::Json request = srf::Json::object();
+  request["name"] = plan["name"];
+  std::string when = plan["when"].as_string();
+  // "@in 10m" 은 LLM 이 날짜 계산을 틀리지 않게 받는 상대 시각 → 지금 + 그만큼 = @at
+  if (when.rfind("@in", 0) == 0) {
+    const std::string amount = srf::strings::trim(when.substr(3));
+    const auto number = srf::strings::to_int(amount.substr(0, amount.size() - 1));
+    const char unit = amount.empty() ? 'm' : amount.back();
+    const long long seconds = number ? *number * (unit == 'h' ? 3600 : unit == 's' ? 1 : 60) : -1;
+    if (seconds <= 0) {
+      report("error", fields({{"tool", intent}, {"error", "시각 형식이 아니다: " + when}}));
+      return;
+    }
+    // 분 단위로 올림 (@at 은 분까지)
+    const std::time_t at = (std::time(nullptr) + seconds + 59) / 60 * 60;
+    when = "@at " + srf::nodes::local_minute(at);
+  }
+  if (method == "add") {
+    request["cron"] = when;
+    request["goal"] = plan["task"];
+  } else if (method == "update") {
+    if (!when.empty()) request["cron"] = when;
+    if (plan.contains("task")) request["goal"] = plan["task"];
+    if (plan.contains("enabled")) request["enabled"] = plan["enabled"];
+  } else if (method == "history") {
+    request["limit"] = 10;
+  }
+  step(0, "running");
+  srf::Json reply;
+  try {
+    reply = parsed(context().services().call<srf::msgs::String, srf::msgs::String>("scheduler/" + method,
+                                                                                     srf::msgs::String{request.dump()}).data);
+  } catch (const std::exception& error) {
+    step(0, "failed");
+    report("error", fields({{"tool", intent}, {"error", std::string("scheduler 노드 없음: ") + error.what()}}));
+    return;
+  }
+  if (!reply["ok"].as_bool()) {
+    step(0, "failed", reply["error"]);
+    report("error", fields({{"tool", intent}, {"error", reply["error"].as_string("실패")}}));
+    return;
+  }
+  // 사람이 읽을 답 한 줄씩
+  std::string answer;
+  const auto job_line = [](const srf::Json& j) {
+    return j["name"].as_string() + ": " + j["cron"].as_string() + " → " + j["goal"].as_string() +
+           (j["enabled"].as_bool(true) ? "" : " (꺼짐)") + (j["next_run"].as_string().empty() ? "" : " · 다음 " + j["next_run"].as_string()) +
+           (j["last_state"].as_string().empty() ? "" : " · 마지막 " + j["last_state"].as_string()) +
+           (j["running"].as_bool() ? " · 지금 실행 중" : "");
+  };
+  if (reply.contains("job")) answer = job_line(reply["job"]);
+  for (const auto& j : reply["jobs"].as_array()) answer += (answer.empty() ? "" : "\n") + job_line(j);
+  for (const auto& r : reply["runs"].as_array()) {
+    answer += (answer.empty() ? "" : "\n") + r["started"].as_string() + " " + r["job"].as_string() + " " + r["state"].as_string() +
+              " (" + std::to_string(r["seconds"].as_int()) + " s)";
+  }
+  if (method == "list" && answer.empty()) answer = "등록된 스케줄이 없다";
+  if (method == "history" && answer.empty()) answer = "기록이 없다";
+  step(0, "done");
+  srf::Json out = fields({{"tool", intent}, {"answer", answer.empty() ? method + " ok" : answer}, {"result", reply}});
+  report("done", std::move(out));
 }
 
 // 숨기·접근 (nav_behavior action): 진행은 feedback, 끝은 result, 취소는 emergency_stop 이 goal 취소
@@ -659,6 +736,38 @@ srf::Json Coordinator::skills() {
                   {{"숨어", R"({"intent":"hide"})"}}));
   list.push(skill("approach", "drive forward close to the wall/object ahead", srf::Json::object(),
                   {{"앞에 붙어", R"({"intent":"approach"})"}}));
+  // 스케줄 (scheduler 노드): 정해진 시각에 task 문장을 나(coordinator)에게 다시 보낸다
+  const char* kWhen = "when to run: crontab 'min hour day month weekday' (weekday 0=Sun), @daily, @hourly, "
+                      "'@at YYYY-MM-DD HH:MM' (once), or '@in 10m' / '@in 2h' (once, from now)";
+  list.push(skill("schedule_add", "register a repeating or one-time task (crontab-like). task = the command sentence to run then",
+                  fields({{"name", arg("string", "short unique id, english snake_case", {}, true)},
+                          {"when", arg("string", kWhen, {}, true)},
+                          {"task", arg("string", "the command to run at that time, in the user's words", {}, true)}}),
+                  {{"매일 아침 9시에 분리수거해", R"({"intent":"schedule_add","name":"daily_sort","when":"0 9 * * *","task":"전부 분리수거해"})"},
+                   {"평일 오후 6시 반마다 지도 저장해", R"({"intent":"schedule_add","name":"weekday_save","when":"30 18 * * 1-5","task":"지금까지 한 거 저장해"})"},
+                   {"30분마다 주변을 조사해", R"({"intent":"schedule_add","name":"explore_30m","when":"*/30 * * * *","task":"주변을 둘러보며 환경을 조사해"})"},
+                   {"10분 뒤에 충전소로 가", R"({"intent":"schedule_add","name":"dock_10m","when":"@in 10m","task":"충전소로 가"})"}}));
+  list.push(skill("schedule_update", "change a registered schedule (when, task, or turn it on/off)",
+                  fields({{"name", arg("string", "a name from the Schedules list", {}, true)},
+                          {"when", arg("string", kWhen)},
+                          {"task", arg("string", "new command sentence")},
+                          {"enabled", arg("boolean", "false = pause, true = resume")}}),
+                  {{"daily_sort 를 10시로 바꿔", R"({"intent":"schedule_update","name":"daily_sort","when":"0 10 * * *"})"},
+                   {"아침 분리수거 스케줄 잠깐 꺼", R"({"intent":"schedule_update","name":"daily_sort","enabled":false})"}}));
+  list.push(skill("schedule_remove", "delete a registered schedule",
+                  fields({{"name", arg("string", "a name from the Schedules list", {}, true)}}),
+                  {{"아침 분리수거 스케줄 지워", R"({"intent":"schedule_remove","name":"daily_sort"})"}}));
+  list.push(skill("schedule_list", "tell the registered schedules (next run, last result, running now)", srf::Json::object(),
+                  {{"스케줄 뭐 있어?", R"({"intent":"schedule_list"})"}}));
+  list.push(skill("schedule_history", "tell past runs of schedules (success, failure, time)",
+                  fields({{"name", arg("string", "a name from the Schedules list; empty = all")}}),
+                  {{"아침 분리수거 잘 됐어?", R"({"intent":"schedule_history","name":"daily_sort"})"}}));
+  list.push(skill("schedule_run", "run a registered schedule now (force)",
+                  fields({{"name", arg("string", "a name from the Schedules list", {}, true)}}),
+                  {{"daily_sort 지금 돌려", R"({"intent":"schedule_run","name":"daily_sort"})"}}));
+  list.push(skill("schedule_cancel", "stop a running scheduled task (force)",
+                  fields({{"name", arg("string", "a name from the Schedules list", {}, true)}}),
+                  {{"돌고 있는 스케줄 취소해", R"({"intent":"schedule_cancel","name":"daily_sort"})"}}));
   return list;
 }
 
@@ -939,6 +1048,10 @@ void Coordinator::dispatch(const srf::Json& plan) {
       step(0, "failed");
       report("error", fields({{"tool", "save_map"}, {"error", "지도 저장 실패 (map_catalog/save_map)"}}));
     }
+    return;
+  }
+  if (intent.rfind("schedule_", 0) == 0) {
+    schedule(plan);
     return;
   }
   if (intent == "unsupported") {

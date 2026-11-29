@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
@@ -317,6 +318,8 @@ int main(int argc, char** argv) {
   srf_recycling_ws::EngineOptions engine_options;
   engine_options.urdf_path = urdf_path;
   engine_options.maps_dir = maps_dir;
+  engine_options.schedules_file =
+      srf::env::get("SRF_RECYCLING_WS_SCHEDULES", (std::filesystem::path(maps_dir) / ".." / "schedules.json").lexically_normal().string());
   engine_options.slam = slam;
   engine_options.enable_moveit = true;
   engine_options.enable_map = true;

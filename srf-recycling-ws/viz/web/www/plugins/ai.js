@@ -260,7 +260,8 @@ export function init(host) {
     if (plan.args) setLevel(planRow, JSON.stringify(plan.args), plan.intent === 'unsupported' ? 'bad' : '');
   }, { kind: 2, qos: 'latched' });
 
-  host.onTopic('prompt/status', (message) => {
+  // 진행·결과는 coordinator/status (사람이 보낸 것·스케줄이 보낸 것 모두)
+  host.onTopic('coordinator/status', (message) => {
     let event;
     try { event = JSON.parse(message.data); } catch { return; }
     if (event.stage === 'steps') return;  // 단계는 coordinator/plan 으로 그린다

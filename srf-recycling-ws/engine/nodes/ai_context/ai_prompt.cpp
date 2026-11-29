@@ -33,6 +33,7 @@ std::string context_prompt(const srf::Json& c) {
     out << "## Robot context\n(unknown — robot_context not received yet; do not assume anything about the robot)\n";
     return out.str();
   }
+  out << "## Time (local)\n" << c["time"].as_string("?") << "\n\n";
   const auto& pose = c["pose"];
   out << "## Robot\n";
   out << "pose (" << pose["frame"].as_string("?") << "): x=" << num(pose["x"]) << " y=" << num(pose["y"])
@@ -88,6 +89,14 @@ std::string context_prompt(const srf::Json& c) {
     }
   } else {
     out << "(idle)\n";
+  }
+
+  out << "\n## Schedules (scheduler; names usable in schedule_* skills)\n";
+  if (c["schedules"].as_array().empty()) out << "(none)\n";
+  for (const auto& j : c["schedules"].as_array()) {
+    out << "- " << j["name"].as_string() << ": " << j["cron"].as_string() << " -> \"" << j["goal"].as_string() << "\""
+        << (j["enabled"].as_bool(true) ? "" : " (off)") << " next " << j["next_run"].as_string("-") << " last "
+        << j["last_state"].as_string("-") << (j["running"].as_bool() ? " RUNNING" : "") << "\n";
   }
 
   const auto& tf = c["tf"];

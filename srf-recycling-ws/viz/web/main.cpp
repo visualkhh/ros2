@@ -234,7 +234,7 @@ int main(int argc, char** argv) {
   // 코어 플러그인 + srf_recycling_ws 프로젝트 플러그인.
   srf::viz_web::VizWebPluginRegistry registry;
   srf::viz_web::register_core_web_plugins(registry,
-                                            {"slam", "navigation", "teleop", "diagnostics", "markers"});
+                                            {"slam", "navigation", "teleop", "diagnostics", "markers", "scheduler"});
   registry.add("opencr", "OpenCR", "/plugins/opencr.js");
   registry.add("moveit", "MoveIt", "/plugins/moveit.js");
   registry.add("rl_nav", "RL Nav", "/plugins/rl_nav.js");
@@ -255,6 +255,7 @@ int main(int argc, char** argv) {
       {"rl_nav_model_list", srf::net::Kind::String, srf::QOS_LATCHED},
       {"prompt/status", srf::net::Kind::String, srf::QOS_DEFAULT},  // prompt_input: coordinator 진행·결과
       {"coordinator/plan", srf::net::Kind::String, srf::QOS_LATCHED},    // 지금 작업의 단계 목록·상태
+      {"coordinator/status", srf::net::Kind::String, srf::QOS_DEFAULT},  // 진행·결과 (사람·스케줄 누가 맡겼든)
       {"coordinator/skills", srf::net::Kind::String, srf::QOS_LATCHED},  // 할 수 있는 스킬
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
       {"vlm/status", srf::net::Kind::String, srf::QOS_DEFAULT},
