@@ -24,14 +24,13 @@ namespace srf_recycling_ws {
 namespace {
 
 // sidecar /query 요청 본문
-std::string query_body(const srf::msgs::Image& image, const std::string& question, const std::string& context = {}) {
+std::string query_body(const srf::msgs::Image& image, const std::string& question) {
   srf::Json body = srf::Json::object();
   body["image_b64"] = srf::base64::encode(image.data);
   body["encoding"] = image.encoding;
   body["width"] = static_cast<std::int64_t>(image.width);
   body["height"] = static_cast<std::int64_t>(image.height);
   body["question"] = question;
-  if (!context.empty()) body["context"] = context;
   return body.dump();
 }
 
@@ -44,6 +43,80 @@ srf::Json hold(const std::string& reason) {
 
 }  // namespace
 
+int norm_coord(double value, double size) { return static_cast<int>(std::floor(value * 1000.0 / size + 0.5)); }
+
+std::optional<std::array<int, 4>> project_marker(const srf::msgs::MapMarker& m, const srf::msgs::Transform& optical_from_map,
+                                                 double fx, double fy, double cx, double cy, int width, int height) {
+  // dataset.cpp 6) 와 같다: 작은 마커도 6 cm 상자, 꼭짓점 8 + 중심 2, 바닥 아래는 0
+  const double sx = std::max(m.scale.x, 0.06), sy = std::max(m.scale.y, 0.06), sz = std::max(m.scale.z, 0.06);
+  const double yaw = srf::tfmath::yaw_of(m.pose.orientation);
+  int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1, inside = 0;
+  for (int a = -1; a <= 1; ++a) {
+    for (int b = -1; b <= 1; ++b) {
+      for (int c = -1; c <= 1; c += 2) {
+        if ((a == 0) != (b == 0)) continue;
+        const double lx = a * sx / 2, ly = b * sy / 2;
+        const srf::msgs::Point w{m.pose.position.x + lx * std::cos(yaw) - ly * std::sin(yaw),
+                                 m.pose.position.y + lx * std::sin(yaw) + ly * std::cos(yaw),
+                                 std::max(0.0, m.pose.position.z + c * sz / 2)};
+        const auto p = srf::tfmath::apply(optical_from_map, w);
+        if (p.z < 0.05) continue;
+        const int px = static_cast<int>(fx * p.x / p.z + cx);
+        const int py = static_cast<int>(fy * p.y / p.z + cy);
+        if (px < 0 || py < 0 || px >= width || py >= height) continue;
+        ++inside;
+        x0 = std::min(x0, px);
+        y0 = std::min(y0, py);
+        x1 = std::max(x1, px);
+        y1 = std::max(y1, py);
+      }
+    }
+  }
+  if (inside == 0) return std::nullopt;
+  return std::array<int, 4>{x0, y0, x1 + 1, y1 + 1};
+}
+
+std::string marker_context(std::vector<MarkerBox> boxes) {
+  if (boxes.empty()) return "Map markers in view: none.";
+  std::sort(boxes.begin(), boxes.end(), [](const MarkerBox& a, const MarkerBox& b) { return a.name < b.name; });
+  std::string out = "Map markers in view: ";
+  for (std::size_t i = 0; i < boxes.size(); ++i) {
+    const auto& b = boxes[i];
+    out += (i ? "; " : "") + b.name + " (" + b.kind + ") [" + std::to_string(b.bbox[0]) + "," + std::to_string(b.bbox[1]) +
+           "," + std::to_string(b.bbox[2]) + "," + std::to_string(b.bbox[3]) + "]";
+  }
+  return out + ".";
+}
+
+std::string Vlm::context_for(const srf::msgs::Image& image) {
+  srf::msgs::MapMarkers markers;
+  {
+    std::lock_guard<std::mutex> lock(markers_mutex_);
+    markers = markers_;
+  }
+  if (image.width == 0 || image.height == 0) return marker_context({});
+  srf::msgs::Transform optical_from_map;
+  try {
+    optical_from_map = tf_buffer_
+                           .lookup_transform(camera_.color_frame, "map",
+                                             image.header.stamp > 0.0 ? image.header.stamp - 0.05 : now())
+                           .transform;
+  } catch (const std::exception&) {
+    return marker_context({});  // map TF 가 아직 없다 (SLAM 시작 직후)
+  }
+  const double w = image.width, h = image.height;
+  const double fx = (w / 2.0) / std::tan(camera_.color_hfov_deg * M_PI / 360.0);  // 정사각 화소
+  std::vector<MarkerBox> boxes;
+  for (const auto& m : markers.markers) {
+    if (m.kind != "pick" && m.kind != "drop" && m.kind != "panel" && m.kind != "button") continue;  // vqa.py CONTEXT_KINDS
+    if (const auto px = project_marker(m, optical_from_map, fx, fx, w / 2.0, h / 2.0, static_cast<int>(w), static_cast<int>(h))) {
+      boxes.push_back({m.name, m.kind,
+                       {norm_coord((*px)[0], w), norm_coord((*px)[1], h), norm_coord((*px)[2], w), norm_coord((*px)[3], h)}});
+    }
+  }
+  return marker_context(std::move(boxes));
+}
+
 Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic,
                  double timeout_s, Camera camera)
     : Node(context, "vlm"),
@@ -52,11 +125,11 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic,
       camera_topic_(std::move(camera_topic)),
       timeout_s_(timeout_s > 0.0 ? timeout_s : 60.0) {
   observe_period_ = declare_parameter<double>("observe_period", 5.0, [](double v) { return v >= 0.0; });
-  context_subscription_ = subscribe<srf::msgs::String>(
-      "robot_context", [this](const srf::msgs::String& message) {
-        std::lock_guard<std::mutex> lock(context_mutex_);
-        robot_context_ = message.data;
-      });
+  markers_subscription_ = subscribe<srf::msgs::MapMarkers>(
+      "map_markers", [this](const srf::msgs::MapMarkers& message) {
+        std::lock_guard<std::mutex> lock(markers_mutex_);
+        markers_ = message;
+      }, srf::QOS_LATCHED);
   camera_subscription_ = subscribe<srf::msgs::Image>(
       camera_topic_, [this](const srf::msgs::Image& message) {
         std::lock_guard<std::mutex> lock(image_mutex_);
@@ -132,18 +205,14 @@ srf::msgs::String Vlm::handle_query(const srf::msgs::String& request) {
     }
     image = image_;
   }
-  std::string robot_context;
-  {
-    std::lock_guard<std::mutex> lock(context_mutex_);
-    robot_context = robot_context_;
-  }
+  question = context_for(image) + "\n" + question;
   publish_status("querying", "question", question);
   ++busy_;
   struct Done {
     std::atomic<int>& n;
     ~Done() { --n; }
   } done{busy_};
-  const srf::http::Response response = srf::http::post_json(url_, query_body(image, question, robot_context), timeout_s_);
+  const srf::http::Response response = srf::http::post_json(url_, query_body(image, question), timeout_s_);
   if (!response.ok) {
     publish_status("error", "error", response.error);
     return srf::msgs::String{"VLM 오류: " + response.error};
@@ -172,7 +241,8 @@ std::optional<std::string> Vlm::ask(const std::string& question, srf::msgs::Imag
     }
     image = image_;
   }
-  const srf::http::Response response = srf::http::post_json(url_, query_body(image, question), timeout_s_);
+  const srf::http::Response response =
+      srf::http::post_json(url_, query_body(image, context_for(image) + "\n" + question), timeout_s_);
   if (!response.ok) {
     error = response.error;
     return std::nullopt;

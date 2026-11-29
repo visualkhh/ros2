@@ -341,6 +341,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_rl_nav_plugin.cpp
     tests/test_llm.cpp
     tests/test_coordinator.cpp
+    tests/test_vlm_context.cpp
     engine/nodes/llm/llm.cpp
     engine/nodes/llm/llm_client.cpp
     engine/nodes/coordinator/coordinator.cpp
@@ -348,6 +349,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     engine/nodes/llm/llm_plan.cpp
     engine/nodes/ai_context/ai_context_node.cpp
     engine/nodes/ai_context/ai_prompt.cpp
+    engine/nodes/vlm/vlm.cpp
     engine/ml/onnx_policy.cpp
     engine/nodes/rl_nav/rl_nav_controller.cpp
     engine/hardwares/lds03/lds03_device.cpp

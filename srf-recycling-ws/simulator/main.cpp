@@ -435,21 +435,8 @@ int main(int argc, char** argv) {
       const auto loaded = ui_node.call_service<srf::msgs::nav2::LoadMapRequest, srf::msgs::nav2::LoadMapResponse>(
           "map_catalog/load_map", srf::msgs::nav2::LoadMapRequest{map_name});
       if (loaded.result == srf::msgs::nav2::LoadMapResponse::RESULT_SUCCESS) {
-        // 시작 위치를 알려 준다 (2D Pose Estimate와 같다). 막 시작해 odom TF가 아직 없으면 cartographer가
-        // 버리므로 0.5초마다 몇 번 다시 보낸다 (같은 위치라 반복해도 무해).
+        // 시작 위치는 map_catalog 가 지도의 출발 마커(role=start)로 initialpose 를 알린다 (공분산 포함, 여기서 따로 안 보낸다)
         const auto& start = world->layout().robot_start;
-        auto sends = std::make_shared<int>(0);
-        auto timer = std::make_shared<srf::Timer>();
-        *timer = ui_node.create_timer(0.5, [&ui_node, &context, start, sends, timer] {
-          srf::msgs::PoseWithCovarianceStamped initial;
-          initial.header = srf::msgs::Header{context.now(), "map"};
-          initial.pose.pose.position = {start.x, start.y, 0.0};
-          initial.pose.pose.orientation = srf::tfmath::from_yaw(start.theta);
-          ui_node.publish("initialpose", initial);
-          if (++*sends >= 6) {
-            timer->cancel();
-          }
-        });
         std::printf("[srf_recycling_ws_sim] 지도 %s + 지도 마커 불러옴, 시작 위치 (%.2f, %.2f)\n", map_name.c_str(), start.x,
                     start.y);
       } else {

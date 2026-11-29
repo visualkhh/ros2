@@ -328,8 +328,12 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   ekf_ = std::make_unique<srf::nodes::Ekf>(
       context_, "ekf_filter_node",
       std::map<std::string, srf::ParamValue>{
+          // robot_localization 표준: 바퀴는 직진·회전 속도, IMU 는 회전 속도 (자이로).
+          // 바퀴 각도(5)를 그대로 믿으면 미끄러짐으로 방향이 계속 틀어진다 — 벽이 먼 곳(스캔 매칭 거절)에서 Nav 가 빗나갔다.
           {"odom0", std::string("odom")},
-          {"odom0_config", ekf_config({5, 6, 11})},
+          {"odom0_config", ekf_config({6, 11})},
+          {"imu0", std::string("imu")},
+          {"imu0_config", ekf_config({11})},
           {"frequency", 50.0},
           {"publish_tf", true}});
 
@@ -369,6 +373,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
             {"num_matching_points", std::int64_t{20}},
             {"linear_search_window", 0.25},
             {"angular_search_window", 15.0 * std::numbers::pi / 180.0},
+            // 예상 위치에서 벗어난 만큼 점수를 깎는다 (25 cm → ×0.94): 지도에 없는 사람·물품 몇 점에 끌려가지 않게
+            {"translation_delta_cost_weight", 1.0},
+            {"rotation_delta_cost_weight", 1.0},
             {"map_publish_period_sec", 2.0},
             {"tf_publish_period_sec", 0.02},
             {"tf_smoothing", 0.35}});
@@ -653,6 +660,11 @@ void Engine::log_status() {
     std::printf("[srf_recycling_ws] slam: mode=%s scans=%d rejected=%d localized=%s cells=%zu\n",
                 cartographer_->mode().c_str(), cartographer_->scans(), cartographer_->rejected(),
                 cartographer_->localized() ? "yes" : "no", cartographer_->map_cells());
+    std::fflush(stdout);
+  }
+  if (ekf_) {  // EKF 가 측정을 버리면(늦음·거절) odom TF 가 멈춘다 — 위치 추정 문제를 가려내려고
+    std::printf("[srf_recycling_ws] ekf: late=%llu rejected=%llu\n", static_cast<unsigned long long>(ekf_->late()),
+                static_cast<unsigned long long>(ekf_->rejected()));
     std::fflush(stdout);
   }
 }
