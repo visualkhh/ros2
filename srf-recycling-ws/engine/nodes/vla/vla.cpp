@@ -360,6 +360,9 @@ srf::msgs::String Vla::execute(Handle& handle) {
       feedback["step"] = step;
       feedback["v"] = a[0];
       feedback["w"] = a[1];
+      srf::Json joints = srf::Json::array();
+      for (std::size_t j = 0; j < 4; ++j) joints.push(a[2 + j]);
+      feedback["joints"] = joints;  // 모델 원출력 (어댑터 전)
       feedback["gripper"] = a[6];
       feedback["buzzer"] = a[7] > 0.5;
       feedback["speed"] = a[8];
