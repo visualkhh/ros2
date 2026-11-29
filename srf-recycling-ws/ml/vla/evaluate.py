@@ -47,7 +47,8 @@ def main():
             got = data.physical_action(p)
             err = np.abs(got[:7] - truth[:7])
             errors.append(err)
-            speed_errors.append(abs(got[8] - truth[8]))
+            if len(got) > 8:
+                speed_errors.append(abs(got[8] - truth[8]))
             by_phase[s["phase"]].append(err[2:6].mean())
             grip.append((p[6] > 0) == (data.action_vector(s["action"], truth[8])[6] > 0))
             buzz.append((p[7] > 0) == (truth[7] > 0.5))
@@ -57,7 +58,7 @@ def main():
     print(f"[{args.split}] 스텝 {len(errors)}")
     print(f"v {e[0]:.4f} m/s · w {e[1]:.4f} rad/s · 관절 {e[2:6].mean():.4f} rad (j1-4: "
           + ", ".join(f"{x:.3f}" for x in e[2:6]) + f") · 그리퍼 {e[6] * 1000:.2f} mm"
-          + f" · arm_speed {np.mean(speed_errors):.4f} rad/s")
+          + (f" · arm_speed {np.mean(speed_errors):.4f} rad/s" if speed_errors else ""))
     print(f"그리퍼 열림/닫힘 일치 {np.mean(grip):.1%} · 부저 일치 {np.mean(buzz):.1%}")
     for phase, values in sorted(by_phase.items()):
         print(f"  {phase:<9} 관절 오차 {np.mean(values):.4f} rad ({len(values)} 스텝)")
