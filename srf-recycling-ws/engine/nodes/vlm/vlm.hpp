@@ -21,21 +21,21 @@ namespace srf_recycling_ws {
 //          vlm/detect (String "{}") -> String JSON {"objects":[{"category","label","bbox","base_xyz","map_xyz"}],"answer"}
 //            보이는 물체 전부 (탐사 중 지도 마커). map_xyz 는 map TF 가 있을 때만.
 //            학습 때(ml/vlm/vqa.py)와 같은 질문 문장을 쓴다. 3D 는 bbox 안 깊이(가까운 면) + TF.
-struct VlmCamera {
-  std::string color_frame = "camera_color_optical_frame";
-  std::string depth_topic = "camera/depth/image_rect_raw";
-  double color_hfov_deg = 69.0;  // D435 color
-  double depth_hfov_deg = 87.0;  // D435 depth (시뮬레이터는 color 와 같은 렌더라 color 화각)
-  double depth_vfov_deg = 58.0;
-};
-class VlmNode final : public srf::Node {
+class Vlm final : public srf::Node {
  public:
-  VlmNode(srf::Context& context, std::string url, std::string camera_topic,
-          double timeout_s, VlmCamera camera = {});
-  ~VlmNode() override = default;
+  struct Camera {
+    std::string color_frame = "camera_color_optical_frame";
+    std::string depth_topic = "camera/depth/image_rect_raw";
+    double color_hfov_deg = 69.0;  // D435 color
+    double depth_hfov_deg = 87.0;  // D435 depth (시뮬레이터는 color 와 같은 렌더라 color 화각)
+    double depth_vfov_deg = 58.0;
+  };
 
-  VlmNode(const VlmNode&) = delete;
-  VlmNode& operator=(const VlmNode&) = delete;
+  Vlm(srf::Context& context, std::string url, std::string camera_topic, double timeout_s, Camera camera);
+  ~Vlm() override = default;
+
+  Vlm(const Vlm&) = delete;
+  Vlm& operator=(const Vlm&) = delete;
 
  private:
   srf::msgs::String handle_query(const srf::msgs::String& request);
@@ -47,7 +47,7 @@ class VlmNode final : public srf::Node {
   std::optional<srf::msgs::Vector3> locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox);
 
   std::string url_;
-  VlmCamera camera_;
+  Camera camera_;
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
   std::mutex depth_mutex_;

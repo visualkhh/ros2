@@ -28,7 +28,7 @@ namespace srf_recycling_ws {
 // action:  vla/execute (goal String JSON {"kind":"pick|place","instruction","target_xyz":[x,y,z] (base_link),
 //                                           "bin":"bin_can"} → feedback String JSON → result String JSON {"ok",...})
 // service: vla/stop (Trigger)
-class VlaNode final : public srf::Node {
+class Vla final : public srf::Node {
  public:
   struct Options {
     std::string url = "http://127.0.0.1:8765/act";
@@ -41,11 +41,11 @@ class VlaNode final : public srf::Node {
     std::string urdf;              // 엔드이펙터 FK
   };
 
-  VlaNode(srf::Context& context, Options options);
-  ~VlaNode() override;
+  Vla(srf::Context& context, Options options);
+  ~Vla() override;
 
-  VlaNode(const VlaNode&) = delete;
-  VlaNode& operator=(const VlaNode&) = delete;
+  Vla(const Vla&) = delete;
+  Vla& operator=(const Vla&) = delete;
 
   void emergency_stop();
 

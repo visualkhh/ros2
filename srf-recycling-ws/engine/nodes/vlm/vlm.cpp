@@ -1,4 +1,4 @@
-#include "vlm_node.hpp"
+#include "vlm.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -44,8 +44,8 @@ srf::Json hold(const std::string& reason) {
 
 }  // namespace
 
-VlmNode::VlmNode(srf::Context& context, std::string url, std::string camera_topic,
-                 double timeout_s, VlmCamera camera)
+Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic,
+                 double timeout_s, Camera camera)
     : Node(context, "vlm"),
       url_(std::move(url)),
       camera_(std::move(camera)),
@@ -81,10 +81,10 @@ VlmNode::VlmNode(srf::Context& context, std::string url, std::string camera_topi
       "vlm/detect", [this](const srf::msgs::String& request) {
         return handle_detect(request);
       });
-  logger().info("VlmNode: ready service=vlm/query,vlm/select,vlm/detect sidecar=%s", url_.c_str());
+  logger().info("Vlm: ready service=vlm/query,vlm/select,vlm/detect sidecar=%s", url_.c_str());
 }
 
-srf::msgs::String VlmNode::handle_query(const srf::msgs::String& request) {
+srf::msgs::String Vlm::handle_query(const srf::msgs::String& request) {
   const auto publish_status = [this](const std::string& stage, const std::string& key, const std::string& value) {
     srf::Json status = srf::Json::object();
     status["stage"] = stage;
@@ -124,7 +124,7 @@ srf::msgs::String VlmNode::handle_query(const srf::msgs::String& request) {
   return srf::msgs::String{answer};
 }
 
-std::optional<std::string> VlmNode::ask(const std::string& question, srf::msgs::Image& image, std::string& error) {
+std::optional<std::string> Vlm::ask(const std::string& question, srf::msgs::Image& image, std::string& error) {
   {
     std::lock_guard<std::mutex> lock(image_mutex_);
     if (!image_seen_) {
@@ -146,7 +146,7 @@ std::optional<std::string> VlmNode::ask(const std::string& question, srf::msgs::
   return (*reply)["answer"].as_string();
 }
 
-std::optional<srf::msgs::Vector3> VlmNode::locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox) {
+std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox) {
   constexpr double kPi = 3.14159265358979323846;
   srf::msgs::Image depth;
   {
@@ -187,12 +187,12 @@ std::optional<srf::msgs::Vector3> VlmNode::locate(const srf::msgs::Image& color,
                                                        color.header.stamp > 0.0 ? color.header.stamp - 0.05 : now());
     return srf::tfmath::apply(transform.transform, point);
   } catch (const std::exception& exception) {
-    logger().warn("VlmNode: TF base_link<-%s 없음: %s", camera_.color_frame.c_str(), exception.what());
+    logger().warn("Vlm: TF base_link<-%s 없음: %s", camera_.color_frame.c_str(), exception.what());
     return std::nullopt;
   }
 }
 
-srf::msgs::String VlmNode::handle_select(const srf::msgs::String& request) {
+srf::msgs::String Vlm::handle_select(const srf::msgs::String& request) {
   const std::string target = srf::Json::parse(request.data).value_or(srf::Json())["target"].as_string("all");
   static const std::map<std::string, std::string> kWords{{"can", "can"}, {"pet", "PET bottle"}, {"paper", "paper"}};
   const auto word = kWords.find(target);
@@ -238,7 +238,7 @@ srf::msgs::String VlmNode::handle_select(const srf::msgs::String& request) {
   return srf::msgs::String{out.dump()};
 }
 
-srf::msgs::String VlmNode::handle_detect(const srf::msgs::String&) {
+srf::msgs::String Vlm::handle_detect(const srf::msgs::String&) {
   // ml/vlm/vqa.py 의 detect 문장과 같게
   const std::string question = "List every object you can see on the work mat in JSON.";
   srf::msgs::Image image;

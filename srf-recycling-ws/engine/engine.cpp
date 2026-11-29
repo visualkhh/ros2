@@ -50,8 +50,8 @@
 #include "nodes/pick_place/pick_place_node.hpp"
 #include "nodes/prompt_input/prompt_input.hpp"
 #include "nodes/robot_status/robot_status.hpp"
-#include "nodes/vla/vla_node.hpp"
-#include "nodes/vlm/vlm_node.hpp"
+#include "nodes/vla/vla.hpp"
+#include "nodes/vlm/vlm.hpp"
 #include "sensors/lds03/lds03_sensor.hpp"
 #include "sensors/opencr/opencr_imu.hpp"
 #include "sensors/realsense/realsense_sensor.hpp"
@@ -227,7 +227,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
                                  options_.camera_color_topic, options_.llm_include_image);
   }
   if (options_.enable_vla) {
-    VlaNode::Options vla;
+    Vla::Options vla;
     vla.url = options_.vla_url;
     vla.color_topic = options_.camera_color_topic;
     vla.depth_topic = options_.camera_depth_topic;
@@ -235,16 +235,16 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     vla.timeout_s = options_.vla_timeout;
     vla.replan_steps = options_.vla_replan_steps;
     vla.urdf = urdf_;
-    vla_ = std::make_unique<VlaNode>(context_, std::move(vla));
+    vla_ = std::make_unique<Vla>(context_, std::move(vla));
   }
   if (options_.enable_vlm) {
-    VlmCamera camera;
+    Vlm::Camera camera;
     camera.color_frame = options_.camera_color_frame;
     camera.depth_topic = options_.camera_depth_topic;
     camera.color_hfov_deg = options_.camera_color_hfov_deg;
     camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
     camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
-    vlm_ = std::make_unique<VlmNode>(context_, options_.vlm_url, options_.camera_color_topic, options_.vlm_timeout,
+    vlm_ = std::make_unique<Vlm>(context_, options_.vlm_url, options_.camera_color_topic, options_.vlm_timeout,
                                      std::move(camera));
   }
   if (options_.enable_coordinator) {

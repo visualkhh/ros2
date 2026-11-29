@@ -25,8 +25,8 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/prompt_input/prompt_input.cpp
   engine/nodes/llm/llm_client.cpp
   engine/nodes/llm/llm_plan.cpp
-  engine/nodes/vla/vla_node.cpp
-  engine/nodes/vlm/vlm_node.cpp
+  engine/nodes/vla/vla.cpp
+  engine/nodes/vlm/vlm.cpp
   engine/nodes/pick_place/pick_place_node.cpp
   engine/nodes/nav_behavior/nav_behavior_node.cpp
   engine/nodes/grasp_detector/grasp_detector_node.cpp
@@ -269,8 +269,8 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   engine/nodes/prompt_input/prompt_input.cpp
     engine/nodes/llm/llm_client.cpp
     engine/nodes/llm/llm_plan.cpp
-    engine/nodes/vla/vla_node.cpp
-    engine/nodes/vlm/vlm_node.cpp
+    engine/nodes/vla/vla.cpp
+    engine/nodes/vlm/vlm.cpp
     engine/nodes/pick_place/pick_place_node.cpp
     engine/nodes/nav_behavior/nav_behavior_node.cpp
     engine/nodes/grasp_detector/grasp_detector_node.cpp

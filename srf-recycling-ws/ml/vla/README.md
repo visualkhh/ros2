@@ -98,5 +98,5 @@ $P ml/vla/export_onnx.py --head $R/head.pt --out artifacts/models/vla/onnx/v1
 
 1. VLM v1 이 끝나면 얼려서 특징 캐시 → 행동 헤드 학습 (CPU), 보고서는 ml/vlm 과 같은 metrics.csv/report.html.
 2. 시뮬에서 정책을 닫힌 루프로 돌려 채점 (집기 성공률·놓기 성공률·충돌·낙하) — 조교 대신 정책을 넣는다.
-3. 엔진 `vla_node` 를 이 입출력(8개 출력, 위 입력)으로 바꾸고 ONNX 로 내보낸다.
+3. 엔진 `vla 노드` 를 이 입출력(8개 출력, 위 입력)으로 바꾸고 ONNX 로 내보낸다.
 4. 실물 시연 소량(텔레옵)으로 미세조정·평가.

@@ -72,8 +72,9 @@ start_one() {
     extra=(--device "$device")
   fi
   echo "[ai-sidecars] $name 시작 (:$port, log=$log)"
-  setsid "$venv/bin/python" "$here/$script" --host "$bind" --port "$port" \
-    --threads "$threads" "${extra[@]}" >"$log" 2>&1 </dev/null &
+  # setsid 는 Linux 전용(macOS 에 없음) → nohup 으로 터미널과 분리
+  nohup "$venv/bin/python" "$here/$script" --host "$bind" --port "$port" \
+    --threads "$threads" ${extra[@]+"${extra[@]}"} >"$log" 2>&1 </dev/null &
   echo $! >"$pid_file"
 }
 
@@ -114,7 +115,7 @@ stop_one() {
 }
 
 lan_ip() {
-  hostname -I 2>/dev/null | awk '{print $1}'
+  (hostname -I 2>/dev/null || ipconfig getifaddr en0 2>/dev/null) | awk '{print $1}'  # Linux | macOS
 }
 
 case "${1:-start}" in

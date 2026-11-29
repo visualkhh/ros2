@@ -1,4 +1,4 @@
-#include "vla_node.hpp"
+#include "vla.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -49,12 +49,12 @@ srf::Json image_json(const srf::msgs::Image& image) {
 
 }  // namespace
 
-VlaNode::VlaNode(srf::Context& context, Options options) : Node(context, "vla"), options_(std::move(options)) {
+Vla::Vla(srf::Context& context, Options options) : Node(context, "vla"), options_(std::move(options)) {
   if (!options_.urdf.empty()) {
     std::string error;
     chain_ = srf::manipulation::ArmChain::from_urdf(srf::parse_urdf(options_.urdf), "base_link", "end_effector_link",
                                                     {"joint1", "joint2", "joint3", "joint4"}, error);
-    if (!chain_) logger().warn("VlaNode: 팔 체인 실패 (엔드이펙터 자세 0): %s", error.c_str());
+    if (!chain_) logger().warn("Vla: 팔 체인 실패 (엔드이펙터 자세 0): %s", error.c_str());
   }
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   color_subscription_ = subscribe<srf::msgs::Image>(options_.color_topic, [this](const srf::msgs::Image& m) {
@@ -100,24 +100,24 @@ VlaNode::VlaNode(srf::Context& context, Options options) : Node(context, "vla"),
         emergency_stop();
         return srf::msgs::TriggerResponse{true, "vla stop"};
       });
-  logger().info("VlaNode: ready action=vla/execute sidecar=%s period=%.2fs replan=%zu", options_.url.c_str(),
+  logger().info("Vla: ready action=vla/execute sidecar=%s period=%.2fs replan=%zu", options_.url.c_str(),
                 options_.period_s, options_.replan_steps);
 }
 
-VlaNode::~VlaNode() {
+Vla::~Vla() {
   stop_.store(true);
   server_.reset();
   shutdown();
 }
 
-void VlaNode::emergency_stop() {
+void Vla::emergency_stop() {
   stop_.store(true);
   stop_motion();
 }
 
-void VlaNode::stop_motion() { publish<srf::msgs::Twist>("cmd_vel_nav", srf::msgs::Twist{}); }
+void Vla::stop_motion() { publish<srf::msgs::Twist>("cmd_vel_nav", srf::msgs::Twist{}); }
 
-std::optional<srf::Json> VlaNode::state_json(const std::optional<srf::msgs::Point>& target_odom,
+std::optional<srf::Json> Vla::state_json(const std::optional<srf::msgs::Point>& target_odom,
                                                const std::string& bin, std::string& error) {
   srf::msgs::JointState joints;
   double v = 0.0, w = 0.0, front = 3.5;
@@ -180,7 +180,7 @@ std::optional<srf::Json> VlaNode::state_json(const std::optional<srf::msgs::Poin
   return state;
 }
 
-std::optional<std::vector<VlaNode::Action>> VlaNode::request(const std::string& instruction,
+std::optional<std::vector<Vla::Action>> Vla::request(const std::string& instruction,
                                                              const srf::Json& state, std::string& error) {
   srf::msgs::Image color, depth;
   {
@@ -221,7 +221,7 @@ std::optional<std::vector<VlaNode::Action>> VlaNode::request(const std::string& 
   return actions;
 }
 
-void VlaNode::apply(const Action& a, bool& buzzer_on, std::string& clipped) {
+void Vla::apply(const Action& a, bool& buzzer_on, std::string& clipped) {
   const double v = std::clamp(a[0], -kMaxV, kMaxV), w = std::clamp(a[1], -kMaxW, kMaxW);
   if (v != a[0] || w != a[1]) clipped = "base";
   publish<srf::msgs::Twist>("cmd_vel_nav", srf::msgs::Twist{{v, 0.0, 0.0}, {0.0, 0.0, w}});
@@ -245,7 +245,7 @@ void VlaNode::apply(const Action& a, bool& buzzer_on, std::string& clipped) {
   buzzer_on = on;
 }
 
-srf::msgs::String VlaNode::execute(Handle& handle) {
+srf::msgs::String Vla::execute(Handle& handle) {
   stop_.store(false);
   const srf::Json goal = srf::Json::parse(handle.goal().data).value_or(srf::Json::object());
   const std::string kind = goal["kind"].as_string("pick");
@@ -337,7 +337,7 @@ srf::msgs::String VlaNode::execute(Handle& handle) {
   }
 }
 
-bool VlaNode::switch_arm(bool manual, std::string& error) {
+bool Vla::switch_arm(bool manual, std::string& error) {
   srf::control::SwitchControllerRequest request;
   request.start_controllers = manual ? std::vector<std::string>{"arm_command_controller"}
                                      : std::vector<std::string>{"joint_trajectory_controller"};

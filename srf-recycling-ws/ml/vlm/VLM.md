@@ -97,7 +97,7 @@ VLM에는 상자를 내는 전용 출력이 없다. 그래서 **상자를 글자
 | 추론 | 느림 (수 초) | 탐지기 수십 ms + VLM 필요할 때만 |
 
 **결정: SmolVLM2를 가져와 미세조정한다.** 이유는 다음과 같다.
-1. 엔진의 `vlm_node`가 이미 SmolVLM2 sidecar(`/query`, 8766)에 붙는 구조라 연결 지점이 그대로다.
+1. 엔진의 `vlm` 노드가 이미 SmolVLM2 sidecar(`/query`, 8766)에 붙는 구조라 연결 지점이 그대로다.
 2. 256M·500M 크기가 있어 CPU에서 LoRA 학습과 추론이 현실적이다.
 3. Hugging Face 계열이라 transformers + peft로 학습하고, 공식 ONNX도 있다(직접 확인함 → 5장).
 

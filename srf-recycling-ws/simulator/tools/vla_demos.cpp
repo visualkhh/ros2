@@ -4,7 +4,7 @@
 //   srf_recycling_ws_vla_demos --out DIR --episodes 200 --seed 1
 //
 // - 명령은 실기와 같은 OpenCrDevice(SimulatorOpenCr)로 내리고, 영상은 SimulatorRealSense 로 받는다
-//   → 엔진 vla_node 가 실기에서 받는 값과 같은 형식.
+//   → 엔진 vla 노드 가 실기에서 받는 값과 같은 형식.
 // - 회차: pick (작업 매트에서 대상에 다가가 집어 듦) → 성공하면 이어서 place (해당 바구니 앞으로 옮겨진 뒤
 //   다가가 바구니 위에서 놓음). 바구니 앞까지의 이동은 Nav 몫이라 순간이동으로 대신한다.
 // - DART: 일부 회차는 실행 행동에 잡음을 넣고 라벨은 조교의 깨끗한 행동 → 틀어졌을 때 되돌아오는 법을 배운다.
@@ -45,7 +45,7 @@ using srf_recycling_ws::sim::WafflePiArm;
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDt = 0.01;          // 시뮬레이션 스텝
-constexpr int kTicksPerAction = 25;   // 4 Hz (vla_node 주기)
+constexpr int kTicksPerAction = 25;   // 4 Hz (vla 노드 주기)
 constexpr double kActionPeriod = kDt * kTicksPerAction;
 constexpr double kJointStep = 0.20;   // 행동 한 번에 관절 최대 변화 (0.8 rad/s)
 constexpr double kGripStep = 0.006;   // 그리퍼 (m, 24 mm/s)
