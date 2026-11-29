@@ -17,6 +17,7 @@ SRF로 만드는 미션 워크스페이스. 로봇이 작업 영역의 캔·페�
 ./run-simulator.sh --seed 7 --scene multi --target can --items 5 --distractors 2
 ./run-simulator.sh --people 0 --forklifts 0          # 사람·지게차 없이
 ./run-simulator-vizweb.sh                            # 시뮬레이터 + 웹 Viz (http://localhost:8080/)
+./run-simulator-vizweb-ai.sh                         # 시뮬레이터 + 웹 Viz + LLM/VLM/VLA 서버
 ```
 
 24 × 14 m 실내 선별장 (공통 맵 추첨 전 임시 배치 — `RecyclingLayout`, `simulator/world/facility.cpp`):
@@ -148,11 +149,14 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 | VLM :8766 `/query` | `./run-vlm-server.sh` | `./stop-vlm-server.sh` |
 | VLA :8765 `/act` (행동 헤드가 있으면) | `./run-vla-server.sh` | `./stop-vla-server.sh` |
 | 시뮬레이터 (Qt) · 시뮬레이터 + 웹 viz | `./run-simulator.sh` · `./run-simulator-vizweb.sh` | `./stop-simulator.sh` |
+| 시뮬레이터 + 웹 viz + AI 서버 한 번에 | `./run-simulator-vizweb-ai.sh` | `./stop-simulator-vizweb-ai.sh` |
 | 웹 viz (실기에 붙기) | `./run-viz-web.sh` | `./stop-viz-web.sh` |
 | 실기 (Pi) | | `./stop.sh` |
 
 `./status-ai-servers.sh` 로 AI 서버 상태(`/health`). 로봇은 모델을 돌리지 않고 HTTP 로 붙는다 — `run-ai-servers.sh` 가
 로봇(Pi)에 넣을 `SRF_RECYCLING_WS_*_URL` 을 출력한다. 실제 동작은 `tools/ai-sidecars.sh start|stop|status [llm] [vlm] [vla]`.
+`run-simulator-vizweb-ai.sh` 는 AI 서버를 백그라운드로 띄운 뒤 시뮬레이터 + 웹 Viz를 실행한다. VLA는
+`artifacts/models/vla/runs/v1/head.pt` 가 있을 때만 뜨고, 없으면 건너뛴다 (나머지 LLM·VLM은 정상).
 
 ### AI 명령 (viz AI 패널 또는 CLI)
 
