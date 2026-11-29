@@ -1,90 +1,67 @@
-# ml/llm — 지시 해석 전략 (말 → intent · slot)
+# ml/llm — 지시 해석 (말 → 스킬 하나 + 인자)
 
-> 상태: **설계**. 코드 없음. 제공자(provider)는 아직 고르지 않았다 — 아래 기준으로 측정해서 정한다.
+> 상태: **동작**. 규칙 없이 LLM 만 (Ollama `gemma3:4b`). 로봇(Pi)은 모델을 돌리지 않고 PC 의 `tools/llm_server.py` 에 HTTP 로 붙는다.
 
-## LLM이 하는 일과 하지 않는 일
+## 흐름
 
-| 한다 | 하지 않는다 |
+```
+사람 (viz AI 패널 · srf service call prompt/submit)
+  → prompt_input   prompt/submit|preview|cancel|stop        진행은 prompt/status 로 다시 화면에
+  → coordinator    coordinator/task (action: feedback = 진행, result = 끝)
+       1) llm/parse 로 해석            ← engine/nodes/llm (해석만)
+       2) checked: 필수 인자가 빠졌으면 실행하지 않음 (기본값으로 움직이지 않게)
+       3) 계획 단계 → coordinator/plan (래치)  →  스킬 실행 (Nav·VLM·VLA·탐사 …) 단계마다 상태 갱신
+       새 명령이 오면 하던 작업을 취소(선점)하고 새로 계획. 취소로 끝난 건 error 가 아니라 cancelled.
+```
+
+"멈춰/정지" 만 prompt_input 이 LLM 을 거치지 않고 바로 `coordinator/stop` 을 부른다 (안전: LLM 이 느리거나 죽어도 멈춘다).
+그 밖의 해석은 전부 LLM — 문장 규칙(command_rules)은 없다.
+
+## 시스템 프롬프트 (`Llm::system_prompt`, 요청마다 새로 만든다)
+
+| 부분 | 어디서 |
 |---|---|
-| 한국어 지시를 **intent + slot** JSON으로 | 관절·속도 같은 **모션 명령을 직접 만들기** |
-| 여러 단계 지시를 작업 순서로 ("캔 다 넣고 바구니 비워줘") | 정지 명령 처리 (규칙이 즉시, LLM 거치지 않음) |
-| 상태 질문에 답하기 (셀 상태·진행 상황 요약) | 영상 판단 (→ `vlm/`) |
-| 모르면 되묻기 (보류) | 허용 목록에 없는 도구 호출 |
+| 역할·규칙 (스킬 하나만, 없으면 unsupported, 장소 이름 규칙) | `llm.cpp` kRole |
+| 스킬 목록 + 인자 + **예시 (사람 말 → 출력 JSON)** | `coordinator/skills` (래치) — coordinator 의 `skills()` 표 하나가 원본 |
+| 아는 장소 (지도 마커 이름·종류·좌표·role 등 속성), 구역 | `map_markers` |
+| TF: 로봇의 map 위치, 프레임 트리 | TF 버퍼 |
+| 로봇 상태 (라이다·팔·바퀴·배터리·카메라·AI 서버 연결) | `robot_context` |
+| 지금 쓸 수 있는 노드·액션·서비스·토픽 | srf 그래프 |
 
-## 처리 순서 (`engine/nodes/llm` 은 해석만, 실행은 `coordinator`)
+## 출력 스키마 (Ollama `format`, 문법으로 강제)
 
-```
-입력 문장
-  │
-  ├─ 1) 안전 규칙 (결정적, 즉시): "멈춰/정지/스톱" → control.stop  ← LLM 안 거침
-  ├─ 2) 명령 규칙 (결정적, command_rules): 자주 쓰는 문장 → intent    (빠르고 재현됨)
-  └─ 3) LLM (규칙에 없을 때만): 시스템 프롬프트 + 소수 예시 + JSON 스키마 → intent
-         └─ 스키마 검증 실패 → 1번 재시도 → 그래도 실패면 clarify (되묻기)
-```
+스킬마다 객체 하나를 `anyOf` 로: `{"intent": "<스킬>", <그 스킬 인자>}`. 고른 스킬의 인자만 쓸 수 있다.
 
-## intent 목록 (이 미션)
+- **키 순서 = 생성 순서.** Ollama 문법은 required 키를 properties 순서대로 먼저 쓰게 한다 → `intent` 를 첫 키로 두어
+  무엇을 할지 먼저 고르고, 그다음 그 스킬의 필수 인자(예: drive 의 `direction`).
+  (srf::Json 이 키를 정렬하던 때는 drive 의 `direction` 이 `intent` 앞에 와서, 모델이 `"intent"` 부터 쓰는 순간 drive 를
+  고를 수 없었다 → "앞으로 50센티" 가 go_to 로 바뀌었다. 지금 srf::Json 은 넣은 순서를 지킨다.)
+- 필수 인자 = 안전한 기본값이 없는 것만 (`direction`, `preset`, `target`, go_to 의 `name` …). role 처럼 기본값이 있으면 선택.
+- 온도 0.
 
-| intent | slot | 예 | 연결 |
-|---|---|---|---|
-| `sort.all` | — | "전부 분리수거해", "매트 정리해" | 작업 루프 시작 |
-| `sort.category` | `category`: can·pet·paper | "캔만 넣어", "페트병 치워" | VLM 대상 필터 |
-| `sort.item` | `description` (색·상표·위치) | "빨간 콜라캔 넣어", "왼쪽 병" | VLM 2단(속성) |
-| `query.status` | `topic`: progress·bins·count | "지금 뭐 해?", "캔 몇 개 했어?" | `recycling/truth`(시뮬)·작업 로그 요약 |
-| `query.scene` | — | "매트에 뭐 있어?" | `vlm/query` |
-| `cell.supply` | — | "물건 더 가져다줘" | `recycling/request {"action":"supply"}` (실물: 작업자 호출 알림) |
-| `cell.empty` | `bin` | "캔 바구니 비워줘" | `recycling/request {"action":"empty","bin":"can"}` |
-| `control.stop` / `pause` / `resume` / `home` | — | "멈춰", "잠깐", "계속해", "원위치" | 규칙 처리 (LLM 경유 금지) |
-| `nav.goto` | `place`: work_area·bins·home | "작업대로 가" | Nav 목표 |
-| `clarify` | `question` | (모호·모름) | 사용자에게 되묻고 **아무 동작도 안 함** |
+## 스킬
 
-## 응답 형식 (스키마로 강제)
+| 스킬 | 인자 | 예 |
+|---|---|---|
+| drive | direction(필수) meters degrees | "앞으로 50센티 가", "오른쪽으로 45도 돌아" |
+| stop · arm_preset · buzzer · dance | | "멈춰", "팔 접어", "노래 불러줘", "춤춰" |
+| vlm_query | question | "앞에 뭐가 보여?" |
+| sort | target | "캔 치워", "전부 분리수거해" |
+| explore | | "주변을 둘러보며 환경을 조사해" — SLAM 지도 + 프론티어 주행 + VLM 관찰 마커, 닫힌 공간이면 자동 저장 + 알림 |
+| save_map | name | "지금까지 한 거 저장해" (탐사 중이면 선점해서 멈추고 저장) |
+| remember_place | name role(place\|start) | "여기를 충전소로 기억해", "지금 위치를 초기 위치로 기억해" |
+| go_to | name(필수) | "충전소로 이동해", "처음 위치로 돌아가" (role=start 마커) |
+| hide · approach | | "숨어", "앞에 붙어" |
+| unsupported | reason | "날씨 어때" |
 
-```json
-{"intent": "sort.category",
- "slots": {"category": "can"},
- "confidence": 0.86,
- "needs_confirmation": false,
- "reply": "캔만 분리할게요."}
-```
+## 측정 (2026-11-29, 시뮬레이터 + 실제 gemma3:4b, 미리 보기로)
 
-- `confidence < 임계값` 또는 slot 누락 → `clarify`
-- 되돌리기 어려운 요청(예: "전부 비워")은 `needs_confirmation: true` → 확인 후 실행
-- 온도 0, JSON 모드(지원하면 tool/function calling), 한국어 시스템 프롬프트 + intent별 예시 2~3개
+18문장 중 17개 정확. 틀린 것: "지금 위치를 휴게실**이라고** 기억해" → 이름이 빠져 자동 이름(`place_N`)으로 저장.
+실행까지 확인: 50센티 → 0.51 m, 뒤로 20센티 → 0.21 m, 왼쪽 → 89°, 장소 기억 → 이동 0.12 m 안, 탐사 → 저장 선점, 작업 취소, 비상 정지.
+한 번 해석에 3~4 초 (M 시리즈 CPU/GPU, Ollama).
 
-## 맥락으로 넣는 것
+## 다음
 
-- 로봇 상태 요약(현재 작업, 바구니 채움, 최근 실패) — 짧게, 숫자 위주
-- 직전 대화 몇 턴 ("그것도 넣어" 같은 지시어 해석)
-- **넣지 않는 것**: 원시 영상, 비밀값, 개인 정보
-
-## 제공자 후보 (아직 결정 안 함)
-
-| 후보 | 장점 | 걱정 | 확인할 것 |
-|---|---|---|---|
-| **Ollama (로컬, 이미 설치)** | 무료, 오프라인, 데이터가 밖으로 안 나감, 기존 `llm_client`가 이미 붙어 있음 | CPU에서 느림 (수 B 모델 Q4 기준 응답 수 초), 작은 모델의 한국어·JSON 정확도 | 모델별(예: 3B·7B Q4) 한국어 intent 정확도·지연 |
-| **OpenCode 키 (유료)** | 큰 모델 품질, 빠른 응답 | 비용, 네트워크 의존, 지시 내용이 외부로 감 | 제공 API 형식(OpenAI 호환 여부), 요금, 지연 |
-| **muspark 1.3 constructor** (언급한 후보) | 싸고 좋다는 평가 | 이 문서 작성 시점에 확인한 정보 없음 | 제공처·API 형식·가격·한국어·JSON/tool 지원을 직접 확인 |
-
-**정하는 방법**: 같은 평가 세트(한국어 지시 100~200문장, 기대 intent·slot 포함)를 제공자마다 돌려 **intent 정확도, slot 정확도, 지연(p50/p95), 회당 비용, JSON 실패율**을 표로 비교한다. 개발 중에는 규칙 + Ollama, 평가 결과로 기본 제공자를 고른다.
-
-**구조**: 제공자는 설정 하나로 바꾼다 — `chat(messages, schema) → JSON` 인터페이스 하나에 Ollama / OpenAI 호환 / 기타 구현. 키는 환경변수로만 (코드·로그·bag에 남기지 않는다 — 발제 보안 안내).
-
-## 기록 (발제 ⑪)
-
-회차 ID와 함께: 입력 문장, 규칙/LLM 중 어디서 처리됐는지, 제공자·모델·버전, 원출력(JSON), 검증 결과, 실행한 도구 호출, 지연. 저장된 원출력만으로 같은 판정을 다시 계산할 수 있게.
-
-## 예정 구조
-
-```
-ml/llm/
-  README.md          # 이 문서
-  prompts/           # 시스템 프롬프트, intent별 예시
-  eval/              # 평가 세트 (문장 → 기대 intent·slot), 제공자 비교 결과
-  schema/            # 응답 JSON 스키마
-```
-
-## 다음에 할 일
-
-1. 평가 세트 초안 (intent마다 10~20문장, 오타·존댓말·반말 섞기)
-2. `command_rules`에 이 미션 intent 추가 (규칙으로 처리되는 비율 올리기)
-3. Ollama 모델 2~3개로 기준선 → 유료 후보 비교
+1. 평가 세트 파일로 (문장 → 기대 계획) + 자동 채점 — 지금은 손으로 돌린 18문장
+2. 여러 단계 지시 ("캔 다 넣고 충전소로 가") — 지금은 스킬 하나만
+3. 다른 모델 비교 (정확도·지연)

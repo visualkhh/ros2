@@ -137,7 +137,25 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 ## 머신러닝 (설계)
 
 `ml/` — CPU만 쓴다. `ml/vlm`은 `srf_recycling_ws_dataset`(헤드리스 라벨 데이터 생성기)로 SmolVLM2를 미세조정해 ONNX로 낸다. 시뮬레이터는 데이터 출처 중 하나라 워크스페이스 최상위에 둔다 (시뮬레이터 내부가 아니라 스냅샷·데이터셋 도구, bag, 토픽으로 쓴다):
-[전체](ml/README.md) · [vlm](ml/vlm/README.md) (물품 선택·보류) · [vla](ml/vla/README.md) (접근·집기·놓기) · [llm](ml/llm/README.md) (intent 설계, 제공자 비교 방법)
+[전체](ml/README.md) · [vlm](ml/vlm/README.md) (물품 선택·보류) · [vla](ml/vla/README.md) (접근·집기·놓기) · [llm](ml/llm/README.md) (말 → 스킬, 시스템 프롬프트·출력 스키마)
+
+### AI 서버 (PC) — 로봇은 모델을 돌리지 않는다
+
+```bash
+./tools/ai-sidecars.sh start     # LLM :8767 (→ Ollama gemma3:4b) · VLM :8766 /query · VLA :8765 /act (행동 헤드가 있으면)
+./tools/ai-sidecars.sh status    # 로봇(Pi)에 넣을 SRF_RECYCLING_WS_*_URL 도 start 가 출력한다
+./tools/ai-sidecars.sh stop
+```
+
+### AI 명령 (viz AI 패널 또는 CLI)
+
+prompt_input → coordinator → llm(해석) · vlm · vla · Nav · 탐사. viz AI 패널에서 명령·**미리 보기**(실행 없이 계획)·작업 취소·비상 정지,
+지금 작업의 **계획 단계**(coordinator/plan)·진행·알림·기록·AI 서버 연결·스킬을 본다.
+
+```bash
+srf service call prompt/preview "주변을 둘러보며 환경을 조사해" --timeout 60 --robot 127.0.0.1:9000   # 계획만
+srf service call prompt/submit  "지금 위치를 초기 위치로 기억해" --timeout 60 --robot 127.0.0.1:9000  # 실행
+```
 
 ## 빌드·테스트
 
