@@ -12,6 +12,7 @@
 #include "srf/node.hpp"
 #include "srf/tf/tf.hpp"
 #include "srf/tf/tf_ros.hpp"
+#include "srf/util/json.hpp"
 
 namespace srf_recycling_ws {
 
@@ -46,6 +47,8 @@ struct AiServerHealth {
 // 소유권: 하드웨어 상태/진단은 RobotStatus, 자세/속도는 센서/컨트롤러,
 // TF는 robot_state_publisher가 소유한다. 이 노드는 그 canonical 토픽들을
 // 읽어 하나의 JSON으로 조합만 하며 OpenCR/LDS/카메라를 직접 제어하지 않는다.
+// 지도·지도 마커·구역·TF 프레임·VLM 이 본 물체(vlm/objects)·지금 작업(coordinator/plan)도 같이 모은다 →
+// LLM/VLM/VLA 가 같은 사실을 보고 판단한다 (글로 바꾸는 건 ai_prompt.hpp 의 context_prompt).
 // topic: robot_context (String JSON, 5Hz)
 class AiContextNode final : public srf::Node {
  public:
@@ -126,9 +129,25 @@ class AiContextNode final : public srf::Node {
   double battery_voltage_ = 0.0;
   double battery_percent_ = 0.0;
 
+  // 지도·마커·물체·작업 (모두 래치 토픽)
+  srf::msgs::MapMarkers markers_;
+  srf::msgs::MapMetaData map_info_;
+  bool map_seen_ = false;
+  std::string map_name_;
+  std::string slam_mode_;
+  srf::Json objects_;  // vlm/objects 마지막 것
+  double objects_stamp_ = 0.0;
+  srf::Json task_;     // coordinator/plan 마지막 것
+
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
 
+  srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
+  srf::Subscription<srf::msgs::OccupancyGrid> map_subscription_;
+  srf::Subscription<srf::msgs::String> map_name_subscription_;
+  srf::Subscription<srf::msgs::String> slam_subscription_;
+  srf::Subscription<srf::msgs::String> objects_subscription_;
+  srf::Subscription<srf::msgs::String> task_subscription_;
   srf::Subscription<srf::msgs::Odometry> odom_subscription_;
   srf::Subscription<srf::msgs::LaserScan> scan_subscription_;
   srf::Subscription<srf::msgs::JointState> joint_subscription_;

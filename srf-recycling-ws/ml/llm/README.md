@@ -9,7 +9,7 @@
   → prompt_input   prompt/submit|preview|cancel|stop        진행은 prompt/status 로 다시 화면에
   → coordinator    coordinator/task (action: feedback = 진행, result = 끝)
        1) llm/parse 로 해석            ← engine/nodes/llm (해석만)
-       2) checked: 필수 인자가 빠졌으면 실행하지 않음 (기본값으로 움직이지 않게)
+       2) checked: 필수 인자가 빠졌거나 없는 장소(go_to)면 실행하지 않음 (기본값·지어낸 값으로 움직이지 않게)
        3) 계획 단계 → coordinator/plan (래치)  →  스킬 실행 (Nav·VLM·VLA·탐사 …) 단계마다 상태 갱신
        새 명령이 오면 하던 작업을 취소(선점)하고 새로 계획. 취소로 끝난 건 error 가 아니라 cancelled.
 ```
@@ -23,9 +23,7 @@
 |---|---|
 | 역할·규칙 (스킬 하나만, 없으면 unsupported, 장소 이름 규칙) | `llm.cpp` kRole |
 | 스킬 목록 + 인자 + **예시 (사람 말 → 출력 JSON)** | `coordinator/skills` (래치) — coordinator 의 `skills()` 표 하나가 원본 |
-| 아는 장소 (지도 마커 이름·종류·좌표·role 등 속성), 구역 | `map_markers` |
-| TF: 로봇의 map 위치, 프레임 트리 | TF 버퍼 |
-| 로봇 상태 (라이다·팔·바퀴·배터리·카메라·AI 서버 연결) | `robot_context` |
+| 로봇이 지금 아는 것 — 치수·자세, 지도(이름·크기·SLAM), 아는 장소(지도 마커 전부+속성), 구역, **카메라로 본 물체**(VLM: 종류·bbox·base/map 좌표·몇 초 전), **지금 작업**(계획 단계), TF, 센서·팔·바퀴·배터리, AI 서버 | `robot_context` (ai_context 노드가 모음) → `context_prompt()` (ai_context/ai_prompt.cpp, VLM·VLA 와 공통) |
 | 지금 쓸 수 있는 노드·액션·서비스·토픽 | srf 그래프 |
 
 ## 출력 스키마 (Ollama `format`, 문법으로 강제)

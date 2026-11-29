@@ -1,5 +1,7 @@
 #include "llm.hpp"
 
+#include "../ai_context/ai_prompt.hpp"
+
 #include <set>
 #include <sstream>
 #include <utility>
@@ -27,6 +29,8 @@ TurtleBot3 Waffle Pi base + OpenMANIPULATOR-X arm + Intel RealSense D435 camera,
 The user speaks Korean or English. Choose exactly ONE skill from the skill list that does what the user wants,
 and fill its arguments. If nothing fits, the request is unsafe, or it is impossible from the current robot state,
 return intent "unsupported" with a short reason. Never invent skills, places or arguments that are not listed.
+Only facts in the context below are true: places = "Known places", objects = "Objects seen by the camera".
+If the user names a place or object that is not there, return "unsupported" and say it is not known.
 go_to needs a name from the known places list; remember_place and save_map take the NEW name the user said
 (never copy a known place name for them). Follow the examples: they show the exact JSON for typical requests.
 Example of something no skill does: "오늘 날씨 어때?" -> {"intent":"unsupported","reason":"날씨는 알 수 없어요"}
@@ -41,7 +45,6 @@ Llm::Llm(srf::Context& context, std::string url, std::string model, double timeo
       model_(model),
       camera_topic_(std::move(camera_topic)),
       include_image_(include_image) {
-  tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   context_subscription_ = subscribe<srf::msgs::String>(
       "robot_context", [this](const srf::msgs::String& m) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -53,11 +56,6 @@ Llm::Llm(srf::Context& context, std::string url, std::string model, double timeo
         if (!skills || !skills->is_array()) return;
         std::lock_guard<std::mutex> lock(mutex_);
         skills_ = *skills;
-      }, srf::QOS_LATCHED);
-  markers_subscription_ = subscribe<srf::msgs::MapMarkers>(
-      "map_markers", [this](const srf::msgs::MapMarkers& m) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        markers_ = m;
       }, srf::QOS_LATCHED);
   if (include_image_) {
     image_subscription_ = subscribe<srf::msgs::Image>(
@@ -119,7 +117,6 @@ srf::Json Llm::schema() {
 std::string Llm::system_prompt() {
   std::ostringstream out;
   out << kRole << "\n\n## Skills (intent = name)\n";
-  srf::msgs::MapMarkers markers;
   std::string robot;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -131,36 +128,10 @@ std::string Llm::system_prompt() {
         out << "    \"" << e["say"].as_string() << "\" -> " << e["plan"].dump() << "\n";
       }
     }
-    markers = markers_;
     robot = robot_context_;
   }
-  out << "\n## Known places (map markers, frame map, meters)\n";
-  if (markers.markers.empty()) out << "(none)\n";
-  for (const auto& m : markers.markers) {
-    out << "- " << m.name << " (" << m.kind << ") at [" << srf::strings::fixed(m.pose.position.x, 2) << ", "
-        << srf::strings::fixed(m.pose.position.y, 2) << "]";
-    for (const auto& p : m.properties) out << " " << p.key << "=" << p.value;  // role=start 등
-    out << "\n";
-  }
-  for (const auto& z : markers.zones) out << "- zone " << z.name << " (" << z.kind << ")\n";
-  out << "\n## TF\n";
-  for (const char* frame : {"map", "odom"}) {
-    try {
-      const auto t = tf_buffer_.lookup_transform(frame, "base_footprint");
-      out << "robot pose in " << frame << ": x=" << srf::strings::fixed(t.transform.translation.x, 2)
-          << " y=" << srf::strings::fixed(t.transform.translation.y, 2)
-          << " yaw=" << srf::strings::fixed(srf::tfmath::yaw_of(t.transform.rotation), 2) << " rad\n";
-      break;
-    } catch (const std::exception&) {
-      if (std::string(frame) == "odom") out << "robot pose: unknown (no map/odom TF)\n";
-    }
-  }
-  std::string tree;
-  for (const auto& frame : tf_buffer_.all_frames()) {
-    if (const auto parent = tf_buffer_.parent_of(frame)) tree += (tree.empty() ? "" : ", ") + frame + "<-" + *parent;
-  }
-  out << "frames (child<-parent): " << (tree.empty() ? "(none)" : tree) << "\n";
-  out << "\n## Robot state (lidar, arm, battery, camera, AI servers)\n" << (robot.empty() ? "(unknown)" : robot) << "\n";
+  // 로봇이 지금 아는 것 (지도·장소·물체·작업·TF·센서) — LLM·VLM·VLA 공통 (ai_context)
+  out << "\n" << context_prompt(srf::Json::parse(robot).value_or(srf::Json()));
   // 지금 이 로봇에서 쓸 수 있는 인터페이스 (srf 그래프)
   std::set<std::string> actions, services;
   for (const auto& name : context().services().names()) {

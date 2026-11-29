@@ -31,6 +31,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/nav_behavior/nav_behavior_node.cpp
   engine/nodes/grasp_detector/grasp_detector_node.cpp
   engine/nodes/ai_context/ai_context_node.cpp
+  engine/nodes/ai_context/ai_prompt.cpp
   engine/controls/opencr/opencr_control.cpp
   engine/hardwares/lds03/lds03_device.cpp
   engine/sensors/lds03/lds03_sensor.cpp
@@ -275,6 +276,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/nav_behavior/nav_behavior_node.cpp
     engine/nodes/grasp_detector/grasp_detector_node.cpp
     engine/nodes/ai_context/ai_context_node.cpp
+    engine/nodes/ai_context/ai_prompt.cpp
     engine/controls/opencr/opencr_control.cpp
     engine/sensors/lds03/lds03_sensor.cpp
     engine/sensors/opencr/opencr_imu.cpp
@@ -344,6 +346,8 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     engine/nodes/coordinator/coordinator.cpp
     engine/nodes/prompt_input/prompt_input.cpp
     engine/nodes/llm/llm_plan.cpp
+    engine/nodes/ai_context/ai_context_node.cpp
+    engine/nodes/ai_context/ai_prompt.cpp
     engine/ml/onnx_policy.cpp
     engine/nodes/rl_nav/rl_nav_controller.cpp
     engine/hardwares/lds03/lds03_device.cpp

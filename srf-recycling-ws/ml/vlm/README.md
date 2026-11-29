@@ -36,21 +36,28 @@ uv venv ml/vlm/.venv --python 3.12 && uv pip install --python ml/vlm/.venv/bin/p
 ./build.sh simulator && source paths.sh
 D=artifacts/datasets   # git 에 안 올린다
 
-# 1) 데이터: 학습·검증은 시드를 다르게
+# 1) 데이터: train · val · test 를 시드를 다르게 (장면·화소 잡음이 겹치지 않는다)
+#    train = 학습, val = 학습 중 지켜보며 정하는 데(에폭·데이터 비율·문턱값), test = 다 정한 뒤 마지막에 한 번만 채점
 $SRF_RECYCLING_WS_BUILD_DIR/srf_recycling_ws_dataset --out $D/train --count 800 --seed 11
 $SRF_RECYCLING_WS_BUILD_DIR/srf_recycling_ws_dataset --out $D/val   --count 100 --seed 99
+$SRF_RECYCLING_WS_BUILD_DIR/srf_recycling_ws_dataset --out $D/test  --count 100 --seed 123
 ml/vlm/.venv/bin/python ml/vlm/vqa.py $D/train --out $D/train.jsonl --seed 1
 ml/vlm/.venv/bin/python ml/vlm/vqa.py $D/val   --out $D/val.jsonl   --seed 2
+ml/vlm/.venv/bin/python ml/vlm/vqa.py $D/test  --out $D/test.jsonl  --seed 3
 
 # 2) 학습 → 3) 평가 → 4) ONNX (+ torch 와 같은 답인지 확인) → 5) ONNX 로 다시 평가
 R=artifacts/models/vlm/runs/v1
 ml/vlm/.venv/bin/python ml/vlm/train.py --data $D/train.jsonl --val $D/val.jsonl --out $R --epochs 2
 open $R/report.html   # 학습 보고서 (YOLO results 처럼, 30초마다 새로 고침)
-ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data $D/val.jsonl --model $R/merged --records $R/eval.jsonl
-ml/vlm/.venv/bin/python ml/vlm/export_onnx.py --model $R/merged --out artifacts/models/vlm/onnx/v1 --check $D/val/images/000001.png
-ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data $D/val.jsonl --onnx artifacts/models/vlm/onnx/v1
+ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data $D/val.jsonl --model $R/merged                    # 고치는 동안은 val 로
+ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data $D/test.jsonl --model $R/merged --records $R/test.jsonl  # 최종 점수 = test
+ml/vlm/.venv/bin/python ml/vlm/export_onnx.py --model $R/merged --out artifacts/models/vlm/onnx/v1 --check $D/test/images/000001.png
+ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data $D/test.jsonl --onnx artifacts/models/vlm/onnx/v1
 ```
 
+- **왜 test 가 따로 있나**: val 점수를 보고 에폭·데이터 비율(모호 장면 30% 등)을 바꾸면 그 결정이 val 에 맞춰진다.
+  그래서 val 점수는 낙관적이다. test 는 그런 결정에 한 번도 안 쓴 데이터라 "처음 보는 장면" 점수에 가깝다.
+  셋 다 같은 선별장 배치에서 장면만 다르다 → 다른 공간·실물 점수는 따로 재야 한다.
 - 모델 캐시는 `artifacts/models/vlm/hf-cache` (`HF_HOME`, `smol.py`가 정한다). 처음 한 번만 받는다.
 - 버전은 `srf-default-ws/tools/vla-venv`·`vlm_server.py`와 같은 torch 2.15 / transformers 5.10.4.
 

@@ -76,24 +76,8 @@ Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::Param
         markers_ = message;
         markers_seen_ = true;
       }, srf::QOS_LATCHED);
-  const auto bind_action_status = [this](const std::string& topic, auto& subscription) {
-    subscription = subscribe<srf::msgs::String>(
-        topic, [this, topic](const srf::msgs::String& message) {
-          ActionStatus status;          const srf::Json doc = parsed(message.data);
-          status.id = static_cast<std::uint64_t>(doc["request_id"].as_int(0));
-          status.stage = doc["stage"].as_string();
-          status.json = message.data;
-          {
-            std::lock_guard<std::mutex> lock(action_mutex_);
-            auto& slot = action_status_[topic];
-            status.sequence = slot.sequence + 1;
-            slot = std::move(status);
-          }
-          action_cv_.notify_all();
-        }, srf::QOS_DEFAULT);
-  };
-  bind_action_status("pick/status", pick_status_subscription_);
-  bind_action_status("nav/status", nav_status_subscription_);
+  behaviors_["hide"] = std::make_unique<StringClient>(context, "nav/hide");
+  behaviors_["approach"] = std::make_unique<StringClient>(context, "nav/approach");
   drive_timer_ = create_timer(0.1, [this] { drive_tick(); });
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   // 새 명령이 오면 하던 작업을 취소한다 (선점) → 큐에서 바로 다음으로 새 명령을 계획·실행
@@ -141,7 +125,6 @@ Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::Param
 
 Coordinator::~Coordinator() {
   action_cancel_.store(true);
-  action_cv_.notify_all();
   drive_active_.store(false);
   server_.reset();
   shutdown();
@@ -150,7 +133,6 @@ Coordinator::~Coordinator() {
 void Coordinator::emergency_stop() {
   dance_cancel_.store(true);
   action_cancel_.store(true);
-  action_cv_.notify_all();
   stop_drive();
   for (const char* service : {"vla/stop", "pick/stop", "nav/stop"}) {
     try {
@@ -164,6 +146,10 @@ void Coordinator::emergency_stop() {
   if (nav_ && !nav_goal_id_.empty()) nav_->cancel(nav_goal_id_);
   if (vla_ && !vla_goal_id_.empty()) vla_->cancel(vla_goal_id_);
   if (explore_ && !explore_goal_id_.empty()) explore_->cancel(explore_goal_id_);
+  for (auto& [name, client] : behaviors_) {
+    if (!behavior_goal_id_.empty()) client->cancel(behavior_goal_id_);
+  }
+  behavior_goal_id_.clear();
   move_goal_id_.clear();
   nav_goal_id_.clear();
   vla_goal_id_.clear();
@@ -178,7 +164,13 @@ void Coordinator::report(const std::string& requested, srf::Json fields) {
   out["stage"] = stage;
   const std::string json = out.dump();
   std::lock_guard<std::mutex> lock(task_mutex_);
-  if (stage == "done" || stage == "error" || stage == "hold" || stage == "cancelled") final_json_ = json;
+  const bool final = stage == "done" || stage == "error" || stage == "hold" || stage == "cancelled";
+  if (final) final_json_ = json;
+  // 진행은 같은 단계면 0.3 s 에 한 번만 (nav2·VLA 피드백이 수십 Hz 라 화면·기록이 넘친다). 끝·단계 변화·계획은 늘 보낸다.
+  const double t = now();
+  if (!final && stage != "steps" && stage != "notice" && stage == last_stage_ && t - last_report_ < 0.3) return;
+  last_stage_ = stage;
+  last_report_ = t;
   if (current_ != nullptr) current_->publish_feedback(srf::msgs::String{json});
 }
 
@@ -308,6 +300,37 @@ std::optional<std::string> Coordinator::vla_execute(const std::string& goal_json
     error = std::string("vla 노드 없음: ") + exception.what();
   }
   return std::nullopt;
+}
+
+// 숨기·접근 (nav_behavior action): 진행은 feedback, 끝은 result, 취소는 emergency_stop 이 goal 취소
+void Coordinator::nav_behavior(const std::string& intent) {
+  try {
+    const auto handle = behaviors_.at(intent)->send_goal(srf::msgs::String{"{}"}, [this, intent](const srf::msgs::String& feedback) {
+      srf::Json progress = parsed(feedback.data);
+      progress["tool"] = intent;
+      report("executing", std::move(progress));
+    });
+    {
+      std::lock_guard<std::mutex> lock(move_mutex_);
+      behavior_goal_id_ = handle->goal_id();
+    }
+    const auto result = handle->result(120.0);
+    {
+      std::lock_guard<std::mutex> lock(move_mutex_);
+      behavior_goal_id_.clear();
+    }
+    const auto* data = std::any_cast<srf::msgs::String>(&result.result);
+    srf::Json reply = parsed(data != nullptr ? data->data : std::string{});
+    if (result.status == srf::GoalStatus::Succeeded && reply["ok"].as_bool()) {
+      report("done", fields({{"tool", intent}}));
+      return;
+    }
+    const std::string error = result.status == srf::GoalStatus::Accepted ? "응답 없음 (120 s)" : reply["error"].as_string("실패");
+    if (result.status == srf::GoalStatus::Accepted) emergency_stop();
+    report("error", fields({{"tool", intent}, {"error", error}}));
+  } catch (const std::exception& exception) {
+    report("error", fields({{"tool", intent}, {"error", std::string("nav_behavior 노드 없음: ") + exception.what()}}));
+  }
 }
 
 // 분리수거 미션: 대상이 없어질 때까지 [매트로 → 고르기 → 집기 → 바구니로 → 넣기]. 보류는 멈추고 이유를 남긴다.
@@ -802,9 +825,27 @@ bool Coordinator::save_map(std::string name, std::string& saved_as) {
 }
 
 // llm 계획 → 단계 목록을 먼저 보이고 실행
-// LLM 계획 검사: 스킬 표의 필수 인자(required)가 빠졌으면 실행하지 않는다 (기본값으로 움직이지 않게).
+// LLM 계획 검사: 스킬 표의 필수 인자(required)가 빠졌거나 없는 장소면 실행하지 않는다 (기본값·지어낸 값으로 움직이지 않게).
 srf::Json Coordinator::checked(const srf::Json& plan) {
   const std::string intent = plan["intent"].as_string("unsupported");
+  // 환각 막기: 없는 장소로는 가지 않는다 (LLM 이 지어낸 이름) → 아는 장소를 알려 준다
+  if (intent == "go_to") {
+    const std::string name = plan["name"].as_string();
+    std::string known;
+    bool found = false;
+    {
+      std::lock_guard<std::mutex> lock(markers_mutex_);
+      for (const auto& m : markers_.markers) {
+        found = found || m.name == name;
+        known += (known.empty() ? "" : ", ") + m.name;
+      }
+    }
+    if (!name.empty() && !found) {
+      return fields({{"intent", "unsupported"},
+                     {"reason", "모르는 장소: " + name + " (아는 장소: " + (known.empty() ? "없음" : known) + ")"},
+                     {"llm", plan}});
+    }
+  }
   const srf::Json table = skills();  // 임시 객체를 range-for 로 돌면 C++20 에서 dangling
   for (const auto& skill : table.as_array()) {
     if (skill["name"].as_string() != intent) continue;
@@ -958,44 +999,8 @@ void Coordinator::dispatch(const std::string& intent, double meters,
     report("done", fields({{"tool", "buzzer"}, {"melody", name}}));
     return;
   }
-  if (intent == "pick" || intent == "place") {
-    const std::string normalized = srf::strings::lower(target);
-    const bool body_place =
-        normalized == "body" || normalized == "deck" || normalized == "robot" ||
-        target.find("몸") != std::string::npos;
-    const std::string place_target = body_place ? "body" : "floor";
-    const std::string color = intent == "pick"
-                                  ? (target.empty() ? "yellow" : target)
-                                  : "yellow";    const std::string where = intent == "place" ? place_target : color;
-    const std::string payload = fields({{"action", intent}, {"color", color}, {"target", where}}).dump();
-    std::string error;
-    const std::string result = call_optional("pick/command", payload, error);
-    if (!error.empty()) {      report("error", fields({{"error", "pick node 없음: " + error}}));
-      return;
-    }    const auto action_id = static_cast<std::uint64_t>(parsed(result)["request_id"].as_int(0));    report("executing", fields({{"tool", intent}, {"target", where}, {"action", parsed(result)}}));
-    const ActionResult outcome =
-        wait_action(intent, "pick/status", action_id, 120.0);
-    if (outcome.stage == "done") {      report("done", fields({{"tool", intent}, {"target", where}, {"result", parsed(outcome.json)}}));
-      return;
-    }    report("error", fields({{"tool", intent},
-                            {"error", outcome.detail.empty() ? outcome.stage : outcome.detail},
-                            {"result", parsed(outcome.json)}}));
-    return;
-  }
   if (intent == "hide" || intent == "approach") {
-    const std::string service = intent == "hide" ? "nav/hide" : "nav/approach";
-    std::string error;
-    const std::string result = call_optional(service, "{}", error);
-    if (!error.empty()) {      report("error", fields({{"error", "nav behavior 없음: " + error}}));
-      return;
-    }    const auto action_id = static_cast<std::uint64_t>(parsed(result)["request_id"].as_int(0));    report("executing", fields({{"tool", intent}, {"action", parsed(result)}}));
-    const ActionResult outcome =
-        wait_action(intent, "nav/status", action_id, 120.0);
-    if (outcome.stage == "done") {      report("done", fields({{"tool", intent}, {"result", parsed(outcome.json)}}));
-      return;
-    }    report("error", fields({{"tool", intent},
-                            {"error", outcome.detail.empty() ? outcome.stage : outcome.detail},
-                            {"result", parsed(outcome.json)}}));
+    nav_behavior(intent);
     return;
   }
   if (intent == "vlm_query") {
@@ -1347,60 +1352,6 @@ std::string Coordinator::safety_stop_reason(const std::string& tool) const {
     return "전방 장애물 (" + number(*front) + " m)";
   }
   return {};
-}
-
-Coordinator::ActionResult Coordinator::wait_action(const std::string& tool,
-                                             const std::string& topic,
-                                             std::uint64_t action_id,
-                                             double timeout_s) {
-  ActionResult result;
-  const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::milliseconds(
-                            static_cast<long>(std::max(1.0, timeout_s) * 1000.0));
-  std::uint64_t last_sequence = 0;
-  while (std::chrono::steady_clock::now() < deadline) {
-    if (action_cancel_.load()) {
-      result.stage = "cancelled";
-      return result;
-    }
-    const std::string safety = safety_stop_reason(tool);
-    if (!safety.empty()) {
-      emergency_stop();
-      result.stage = "safety";
-      result.detail = safety;
-      return result;
-    }
-    std::string stage;
-    std::string json;
-    std::uint64_t status_id = 0;
-    std::uint64_t sequence = 0;
-    {
-      std::lock_guard<std::mutex> lock(action_mutex_);
-      const auto found = action_status_.find(topic);
-      if (found != action_status_.end()) {
-        stage = found->second.stage;
-        json = found->second.json;
-        status_id = found->second.id;
-        sequence = found->second.sequence;
-      }
-    }
-    if (sequence > last_sequence) {
-      last_sequence = sequence;
-      if (action_id == 0 || status_id == action_id) {
-        result.stage = stage;
-        result.json = json;
-        if (stage == "done" || stage == "error" || stage == "cancelled") {          result.detail = parsed(json)["error"].as_string();
-          return result;
-        }        report("executing", fields({{"tool", tool}, {"action_stage", stage}, {"action", parsed(json)}}));
-      }
-    }
-    std::unique_lock<std::mutex> lock(action_mutex_);
-    action_cv_.wait_for(lock, std::chrono::milliseconds(100));
-  }
-  emergency_stop();
-  result.stage = "timeout";
-  result.detail = "동작 완료 대기 시간 초과";
-  return result;
 }
 
 std::string Coordinator::call_optional(const std::string& service,

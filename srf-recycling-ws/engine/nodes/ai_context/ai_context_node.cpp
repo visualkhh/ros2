@@ -312,6 +312,32 @@ AiContextNode::AiContextNode(srf::Context& context, std::string scan_topic,
           depth_median_ = values[values.size() / 2];
         }
       }, srf::QOS_SENSOR_DATA);
+  markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    markers_ = m;
+  }, srf::QOS_LATCHED);
+  map_subscription_ = subscribe<srf::msgs::OccupancyGrid>("map", [this](const srf::msgs::OccupancyGrid& m) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    map_info_ = m.info;  // 칸 데이터는 안 들고 있는다 (크기·해상도·원점만)
+    map_seen_ = true;
+  }, srf::QOS_LATCHED);
+  map_name_subscription_ = subscribe<srf::msgs::String>("map_name", [this](const srf::msgs::String& m) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    map_name_ = m.data;
+  }, srf::QOS_LATCHED);
+  slam_subscription_ = subscribe<srf::msgs::String>("slam_status", [this](const srf::msgs::String& m) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    slam_mode_ = m.data;
+  }, srf::QOS_LATCHED);
+  objects_subscription_ = subscribe<srf::msgs::String>("vlm/objects", [this](const srf::msgs::String& m) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    objects_ = srf::Json::parse(m.data).value_or(srf::Json());
+    objects_stamp_ = now();
+  }, srf::QOS_LATCHED);
+  task_subscription_ = subscribe<srf::msgs::String>("coordinator/plan", [this](const srf::msgs::String& m) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    task_ = srf::Json::parse(m.data).value_or(srf::Json());
+  }, srf::QOS_LATCHED);
   timer_ = create_timer(0.2, [this] { update(); });
   logger().info("AiContextNode: ready scan=%s color=%s depth=%s",
                 scan_topic_.c_str(), color_topic_.c_str(), depth_topic_.c_str());
@@ -522,6 +548,50 @@ void AiContextNode::update() {
       out["servers"]["vlm"] = health_json(vlm_health_);
       out["servers"]["vla"] = health_json(vla_health_);
     }
+    // 지도
+    if (map_seen_) {
+      srf::Json& map = out["map"];
+      map["name"] = map_name_;
+      map["slam"] = slam_mode_;
+      map["resolution"] = map_info_.resolution;
+      map["width_m"] = rounded(map_info_.width * map_info_.resolution, 1);
+      map["height_m"] = rounded(map_info_.height * map_info_.resolution, 1);
+      map["origin"] = rounded_list(std::array<double, 2>{map_info_.origin.position.x, map_info_.origin.position.y}, 2);
+    }
+    // 아는 장소 (지도 마커 전부) · 구역
+    out["markers"] = srf::Json::array();
+    for (const auto& m : markers_.markers) {
+      srf::Json marker = srf::Json::object();
+      marker["name"] = m.name;
+      marker["kind"] = m.kind;
+      marker["xy"] = rounded_list(std::array<double, 2>{m.pose.position.x, m.pose.position.y}, 2);
+      marker["yaw"] = rounded(yaw_of(m.pose.orientation));
+      marker["properties"] = srf::Json::object();
+      for (const auto& kv : m.properties) marker["properties"][kv.key] = kv.value;
+      out["markers"].push(std::move(marker));
+    }
+    out["zones"] = srf::Json::array();
+    for (const auto& z : markers_.zones) {
+      srf::Json zone = srf::Json::object();
+      zone["name"] = z.name;
+      zone["kind"] = z.kind;
+      zone["properties"] = srf::Json::object();
+      for (const auto& kv : z.properties) zone["properties"][kv.key] = kv.value;
+      out["zones"].push(std::move(zone));
+    }
+    // VLM 이 본 물체 (몇 초 전인지 같이)
+    if (objects_.is_object()) {
+      out["objects"]["age"] = rounded(current - objects_stamp_, 1);
+      out["objects"]["items"] = objects_["objects"];
+    }
+    if (task_.is_object()) out["task"] = task_;
+  }
+  {
+    std::string frames;  // child<-parent
+    for (const auto& frame : tf_buffer_.all_frames()) {
+      if (const auto parent = tf_buffer_.parent_of(frame)) frames += (frames.empty() ? "" : ", ") + frame + "<-" + *parent;
+    }
+    out["tf"]["frames"] = frames;
   }
   publish<srf::msgs::String>("robot_context", srf::msgs::String{out.dump()}, srf::QOS_DEFAULT);
 }

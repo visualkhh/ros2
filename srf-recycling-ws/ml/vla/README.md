@@ -81,8 +81,8 @@ DIR/episodes/000001_pick/rgb/000.jpg ...   관측 영상
 ```
 data.py         상태 29개·행동 8개 벡터, 물리 범위 정규화, 행동 청크(8 스텝)
 features.py     얼린 VLM 으로 스텝마다 장면 이해 벡터(576) + 깊이 격자(768) → 회차마다 features.npz
-train.py        행동 헤드 학습, 회차 단위 검증 분할, metrics.csv/report.html, head.pt
-evaluate.py     오프라인: v·ω·관절·그리퍼 오차, 그리퍼/부저 일치, 단계별 오차
+train.py        행동 헤드 학습, 회차 단위 train/val/test 분할(80/10/10, 이름 해시), val 로 최고 head 선택, metrics.csv/report.html
+evaluate.py     오프라인 (기본 test 회차): v·ω·관절·그리퍼 오차, 그리퍼/부저 일치, 단계별 오차
 export_onnx.py  vla_head.onnx (물리 단위 출력) + vla_head.json (순서·정규화)
 ```
 
@@ -90,7 +90,7 @@ export_onnx.py  vla_head.onnx (물리 단위 출력) + vla_head.json (순서·�
 P=ml/vlm/.venv/bin/python; D=artifacts/datasets/vla; R=artifacts/models/vla/runs/v1
 $P ml/vla/features.py $D --vlm artifacts/models/vlm/runs/v1/merged
 $P ml/vla/train.py $D --out $R && open $R/report.html
-$P ml/vla/evaluate.py $D --head $R/head.pt
+$P ml/vla/evaluate.py $D --head $R/head.pt              # 최종 = test (학습·head 선택에 안 쓴 회차)
 $P ml/vla/export_onnx.py --head $R/head.pt --out artifacts/models/vla/onnx/v1
 ```
 

@@ -48,7 +48,8 @@ def main():
     processor, net = smol.load(args.model, args.device)
     net = get_peft_model(net, LoraConfig(
         r=args.rank, lora_alpha=args.rank * 2, lora_dropout=0.05,
-        target_modules=r".*text_model.*\.(q_proj|k_proj|v_proj|o_proj)"))
+        # v1 은 attention(q/k/v/o)만 → 늘 "없음"으로 쏠리고 bbox IoU 0. 새 출력 형식(bbox 숫자)을 배우게 MLP 도 연다.
+        target_modules=r".*text_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"))
     net.print_trainable_parameters()
     optimizer = torch.optim.AdamW([p for p in net.parameters() if p.requires_grad], lr=args.lr)
     total = args.epochs * len(rows) // args.accum

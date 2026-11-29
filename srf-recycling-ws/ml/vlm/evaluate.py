@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """VLM 평가 (발제 지표: 유형별 최초 판단 정답률) + 위치(bbox) 정확도. torch 또는 ONNX 로 돌린다.
 
-  ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data val.jsonl --model RUN/merged --records eval.jsonl
-  ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data val.jsonl --onnx artifacts/models/vlm/onnx/v1
+  ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data test.jsonl --model RUN/merged --records test.jsonl
+  ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data test.jsonl --onnx artifacts/models/vlm/onnx/v1
+  (최종 점수는 test — 학습·결정에 안 쓴 것. 고치는 동안 들여다보는 건 val)
 
 - select: 정상(select)·모호(hold/ambiguous)·부재(hold/absent) 판단이 맞은 회차 / 그 유형 회차.
   select 가 맞으면 종류 일치·bbox IoU≥0.5 도 센다.

@@ -51,6 +51,7 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic,
       camera_(std::move(camera)),
       camera_topic_(std::move(camera_topic)),
       timeout_s_(timeout_s > 0.0 ? timeout_s : 60.0) {
+  observe_period_ = declare_parameter<double>("observe_period", 5.0, [](double v) { return v >= 0.0; });
   context_subscription_ = subscribe<srf::msgs::String>(
       "robot_context", [this](const srf::msgs::String& message) {
         std::lock_guard<std::mutex> lock(context_mutex_);
@@ -81,7 +82,34 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic,
       "vlm/detect", [this](const srf::msgs::String& request) {
         return handle_detect(request);
       });
-  logger().info("Vlm: ready service=vlm/query,vlm/select,vlm/detect sidecar=%s", url_.c_str());
+  observe_thread_ = std::thread([this] { observe_loop(); });
+  logger().info("Vlm: ready service=vlm/query,vlm/select,vlm/detect topic=vlm/objects observe=%.1fs sidecar=%s",
+                observe_period_.value(), url_.c_str());
+}
+
+Vlm::~Vlm() {
+  stop_.store(true);
+  if (observe_thread_.joinable()) observe_thread_.join();
+  shutdown();
+}
+
+// 스스로 주기적으로 본다 → vlm/objects 가 늘 "몇 초 전에 본 것"
+void Vlm::observe_loop() {
+  double waited = 0.0;
+  while (!stop_.load()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    waited += 0.1;
+    const double period = observe_period_.value();
+    if (period <= 0.0 || waited < period) continue;
+    waited = 0.0;
+    if (busy_.load() > 0) continue;  // select·query 가 sidecar 를 쓰는 중
+    bool seen = false;
+    {
+      std::lock_guard<std::mutex> lock(image_mutex_);
+      seen = image_seen_;
+    }
+    if (seen) (void)handle_detect(srf::msgs::String{"{}"});
+  }
 }
 
 srf::msgs::String Vlm::handle_query(const srf::msgs::String& request) {
@@ -109,6 +137,11 @@ srf::msgs::String Vlm::handle_query(const srf::msgs::String& request) {
     robot_context = robot_context_;
   }
   publish_status("querying", "question", question);
+  ++busy_;
+  struct Done {
+    std::atomic<int>& n;
+    ~Done() { --n; }
+  } done{busy_};
   const srf::http::Response response = srf::http::post_json(url_, query_body(image, question, robot_context), timeout_s_);
   if (!response.ok) {
     publish_status("error", "error", response.error);
@@ -125,6 +158,11 @@ srf::msgs::String Vlm::handle_query(const srf::msgs::String& request) {
 }
 
 std::optional<std::string> Vlm::ask(const std::string& question, srf::msgs::Image& image, std::string& error) {
+  ++busy_;
+  struct Done {
+    std::atomic<int>& n;
+    ~Done() { --n; }
+  } done{busy_};
   {
     std::lock_guard<std::mutex> lock(image_mutex_);
     if (!image_seen_) {
@@ -256,6 +294,7 @@ srf::msgs::String Vlm::handle_detect(const srf::msgs::String&) {
     out["error"] = "답이 JSON 목록이 아니다";
     return srf::msgs::String{out.dump()};
   }
+  int dropped = 0;
   for (const auto& item : reply.as_array()) {
     const auto& box = item["bbox"].as_array();
     if (box.size() != 4 || !(box[2].as_double() > box[0].as_double()) || !(box[3].as_double() > box[1].as_double())) continue;
@@ -264,7 +303,12 @@ srf::msgs::String Vlm::handle_detect(const srf::msgs::String&) {
     object["label"] = item["label"].as_string();
     object["bbox"] = item["bbox"];
     const std::array<double, 4> bbox{box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()};
-    if (const auto base = locate(image, bbox)) {
+    const auto base = locate(image, bbox);
+    if (!base) {
+      ++dropped;  // 깊이로 확인 못 한 검출은 믿지 않는다
+      continue;
+    }
+    {
       object["base_xyz"].push(base->x);
       object["base_xyz"].push(base->y);
       object["base_xyz"].push(base->z);
@@ -281,6 +325,12 @@ srf::msgs::String Vlm::handle_detect(const srf::msgs::String&) {
     }
     out["objects"].push(std::move(object));
   }
+  out["dropped"] = dropped;
+  srf::Json seen = srf::Json::object();
+  seen["stamp"] = now();
+  seen["objects"] = out["objects"];
+  seen["dropped"] = dropped;
+  publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
   return srf::msgs::String{out.dump()};
 }
 

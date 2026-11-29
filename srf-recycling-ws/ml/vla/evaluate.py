@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""VLA 헤드 오프라인 평가: 검증 회차에서 조교 행동과 얼마나 같은가 (물리 단위).
+"""VLA 헤드 오프라인 평가: test 회차(학습·선택에 안 쓴 것)에서 조교 행동과 얼마나 같은가 (물리 단위).
 
-  ml/vlm/.venv/bin/python ml/vla/evaluate.py DEMOS --head artifacts/models/vla/runs/v1/head.pt
+  ml/vlm/.venv/bin/python ml/vla/evaluate.py DEMOS --head artifacts/models/vla/runs/v1/head.pt [--split test|val|all]
 
 - 연속값: 첫 스텝 평균 절대 오차 (v m/s, w rad/s, 관절 rad, 그리퍼 mm)
 - 그리퍼 열림/닫힘, 부저 켬/끔 일치율, 단계별(접근·집기 …) 관절 오차
@@ -20,19 +20,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("demos")
     parser.add_argument("--head", required=True)
-    parser.add_argument("--all", action="store_true", help="검증 회차만이 아니라 전부")
+    parser.add_argument("--split", choices=("test", "val", "all"), default="test",
+                        help="test = 최종 점수 (기본), val = head 고를 때 본 것 (낙관적), all = 전부")
     args = parser.parse_args()
     saved = torch.load(args.head, map_location="cpu", weights_only=False)
     head = train.Head(vlm_dim=saved["vlm_dim"], depth_dim=saved["depth_dim"])
     head.load_state_dict(saved["state_dict"])
     head.eval()
     val_ratio = float(saved["config"].get("val_ratio", 0.1))
+    test_ratio = float(saved["config"].get("test_ratio", 0.1))
     errors, grip, buzz, by_phase = [], [], [], collections.defaultdict(list)
     for d, meta, steps in data.episodes(args.demos):
         f = d / "features.npz"
         if not f.exists():
             continue
-        if not args.all and not train.split([meta["episode"]], val_ratio)[1][0]:
+        _, in_val, in_test = train.split([meta["episode"]], val_ratio, test_ratio)
+        if (args.split == "val" and not in_val[0]) or (args.split == "test" and not in_test[0]):
             continue
         z = np.load(f)
         state = torch.from_numpy(np.stack([data.state_vector(s["state"]) for s in steps]))
@@ -47,9 +50,9 @@ def main():
             grip.append((p[6] > 0) == (data.action_vector(s["action"])[6] > 0))
             buzz.append((p[7] > 0) == (truth[7] > 0.5))
     if not errors:
-        raise SystemExit("평가할 회차가 없다 (features.npz?)")
+        raise SystemExit(f"평가할 {args.split} 회차가 없다 (회차가 적거나 features.npz 없음)")
     e = np.mean(errors, axis=0)
-    print(f"스텝 {len(errors)}")
+    print(f"[{args.split}] 스텝 {len(errors)}")
     print(f"v {e[0]:.4f} m/s · w {e[1]:.4f} rad/s · 관절 {e[2:6].mean():.4f} rad (j1-4: "
           + ", ".join(f"{x:.3f}" for x in e[2:6]) + f") · 그리퍼 {e[6] * 1000:.2f} mm")
     print(f"그리퍼 열림/닫힘 일치 {np.mean(grip):.1%} · 부저 일치 {np.mean(buzz):.1%}")

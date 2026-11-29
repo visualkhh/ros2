@@ -221,7 +221,7 @@ int main(int argc, char** argv) {
     options.threads = 8;
     options.ids = true;
     options.noise = static_cast<float>(u(rng) * 0.015);
-    options.seed = static_cast<std::uint32_t>(sample + 1);
+    options.seed = scene.seed + 1U;  // 화소 잡음도 분할(train/val/test)마다 다르게 (--seed 가 다르면 겹치지 않는다)
 
     // 4) 그린다: 전체(보이는 것) + 물품만(가리지 않았을 때 넓이)
     render::Camera camera;

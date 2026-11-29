@@ -25,7 +25,7 @@ namespace srf_recycling_ws {
 // 사람 지시 한 건을 끝까지 해내는 지휘자. 여러 노드를 불러 계획하고 순서대로 실행한다.
 //   1) llm/parse 로 할 일(intent)을 받는다 (해석만 LLM, 실행 판단은 여기서 결정적으로).
 //   2) intent 에 맞는 스킬을 실행한다:
-//      drive/turn/dance(cmd_vel_nav), arm_preset(MoveIt), buzzer, pick/place(pick_place), hide/approach(nav_behavior),
+//      drive/turn/dance(cmd_vel_nav), arm_preset(MoveIt), buzzer, hide/approach(nav_behavior action),
 //      vlm_query(vlm), explore = 탐사: SLAM 지도 만들기 + 프론티어 탐사(explore) 주행 + 몇 초마다 vlm/detect 로
 //        본 것을 지도 마커로 (같은 종류가 가까우면 위치 평균·본 횟수 갱신, 아니면 새로). 지도 저장은 사람이 정한다.
 //      sort = 분리수거 미션:
@@ -64,18 +64,6 @@ class Coordinator final : public srf::Node {
   using NavClient = srf::ActionClient<srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback,
                                       srf::msgs::nav2::NavigateToPoseResult>;
 
-  struct ActionStatus {
-    std::uint64_t id = 0;
-    std::uint64_t sequence = 0;
-    std::string stage;
-    std::string json;
-  };
-  struct ActionResult {
-    std::string stage;  // done|error|cancelled|timeout|safety
-    std::string detail;
-    std::string json;
-  };
-
   srf::msgs::String execute(TaskHandle& handle);
   // 진행·결과를 action feedback 으로: {"task_id","stage", ...fields}
   void report(const std::string& stage, srf::Json fields = srf::Json::object());
@@ -91,7 +79,7 @@ class Coordinator final : public srf::Node {
   void publish_plan();
   static srf::Json skills();
   static std::vector<std::string> steps_for(const srf::Json& plan);
-  static srf::Json checked(const srf::Json& plan);
+  srf::Json checked(const srf::Json& plan);
   void notify(const std::string& message, const std::string& melody);
 
   // ---- 스킬 ----
@@ -102,6 +90,7 @@ class Coordinator final : public srf::Node {
   bool save_map(std::string name, std::string& saved_as);
   bool navigate_to_marker(const std::string& marker, std::string& error);
   std::optional<std::string> vla_execute(const std::string& goal_json, std::string& error);
+  void nav_behavior(const std::string& intent);
   std::string play_melody(const std::string& name, std::string& error);
   void start_drive(double meters, double sign);
   void start_turn(const std::string& direction, double degrees);
@@ -113,8 +102,6 @@ class Coordinator final : public srf::Node {
   void send_arm_preset(const std::string& preset);
   void dance(const std::string& style);
   std::string call_optional(const std::string& service, const std::string& payload, std::string& error);
-  ActionResult wait_action(const std::string& tool, const std::string& topic, std::uint64_t action_id,
-                           double timeout_s);
   std::string safety_stop_reason(const std::string& tool) const;
   [[nodiscard]] bool cancelled() const { return action_cancel_.load(); }
 
@@ -122,6 +109,7 @@ class Coordinator final : public srf::Node {
   std::unique_ptr<NavClient> nav_;
   std::unique_ptr<StringClient> vla_;
   std::unique_ptr<StringClient> explore_;
+  std::map<std::string, std::unique_ptr<StringClient>> behaviors_;  // hide → nav/hide, approach → nav/approach
   // 탐사 파라미터: 최대 시간(s) · VLM 에 묻는 간격(s, CPU 로 한 번 2~3초) · 같은 물체로 합칠 거리(m)
   srf::Parameter<double> explore_max_seconds_;
   srf::Parameter<double> explore_observe_period_;
@@ -132,6 +120,8 @@ class Coordinator final : public srf::Node {
   std::mutex task_mutex_;
   TaskHandle* current_ = nullptr;
   std::string final_json_;
+  std::string last_stage_;  // report 솎기 (task_mutex_)
+  double last_report_ = 0.0;
   std::atomic<std::uint64_t> next_id_{1};
   std::uint64_t task_id_ = 0;
 
@@ -140,9 +130,6 @@ class Coordinator final : public srf::Node {
   std::atomic<bool> action_cancel_{false};
   std::atomic<double> action_front_baseline_{0.0};
 
-  std::mutex action_mutex_;
-  std::condition_variable action_cv_;
-  std::map<std::string, ActionStatus> action_status_;
 
   std::mutex plan_mutex_;
   srf::Json plan_ = srf::Json::object();
@@ -180,13 +167,12 @@ class Coordinator final : public srf::Node {
   std::string nav_goal_id_;
   std::string vla_goal_id_;
   std::string explore_goal_id_;
+  std::string behavior_goal_id_;
 
   srf::Timer drive_timer_;
   srf::Subscription<srf::msgs::String> context_subscription_;
   srf::Subscription<srf::msgs::Odometry> odom_subscription_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
-  srf::Subscription<srf::msgs::String> pick_status_subscription_;
-  srf::Subscription<srf::msgs::String> nav_status_subscription_;
 };
 
 }  // namespace srf_recycling_ws

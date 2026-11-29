@@ -60,34 +60,22 @@ NavBehaviorNode::NavBehaviorNode(srf::Context& context, std::string costmap_topi
         scan_ = message;
         scan_seen_ = true;
       }, srf::QOS_SENSOR_DATA);
-  create_service<srf::msgs::String, srf::msgs::String>(
-      "nav/hide", [this](const srf::msgs::String& request) {
-        return handle_hide(request);
-      });
-  create_service<srf::msgs::String, srf::msgs::String>(
-      "nav/approach", [this](const srf::msgs::String& request) {
-        return handle_approach(request);
-      });
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
-      "nav/stop", [this](const srf::msgs::TriggerRequest& request) {
-        return handle_stop(request);
+      "nav/stop", [this](const srf::msgs::TriggerRequest&) {
+        emergency_stop();
+        return srf::msgs::TriggerResponse{true, "nav stop"};
       });
-  worker_ = std::thread([this] { worker_loop(); });
-  logger().info("NavBehaviorNode: ready hide/approach costmap=%s scan=%s",
+  hide_server_ = std::make_unique<Server>(context, "nav/hide", [this](Handle& handle) { return execute("hide", handle); });
+  approach_server_ =
+      std::make_unique<Server>(context, "nav/approach", [this](Handle& handle) { return execute("approach", handle); });
+  logger().info("NavBehaviorNode: ready action=nav/hide|nav/approach costmap=%s scan=%s",
                 costmap_topic_.c_str(), scan_topic_.c_str());
 }
 
 NavBehaviorNode::~NavBehaviorNode() {
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    stopping_ = true;
-    pending_ = false;
-  }
-  condition_.notify_all();
-  if (worker_.joinable()) {
-    worker_.join();
-  }
   emergency_stop();
+  hide_server_.reset();
+  approach_server_.reset();
   shutdown();
 }
 
@@ -103,71 +91,21 @@ void NavBehaviorNode::emergency_stop() {
   }
 }
 
-srf::msgs::String NavBehaviorNode::handle_hide(const srf::msgs::String&) {
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (pending_) {
-      return srf::msgs::String{
-          R"({"accepted":false,"error":"nav behavior busy"})"};
-    }
-    cancel_.store(false);
-    pending_ = true;
-    pending_id_ = next_id_.fetch_add(1);
-    pending_action_ = "hide";
-    condition_.notify_one();
-  }
-  return srf::msgs::String{"{\"accepted\":true,\"action\":\"hide\",\"request_id\":" +
-                             std::to_string(pending_id_) + "}"};
-}
-
-srf::msgs::String NavBehaviorNode::handle_approach(const srf::msgs::String&) {
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (pending_) {
-      return srf::msgs::String{
-          R"({"accepted":false,"error":"nav behavior busy"})"};
-    }
-    cancel_.store(false);
-    pending_ = true;
-    pending_id_ = next_id_.fetch_add(1);
-    pending_action_ = "approach";
-    condition_.notify_one();
-  }
-  return srf::msgs::String{
-      "{\"accepted\":true,\"action\":\"approach\",\"request_id\":" +
-      std::to_string(pending_id_) + "}"};
-}
-
-srf::msgs::TriggerResponse NavBehaviorNode::handle_stop(
-    const srf::msgs::TriggerRequest&) {
-  emergency_stop();
-  return srf::msgs::TriggerResponse{true, "nav stop"};
-}
-
-void NavBehaviorNode::worker_loop() {
-  while (true) {
-    std::uint64_t id = 0;
-    std::string action;
-    {
-      std::unique_lock<std::mutex> lock(mutex_);
-      condition_.wait(lock, [this] { return stopping_ || pending_; });
-      if (stopping_) {
-        return;
-      }
-      id = pending_id_;
-      action = pending_action_;
-      pending_ = false;
-    }
-    active_id_.store(id);
-    std::string error;
-    const bool ok = action == "approach" ? run_approach(error) : run_hide(error);
-    if (!ok) {
-      publish_status(id, "error", fields({{"error", error}}));
-    } else {
-      publish_status(id, "done", fields({{"action", action}}));
-    }
-    active_id_.store(0);
-  }
+srf::msgs::String NavBehaviorNode::execute(const std::string& action, Handle& handle) {
+  const auto result = [&](bool ok, const std::string& error) {
+    srf::Json out = fields({{"ok", ok}, {"action", action}});
+    if (!error.empty()) out["error"] = error;
+    // 끝은 result 로 간다 → 화면(nav/status)에만 알린다
+    out["stage"] = ok ? "done" : handle.is_cancel_requested() ? "cancelled" : "error";
+    publish<srf::msgs::String>("nav/status", srf::msgs::String{out.dump()});
+    return srf::msgs::String{out.dump()};
+  };
+  if (busy_.exchange(true)) return result(false, "nav behavior busy");
+  cancel_.store(false);
+  std::string error;
+  const bool ok = action == "approach" ? run_approach(handle, error) : run_hide(handle, error);
+  busy_.store(false);
+  return result(ok, ok ? "" : error);
 }
 
 bool NavBehaviorNode::hide_goal(double& goal_x, double& goal_y,
@@ -268,7 +206,7 @@ bool NavBehaviorNode::line_of_sight_blocked(
   return false;
 }
 
-bool NavBehaviorNode::run_hide(std::string& error) {
+bool NavBehaviorNode::run_hide(Handle& handle, std::string& error) {
   double goal_x = 0.0;
   double goal_y = 0.0;
   if (!hide_goal(goal_x, goal_y, error)) {
@@ -285,24 +223,34 @@ bool NavBehaviorNode::run_hide(std::string& error) {
   goal.pose.header = srf::msgs::Header{now(), frame};
   goal.pose.pose.position = {goal_x, goal_y, 0.0};
   goal.pose.pose.orientation = srf::tfmath::from_yaw(0.0);
-  const std::uint64_t id = active_id_.load();
-  publish_status(id, "navigating", fields({{"goal", xy(goal_x, goal_y)}}));
+  publish_status(handle, "navigating", fields({{"goal", xy(goal_x, goal_y)}}));
   try {
-    const auto handle = nav_->send_goal(
-        goal, [this](const srf::msgs::nav2::NavigateToPoseFeedback& feedback) {
-          publish_status(active_id_.load(), "navigating", fields({{"remaining", feedback.distance_remaining}}));
+    const auto nav = nav_->send_goal(
+        goal, [this, &handle](const srf::msgs::nav2::NavigateToPoseFeedback& feedback) {
+          publish_status(handle, "navigating", fields({{"remaining", feedback.distance_remaining}}));
         });
     {
       std::lock_guard<std::mutex> lock(nav_mutex_);
-      nav_goal_id_ = handle->goal_id();
+      nav_goal_id_ = nav->goal_id();
     }
-    const auto result = handle->result(90.0);
+    // 끝나거나(90 s) 취소될 때까지: 취소는 nav2 goal 도 취소
+    auto result = nav->result(0.2);
+    for (int i = 0; i < 450 && result.status == srf::GoalStatus::Accepted; ++i) {
+      if (stopping(handle)) {
+        nav_->cancel(nav->goal_id());
+        error = "cancelled";
+        result = nav->result(2.0);
+        break;
+      }
+      result = nav->result(0.2);
+    }
     {
       std::lock_guard<std::mutex> lock(nav_mutex_);
-      if (nav_goal_id_ == handle->goal_id()) {
+      if (nav_goal_id_ == nav->goal_id()) {
         nav_goal_id_.clear();
       }
     }
+    if (!error.empty()) return false;
     if (result.status == srf::GoalStatus::Succeeded) {
       return true;
     }
@@ -326,7 +274,7 @@ bool NavBehaviorNode::run_hide(std::string& error) {
   }
 }
 
-bool NavBehaviorNode::run_approach(std::string& error) {
+bool NavBehaviorNode::run_approach(Handle& handle, std::string& error) {
   // 충돌 모니터가 footprint 때문에 0.22 m보다 먼저 멈출 수 있다. 정지 목표를
   // 조금 여유 있게 두고, 정체 시에도 이미 벽에 가까우면 성공으로 본다.
   constexpr double kStopDistance = 0.28;
@@ -334,9 +282,8 @@ bool NavBehaviorNode::run_approach(std::string& error) {
   const auto started = std::chrono::steady_clock::now();
   auto last_progress = started;
   double last_distance = std::numeric_limits<double>::infinity();
-  const std::uint64_t id = active_id_.load();
-  publish_status(id, "approaching");
-  while (!cancel_.load()) {
+  publish_status(handle, "approaching");
+  while (!stopping(handle)) {
     srf::msgs::LaserScan scan;
     {
       std::lock_guard<std::mutex> lock(scan_mutex_);
@@ -372,7 +319,7 @@ bool NavBehaviorNode::run_approach(std::string& error) {
     publish<srf::msgs::Twist>(
         "cmd_vel_nav",
         srf::msgs::Twist{{0.12, 0.0, 0.0}, {0.0, 0.0, 0.0}});
-    publish_status(id, "approaching", fields({{"front", front}}));
+    publish_status(handle, "approaching", fields({{"front", front}}));
     const auto current = std::chrono::steady_clock::now();
     if (front < last_distance - 0.01) {
       last_distance = front;
@@ -400,18 +347,25 @@ bool NavBehaviorNode::run_approach(std::string& error) {
   publish<srf::msgs::Twist>(
       "cmd_vel_nav",
       srf::msgs::Twist{{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}});
-  if (cancel_.load()) {
+  if (stopping(handle)) {
     error = "cancelled";
     return false;
   }
   return true;
 }
 
-void NavBehaviorNode::publish_status(std::uint64_t id, const std::string& stage, srf::Json extra) {
+// 진행: action feedback (coordinator 가 받는다) + nav/status (화면)
+void NavBehaviorNode::publish_status(Handle& handle, const std::string& stage, srf::Json extra) {
+  // nav2 피드백은 수십 Hz → 같은 단계면 0.5 s 에 한 번만 (단계가 바뀌면 바로)
+  const double t = now();
+  if (stage == last_stage_ && t - last_status_ < 0.5) return;
+  last_stage_ = stage;
+  last_status_ = t;
   srf::Json out = extra.is_object() ? std::move(extra) : srf::Json::object();
-  out["request_id"] = static_cast<std::int64_t>(id);
   out["stage"] = stage;
-  publish<srf::msgs::String>("nav/status", srf::msgs::String{out.dump()});
+  const srf::msgs::String message{out.dump()};
+  handle.publish_feedback(message);
+  publish<srf::msgs::String>("nav/status", message);
 }
 
 }  // namespace srf_recycling_ws

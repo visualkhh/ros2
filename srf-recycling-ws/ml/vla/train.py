@@ -62,10 +62,14 @@ def loss_fn(pred, target, mask):
     return ((cont + 0.2 * buzz) * mask).sum() / mask.sum().clamp(min=1)
 
 
-def split(episodes, val_ratio):
-    """회차 이름 해시로 결정적 분할."""
-    val = np.array([(zlib.crc32(e.encode()) % 1000) < val_ratio * 1000 for e in episodes])
-    return torch.from_numpy(~val), torch.from_numpy(val)
+def split(episodes, val_ratio, test_ratio):
+    """회차 이름 해시로 결정적 3분할 → (train, val, test) 마스크.
+    val: 에폭마다 보고 가장 좋은 head 를 고른다 (그래서 val 점수는 낙관적이다).
+    test: 학습·선택에 전혀 안 쓰고 마지막에 한 번만 채점한다 (evaluate.py 기본)."""
+    bucket = np.array([zlib.crc32(e.encode()) % 1000 for e in episodes])
+    test = bucket < test_ratio * 1000
+    val = (bucket >= test_ratio * 1000) & (bucket < (test_ratio + val_ratio) * 1000)
+    return torch.from_numpy(~(val | test)), torch.from_numpy(val), torch.from_numpy(test)
 
 
 def main():
@@ -76,17 +80,20 @@ def main():
     parser.add_argument("--batch", type=int, default=256)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--val-ratio", type=float, default=0.1)
+    parser.add_argument("--test-ratio", type=float, default=0.1)
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
     torch.manual_seed(args.seed)
     arrays, episodes = load_arrays(args.demos)
-    train_mask, val_mask = split(episodes, args.val_ratio)
+    train_mask, val_mask, test_mask = split(episodes, args.val_ratio, args.test_ratio)
     if not val_mask.any():
         val_mask = train_mask.clone()  # 회차가 아주 적을 때 (확인용)
+        print("[vla] 경고: 회차가 적어 val 이 비었다 → train 으로 대신 (점수 의미 없음)", flush=True)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "metrics.csv").unlink(missing_ok=True)
     meta = {k: str(v) for k, v in vars(args).items()} | {
         "steps": int(len(episodes)), "train_steps": int(train_mask.sum()), "val_steps": int(val_mask.sum()),
+        "test_steps": int(test_mask.sum()),
         "state_names": data.STATE_NAMES, "action_names": data.ACTION_NAMES, "chunk": data.CHUNK}
     (args.out / "config.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
 
