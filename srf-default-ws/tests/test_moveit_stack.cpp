@@ -15,6 +15,8 @@
 #include "srf/tf/math.hpp"
 #include "srf/context.hpp"
 #include "srf/nodes/moveit/move_group.hpp"
+#include "srf/nodes/moveit/moveit_executor.hpp"
+#include "srf/nodes/moveit/moveit_planner.hpp"
 #include "srf/msgs.hpp"
 #include "srf/node.hpp"
 #include "srf/control/controller_manager.hpp"
@@ -158,23 +160,25 @@ SRF_TEST(moveit_control_real_arm_pipeline) {
        {"joint_trajectory_controller.joints",
         std::vector<std::string>{"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"}}},
       hardware_registry);
-  srf::moveit::MoveGroup move_group(
-      context, "move_group",
-      {{"base_link", std::string("base_link")},
-       {"tip_link", std::string("end_effector_link")},
-       {"joint_names", std::vector<std::string>{"joint1", "joint2", "joint3", "joint4"}},
-       {"lower_limits", std::vector<double>{-3.141592653589793, -2.20, -2.00, -2.00}},
-       {"upper_limits", std::vector<double>{3.141592653589793, 2.20, 2.00, 2.20}},
-       {"max_joint_speed", 0.35},
-       {"max_joint_accel", 1.0},
-       {"cartesian_speed", 0.08},
-       {"cartesian_accel", 0.25},
-       {"sample_time", 0.05},
-       {"kinematics.plugin", std::string("srf_moveit/ArmChainKinematics")},
-       {"planner.plugin", std::string("srf_moveit/CartesianPlanner")},
-       {"controller_manager.plugin", std::string("srf_moveit/SimpleControllerManager")},
-       {"controller_manager.action",
-        std::string("joint_trajectory_controller/follow_joint_trajectory")}});
+  const std::map<std::string, ParamValue> moveit_parameters{
+      {"base_link", std::string("base_link")},
+      {"tip_link", std::string("end_effector_link")},
+      {"joint_names", std::vector<std::string>{"joint1", "joint2", "joint3", "joint4"}},
+      {"lower_limits", std::vector<double>{-3.141592653589793, -2.20, -2.00, -2.00}},
+      {"upper_limits", std::vector<double>{3.141592653589793, 2.20, 2.00, 2.20}},
+      {"max_joint_speed", 0.35},
+      {"max_joint_accel", 1.0},
+      {"cartesian_speed", 0.08},
+      {"cartesian_accel", 0.25},
+      {"sample_time", 0.05},
+      {"kinematics.plugin", std::string("srf_moveit/ArmChainKinematics")},
+      {"planner.plugin", std::string("srf_moveit/CartesianPlanner")},
+      {"controller_manager.plugin", std::string("srf_moveit/SimpleControllerManager")},
+      {"controller_manager.action",
+       std::string("joint_trajectory_controller/follow_joint_trajectory")}};
+  srf::moveit::MoveItPlanner planner_node(context, "moveit_planner", moveit_parameters);
+  srf::moveit::MoveItExecutor executor_node(context, "moveit_executor", moveit_parameters);
+  srf::moveit::MoveGroup move_group(context, "move_group", moveit_parameters);
 
   srf::Node monitor(context, "monitor");
   std::mutex status_mutex;
@@ -201,12 +205,12 @@ SRF_TEST(moveit_control_real_arm_pipeline) {
   monitor.publish("robot_description", srf::msgs::String{urdf}, srf::QOS_LATCHED);
   CHECK(wait_until([&] { return joint_states.load() >= 4; }, 2.0));
 
-  const double yaw = std::atan2(target.y + 0.000230, target.x - 0.059985);
+  const double yaw = std::atan2(target.y, target.x + 0.08);
   const double pitch = pitch_deg * 3.14159265358979323846 / 180.0;
   srf::msgs::moveit::MoveGroupGoal target_goal;
   target_goal.target_pose.header = srf::msgs::Header{0.0, "base_link"};
   target_goal.target_pose.pose.position = {target.x, target.y, target.z};
-  target_goal.target_pose.pose.orientation = srf::tfmath::from_rpy(0.0, -pitch, yaw);
+  target_goal.target_pose.pose.orientation = srf::tfmath::from_rpy(0.0, pitch, yaw);
   target_goal.cartesian = true;
   target_goal.grip = 0.0;
   target_goal.plan_only = true;
@@ -221,7 +225,7 @@ SRF_TEST(moveit_control_real_arm_pipeline) {
     CHECK_EQ(srf::msgs::moveit::MoveGroupResult::NONE,
              std::any_cast<srf::msgs::moveit::MoveGroupResult>(result.result).error_code);
   }
-  CHECK(wait_until([&] { return status_contains("Move: plan_only"); }, 5.0));
+  CHECK(wait_until([&] { return status_contains("Plan OK"); }, 5.0));
 
   const double before = hardware->command("joint2");
   target_goal.plan_only = false;

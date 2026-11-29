@@ -236,9 +236,9 @@ bool PickPlaceNode::move_to(std::uint64_t id, const std::string& stage,
   srf::msgs::moveit::MoveGroupGoal goal;
   goal.target_pose.header = srf::msgs::Header{now(), "base_link"};
   goal.target_pose.pose.position = {x, y, z};
-  const double yaw = std::atan2(y, x);
+  const double yaw = std::atan2(y, x + 0.08);  // joint1 축 기준
   goal.target_pose.pose.orientation =
-      srf::tfmath::from_rpy(0.0, -pitch_deg * kPi / 180.0, yaw);
+      srf::tfmath::from_rpy(0.0, pitch_deg * kPi / 180.0, yaw);
   goal.cartesian = false;  // joint-space: 카메라/차체에 막히는 직선 계획을 피한다
   goal.plan_only = false;
   goal.grip = grip_m;

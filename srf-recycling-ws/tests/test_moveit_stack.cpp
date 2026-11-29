@@ -205,12 +205,12 @@ SRF_TEST(moveit_control_real_arm_pipeline) {
   monitor.publish("robot_description", srf::msgs::String{urdf}, srf::QOS_LATCHED);
   CHECK(wait_until([&] { return joint_states.load() >= 4; }, 2.0));
 
-  const double yaw = std::atan2(target.y + 0.000230, target.x - 0.059985);
+  const double yaw = std::atan2(target.y, target.x + 0.08);
   const double pitch = pitch_deg * 3.14159265358979323846 / 180.0;
   srf::msgs::moveit::MoveGroupGoal target_goal;
   target_goal.target_pose.header = srf::msgs::Header{0.0, "base_link"};
   target_goal.target_pose.pose.position = {target.x, target.y, target.z};
-  target_goal.target_pose.pose.orientation = srf::tfmath::from_rpy(0.0, -pitch, yaw);
+  target_goal.target_pose.pose.orientation = srf::tfmath::from_rpy(0.0, pitch, yaw);
   target_goal.cartesian = true;
   target_goal.grip = 0.0;
   target_goal.plan_only = true;

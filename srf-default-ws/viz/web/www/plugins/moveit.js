@@ -13,6 +13,9 @@ export function init(host) {
   const context = canvas.getContext('2d');
 
   const camera = { yaw: -0.6, pitch: 0.45, distance: 1.05, tx: 0.15, ty: 0.0, tz: 0.18 };
+  // joint1 회전축의 base_link 좌표 (URDF 고정 링크 오프셋 포함).
+  const armOrigin = host.urdfArmOrigin ? host.urdfArmOrigin() : { x: -0.08, y: 0.0, z: 0.108 };
+  const armYaw = (x, y) => Math.atan2(y - armOrigin.y, x - armOrigin.x);
   let targetScreenPoint = null;
   let draggingTarget = false;
   let targetHold = false;       // 드래그 후 서버 target 갱신 전까지 로컬 목표 유지
@@ -76,16 +79,16 @@ export function init(host) {
   // 드래그 중에는 서버 응답을 기다리지 않고 이 값으로 원반을 즉시 회전시킨다.
   function localRotation(x, y, pitchDegrees) {
     const pitch = pitchDegrees * Math.PI / 180.0;
-    const yaw = Math.atan2(y + 0.000230, x - 0.059985);
+    const yaw = armYaw(x, y);
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
     const cp = Math.cos(pitch);
     const sp = Math.sin(pitch);
-    // Rz(yaw) * Ry(-pitch): 서버의 pitch_down(+가 아래) 규약과 맞춘다.
+    // Rz(yaw) * Ry(+pitch): pitch_down(+가 아래) 규약과 맞춘다.
     return [
-      [cy * cp, -sy, -cy * sp],
-      [sy * cp, cy, -sy * sp],
-      [sp, 0, cp],
+      [cy * cp, -sy, cy * sp],
+      [sy * cp, cy, sy * sp],
+      [-sp, 0, cp],
     ];
   }
   function quatToMatrix(quaternion) {
@@ -167,7 +170,7 @@ export function init(host) {
       context.clearRect(0, 0, width, height);
       context.fillStyle = '#5f7188';
       context.font = '12px system-ui';
-      context.fillText('TCP 드래그 · Shift=Z · Ctrl+가로=Pitch · Ctrl+세로=Grip · Alt=Grip · 빈 곳 orbit',
+      context.fillText('TCP 드래그 · Shift=Z · Ctrl+가로=Pitch(+아래) · Ctrl+세로=Grip · Alt=Grip · 빈 곳 orbit',
                        12, height - 12);
 
       context.strokeStyle = '#141c27';
@@ -270,20 +273,27 @@ export function init(host) {
         }
       }
       if (host.settings.joint_axes) {
-        for (const point of (host.armPoints ? host.armPoints() : [])) {
-          const origin = project(point, width, height);
+        // 관절의 실제 회전축(URDF axis)을 그린다. 전역 XYZ가 아니다.
+        for (const joint of (host.urdfJointAxes ? host.urdfJointAxes() : [])) {
+          const origin = project(joint.point, width, height);
           if (!origin) continue;
-          const axes = [
-            [project({ x: point.x + 0.025, y: point.y, z: point.z }, width, height), '#ff6b6b'],
-            [project({ x: point.x, y: point.y + 0.025, z: point.z }, width, height), '#54d18c'],
-            [project({ x: point.x, y: point.y, z: point.z + 0.025 }, width, height), '#6aa9ff'],
-          ];
-          context.lineWidth = 1;
-          for (const [end, color] of axes) {
-            if (!end) continue;
-            context.strokeStyle = color;
-            context.beginPath(); context.moveTo(origin.x, origin.y); context.lineTo(end.x, end.y); context.stroke();
+          const length = 0.045;
+          const a = project({ x: joint.point.x + joint.axis.x * length,
+                              y: joint.point.y + joint.axis.y * length,
+                              z: joint.point.z + joint.axis.z * length }, width, height);
+          const b = project({ x: joint.point.x - joint.axis.x * length,
+                              y: joint.point.y - joint.axis.y * length,
+                              z: joint.point.z - joint.axis.z * length }, width, height);
+          if (a && b) {
+            context.strokeStyle = '#ff7bd5';
+            context.lineWidth = 2;
+            context.beginPath();
+            context.moveTo(a.x, a.y);
+            context.lineTo(b.x, b.y);
+            context.stroke();
           }
+          context.fillStyle = '#ff7bd5';
+          context.beginPath(); context.arc(origin.x, origin.y, 2.5, 0, Math.PI * 2); context.fill();
         }
       }
 
@@ -299,7 +309,10 @@ export function init(host) {
       // moveit_arm/preview와 같은 링크 기준이라 카메라 회전 중에도 마커가 붙어 있다.
       const linkFrames = host.urdfLinkFrames ? host.urdfLinkFrames() : [];
       const endFrame = linkFrames.find((frame) => frame.name === 'end_effector_link');
-      const currentTcp = endFrame ? endFrame.point : null;
+      // urdfLinkFrames().point 는 [x,y,z] 배열이다. draw/project는 {x,y,z}를 쓴다.
+      const currentTcp = endFrame && Array.isArray(endFrame.point)
+        ? { x: endFrame.point[0], y: endFrame.point[1], z: endFrame.point[2] }
+        : endFrame ? endFrame.point : null;
       let pose = target ? target.pose.position : null;
       let orientation = target ? target.pose.orientation : null;
       if (!pose && currentTcp) {
@@ -515,11 +528,12 @@ export function init(host) {
     grid.append(wrapper);
     return input;
   };
-  const xInput = numeric('X', 0.334, 0.001);
-  const yInput = numeric('Y', 0.0, 0.001);
-  const zInput = numeric('Z', 0.318, 0.001);
-  const pitchInput = numeric('Pitch', 0.0, 0.1);
+  const xInput = numeric('X', 0.334, 0.0001);
+  const yInput = numeric('Y', 0.0, 0.0001);
+  const zInput = numeric('Z', 0.318, 0.0001);
+  const pitchInput = numeric('Pitch', 0.0, 0.01);
   const gripInput = numeric('Grip', 0.0, 0.1);
+  const speedInput = numeric('Speed ×', 1.0, 0.1);
   const cartesianRow = document.createElement('label');
   cartesianRow.className = 'moveit-check';
   const cartesian = document.createElement('input');
@@ -540,6 +554,7 @@ export function init(host) {
       z: Number(zInput.value),
       pitch: Number(pitchInput.value),
       grip: Number(gripInput.value),
+      speed: Number(speedInput.value) || 1.0,
       cartesian: cartesian.checked,
       plan_only: planOnly,
     };
@@ -610,7 +625,7 @@ export function init(host) {
   const modeRow = buttonRow(body);
   const modeHint = document.createElement('div');
   modeHint.className = 'muted';
-  modeHint.textContent = '드래그 모드: 원하는 항목을 고른 뒤 TCP 마커를 드래그';
+  modeHint.textContent = '드래그 모드: 원하는 항목을 고른 뒤 TCP 마커를 드래그 (Pitch + = 아래)';
   body.append(modeHint);
   const modeButtons = new Map();
   for (const [label, mode] of [['XY', 'xy'], ['Z', 'z'], ['Pitch', 'pitch'], ['Grip', 'grip']]) {

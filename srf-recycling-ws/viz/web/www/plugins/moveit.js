@@ -13,6 +13,9 @@ export function init(host) {
   const context = canvas.getContext('2d');
 
   const camera = { yaw: -0.6, pitch: 0.45, distance: 1.05, tx: 0.15, ty: 0.0, tz: 0.18 };
+  // joint1 회전축의 base_link 좌표. workspace 평면과 target yaw를 IK와 같은 기준으로 맞춘다.
+  const armOrigin = host.urdfArmOrigin ? host.urdfArmOrigin() : { x: -0.08, y: 0.0, z: 0.108 };
+  const armYaw = (x, y) => Math.atan2(y - armOrigin.y, x - armOrigin.x);
   let targetScreenPoint = null;
   let workspacePoints = [];
   let workspaceKey = '';
@@ -78,16 +81,16 @@ export function init(host) {
   // 드래그 중에는 서버 응답을 기다리지 않고 이 값으로 원반을 즉시 회전시킨다.
   function localRotation(x, y, pitchDegrees) {
     const pitch = pitchDegrees * Math.PI / 180.0;
-    const yaw = Math.atan2(y + 0.000230, x - 0.059985);
+    const yaw = armYaw(x, y);
     const cy = Math.cos(yaw);
     const sy = Math.sin(yaw);
     const cp = Math.cos(pitch);
     const sp = Math.sin(pitch);
-    // Rz(yaw) * Ry(-pitch): 서버의 pitch_down(+가 아래) 규약과 맞춘다.
+    // Rz(yaw) * Ry(+pitch): pitch_down(+가 아래) 규약과 맞춘다.
     return [
-      [cy * cp, -sy, -cy * sp],
-      [sy * cp, cy, -sy * sp],
-      [sp, 0, cp],
+      [cy * cp, -sy, cy * sp],
+      [sy * cp, cy, sy * sp],
+      [-sp, 0, cp],
     ];
   }
   function quatToMatrix(quaternion) {
@@ -213,7 +216,7 @@ export function init(host) {
       context.clearRect(0, 0, width, height);
       context.fillStyle = '#5f7188';
       context.font = '12px system-ui';
-      context.fillText('TCP 드래그 · Shift=Z · Ctrl+가로=Pitch · Ctrl+세로=Grip · Alt=Grip · 빈 곳 orbit',
+      context.fillText('TCP 드래그 · Shift=Z · Ctrl+가로=Pitch(+아래) · Ctrl+세로=Grip · Alt=Grip · 빈 곳 orbit',
                        12, height - 12);
 
       context.strokeStyle = '#141c27';
@@ -275,26 +278,33 @@ export function init(host) {
           const cell = 0.02;
           const cells = new Map();
           for (const point of workspacePoints) {
-            const key = `${Math.round(point[0] / cell)}|${Math.round(point[2] / cell)}`;
+            // 3D 셀. x/z만 묶으면 다른 y의 점이 한 평면에 겹쳐 보여
+            // 실제로는 닿지 않는 목표가 범위 안처럼 보인다.
+            const key = `${Math.round(point[0] / cell)}|${Math.round(point[1] / cell)}|${Math.round(point[2] / cell)}`;
             if (!cells.has(key)) cells.set(key, point);
           }
-          context.fillStyle = 'rgba(90, 170, 255, 0.16)';
-          context.strokeStyle = 'rgba(90, 170, 255, 0.30)';
+          const edges = [[0, 1], [1, 3], [3, 2], [2, 0], [4, 5], [5, 7], [7, 6], [6, 4],
+                         [0, 4], [1, 5], [2, 6], [3, 7]];
+          context.strokeStyle = 'rgba(90, 170, 255, 0.32)';
           context.lineWidth = 0.6;
           for (const point of cells.values()) {
             const [x, y, z] = point;
             const corners = [
-              [x - cell / 2, y, z - cell / 2],
-              [x + cell / 2, y, z - cell / 2],
-              [x + cell / 2, y, z + cell / 2],
-              [x - cell / 2, y, z + cell / 2],
+              [x - cell / 2, y - cell / 2, z - cell / 2],
+              [x + cell / 2, y - cell / 2, z - cell / 2],
+              [x - cell / 2, y + cell / 2, z - cell / 2],
+              [x + cell / 2, y + cell / 2, z - cell / 2],
+              [x - cell / 2, y - cell / 2, z + cell / 2],
+              [x + cell / 2, y - cell / 2, z + cell / 2],
+              [x - cell / 2, y + cell / 2, z + cell / 2],
+              [x + cell / 2, y + cell / 2, z + cell / 2],
             ].map((corner) => project({ x: corner[0], y: corner[1], z: corner[2] }, width, height));
             if (corners.some((corner) => !corner)) continue;
             context.beginPath();
-            context.moveTo(corners[0].x, corners[0].y);
-            for (const corner of corners.slice(1)) context.lineTo(corner.x, corner.y);
-            context.closePath();
-            context.fill();
+            for (const [a, b] of edges) {
+              context.moveTo(corners[a].x, corners[a].y);
+              context.lineTo(corners[b].x, corners[b].y);
+            }
             context.stroke();
           }
         }
@@ -359,20 +369,27 @@ export function init(host) {
         }
       }
       if (host.settings.joint_axes) {
-        for (const point of (host.armPoints ? host.armPoints() : [])) {
-          const origin = project(point, width, height);
+        // 관절의 실제 회전축(URDF axis)을 그린다. 전역 XYZ가 아니다.
+        for (const joint of (host.urdfJointAxes ? host.urdfJointAxes() : [])) {
+          const origin = project(joint.point, width, height);
           if (!origin) continue;
-          const axes = [
-            [project({ x: point.x + 0.025, y: point.y, z: point.z }, width, height), '#ff6b6b'],
-            [project({ x: point.x, y: point.y + 0.025, z: point.z }, width, height), '#54d18c'],
-            [project({ x: point.x, y: point.y, z: point.z + 0.025 }, width, height), '#6aa9ff'],
-          ];
-          context.lineWidth = 1;
-          for (const [end, color] of axes) {
-            if (!end) continue;
-            context.strokeStyle = color;
-            context.beginPath(); context.moveTo(origin.x, origin.y); context.lineTo(end.x, end.y); context.stroke();
+          const length = 0.045;
+          const a = project({ x: joint.point.x + joint.axis.x * length,
+                              y: joint.point.y + joint.axis.y * length,
+                              z: joint.point.z + joint.axis.z * length }, width, height);
+          const b = project({ x: joint.point.x - joint.axis.x * length,
+                              y: joint.point.y - joint.axis.y * length,
+                              z: joint.point.z - joint.axis.z * length }, width, height);
+          if (a && b) {
+            context.strokeStyle = '#ff7bd5';
+            context.lineWidth = 2;
+            context.beginPath();
+            context.moveTo(a.x, a.y);
+            context.lineTo(b.x, b.y);
+            context.stroke();
           }
+          context.fillStyle = '#ff7bd5';
+          context.beginPath(); context.arc(origin.x, origin.y, 2.5, 0, Math.PI * 2); context.fill();
         }
       }
 
@@ -388,16 +405,22 @@ export function init(host) {
       // moveit_arm/preview와 같은 링크 기준이라 카메라 회전 중에도 마커가 붙어 있다.
       const linkFrames = host.urdfLinkFrames ? host.urdfLinkFrames() : [];
       const endFrame = linkFrames.find((frame) => frame.name === 'end_effector_link');
-      const currentTcp = endFrame ? endFrame.point : null;
+      // urdfLinkFrames().point 는 [x,y,z] 배열이다. draw/project는 {x,y,z}를 쓴다.
+      const currentTcp = endFrame && Array.isArray(endFrame.point)
+        ? { x: endFrame.point[0], y: endFrame.point[1], z: endFrame.point[2] }
+        : endFrame ? endFrame.point : null;
       let pose = target ? target.pose.position : null;
       let orientation = target ? target.pose.orientation : null;
-      if (!pose && currentTcp) {
-        // 아직 moveit_target_pose가 없으면 실제 TCP 위치에 마커를 그린다 (드래그 시작 가능)
+      if (followCurrent && currentTcp) {
+        // 뷰에 처음 들어왔을 때는 서버에 남아 있는 옛 moveit_target_pose가 아니라
+        // 지금 팔끝(TCP)에 목표 원반을 둔다.
+        pose = currentTcp;
+      } else if (!pose && currentTcp) {
         pose = currentTcp;
         orientation = { x: 0, y: 0, z: 0, w: 1 };
       }
-      const local = draggingTarget || targetHold || performance.now() - lastLocalEdit < 250;
-      if (local) {
+      const local = followCurrent || draggingTarget || targetHold || performance.now() - lastLocalEdit < 250;
+      if ((draggingTarget || targetHold || performance.now() - lastLocalEdit < 250) && !followCurrent) {
         pose = { x: Number(xInput.value), y: Number(yInput.value), z: Number(zInput.value) };
       }
       if (pose && Number.isFinite(pose.x) && Number.isFinite(pose.y) && Number.isFinite(pose.z)) {
@@ -406,8 +429,9 @@ export function init(host) {
           targetScreenPoint = point;
           // Qt Viz처럼 목표 자세 평면에 놓인 동그란 판(링) + 3축으로 그린다.
           // 드래그/입력 중에는 로컬 pitch로 즉시 회전한다 (응답 대기 없음).
-          const r = local ? localRotation(pose.x, pose.y, Number(pitchInput.value) || 0)
-                          : quatToMatrix(orientation);
+          const r = followCurrent ? localRotation(pose.x, pose.y, currentPitch)
+                    : local ? localRotation(pose.x, pose.y, Number(pitchInput.value) || 0)
+                            : quatToMatrix(orientation);
           const toWorld = (local) => ({
             x: pose.x + r[0][0] * local[0] + r[0][1] * local[1] + r[0][2] * local[2],
             y: pose.y + r[1][0] * local[0] + r[1][1] * local[1] + r[1][2] * local[2],
@@ -419,7 +443,8 @@ export function init(host) {
             ring.push(project(toWorld([0.042 * Math.cos(angle), 0.042 * Math.sin(angle), 0]),
                               width, height));
           }
-          if (ring.every(Boolean)) {
+          const ringOk = ring.every(Boolean);
+          if (ringOk) {
             context.beginPath();
             context.moveTo(ring[0].x, ring[0].y);
             for (const item of ring.slice(1)) context.lineTo(item.x, item.y);
@@ -430,6 +455,15 @@ export function init(host) {
             context.lineWidth = 1.8;
             context.stroke();
           }
+          // 자세가 카메라를 향해 링이 edge-on이 되면 원이 선으로 보인다.
+          // 화면 기준 원을 항상 같이 그려서 목표 위치/드래그 핸들을 보이게 한다.
+          context.beginPath();
+          context.arc(point.x, point.y, 15, 0, Math.PI * 2);
+          context.fillStyle = 'rgba(255, 220, 90, 0.12)';
+          context.fill();
+          context.strokeStyle = 'rgba(255, 220, 90, 0.9)';
+          context.lineWidth = 1.8;
+          context.stroke();
           const axes = [
             [toWorld([0.055, 0, 0]), '#ff6b6b'],
             [toWorld([0, 0.055, 0]), '#54d18c'],
@@ -470,13 +504,21 @@ export function init(host) {
             context.lineWidth = 1.5;
             context.stroke();
           }
-          context.fillStyle = '#ffb36b';
+          const labelRight = point.x + 14 + 76 < width;
+          const labelX = labelRight ? point.x + 14 : point.x - 90;
           context.font = '10px system-ui';
-          context.fillText(`grip ${gripMm.toFixed(1)} mm`, point.x + 14, point.y + 18);
+          context.lineWidth = 3;
+          context.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+          context.strokeText(`grip ${gripMm.toFixed(1)} mm`, labelX, point.y + 18);
+          context.fillStyle = '#ffb36b';
+          context.fillText(`grip ${gripMm.toFixed(1)} mm`, labelX, point.y + 18);
 
-          context.fillStyle = '#ffe178';
           context.font = '11px system-ui';
-          context.fillText('TCP target', point.x + 14, point.y - 10);
+          context.lineWidth = 3;
+          context.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+          context.strokeText('TCP target', labelX, point.y - 10);
+          context.fillStyle = '#ffe178';
+          context.fillText('TCP target', labelX, point.y - 10);
         }
       }
 
@@ -609,6 +651,33 @@ export function init(host) {
   const zInput = numeric('Z', 0.318, 0.0001);
   const pitchInput = numeric('Pitch', 0.0, 0.01);
   const gripInput = numeric('Grip', 0.0, 0.1);
+  const speedInput = numeric('Speed ×', 1.0, 0.1);
+  const plannerWrap = document.createElement('div');
+  plannerWrap.className = 'moveit-field';
+  const plannerLabel = document.createElement('label');
+  plannerLabel.textContent = 'Planner';
+  const plannerSelect = document.createElement('select');
+  plannerSelect.className = 'value-button';
+  for (const name of ['srf_moveit/CartesianPlanner', 'srf_moveit/JointSpacePlanner']) {
+    const option = document.createElement('option');
+    option.value = name;
+    option.textContent = name.replace('srf_moveit/', '');
+    plannerSelect.append(option);
+  }
+  plannerWrap.append(plannerLabel, plannerSelect);
+  grid.append(plannerWrap);
+  const controllerWrap = document.createElement('div');
+  controllerWrap.className = 'moveit-field';
+  const controllerLabel = document.createElement('label');
+  controllerLabel.textContent = 'Controller';
+  const controllerSelect = document.createElement('select');
+  controllerSelect.className = 'value-button';
+  const defaultController = document.createElement('option');
+  defaultController.value = 'srf_moveit/SimpleControllerManager';
+  defaultController.textContent = 'SimpleControllerManager';
+  controllerSelect.append(defaultController);
+  controllerWrap.append(controllerLabel, controllerSelect);
+  grid.append(controllerWrap);
   const cartesianRow = document.createElement('label');
   cartesianRow.className = 'moveit-check';
   const cartesian = document.createElement('input');
@@ -633,25 +702,44 @@ export function init(host) {
     const pitchDeg = Number(pitchInput.value) || 0;
     const x = Number(xInput.value) || 0;
     const y = Number(yInput.value) || 0;
-    const q1 = Math.atan2(y + 0.000230, x - 0.059985);
+    const q1 = armYaw(x, y);
     const key = `${pitchDeg.toFixed(1)}|${q1.toFixed(2)}`;
     if (key === workspaceKey) return;
     workspaceKey = key;
-    workspacePoints = host.urdfWorkspace ? host.urdfWorkspace(pitchDeg * Math.PI / 180, q1, 14) : [];
+    workspacePoints = host.urdfWorkspace ? host.urdfWorkspace(pitchDeg * Math.PI / 180, q1, 18) : [];
   }
 
   let updating = false;
   let targetInitialized = false;
+  let followCurrent = true;   // 첫 진입: 서버의 옛 target 대신 실제 TCP에 마커
+  let currentPitch = 0;
   let previewTimer = null;
   let currentGoal = null;
   const sendGoal = async (planOnly, preset = '') => {
     if (updating) return;
+    if (followCurrent) {
+      // 첫 진입 후 필드를 건드리지 않았으면 지금 TCP를 목표로 삼는다.
+      const frames = host.urdfLinkFrames ? host.urdfLinkFrames() : [];
+      const tcp = frames.find((frame) => frame.name === 'end_effector_link')?.point;
+      if (tcp) {
+        updating = true;
+        xInput.value = String(tcp.x);
+        yInput.value = String(tcp.y);
+        zInput.value = String(tcp.z);
+        pitchInput.value = String(currentPitch);
+        updating = false;
+      }
+    }
+    followCurrent = false;
     const params = {
       x: Number(xInput.value),
       y: Number(yInput.value),
       z: Number(zInput.value),
       pitch: Number(pitchInput.value),
       grip: Number(gripInput.value),
+      speed: Number(speedInput.value) || 1.0,
+      planner_id: plannerSelect.value,
+      controller: controllerSelect.value,
       cartesian: cartesian.checked,
       plan_only: planOnly,
     };
@@ -675,6 +763,7 @@ export function init(host) {
   };
   for (const input of [xInput, yInput, zInput, pitchInput, gripInput]) {
     input.addEventListener('input', () => {
+      followCurrent = false;
       lastLocalEdit = performance.now();
       schedulePreview();
     });
@@ -722,7 +811,7 @@ export function init(host) {
   const modeRow = buttonRow(body);
   const modeHint = document.createElement('div');
   modeHint.className = 'muted';
-  modeHint.textContent = '드래그 모드: 원하는 항목을 고른 뒤 TCP 마커를 드래그';
+  modeHint.textContent = '드래그 모드: 원하는 항목을 고른 뒤 TCP 마커를 드래그 (Pitch + = 아래)';
   body.append(modeHint);
   const modeButtons = new Map();
   for (const [label, mode] of [['XY', 'xy'], ['Z', 'z'], ['Pitch', 'pitch'], ['Grip', 'grip']]) {
@@ -750,6 +839,15 @@ export function init(host) {
     const localY = event.clientY - rect.top;
     const hit = targetScreenPoint !== null &&
       Math.hypot(localX - targetScreenPoint.x, localY - targetScreenPoint.y) <= 34;
+    if (hit && followCurrent && currentTcp) {
+      updating = true;
+      xInput.value = String(currentTcp.x);
+      yInput.value = String(currentTcp.y);
+      zInput.value = String(currentTcp.z);
+      pitchInput.value = String(currentPitch);
+      updating = false;
+      followCurrent = false;
+    }
     dragView = true;
     dragMode = event.button === 2 || !hit ? 'orbit'
       : event.altKey ? 'grip'
@@ -800,8 +898,8 @@ export function init(host) {
       const down = (dy / Math.max(0.2, cp)) * step;
       const moveX = cy * right + sy * down;
       const moveY = sy * right - cy * down;
-      xInput.value = clamp(Number(xInput.value) + moveX, -0.15, 0.55).toFixed(4);
-      yInput.value = clamp(Number(yInput.value) + moveY, -0.35, 0.35).toFixed(4);
+      xInput.value = clamp(Number(xInput.value) + moveX, -0.40, 0.55).toFixed(4);
+      yInput.value = clamp(Number(yInput.value) + moveY, -0.45, 0.45).toFixed(4);
     }
     // 드래그 중에는 네트워크로 보내지 않는다. 마커는 로컬 입력값으로 즉시 움직이고
     // (draw()가 draggingTarget일 때 입력값을 그린다), 손을 뗄 때 한 번만 보낸다.
@@ -831,6 +929,7 @@ export function init(host) {
 
   const presetRow = buttonRow(body);
   const preset = async (mode) => {
+    followCurrent = false;
     host.setArmTorque(true);
     try {
       await host.rpc('controller/switch', {
@@ -851,6 +950,7 @@ export function init(host) {
   button(actionRow, 'Current', () => {
     targetHold = false;
     lastLocalEdit = 0;
+    followCurrent = true;
     const values = parseFields(host.latest('moveit_state')?.data);
     const tcp = (values.get('tcp') || '0,0,0').split(',').map(Number);
     updating = true;
@@ -909,6 +1009,32 @@ export function init(host) {
       : '';
     setLevel(status, text + hint, level);
   });
+  host.onTopic('moveit/planner_list', (message) => {
+    const names = String(message.data || '').split(',').filter(Boolean);
+    if (names.length === 0) return;
+    const current = plannerSelect.value;
+    plannerSelect.replaceChildren();
+    for (const name of names) {
+      const option = document.createElement('option');
+      option.value = name;
+      option.textContent = name.replace('srf_moveit/', '');
+      plannerSelect.append(option);
+    }
+    plannerSelect.value = names.includes(current) ? current : names[0];
+  });
+  host.onTopic('moveit/controller_list', (message) => {
+    const names = String(message.data || '').split(',').filter(Boolean);
+    if (names.length === 0) return;
+    const current = controllerSelect.value;
+    controllerSelect.replaceChildren();
+    for (const name of names) {
+      const option = document.createElement('option');
+      option.value = name;
+      option.textContent = name.replace('srf_moveit/', '');
+      controllerSelect.append(option);
+    }
+    controllerSelect.value = names.includes(current) ? current : names[0];
+  });
   host.onTopic('moveit_state', (message) => {
     const values = parseFields(message.data);
     const tcp = values.get('tcp') || '-';
@@ -918,13 +1044,14 @@ export function init(host) {
     const index = Number(values.get('index') || 0);
     const executing = values.get('executing') === '1';
     const hasPlan = values.get('has_plan') === '1';
+    if (Number.isFinite(Number(pitch))) currentPitch = Number(pitch);
     setLevel(state, `tcp ${tcp} · pitch ${pitch}° · grip ${grip} mm · points ${points}` +
                     `${executing ? ' · executing' : hasPlan ? ' · plan ready' : ''}`,
              executing ? 'warn' : hasPlan ? 'ok' : '');
     scrub.max = String(Math.max(0, points - 1));
     scrub.value = String(Math.min(index, Number(scrub.max)));
     scrub.disabled = executing || !hasPlan || points <= 1;
-    if (!targetInitialized && tcp !== '-') {
+    if ((followCurrent || !targetInitialized) && tcp !== '-') {
       const parts = tcp.split(',').map(Number);
       if (parts.length >= 3 && parts.every(Number.isFinite)) {
         updating = true;

@@ -63,15 +63,17 @@ void register_move_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
             goal.cartesian = params["cartesian"].as_bool(true);
             const double grip_mm = params["grip"].as_double(-1.0);
             goal.grip = grip_mm < 0.0 ? -1.0 : grip_mm / 1000.0;
+            goal.speed = params["speed"].as_double(1.0);
             if (goal.preset.empty()) {
               const double x = params["x"].as_double();
               const double y = params["y"].as_double();
               const double z = params["z"].as_double(0.32);
               const double pitch = params["pitch"].as_double() * 3.14159265358979323846 / 180.0;
-              const double yaw = std::atan2(y + 0.000230, x - 0.059985);
+              // joint1 축은 base_link 기준 x=-0.08. (URDF base_fixed + joint1 origin)
+              const double yaw = std::atan2(y, x + 0.08);
               goal.target_pose.header = srf::msgs::Header{context.now(), "base_link"};
               goal.target_pose.pose.position = {x, y, z};
-              goal.target_pose.pose.orientation = srf::tfmath::from_rpy(0.0, -pitch, yaw);
+              goal.target_pose.pose.orientation = srf::tfmath::from_rpy(0.0, pitch, yaw);
             }
             state->handle = state->client->send_goal(
                 goal, [notify](const srf::msgs::moveit::MoveGroupFeedback& feedback) {
