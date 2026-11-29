@@ -39,7 +39,9 @@ namespace srf_recycling_ws {
 //   5) 선점: 실행 중 새 명령이 오면 하던 작업을 취소(주행·VLA·탐사까지)하고 새 명령을 계획한다.
 //
 // action:  coordinator/task (goal String 문장 → feedback String JSON → result String JSON)
-// service: coordinator/stop (Trigger) — 즉시 정지 (하던 goal 취소 + 주행·pick·nav·vla 정지)
+// service: coordinator/stop (Trigger) — 비상 정지 (하던 작업 취소 + 바퀴·팔·VLA·Nav 즉시 정지)
+//          coordinator/cancel (Trigger) — 작업 취소 (하던 작업만 끝낸다)
+//          coordinator/preview (String 문장 → String JSON {"ok","plan","steps"}) — 실행하지 않고 계획만
 // topic:   coordinator/skills (String JSON, 래치) — 할 수 있는 스킬 (llm 이 시스템 프롬프트로 쓴다)
 //          coordinator/plan   (String JSON, 래치) — 지금 작업의 단계 목록과 상태
 class Coordinator final : public srf::Node {
@@ -88,11 +90,13 @@ class Coordinator final : public srf::Node {
   void finish_plan(const std::string& state);
   void publish_plan();
   static srf::Json skills();
+  static std::vector<std::string> steps_for(const srf::Json& plan);
+  void notify(const std::string& message, const std::string& melody);
 
   // ---- 스킬 ----
   void sort(const std::string& target);
   void explore();
-  void remember_place(const std::string& name);
+  void remember_place(const std::string& name, const std::string& role);
   void go_to(const std::string& name);
   bool save_map(std::string name, std::string& saved_as);
   bool navigate_to_marker(const std::string& marker, std::string& error);

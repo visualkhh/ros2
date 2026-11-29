@@ -4,6 +4,7 @@
 #include <sstream>
 #include <utility>
 
+#include "srf/tf/math.hpp"
 #include "srf/util/base64.hpp"
 #include "srf/util/strings.hpp"
 
@@ -38,6 +39,7 @@ Llm::Llm(srf::Context& context, std::string url, std::string model, double timeo
       model_(model),
       camera_topic_(std::move(camera_topic)),
       include_image_(include_image) {
+  tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   context_subscription_ = subscribe<srf::msgs::String>(
       "robot_context", [this](const srf::msgs::String& m) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -128,7 +130,24 @@ std::string Llm::system_prompt() {
         << srf::strings::fixed(m.pose.position.y, 2) << "]\n";
   }
   for (const auto& z : markers.zones) out << "- zone " << z.name << " (" << z.kind << ")\n";
-  out << "\n## Robot state (pose, TF, lidar, arm, battery, AI servers)\n" << (robot.empty() ? "(unknown)" : robot) << "\n";
+  out << "\n## TF\n";
+  for (const char* frame : {"map", "odom"}) {
+    try {
+      const auto t = tf_buffer_.lookup_transform(frame, "base_footprint");
+      out << "robot pose in " << frame << ": x=" << srf::strings::fixed(t.transform.translation.x, 2)
+          << " y=" << srf::strings::fixed(t.transform.translation.y, 2)
+          << " yaw=" << srf::strings::fixed(srf::tfmath::yaw_of(t.transform.rotation), 2) << " rad\n";
+      break;
+    } catch (const std::exception&) {
+      if (std::string(frame) == "odom") out << "robot pose: unknown (no map/odom TF)\n";
+    }
+  }
+  std::string tree;
+  for (const auto& frame : tf_buffer_.all_frames()) {
+    if (const auto parent = tf_buffer_.parent_of(frame)) tree += (tree.empty() ? "" : ", ") + frame + "<-" + *parent;
+  }
+  out << "frames (child<-parent): " << (tree.empty() ? "(none)" : tree) << "\n";
+  out << "\n## Robot state (lidar, arm, battery, camera, AI servers)\n" << (robot.empty() ? "(unknown)" : robot) << "\n";
   // 지금 이 로봇에서 쓸 수 있는 인터페이스 (srf 그래프)
   std::set<std::string> actions, services;
   for (const auto& name : context().services().names()) {

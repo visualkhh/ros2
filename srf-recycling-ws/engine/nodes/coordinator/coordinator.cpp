@@ -107,10 +107,35 @@ Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::Param
   publish<srf::msgs::String>("coordinator/skills", srf::msgs::String{skills().dump()}, srf::QOS_LATCHED);
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
       "coordinator/stop", [this](const srf::msgs::TriggerRequest&) {
+        {
+          std::lock_guard<std::mutex> lock(task_mutex_);
+          if (current_ != nullptr) current_->request_cancel();
+        }
         emergency_stop();
         return srf::msgs::TriggerResponse{true, "stopped"};
       });
-  logger().info("Coordinator: ready (action=coordinator/task, service=coordinator/stop)");
+  // 작업 취소: 하던 작업만 끝낸다 (그 작업의 움직임은 멈춘다). 비상 정지(stop)와 달리 다음 명령은 그대로 받는다.
+  create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
+      "coordinator/cancel", [this](const srf::msgs::TriggerRequest&) {
+        std::lock_guard<std::mutex> lock(task_mutex_);
+        if (current_ == nullptr) return srf::msgs::TriggerResponse{false, "하던 작업이 없다"};
+        current_->request_cancel();
+        return srf::msgs::TriggerResponse{true, "cancelled"};
+      });
+  // 미리 보기: 실행하지 않고 해석·단계 목록만
+  create_service<srf::msgs::String, srf::msgs::String>(
+      "coordinator/preview", [this](const srf::msgs::String& request) {
+        std::string error;
+        const srf::Json reply = parsed(call_optional("llm/parse", srf::strings::trim(request.data), error));
+        if (!error.empty() || !reply["ok"].as_bool()) {
+          return srf::msgs::String{
+              fields({{"ok", false}, {"error", error.empty() ? reply["error"] : srf::Json("llm 노드 없음: " + error)}}).dump()};
+        }
+        srf::Json steps = srf::Json::array();
+        for (const auto& name : steps_for(reply["plan"])) steps.push(name);
+        return srf::msgs::String{fields({{"ok", true}, {"plan", reply["plan"]}, {"steps", steps}}).dump()};
+      });
+  logger().info("Coordinator: ready (action=coordinator/task, service=coordinator/stop|cancel|preview)");
 }
 
 Coordinator::~Coordinator() {
@@ -317,6 +342,7 @@ void Coordinator::sort(const std::string& target) {
       if (reason == "absent") {  // 더 없다 → 끝
         report("done", summary({{"finished", "absent"}}));
       } else {                   // 모호·불확실 → 뒤 동작을 막고 사람에게 알린다 (발제 필수)
+        notify("보류: " + reason + " — 사람이 확인해 주세요", "alarm");
         report("hold", summary({{"reason", reason}, {"vlm", selected}}));
       }
       return;
@@ -492,8 +518,10 @@ void Coordinator::explore() {
     step(3, "running");
     if (save_map("", saved_as)) {
       step(3, "done", srf::Json(saved_as));
+      notify("탐사 끝: 닫힌 공간 — 지도 '" + saved_as + "' 와 마커 " + std::to_string(seen.size()) + "개 저장", "success");
     } else {
       step(3, "failed");
+      notify("탐사는 끝났는데 지도 저장에 실패했다", "alarm");
     }
   } else {
     step(3, "skipped", srf::Json("닫힌 공간이 아니다 (" + explored["reason"].as_string() + ") — 저장하려면 '저장해'"));
@@ -545,9 +573,12 @@ srf::Json Coordinator::skills() {
   list.push(skill("save_map", "save the current map and its markers (stops exploring first)",
                   fields({{"name", arg("string", "map name; empty = automatic name")}}),
                   {"지금까지 한 거 저장해", "지도를 작업장으로 저장해"}));
-  list.push(skill("remember_place", "remember the robot's current position as a named place (map marker)",
-                  fields({{"name", arg("string", "place name, e.g. home, start, 충전소")}}),
-                  {"지금 위치를 기억해", "여기를 초기 위치로 기억해"}));
+  list.push(skill("remember_place",
+                  "remember the robot's current position as a named place (map marker). role start = the initial "
+                  "position of this map: when the map is loaded later, the robot assumes it starts there",
+                  fields({{"name", arg("string", "place name, e.g. 충전소, 작업대 (role start: empty = start)")},
+                          {"role", arg("string", "start = initial position, place = ordinary place", {"place", "start"})}}),
+                  {"지금 위치를 기억해", "여기를 충전소로 기억해", "지금 위치를 초기 위치로 기억해"}));
   list.push(skill("go_to", "navigate to a known place (map marker name)",
                   fields({{"name", arg("string", "a map marker name from the known places")}}),
                   {"충전소로 가", "초기 위치로 이동해"}));
@@ -632,8 +663,9 @@ void Coordinator::finish_plan(const std::string& state) {
 }
 
 // 지금 위치를 이름 붙인 지도 마커로 (map 좌표, 방향 포함)
-void Coordinator::remember_place(const std::string& requested) {
-  const std::string name = requested.empty() ? "place_" + std::to_string(task_id_) : requested;
+void Coordinator::remember_place(const std::string& requested, const std::string& role) {
+  const bool start = role == "start";
+  const std::string name = !requested.empty() ? requested : start ? std::string("start") : "place_" + std::to_string(task_id_);
   step(0, "running");
   srf::msgs::MapMarker marker;
   try {
@@ -648,9 +680,30 @@ void Coordinator::remember_place(const std::string& requested) {
   step(0, "done", fields({{"x", marker.pose.position.x}, {"y", marker.pose.position.y}}));
   step(1, "running");
   marker.name = name;
-  marker.kind = "place";
+  marker.kind = start ? "home" : "place";
   marker.frame_id = "map";
   marker.properties = {{"source", "user"}};
+  if (start) {
+    // 출발 위치는 지도에 하나: 다른 role=start 마커는 role 을 뗀다 (map_catalog 가 지도를 불러올 때 이 자리를 initialpose 로)
+    marker.properties.push_back({"role", "start"});
+    srf::msgs::MapMarkers demoted;
+    {
+      std::lock_guard<std::mutex> lock(markers_mutex_);
+      for (auto other : markers_.markers) {
+        if (other.name == name || srf::nodes::marker_property(other.properties, "role") != "start") continue;
+        other.properties.erase(std::remove_if(other.properties.begin(), other.properties.end(),
+                                              [](const auto& kv) { return kv.key == "role"; }),
+                               other.properties.end());
+        demoted.markers.push_back(other);
+      }
+    }
+    if (!demoted.markers.empty()) {
+      try {
+        (void)context().services().call<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", demoted);
+      } catch (const std::exception&) {
+      }
+    }
+  }
   srf::msgs::MapMarkers upsert;
   upsert.header = srf::msgs::Header{now(), "map"};
   upsert.markers.push_back(marker);
@@ -662,8 +715,8 @@ void Coordinator::remember_place(const std::string& requested) {
     return;
   }
   step(1, "done");
-  report("done", fields({{"tool", "remember_place"}, {"name", name}, {"x", marker.pose.position.x},
-                         {"y", marker.pose.position.y}}));
+  report("done", fields({{"tool", "remember_place"}, {"name", name}, {"role", start ? "start" : "place"},
+                         {"x", marker.pose.position.x}, {"y", marker.pose.position.y}}));
 }
 
 void Coordinator::go_to(const std::string& name) {
@@ -712,6 +765,30 @@ bool Coordinator::save_map(std::string name, std::string& saved_as) {
 }
 
 // llm 계획 → 단계 목록을 먼저 보이고 실행
+// 계획 → 단계 목록. 실행(dispatch)과 미리 보기(coordinator/preview)가 같이 쓴다 → 미리 본 것과 실제가 같다.
+std::vector<std::string> Coordinator::steps_for(const srf::Json& plan) {
+  const std::string intent = plan["intent"].as_string("unsupported");
+  const std::string name = plan["name"].as_string();
+  if (intent == "explore") {
+    return {"SLAM 지도 만들기 시작", "프론티어 탐사 주행", "VLM 관찰 → 지도 마커 (주행하는 동안 반복)",
+            "닫힌 공간이면 지도·마커 자동 저장 + 알림"};
+  }
+  if (intent == "sort") {
+    return {"대상(" + plan["target"].as_string("all") + ")이 없어질 때까지 반복 — 회차마다: 작업 매트로 이동 → VLM 고르기"
+            "(보류면 멈춤) → VLA 집기 → 바구니로 이동 → VLA 넣기"};
+  }
+  if (intent == "remember_place") {
+    const bool start = plan["role"].as_string() == "start";
+    return {"지금 위치 읽기 (map TF)", std::string(start ? "출발 위치로 " : "") + "지도 마커 저장: " +
+                                         (name.empty() ? std::string(start ? "start" : "(자동 이름)") : name)};
+  }
+  if (intent == "go_to") return {"장소 찾기: " + name, "이동 (Nav2)"};
+  if (intent == "save_map") return {"지도·마커 저장: " + (name.empty() ? std::string("(자동 이름)") : name)};
+  if (intent == "unsupported") return {"할 수 없는 요청: " + plan["reason"].as_string()};
+  return {intent};
+}
+
+// llm 계획 → 단계 목록을 먼저 보이고 실행
 void Coordinator::dispatch(const srf::Json& plan) {
   const std::string intent = plan["intent"].as_string("unsupported");
   std::string text;
@@ -720,21 +797,25 @@ void Coordinator::dispatch(const srf::Json& plan) {
     text = plan_["text"].as_string();
   }
   const std::string name = plan["name"].as_string();
+  begin_plan(text, plan, steps_for(plan));
   if (intent == "explore") {
-    begin_plan(text, plan, {"SLAM 지도 만들기 시작", "프론티어 탐사 주행", "VLM 관찰 → 지도 마커 (주행하는 동안 반복)",
-                            "닫힌 공간이면 지도·마커 자동 저장"});
-  } else if (intent == "sort") {
-    begin_plan(text, plan, {});  // 회차마다 단계를 붙인다
-  } else if (intent == "remember_place") {
-    begin_plan(text, plan, {"지금 위치 읽기 (map TF)", "지도 마커 저장: " + (name.empty() ? std::string("(자동 이름)") : name)});
-    remember_place(name);
+    explore();
     return;
-  } else if (intent == "go_to") {
-    begin_plan(text, plan, {"장소 찾기: " + name, "이동 (Nav2)"});
+  }
+  if (intent == "sort") {
+    step(0, "running");
+    sort(srf::strings::lower(plan["target"].as_string("all")));
+    return;
+  }
+  if (intent == "remember_place") {
+    remember_place(name, plan["role"].as_string());
+    return;
+  }
+  if (intent == "go_to") {
     go_to(name);
     return;
-  } else if (intent == "save_map") {
-    begin_plan(text, plan, {"지도·마커 저장: " + (name.empty() ? std::string("(자동 이름)") : name)});
+  }
+  if (intent == "save_map") {
     step(0, "running");
     std::string saved_as;
     if (save_map(name, saved_as)) {
@@ -745,18 +826,25 @@ void Coordinator::dispatch(const srf::Json& plan) {
       report("error", fields({{"tool", "save_map"}, {"error", "지도 저장 실패 (map_catalog/save_map)"}}));
     }
     return;
-  } else if (intent == "unsupported") {
-    begin_plan(text, plan, {"할 수 없는 요청"});
+  }
+  if (intent == "unsupported") {
     step(0, "failed", plan["reason"]);
     report("error", fields({{"tool", "unsupported"}, {"error", plan["reason"].as_string("할 수 있는 스킬이 아니다")}}));
     return;
-  } else {
-    begin_plan(text, plan, {intent});
-    step(0, "running");
   }
+  step(0, "running");
   dispatch(intent, plan["meters"].as_double(), plan["degrees"].as_double(), plan["direction"].as_string(),
            plan["preset"].as_string(), plan["melody"].as_string(), plan["question"].as_string(),
            plan["target"].as_string(), plan["style"].as_string());
+}
+
+// 사람에게 알린다: feedback(notice) + 부저
+void Coordinator::notify(const std::string& message, const std::string& melody) {
+  report("notice", fields({{"message", message}}));
+  if (!melody.empty()) {
+    std::string error;
+    (void)play_melody(melody, error);
+  }
 }
 
 void Coordinator::dispatch(const std::string& intent, double meters,

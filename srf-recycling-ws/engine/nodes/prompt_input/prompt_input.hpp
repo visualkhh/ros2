@@ -13,6 +13,8 @@ namespace srf_recycling_ws {
 //   받은 문장을 coordinator/task goal 로 보내고, action feedback/result 를 prompt/status 로 내보낸다 (화면용).
 //   "정지/멈춰/stop" 은 큐를 기다리지 않고 바로 coordinator/stop.
 // service: prompt/submit (String 문장 -> String JSON {"accepted","goal_id"})
+//          prompt/preview (String 문장 -> String JSON {"ok","plan","steps"}) — 실행하지 않고 계획만
+//          prompt/cancel (Trigger) — 하던 작업 취소 · prompt/stop (Trigger) — 비상 정지
 // topic:   prompt/status (String JSON: {"goal_id","text","stage",...coordinator feedback/result})
 class PromptInput final : public srf::Node {
  public:

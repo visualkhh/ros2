@@ -256,8 +256,26 @@ struct FakeVlmDetect : srf::Node {
 
 }  // namespace
 
+namespace {
+
+// robot_status 대역: buzzer/melody 를 기록
+struct FakeBuzzer : srf::Node {
+  std::mutex mutex;
+  std::vector<std::string> melodies;
+  explicit FakeBuzzer(srf::Context& c) : Node(c, "robot_status") {
+    create_service<srf::msgs::String, srf::msgs::TriggerResponse>("buzzer/melody", [this](const srf::msgs::String& m) {
+      std::lock_guard<std::mutex> lock(mutex);
+      melodies.push_back(m.data);
+      return srf::msgs::TriggerResponse{true, "ok"};
+    });
+  }
+};
+
+}  // namespace
+
 SRF_TEST(coordinator_explore_maps_and_marks_what_vlm_sees) {
   srf::Context context;
+  FakeBuzzer buzzer(context);
   FakeLlm llm(context, R"({"intent":"explore"})");
   FakeMapCatalog catalog(context);
   FakeExplorer explorer(context);
@@ -294,6 +312,8 @@ SRF_TEST(coordinator_explore_maps_and_marks_what_vlm_sees) {
     CHECK_EQ(std::size_t{1}, catalog.saved.size());  // 닫힌 공간(complete) → 자동 저장
   }
   CHECK(!result["saved"].as_string().empty());
+  std::lock_guard<std::mutex> lock(buzzer.mutex);
+  CHECK((std::find(buzzer.melodies.begin(), buzzer.melodies.end(), "success") != buzzer.melodies.end()));  // 알림
 }
 
 namespace {
@@ -398,8 +418,19 @@ SRF_TEST(llm_system_prompt_has_skills_places_and_graph) {
   place.markers.push_back(kitchen);
   markers.upsert(place);
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  srf::Node tf_source(context, "tf_source");
+  srf::msgs::TFMessage tf;
+  srf::msgs::TransformStamped t;
+  t.header = srf::msgs::Header{0.0, "map"};
+  t.child_frame_id = "base_footprint";
+  t.transform.translation = {2.5, 1.0, 0.0};
+  t.transform.rotation.w = 1.0;
+  tf.transforms.push_back(t);
+  tf_source.publish("tf_static", tf, srf::QOS_LATCHED);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
   const std::string prompt = llm.system_prompt();
   for (const char* expected : {"remember_place", "go_to", "explore", "save_map", "sort", "kitchen (place) at [3.00, 4.00]",
+                               "robot pose in map: x=2.50 y=1.00", "base_footprint<-map",
                                "actions:", "coordinator/task", "services:", "topics:", "nodes:"}) {
     if (prompt.find(expected) == std::string::npos) std::fprintf(stderr, "프롬프트에 없음: %s\n", expected);
     CHECK(prompt.find(expected) != std::string::npos);
@@ -413,4 +444,75 @@ SRF_TEST(llm_system_prompt_has_skills_places_and_graph) {
   CHECK(has_go_to && has_unsupported);
   // LLM 서버가 없으면 규칙으로 넘어가지 않고 실패를 알린다
   CHECK(!srf::Json::parse(llm.parse("앞으로 가")).value_or(srf::Json())["ok"].as_bool(true));
+}
+
+SRF_TEST(coordinator_preview_shows_steps_without_running) {
+  srf::Context context;
+  FakeLlm llm(context, R"({"intent":"explore"})");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context);
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto preview = srf::Json::parse(context.services()
+                                            .call<srf::msgs::String, srf::msgs::String>(
+                                                "prompt/preview", srf::msgs::String{"주변을 조사해"})
+                                            .data)
+                           .value_or(srf::Json());
+  CHECK(preview["ok"].as_bool());
+  CHECK_EQ(std::string("explore"), preview["plan"]["intent"].as_string());
+  CHECK_EQ(std::size_t{4}, preview["steps"].as_array().size());
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  std::lock_guard<std::mutex> lock(catalog.mutex);
+  CHECK(catalog.modes.empty());  // 실행하지 않았다 (SLAM 모드를 바꾸지 않음)
+}
+
+SRF_TEST(coordinator_cancel_stops_current_task_only) {
+  srf::Context context;
+  FakeLlm llm(context, R"({"intent":"explore"})");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context, 100);
+  FakeVlmDetect vlm(context);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.2}});
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"탐사해"});
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  CHECK((context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/cancel", {}).success));
+  for (int i = 0; i < 60 && !explorer.cancelled.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(explorer.cancelled.load());
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  // 하던 작업이 없으면 취소할 것도 없다
+  CHECK((!context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/cancel", {}).success));
+}
+
+SRF_TEST(coordinator_remember_start_position_keeps_one_start) {
+  srf::Context context;
+  srf::Node world(context, "world");
+  publish_robot_at(world, 0.5, 0.7);
+  FakeLlm llm(context, R"({"intent":"remember_place","role":"start"})");
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf::msgs::MapMarkers existing;
+  srf::msgs::MapMarker home;
+  home.name = "robot_home";
+  home.kind = "home";
+  home.pose.orientation.w = 1.0;
+  home.properties = {{"role", "start"}};
+  existing.markers.push_back(home);
+  markers.upsert(existing);
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  CHECK_EQ(std::string("done"),
+           srf::Json::parse(run_prompt(context, "지금 위치를 초기 위치로 기억해")).value_or(srf::Json())["stage"].as_string());
+  const auto all = markers.markers();
+  const auto* start = srf::nodes::find_marker(all, "start");
+  const auto* old = srf::nodes::find_marker(all, "robot_home");
+  CHECK(start != nullptr && old != nullptr);
+  if (start != nullptr && old != nullptr) {
+    CHECK_EQ(std::string("start"), srf::nodes::marker_property(start->properties, "role").value_or(""));
+    CHECK(!srf::nodes::marker_property(old->properties, "role").has_value());  // 출발 위치는 하나
+    CHECK_NEAR(0.5, start->pose.position.x, 1e-9);
+  }
 }
