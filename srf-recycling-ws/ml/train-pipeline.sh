@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VLM → VLA 를 처음부터 다시 학습한다 (CPU, 오래 걸린다). 이미 끝난 단계는 건너뛴다 → 멈춰도 다시 돌리면 이어서.
+# VLM → VLA 를 처음부터 다시 학습한다 (오래 걸린다. VLM_DEVICE=mps 면 애플 GPU). 이미 끝난 단계는 건너뛴다 → 멈춰도 다시 돌리면 이어서.
 #
 #   ./ml/train-pipeline.sh            (srf-recycling-ws 에서)
 #   VERSION=v4 VLA_EPISODES=200 ./ml/train-pipeline.sh
@@ -18,6 +18,7 @@ cd "$(dirname "$0")/.."
 source ./paths.sh
 VERSION="${VERSION:-v3}"
 VLM_EPOCHS="${VLM_EPOCHS:-4}"
+VLM_DEVICE="${VLM_DEVICE:-cpu}"  # 애플 실리콘은 mps 가 2배쯤 빠르다
 VLA_EPISODES="${VLA_EPISODES:-200}"
 P=ml/vlm/.venv/bin/python
 D=artifacts/datasets/$VERSION
@@ -42,7 +43,7 @@ done
 # 2) VLM
 if [ ! -f "$R/merged/config.json" ]; then
   log "VLM 학습 ($VLM_EPOCHS 에폭) → $R/report.html"
-  $P ml/vlm/train.py --data "$D/train.jsonl" --val "$D/val.jsonl" --out "$R" --epochs "$VLM_EPOCHS"
+  $P ml/vlm/train.py --data "$D/train.jsonl" --val "$D/val.jsonl" --out "$R" --epochs "$VLM_EPOCHS" --device "$VLM_DEVICE"
 fi
 
 # 3) VLM test
