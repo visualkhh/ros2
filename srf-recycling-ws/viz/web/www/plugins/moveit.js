@@ -153,6 +153,50 @@ export function init(host) {
     }
   }
 
+  function applyMat4(matrix, point) {
+    return [
+      matrix[0][0] * point[0] + matrix[0][1] * point[1] + matrix[0][2] * point[2] + matrix[0][3],
+      matrix[1][0] * point[0] + matrix[1][1] * point[1] + matrix[1][2] * point[2] + matrix[1][3],
+      matrix[2][0] * point[0] + matrix[2][1] * point[1] + matrix[2][2] * point[2] + matrix[2][3],
+    ];
+  }
+
+  // URDF STL mesh: 3D 뷰와 같은 정점/삼각형을 이 뷰의 카메라로 투영해 깊이 정렬 후 채운다.
+  function drawMesh(item, width, height, options = {}) {
+    const color = options.color || [185, 195, 210];
+    const alpha = options.alpha ?? 0.96;
+    const light = [0.35, -0.45, 0.82];
+    const faces = [];
+    for (const triangle of item.triangles) {
+      const base = triangle.map((vertex) => applyMat4(item.transform, vertex));
+      const projected = base.map((point) => project({ x: point[0], y: point[1], z: point[2] }, width, height));
+      if (projected.some((point) => !point)) continue;
+      const area = (projected[1].x - projected[0].x) * (projected[2].y - projected[0].y) -
+                   (projected[2].x - projected[0].x) * (projected[1].y - projected[0].y);
+      if (Math.abs(area) < 0.08) continue;
+      const ux = base[1][0] - base[0][0], uy = base[1][1] - base[0][1], uz = base[1][2] - base[0][2];
+      const vx = base[2][0] - base[0][0], vy = base[2][1] - base[0][1], vz = base[2][2] - base[0][2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const length = Math.hypot(nx, ny, nz) || 1;
+      const dot = (nx / length) * light[0] + (ny / length) * light[1] + (nz / length) * light[2];
+      const shade = 0.5 + 0.5 * Math.min(1, Math.abs(dot));
+      const depth = (projected[0].depth + projected[1].depth + projected[2].depth) / 3;
+      faces.push({ depth, shade, points: projected });
+    }
+    faces.sort((a, b) => b.depth - a.depth);
+    const [r, g, b] = color;
+    context.lineJoin = 'round';
+    for (const face of faces) {
+      context.fillStyle = `rgba(${Math.round(r * face.shade)},${Math.round(g * face.shade)},${Math.round(b * face.shade)},${alpha})`;
+      context.beginPath();
+      context.moveTo(face.points[0].x, face.points[0].y);
+      context.lineTo(face.points[1].x, face.points[1].y);
+      context.lineTo(face.points[2].x, face.points[2].y);
+      context.closePath();
+      context.fill();
+    }
+  }
+
   function draw() {
     try {
     const ratio = window.devicePixelRatio || 1;
@@ -222,22 +266,23 @@ export function init(host) {
         }
       }
 
-      if (host.settings.urdf_collision) {
-        for (const primitive of (host.urdfPrimitives ? host.urdfPrimitives() : [])) {
-          drawPrimitive(primitive, width, height);
-        }
-      }
       if (host.settings.urdf_visual) {
         for (const primitive of (host.urdfPrimitives ? host.urdfPrimitives((name) => !host.isArmLink(name), true) : [])) {
           drawPrimitive(primitive, width, height);
         }
-        const armPrimitives = host.urdfPrimitives
-          ? host.urdfPrimitives((name) => host.isArmLink(name), true) : [];
+        // 팔 visual: 3D 뷰와 같은 URDF STL mesh. 로딩 전/실패면 primitive/스틱.
+        const armMeshes = host.urdfMeshItems
+          ? host.urdfMeshItems((name) => host.isArmLink(name), true) : [];
+        if (armMeshes.length > 0) {
+          for (const item of armMeshes) drawMesh(item, width, height);
+        }
+        const armPrimitives = armMeshes.length > 0 || !host.urdfPrimitives
+          ? [] : host.urdfPrimitives((name) => host.isArmLink(name), true);
         if (armPrimitives.length > 0) {
           for (const primitive of armPrimitives) drawPrimitive(primitive, width, height);
         }
         const arm = host.armPoints ? host.armPoints() : [];
-        const points = armPrimitives.length > 0 ? []
+        const points = (armMeshes.length > 0 || armPrimitives.length > 0) ? []
           : arm.map((point) => project(point, width, height)).filter(Boolean);
         if (points.length > 1) {
           context.strokeStyle = '#d7dde8';
@@ -250,6 +295,16 @@ export function init(host) {
           for (const point of points) {
             context.beginPath(); context.arc(point.x, point.y, 3, 0, Math.PI * 2); context.fill();
           }
+        }
+      }
+
+      if (host.settings.urdf_collision) {
+        for (const primitive of (host.urdfPrimitives ? host.urdfPrimitives() : [])) {
+          drawPrimitive(primitive, width, height);
+        }
+        const collisionMeshes = host.urdfMeshItems ? host.urdfMeshItems(null, false) : [];
+        for (const item of collisionMeshes) {
+          drawMesh(item, width, height, { color: [255, 107, 107], alpha: 0.30 });
         }
       }
 
