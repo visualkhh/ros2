@@ -218,6 +218,15 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
       plan_ = fields({{"text", text}});
     }
     dispatch(plan);
+    // 취소돼 스킬이 끝 보고 없이 돌아온 경우 (주행·춤 등) → 화면이 '실행 중' 에 머물지 않게 여기서 한 번에
+    bool reported = false;
+    {
+      std::lock_guard<std::mutex> lock(task_mutex_);
+      reported = !final_json_.empty();
+    }
+    if (!reported && (cancelled() || handle.is_cancel_requested())) {
+      report("cancelled", fields({{"tool", plan["intent"]}}));
+    }
   }
   finished.store(true);
   watcher.join();

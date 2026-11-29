@@ -544,3 +544,28 @@ SRF_TEST(coordinator_rejects_plan_missing_required_argument) {
   CHECK_EQ(std::string("unsupported"), preview["plan"]["intent"].as_string());
   CHECK(preview["plan"]["reason"].as_string().find("direction") != std::string::npos);
 }
+
+SRF_TEST(coordinator_stop_during_drive_reports_cancelled) {
+  srf::Context context;
+  srf::Node world(context, "world");
+  FakeLlm llm(context, R"({"intent":"drive","direction":"forward","meters":2})");
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::atomic<bool> saw_cancelled{false};
+  srf::Node viewer(context, "drive_viewer");
+  auto sub = viewer.subscribe<srf::msgs::String>("prompt/status", [&](const srf::msgs::String& m) {
+    if (srf::Json::parse(m.data).value_or(srf::Json())["stage"].as_string() == "cancelled") saw_cancelled.store(true);
+  });
+  // odom 이 있어야 주행을 시작한다 (움직이지 않는 로봇)
+  auto odom_timer = world.create_timer(0.05, [&] {
+    srf::msgs::Odometry odom;
+    odom.pose.pose.orientation.w = 1.0;
+    world.publish("odom", odom);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"앞으로 2미터 가"});
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  CHECK((context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/stop", {}).success));
+  for (int i = 0; i < 40 && !saw_cancelled.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(saw_cancelled.load());  // 주행은 끝 보고 없이 돌아오지만 화면에는 '취소됨'
+}

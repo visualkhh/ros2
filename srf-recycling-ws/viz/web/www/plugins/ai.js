@@ -1,210 +1,328 @@
-import { button, buttonRow, row, setLevel } from './util.js';
+import { button, buttonRow, element, row, setLevel } from './util.js';
 
-// 평문 명령 -> prompt_input -> coordinator(계획·실행: llm·vlm·vla·Nav) -> prompt/status (action 진행·결과).
-// 브라우저는 srf service를 직접 못 부르므로 viz-web RPC('prompt/submit')를 거친다.
+// AI 패널: 사람 명령 → prompt_input → coordinator (LLM 해석 → 계획 단계 → 실행).
+//   보는 것: 지금 작업(문장·상태·진행) · 계획 단계(coordinator/plan) · 미리 보기 · 알림 · 기록 · AI 서버 · 스킬 · 로봇 상태
+//   하는 것: 미리 보기(실행 없이 계획만) · 실행 · 작업 취소(지금 작업만) · 비상 정지(작업 취소 + 모든 동작 정지)
+// 브라우저는 srf 서비스를 직접 못 부르므로 viz-web RPC(prompt/submit|preview|cancel|stop)를 거친다.
+
+const STAGES = {
+  queued: '대기', thinking: 'LLM 해석 중', plan: '해석 완료', executing: '실행 중', dancing: '춤',
+  moveit: '팔 이동', navigating: '이동 중', selecting: 'VLM 고르는 중', picking: 'VLA 집기',
+  placing: 'VLA 넣기', placed: '넣음', vla: 'VLA', mapping: 'SLAM 지도 시작', exploring: '탐사 주행',
+  observing: 'VLM 관찰', notice: '알림', done: '완료', error: '실패', cancelled: '취소됨', hold: '보류',
+};
+const FINAL = new Set(['done', 'error', 'cancelled', 'hold']);
+const LEVEL = { done: 'ok', error: 'bad', hold: 'bad', cancelled: 'warn' };
+const STEP_ICON = { pending: '○', running: '▶', done: '✓', failed: '✗', skipped: '–', cancelled: '■', hold: '‖' };
+const STEP_COLOR = {
+  running: 'var(--warn)', done: 'var(--accent)', failed: 'var(--bad)', hold: 'var(--bad)',
+  skipped: 'var(--muted)', cancelled: 'var(--muted)',
+};
+const EXAMPLES = [
+  '주변을 둘러보며 환경을 조사해', '지금까지 한 거 저장해', '여기를 충전소로 기억해', '지금 위치를 초기 위치로 기억해',
+  '충전소로 이동해', '처음 위치로 돌아가', '전부 분리수거해', '앞으로 50센티 가', '앞에 뭐가 보여?', '춤춰',
+];
+
+function title(parent, text) {
+  const node = element('div', 'muted', text);
+  node.style.margin = '8px 0 2px';
+  parent.append(node);
+  return node;
+}
+
+function detailText(detail) {
+  if (detail === undefined || detail === null || detail === '') return '';
+  if (typeof detail !== 'object') return String(detail);
+  return Object.entries(detail).map(([k, v]) => `${k}=${typeof v === 'number' ? Number(v.toFixed(2)) : v}`).join(' ');
+}
+
+// 단계 목록: [{name, state, detail?}] (미리 보기는 이름만)
+function renderSteps(list, steps) {
+  list.replaceChildren();
+  if (!steps || steps.length === 0) {
+    list.append(element('div', 'muted', '-'));
+    return;
+  }
+  steps.forEach((step, index) => {
+    const item = typeof step === 'string' ? { name: step, state: 'pending' } : step;
+    const line = element('div');
+    line.style.display = 'flex';
+    line.style.gap = '6px';
+    line.style.padding = '1px 0';
+    const icon = element('span', '', STEP_ICON[item.state] || '○');
+    icon.style.color = STEP_COLOR[item.state] || 'var(--muted)';
+    icon.style.width = '1em';
+    const text = element('span', '', `${index + 1}. ${item.name}`);
+    if (item.state === 'running') text.style.color = 'var(--warn)';
+    line.append(icon, text);
+    const detail = detailText(item.detail);
+    if (detail) {
+      const small = element('span', 'muted', detail);
+      small.style.fontSize = '11px';
+      line.append(small);
+    }
+    list.append(line);
+  });
+}
+
+// 진행 중 한 줄: 단계별로 사람이 읽을 정보
+function progressText(event) {
+  const parts = [STAGES[event.stage] || event.stage];
+  if (event.tool) parts.push(event.tool);
+  if (event.marker) parts.push(event.marker);
+  if (event.remaining !== undefined) parts.push(`남은 ${Number(event.remaining).toFixed(1)} m`);
+  if (event.stage === 'observing') {
+    parts.push(`#${event.round ?? '-'}`);
+    if (event.added !== undefined) parts.push(`새 ${event.added} · 갱신 ${event.updated} · 마커 ${event.markers}`);
+  }
+  if (event.distance !== undefined) parts.push(`${Number(event.distance).toFixed(2)} m`);
+  if (event.degrees !== undefined && event.stage === 'done') parts.push(`${Number(event.degrees).toFixed(0)}°`);
+  if (event.name && event.tool !== event.name) parts.push(event.name);
+  if (event.answer) parts.push(event.answer);
+  if (event.message) parts.push(event.message);
+  if (event.error) parts.push(event.error);
+  return parts.filter(Boolean).join(' · ');
+}
+
 export function init(host) {
   const body = host.addPanel('AI');
-  const status = row(body, 'llm');
-  const plan = row(body, 'plan');
-  plan.classList.add('nowrap');
-  const action = row(body, 'action');
-  action.classList.add('nowrap');
-  const vlmStatus = row(body, 'vlm');
-  vlmStatus.classList.add('nowrap');
 
-  const serverTitle = document.createElement('div');
-  serverTitle.className = 'muted';
-  serverTitle.textContent = 'SERVER / ROUTING';
-  serverTitle.style.marginTop = '4px';
-  body.append(serverTitle);
-  const source = row(body, 'source');
-  const route = row(body, 'route');
-  route.classList.add('nowrap');
-  const via = row(body, 'via');
-  via.classList.add('nowrap');
-  const llmServer = row(body, 'llm srv');
-  const vlmServer = row(body, 'vlm srv');
-  const vlaServer = row(body, 'vla srv');
-  const llmLink = row(body, 'llm link');
-  const vlmLink = row(body, 'vlm link');
-  const vlaLink = row(body, 'vla link');
-
-  const contextTitle = document.createElement('div');
-  contextTitle.className = 'muted';
-  contextTitle.textContent = 'ROBOT CONTEXT';
-  contextTitle.style.marginTop = '4px';
-  body.append(contextTitle);
-  const poseRow = row(body, 'pose');
-  const sizeRow = row(body, 'size');
-  const lidarRow = row(body, 'lidar');
-  const armRow = row(body, 'arm');
-  const motorRow = row(body, 'motor');
-  const wheelsRow = row(body, 'wheels');
-  const cameraRow = row(body, 'cam/depth');
-
-  const inputRow = document.createElement('div');
-  inputRow.style.display = 'block';
-  inputRow.style.margin = '6px 0 4px';
-  const input = document.createElement('textarea');
-  input.rows = 3;
-  input.placeholder = '예: 앞으로 1m 전진해줘';
-  input.autocomplete = 'off';
-  input.style.display = 'block';
-  input.style.width = '100%';
-  input.style.minHeight = '3.6em';
-  input.style.maxHeight = '12em';
-  input.style.resize = 'vertical';
-  input.style.boxSizing = 'border-box';
-  input.style.padding = '6px 8px';
-  input.style.font = 'inherit';
-  input.style.lineHeight = '1.35';
-  input.style.background = '#1a2230';
-  input.style.color = 'var(--text, #d7e0ec)';
-  input.style.border = '1px solid #2a3850';
-  input.style.borderRadius = '5px';
-  inputRow.append(input);
-  body.append(inputRow);
-  const hint = document.createElement('div');
-  hint.textContent = 'Enter=줄바꿈 · ⌘/Ctrl+Enter=전송';
+  // ---- 명령 ----
+  const input = element('textarea');
+  input.rows = 2;
+  input.placeholder = '예: 주변을 둘러보며 환경을 조사해';
+  Object.assign(input.style, {
+    display: 'block', width: '100%', minHeight: '2.8em', maxHeight: '10em', resize: 'vertical',
+    boxSizing: 'border-box', padding: '6px 8px', font: 'inherit', lineHeight: '1.35', background: '#1a2230',
+    color: 'var(--text)', border: '1px solid #2a3850', borderRadius: '5px', margin: '2px 0 4px',
+  });
+  body.append(input);
+  const hint = element('div', 'muted', '⌘/Ctrl+Enter = 실행 · ⌥/Alt+Enter = 미리 보기');
   hint.style.fontSize = '11px';
-  hint.style.opacity = '0.6';
-  hint.style.margin = '0 0 4px';
   body.append(hint);
 
-  const actions = buttonRow(body);
-  const send = async () => {
-    const text = input.value.trim();
+  const controls = buttonRow(body);
+  const examples = element('div');
+  examples.style.display = 'flex';
+  examples.style.flexWrap = 'wrap';
+  examples.style.gap = '4px';
+  examples.style.margin = '4px 0';
+  for (const text of EXAMPLES) {
+    const chip = element('button', '', text);
+    chip.type = 'button';
+    chip.style.fontSize = '11px';
+    chip.style.padding = '1px 6px';
+    chip.addEventListener('click', () => { input.value = text; input.focus(); });
+    examples.append(chip);
+  }
+  body.append(examples);
+  const reply = row(body, '응답');
+
+  // ---- 지금 작업 ----
+  title(body, '지금 작업');
+  const taskRow = row(body, '명령');
+  const stateRow = row(body, '상태');
+  const progressRow = row(body, '진행');
+  progressRow.classList.add('nowrap');
+  const planRow = row(body, '해석');
+  planRow.classList.add('nowrap');
+  title(body, '계획 단계');
+  const stepList = element('div');
+  stepList.style.fontSize = '12px';
+  body.append(stepList);
+  renderSteps(stepList, []);
+
+  // ---- 미리 보기 ----
+  const previewBox = element('div');
+  previewBox.style.display = 'none';
+  previewBox.style.border = '1px dashed #2a3850';
+  previewBox.style.borderRadius = '5px';
+  previewBox.style.padding = '4px 6px';
+  previewBox.style.marginTop = '6px';
+  const previewTitle = element('div', 'muted', '미리 보기 (실행 안 함)');
+  const previewPlan = element('div', 'value');
+  previewPlan.style.fontSize = '12px';
+  const previewSteps = element('div');
+  previewSteps.style.fontSize = '12px';
+  const previewButtons = buttonRow(previewBox);
+  previewBox.prepend(previewTitle, previewPlan, previewSteps);
+  body.append(previewBox);
+  let previewText = '';
+
+  // ---- 알림·기록 ----
+  title(body, '알림 · 기록');
+  const log = element('div');
+  Object.assign(log.style, { fontFamily: 'Menlo, monospace', fontSize: '11px', whiteSpace: 'pre-wrap', opacity: '0.9' });
+  body.append(log);
+  const history = [];
+  const addLog = (line) => {
+    history.unshift(`${new Date().toLocaleTimeString()} ${line}`);
+    history.length = Math.min(history.length, 10);
+    log.textContent = history.join('\n');
+  };
+
+  // ---- 하위 노드 · AI 서버 ----
+  title(body, '하위 노드 · AI 서버');
+  const subRow = row(body, 'nav/vla');
+  subRow.classList.add('nowrap');
+  const vlmRow = row(body, 'vlm');
+  vlmRow.classList.add('nowrap');
+  const servers = { llm: row(body, 'LLM'), vlm: row(body, 'VLM'), vla: row(body, 'VLA') };
+  for (const node of Object.values(servers)) node.classList.add('nowrap');
+
+  // ---- 스킬 (접기) ----
+  const skillsBox = element('details');
+  skillsBox.append(element('summary', 'muted', '스킬 (LLM 이 고를 수 있는 것)'));
+  const skillList = element('div');
+  skillList.style.fontSize = '11px';
+  skillsBox.append(skillList);
+  skillsBox.style.marginTop = '6px';
+  body.append(skillsBox);
+
+  // ---- 로봇 상태 (접기) ----
+  const contextBox = element('details');
+  contextBox.append(element('summary', 'muted', '로봇 상태 (LLM 시스템 프롬프트에 들어가는 값)'));
+  contextBox.style.marginTop = '4px';
+  body.append(contextBox);
+  const poseRow = row(contextBox, 'pose');
+  const lidarRow = row(contextBox, 'lidar');
+  const armRow = row(contextBox, 'arm');
+  const wheelsRow = row(contextBox, 'wheels');
+  const cameraRow = row(contextBox, 'cam/depth');
+  const batteryRow = row(contextBox, 'battery');
+
+  // ---- 동작 ----
+  const submit = async (text) => {
     if (!text) return;
-    setLevel(status, '요청 전송…', 'warn');
+    setLevel(reply, '보내는 중…', 'warn');
     try {
       const response = await host.rpc('prompt/submit', { text });
       const result = response && response.raw ? JSON.parse(response.raw) : response;
       if (!result || result.accepted !== true) {
-        setLevel(status, `거부: ${(result && result.error) || '알 수 없음'}`, 'bad');
+        setLevel(reply, `거부: ${(result && result.error) || '알 수 없음'}`, 'bad');
         return;
       }
-      setLevel(status, result.goal_id ? `작업 ${result.goal_id.slice(0, 8)} 접수` : '접수', 'ok');
+      setLevel(reply, result.tool === 'stop' ? '정지' : `접수 ${result.goal_id || ''}`, 'ok');
+      previewBox.style.display = 'none';
     } catch (error) {
-      setLevel(status, `RPC 실패: ${error.message}`, 'bad');
+      setLevel(reply, `RPC 실패: ${error.message}`, 'bad');
     }
   };
-  button(actions, '보내기', send, 'primary');
-  button(actions, '정지', () => host.rpc('prompt/submit', { text: 'stop' }).catch(() => {}), 'danger');
-  const fun = buttonRow(body);
-  button(fun, 'Mario', () => {
-    input.value = '마리오 죽을 때 효과음 내줘';
-    send();
-  }, 'primary');
-  button(fun, '성공음', () => {
-    input.value = '성공 효과음 내줘';
-    send();
-  });
-  button(fun, 'Pick', () => {
-    input.value = '앞에 있는 노란색 퍽을 집어 올려';
-    send();
-  }, 'primary');
-  button(fun, 'Place', () => {
-    input.value = '내려놔';
-    send();
-  });
-  button(fun, 'On body', () => {
-    input.value = '잡은 물건을 내 몸에 올려놔';
-    send();
-  });
-  button(fun, 'Hide', () => {
-    input.value = '안 보이는 곳으로 숨어';
-    send();
-  }, 'primary');
-  button(fun, 'Wall', () => {
-    input.value = '앞에 보이는 벽까지 가까이 붙어';
-    send();
-  });
-  button(fun, 'Dance', () => {
-    input.value = '춤춰';
-    send();
-  }, 'primary');
-  button(fun, 'Spin', () => {
-    input.value = '빙글빙글 돌아';
-    send();
-  });
-  button(fun, 'Show', () => {
-    input.value = '노래부르면서 춤춰';
-    send();
-  }, 'primary');
-  button(fun, 'Wave', () => {
-    input.value = '손 흔들어';
-    send();
-  });
+  const preview = async (text) => {
+    if (!text) return;
+    previewText = text;
+    previewBox.style.display = '';
+    setLevel(previewPlan, `"${text}" 해석 중…`, 'warn');
+    renderSteps(previewSteps, []);
+    try {
+      await host.rpc('prompt/preview', { text });  // 결과는 이벤트 prompt/preview
+    } catch (error) {
+      setLevel(previewPlan, `RPC 실패: ${error.message}`, 'bad');
+    }
+  };
+  const trigger = async (method, label) => {
+    try {
+      const result = await host.rpc(method, {});
+      setLevel(reply, `${label}: ${result.message || (result.success ? 'ok' : '실패')}`, result.success ? 'ok' : 'warn');
+    } catch (error) {
+      setLevel(reply, `${label} RPC 실패: ${error.message}`, 'bad');
+    }
+  };
+  button(controls, '미리 보기', () => preview(input.value.trim()));
+  button(controls, '실행', () => submit(input.value.trim()), 'primary');
+  button(controls, '작업 취소', () => trigger('prompt/cancel', '작업 취소'));
+  button(controls, '비상 정지', () => trigger('prompt/stop', '비상 정지'), 'danger');
+  button(previewButtons, '이대로 실행', () => submit(previewText), 'primary');
+  button(previewButtons, '닫기', () => { previewBox.style.display = 'none'; });
   input.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      send();
-    }
+    if (event.key !== 'Enter') return;
+    if (event.metaKey || event.ctrlKey) { event.preventDefault(); submit(input.value.trim()); }
+    if (event.altKey) { event.preventDefault(); preview(input.value.trim()); }
   });
 
-  const history = document.createElement('div');
-  history.style.display = 'block';
-  history.style.marginTop = '4px';
-  const log = document.createElement('div');
-  log.style.fontFamily = 'Menlo, monospace';
-  log.style.fontSize = '11px';
-  log.style.whiteSpace = 'pre-wrap';
-  log.style.opacity = '0.85';
-  history.append(log);
-  body.append(history);
+  host.onEvent('prompt/preview', (event) => {
+    if (event.text !== previewText) return;  // 이전 요청의 늦은 답
+    const result = event.raw ? JSON.parse(event.raw) : event;
+    if (!result.ok) {
+      setLevel(previewPlan, `해석 실패: ${result.error || '알 수 없음'}`, 'bad');
+      return;
+    }
+    const unsupported = result.plan && result.plan.intent === 'unsupported';
+    setLevel(previewPlan, JSON.stringify(result.plan), unsupported ? 'bad' : 'ok');
+    renderSteps(previewSteps, result.steps);
+  });
 
-  const routeTargets = {
-    pick: 'pick/command → D435 → MoveIt',
-    place: 'pick/command → MoveIt',
-    drive: 'cmd_vel_nav → twist_mux',
-    arm_preset: 'move_action',
-    dance: 'cmd_vel_nav / arm_joint_command',
-    buzzer: 'buzzer/melody',
-    hide: 'nav/hide',
-    approach: 'nav/approach',
-    vlm_query: 'vlm/query',
-    sort: 'Nav → vlm/select → vla/execute pick → Nav → vla/execute place (반복)',
-    stop: 'emergency_stop',
-    unsupported: '-',
-  };
-  const routeText = (plan, src) => {
-    const origin = src === 'llm' ? 'LLM' : src === 'rule' ? 'rule'
-      : src === 'llm+rule' || src === 'rule+llm' ? 'LLM+rule' : '-';
-    const target = plan && plan.intent ? (routeTargets[plan.intent] || plan.intent) : '-';
-    return `${origin} → ${target}`;
-  };
-  const compactUrl = (url) => String(url || '-').replace(/^https?:\/\//, '');
-  const serverText = (entry) => {
-    if (!entry) return '-';
-    const suffix = entry.enabled === false ? ' (off)' : '';
-    const mode = entry.mode ? ` [${entry.mode}]` : '';
-    const image = entry.image === true ? ' [img]' : '';
-    return `${entry.model || '-'} @ ${compactUrl(entry.url)}${mode}${image}${suffix}`;
-  };
-  let aiInfo = null;
-  let aiHealth = null;
-  const linkText = (health) => {
-    if (!health) return '-';
-    if (health.enabled === false) return 'off';
-    if (health.ok) {
-      return `연결됨 · ${health.detail || 'ok'}`;
+  // ---- 토픽 ----
+  host.onTopic('coordinator/plan', (message) => {
+    let plan;
+    try { plan = JSON.parse(message.data); } catch { return; }
+    renderSteps(stepList, plan.steps);
+    if (plan.args) setLevel(planRow, JSON.stringify(plan.args), plan.intent === 'unsupported' ? 'bad' : '');
+  }, { kind: 2, qos: 'latched' });
+
+  host.onTopic('prompt/status', (message) => {
+    let event;
+    try { event = JSON.parse(message.data); } catch { return; }
+    if (event.stage === 'steps') return;  // 단계는 coordinator/plan 으로 그린다
+    const id = event.task_id ? `#${event.task_id} ` : '';
+    if (event.text) setLevel(taskRow, `${id}${event.text}`);
+    if (event.stage === 'notice') {
+      host.toast?.(event.message || '알림');
+      addLog(`${id}알림 · ${event.message || ''}`);
+      return;
     }
-    return `오류 · ${health.detail || '연결 실패'}`;
+    if (event.stage === 'plan' && event.plan) {
+      setLevel(planRow, JSON.stringify(event.plan), event.plan.intent === 'unsupported' ? 'bad' : '');
+    }
+    setLevel(stateRow, STAGES[event.stage] || event.stage || '-', LEVEL[event.stage] || (FINAL.has(event.stage) ? '' : 'warn'));
+    setLevel(progressRow, progressText(event), event.error && !FINAL.has(event.stage) ? 'warn' : LEVEL[event.stage] || '');
+    if (FINAL.has(event.stage)) addLog(`${id}${event.text || ''} → ${progressText(event)}`);
+  });
+
+  host.onTopic('coordinator/skills', (message) => {
+    let skills;
+    try { skills = JSON.parse(message.data); } catch { return; }
+    skillList.replaceChildren(...skills.map((skill) => {
+      const line = element('div');
+      line.style.padding = '1px 0';
+      const name = element('b', '', skill.name);
+      const args = Object.keys(skill.args || {});
+      line.append(name, document.createTextNode(`${args.length ? `(${args.join(', ')})` : ''} — ${skill.description}`));
+      return line;
+    }));
+  }, { kind: 2, qos: 'latched' });
+
+  // 하위 노드 진행 (coordinator 가 부르는 nav·vla·pick·vlm)
+  const showSub = (message) => {
+    let event;
+    try { event = JSON.parse(message.data); } catch { return; }
+    setLevel(subRow, [event.stage, event.error].filter(Boolean).join(' · ') || '-',
+             event.stage === 'error' ? 'bad' : event.stage === 'done' ? 'ok' : 'warn');
   };
+  host.onTopic('nav/status', showSub);
+  host.onTopic('vla/status', showSub);
+  host.onTopic('pick/status', showSub);
+  host.onTopic('vlm/status', (message) => {
+    let event;
+    try { event = JSON.parse(message.data); } catch { return; }
+    const detail = event.answer || event.error || '';
+    setLevel(vlmRow, [event.stage, detail.slice(0, 90)].filter(Boolean).join(' · '),
+             event.stage === 'error' ? 'bad' : event.stage === 'done' ? 'ok' : 'warn');
+    vlmRow.title = detail;
+  }, { kind: 2, qos: 'default' });
+
+  // AI 서버: 무엇이 어디서 도는지(ai_info) + 지금 닿는지(robot_context.servers)
+  let aiInfo = {};
+  let aiHealth = {};
   const renderServers = () => {
-    if (aiInfo) {
-      setLevel(llmServer, serverText(aiInfo.llm));
-      setLevel(vlmServer, serverText(aiInfo.vlm));
-      setLevel(vlaServer, serverText(aiInfo.vla));
-      llmServer.title = JSON.stringify(aiInfo.llm || {});
-      vlmServer.title = JSON.stringify(aiInfo.vlm || {});
-      vlaServer.title = JSON.stringify(aiInfo.vla || {});
-    }
-    if (!aiHealth) return;
-    for (const [node, entry] of [[llmLink, aiHealth.llm], [vlmLink, aiHealth.vlm],
-                                  [vlaLink, aiHealth.vla]]) {
-      setLevel(node, linkText(entry),
-               entry && entry.enabled !== false ? (entry.ok ? 'ok' : 'bad') : '');
+    for (const [key, node] of Object.entries(servers)) {
+      const info = aiInfo[key] || {};
+      const health = aiHealth[key];
+      const where = `${info.model || '-'} @ ${String(info.url || '-').replace(/^https?:\/\//, '')}`;
+      if (!health) { setLevel(node, where); continue; }
+      if (health.enabled === false) { setLevel(node, `${where} · 꺼짐`); continue; }
+      setLevel(node, `${health.ok ? '연결됨' : '끊김'} · ${where}`, health.ok ? 'ok' : 'bad');
+      node.title = health.detail || '';
     }
   };
   host.onTopic('ai_info', (message) => {
@@ -212,160 +330,28 @@ export function init(host) {
     renderServers();
   }, { kind: 2, qos: 'latched' });
 
-  const format = (value, digits = 2) => Number.isFinite(Number(value))
-    ? Number(value).toFixed(digits) : '-';
+  const f = (value, digits = 2) => (Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : '-');
   host.onTopic('robot_context', (message) => {
     let context;
     try { context = JSON.parse(message.data); } catch { return; }
-    if (context.pose) {
-      setLevel(poseRow, `${context.pose.frame || '-'} x ${format(context.pose.x)} y ${format(context.pose.y)} yaw ${format(context.pose.yaw, 1)}°`);
-    }
-    if (context.robot && Array.isArray(context.robot.footprint)) {
-      const [fx, fy] = context.robot.footprint;
-      setLevel(sizeRow, `foot ${format(fx)}x${format(fy)} · h ${format(context.robot.height)} · reach ${format(context.robot.arm_reach)} m${context.robot.from_urdf ? ' · URDF' : ''}`);
-    }
+    if (context.pose) setLevel(poseRow, `${context.pose.frame || '-'} x ${f(context.pose.x)} y ${f(context.pose.y)} yaw ${f(context.pose.yaw)} rad`);
     if (context.lidar) {
-      setLevel(lidarRow, `front ${format(context.lidar.front)} · left ${format(context.lidar.left)} · right ${format(context.lidar.right)} m`,
-               context.lidar.front > 0.0 && context.lidar.front < 0.25 ? 'warn' : '');
+      setLevel(lidarRow, `앞 ${f(context.lidar.front)} · 왼 ${f(context.lidar.left)} · 오 ${f(context.lidar.right)} · 뒤 ${f(context.lidar.rear)} m`,
+               context.lidar.front > 0 && context.lidar.front < 0.25 ? 'warn' : '');
     }
     if (context.arm) {
-      const joints = (context.arm.joints || []).map((value) => format(value, 1)).join(' / ');
-      setLevel(armRow, `j ${joints} · grip ${format((context.arm.gripper || 0) * 1000, 1)} mm`);
-      const temps = (context.arm.temperature || []).map((value) => format(value, 0)).join('/');
-      const currents = (context.arm.current || []).map((value) => format(value, 2)).join('/');
-      if (temps || currents) {
-        const wheelTemp = context.wheels
-          ? ` · wheel ${format(context.wheels.left_temperature, 0)}/${format(context.wheels.right_temperature, 0)}°C` : '';
-        setLevel(motorRow, `arm T ${temps || '-'}°C · I ${currents || '-'}A${wheelTemp}`,
-                 (context.arm.temperature || []).some((value) => value >= 60) ? 'warn' : '');
-      }
+      setLevel(armRow, `j ${(context.arm.joints || []).map((v) => f(v, 2)).join('/')} · grip ${f((context.arm.gripper || 0) * 1000, 1)} mm · ${context.arm.max_temperature || 0}°C`,
+               (context.arm.max_temperature || 0) >= 60 ? 'warn' : '');
     }
-    if (context.wheels) {
-      setLevel(wheelsRow, `l ${format(context.wheels.left_vel)} · r ${format(context.wheels.right_vel)} m/s`);
-    }
+    if (context.wheels) setLevel(wheelsRow, `l ${f(context.wheels.left_vel)} · r ${f(context.wheels.right_vel)} m/s`);
     if (context.camera) {
-      setLevel(cameraRow, `C ${context.camera.color || '-'} ${format(context.camera.color_age, 1)}s · D ${context.camera.depth || '-'} ${format(context.camera.depth_age, 1)}s · z ${format(context.camera.depth_min)}~${format(context.camera.depth_median)}m`);
+      setLevel(cameraRow, `C ${context.camera.color || '-'} · D ${context.camera.depth || '-'} · z ${f(context.camera.depth_min)}~${f(context.camera.depth_median)} m`,
+               context.camera.color_ok && context.camera.depth_ok ? '' : 'bad');
     }
+    if (context.battery) setLevel(batteryRow, `${f(context.battery.percent, 0)}% · ${f(context.battery.voltage, 1)} V`);
     if (context.servers) {
       aiHealth = context.servers;
       renderServers();
     }
   }, { kind: 2, qos: 'default' });
-
-  const stages = {
-    thinking: '의도 파악 중…',
-    plan: '의도 파악 완료',
-    executing: '실행 중',
-    dancing: '춤 추는 중',
-    moveit: 'MoveIt 실행 중',
-    done: '완료',
-    error: '오류',
-    queued: '대기',
-    navigating: '이동 중',
-    selecting: 'VLM 고르는 중',
-    picking: 'VLA 집는 중',
-    placing: 'VLA 넣는 중',
-    placed: '넣음',
-    vla: 'VLA 실행 중',
-    hold: '보류',
-  };
-  host.onTopic('prompt/status', (message) => {
-    let event;
-    try {
-      event = JSON.parse(message.data);
-    } catch {
-      return;
-    }
-    const stage = stages[event.stage] || event.stage || '-';
-    const request = event.task_id ? `#${event.task_id} ` : '';
-    setLevel(status, `${request}${stage}`,
-             event.stage === 'error' || event.stage === 'hold' ? 'bad'
-               : event.stage === 'done' ? 'ok'
-                 : event.stage === 'thinking' || event.stage === 'executing' ? 'warn' : '');
-    if (event.plan) {
-      if (event.source) {
-        setLevel(source, event.source,
-                 event.source === 'llm' || event.source === 'llm+rule' ? 'warn' : 'ok');
-      }
-      setLevel(route, routeText(event.plan, event.source));
-      setLevel(via, event.via || '-',
-               String(event.via || '').includes('rule') ? 'warn' : 'ok');
-      const parts = [event.plan.intent];
-      if (event.plan.direction) parts.push(event.plan.direction);
-      if (event.plan.meters !== undefined) parts.push(`${event.plan.meters} m`);
-      if (event.plan.degrees !== undefined) parts.push(`${event.plan.degrees}°`);
-      if (event.plan.preset) parts.push(event.plan.preset);
-      if (event.plan.target) parts.push(event.plan.target);
-      if (event.plan.melody) parts.push(event.plan.melody);
-      if (event.plan.style) parts.push(event.plan.style);
-      if (event.plan.question) parts.push(`"${event.plan.question}"`);
-      setLevel(plan, parts.join(' · '));
-    }
-    if (event.error) {
-      setLevel(plan, event.error, 'bad');
-    }
-    if (event.stage === 'done' || event.stage === 'error' || event.stage === 'hold') {
-      log.textContent = `${new Date().toLocaleTimeString()} ${request}${stage}` +
-        (event.distance !== undefined ? ` · ${Number(event.distance).toFixed(2)} m` : '') +
-        (event.answer ? ` · ${event.answer}` : '') +
-        (event.error ? ` · ${event.error}` : '') + '\n' + log.textContent;
-      log.textContent = log.textContent.split('\n').slice(0, 6).join('\n');
-    }
-  });
-
-  const armStages = {
-    switching: '컨트롤러 전환',
-    planning: '계획',
-    replanning: '재계획',
-    executing: '실행',
-    approach: '접근',
-    approaching: '벽/물체 접근',
-    navigating: '숨을 곳으로 이동',
-    descend: '내려가기',
-    close: '그리퍼 닫기',
-    lift: '들기',
-    lower: '내리기',
-    open: '그리퍼 열기',
-    retreat: '후퇴',
-    body_approach: '몸 위 접근',
-    body_lower: '몸 위로 내리기',
-    body_open: '몸 위에 놓기',
-    body_retreat: '후퇴',
-    done: '완료',
-    cancelled: '취소',
-    error: '오류',
-  };
-  const showArmStatus = (message) => {
-    let event;
-    try {
-      event = JSON.parse(message.data);
-    } catch {
-      return;
-    }
-    const stage = armStages[event.stage] || event.stage || '-';
-    const request = event.task_id ? `#${event.task_id} ` : '';
-    const progress = event.steps
-      ? ` · ${event.index || 0}/${event.steps}`
-      : '';
-    setLevel(action, `${request}${stage}${progress}`,
-             event.stage === 'error' || event.stage === 'hold' ? 'bad'
-               : event.stage === 'done' ? 'ok' : 'warn');
-    if (event.error) {
-      setLevel(plan, event.error, 'bad');
-    }
-  };
-  const vlmStages = { querying: '질의 중', done: '완료', error: '오류' };
-  host.onTopic('vlm/status', (message) => {
-    let event;
-    try { event = JSON.parse(message.data); } catch { return; }
-    const stage = vlmStages[event.stage] || event.stage || '-';
-    const detail = event.answer || event.error || '';
-    const clipped = detail.length > 90 ? `${detail.slice(0, 90)}…` : detail;
-    setLevel(vlmStatus, clipped ? `${stage} · ${clipped}` : stage,
-             event.stage === 'error' ? 'bad' : event.stage === 'done' ? 'ok' : 'warn');
-    vlmStatus.title = detail;
-  }, { kind: 2, qos: 'default' });
-  host.onTopic('pick/status', showArmStatus);
-  host.onTopic('vla/status', showArmStatus);
-  host.onTopic('nav/status', showArmStatus);
 }

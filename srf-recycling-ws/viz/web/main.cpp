@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include "srf/action.hpp"
@@ -164,21 +165,54 @@ void register_arm_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
           });
 }
 
+// AI 패널: prompt_input 서비스 → coordinator.
+//   prompt/submit  문장 → 작업 접수 (진행은 prompt/status 토픽, 계획 단계는 coordinator/plan 토픽)
+//   prompt/preview 문장 → 실행 없이 계획 (LLM 이라 수 초~수십 초: 바로 {"pending":true} 로 답하고
+//                  결과는 이벤트 "prompt/preview" 로. RPC 는 워커 하나라 기다리면 비상 정지까지 밀린다)
+//   prompt/cancel  지금 작업만 취소 · prompt/stop 비상 정지 (작업 취소 + 바퀴·팔·VLA·Nav 정지)
 void register_prompt_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
-  rpc.add("prompt/submit",
-          [&context](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
-            srf::Json result = srf::Json::object();
-            try {
-              const auto response = context.services().call<srf::msgs::String,
-                                                            srf::msgs::String>(
-                  "prompt/submit", srf::msgs::String{params["text"].as_string()});
-              result["raw"] = response.data;
-            } catch (const std::exception& error) {
-              result["accepted"] = false;
-              result["error"] = error.what();
-            }
-            return result;
-          });
+  const auto text_call = [&context](const std::string& service, const std::string& text) {
+    srf::Json result = srf::Json::object();
+    try {
+      const auto response = context.services().call<srf::msgs::String, srf::msgs::String>(service, srf::msgs::String{text});
+      result["raw"] = response.data;
+    } catch (const std::exception& error) {
+      result["ok"] = false;
+      result["accepted"] = false;
+      result["error"] = error.what();
+    }
+    return result;
+  };
+  rpc.add("prompt/submit", [text_call](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
+    return text_call("prompt/submit", params["text"].as_string());
+  });
+  rpc.add("prompt/preview", [text_call](const srf::Json& params, const srf::viz_web::WebRpc::Notify& notify) {
+    const std::string text = params["text"].as_string();
+    // ponytail: 요청마다 분리 스레드. 미리 보기를 연달아 수십 번 누르면 스레드도 그만큼 — 그럴 일이 생기면 큐로.
+    std::thread([text_call, notify, text] {
+      srf::Json event = text_call("prompt/preview", text);
+      event["text"] = text;
+      notify("prompt/preview", event);
+    }).detach();
+    srf::Json result = srf::Json::object();
+    result["pending"] = true;
+    return result;
+  });
+  for (const char* service : {"prompt/cancel", "prompt/stop"}) {
+    rpc.add(service, [&context, name = std::string(service)](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
+      srf::Json result = srf::Json::object();
+      try {
+        const auto response = context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
+            name, srf::msgs::TriggerRequest{});
+        result["success"] = response.success;
+        result["message"] = response.message;
+      } catch (const std::exception& error) {
+        result["success"] = false;
+        result["message"] = error.what();
+      }
+      return result;
+    });
+  }
 }
 
 }  // namespace
@@ -220,6 +254,8 @@ int main(int argc, char** argv) {
       {"rl_nav_status", srf::net::Kind::String, srf::QOS_LATCHED},
       {"rl_nav_model_list", srf::net::Kind::String, srf::QOS_LATCHED},
       {"prompt/status", srf::net::Kind::String, srf::QOS_DEFAULT},  // prompt_input: coordinator 진행·결과
+      {"coordinator/plan", srf::net::Kind::String, srf::QOS_LATCHED},    // 지금 작업의 단계 목록·상태
+      {"coordinator/skills", srf::net::Kind::String, srf::QOS_LATCHED},  // 할 수 있는 스킬
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
       {"vlm/status", srf::net::Kind::String, srf::QOS_DEFAULT},
       {"vla/status", srf::net::Kind::String, srf::QOS_DEFAULT},
@@ -239,6 +275,7 @@ int main(int argc, char** argv) {
     network.add_server(options.robot_host, options.robot_port);
   }
   network.token = options.token;
+  network.rpc_timeout_sec = 60.0;  // prompt/preview 는 LLM 을 기다린다 (원격 서비스 기본 5초, llm 노드 시간 제한과 같게)
   srf::App app(nullptr, network);
   srf::viz_web::VizWeb web(std::move(options), std::move(registry), app.context());
   register_move_rpc(web.rpc(), app.context());
