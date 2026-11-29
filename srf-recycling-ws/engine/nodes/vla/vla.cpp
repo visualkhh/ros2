@@ -152,12 +152,12 @@ std::optional<srf::Json> Vla::state_json(const std::optional<srf::msgs::Point>& 
   std::array<double, 3> target{}, bin_xyz{};
   try {
     if (target_odom) {
-      const auto t = tf_buffer_.lookup_transform("base_link", "odom", now() - 0.05);
+      const auto t = tf_buffer_.lookup_transform("base_link", "odom", std::nullopt, 0.2);
       const auto p = srf::tfmath::apply(t.transform, *target_odom);
       target = {p.x, p.y, p.z};
     }
     if (const auto* marker = srf::nodes::find_marker(markers, bin)) {
-      const auto t = tf_buffer_.lookup_transform("base_link", marker->frame_id.empty() ? "map" : marker->frame_id, now() - 0.05);
+      const auto t = tf_buffer_.lookup_transform("base_link", marker->frame_id.empty() ? "map" : marker->frame_id, std::nullopt, 0.2);
       const auto p = srf::tfmath::apply(t.transform, marker->pose.position);
       // 바구니는 height 속성(테두리 높이), 버튼처럼 높이 속성이 없으면 마커 자세의 높이 그대로
       const auto height = srf::nodes::marker_property_number(marker->properties, "height");
@@ -272,7 +272,7 @@ srf::msgs::String Vla::execute(Handle& handle) {
     const auto& xyz = goal["target_xyz"].as_array();
     if (xyz.size() != 3) return failure("pick 에 target_xyz 가 없다");
     try {
-      const auto t = tf_buffer_.lookup_transform("odom", "base_link", now() - 0.05);
+      const auto t = tf_buffer_.lookup_transform("odom", "base_link", std::nullopt, 0.2);
       target_odom = srf::tfmath::apply(t.transform, srf::msgs::Point{xyz[0].as_double(), xyz[1].as_double(), xyz[2].as_double()});
     } catch (const std::exception& exception) {
       return failure(std::string("TF odom<-base_link: ") + exception.what());

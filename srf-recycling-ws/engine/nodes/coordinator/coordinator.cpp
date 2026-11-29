@@ -771,6 +771,10 @@ srf::Json Coordinator::skills() {
                           {"where", arg("string", "default work_mat", {"work_mat", "here"})},
                           {"when_bin_full", arg("string", "default stop", {"stop", "request_empty"})}}),
                   {{"캔 넣어", R"({"intent":"sort","target":"can"})"},
+                   {"캔 분리수거해", R"({"intent":"sort","target":"can"})"},
+                   {"페트병 분리수거해", R"({"intent":"sort","target":"pet"})"},
+                   {"종이 분리수거해", R"({"intent":"sort","target":"paper"})"},
+                   {"전부 분리수거해", R"({"intent":"sort","target":"all"})"},
                    {"분리수거 진행해", R"({"intent":"sort","target":"all"})"},
                    {"앞에 있는 캔을 주워 분리수거해", R"({"intent":"sort","target":"can","where":"here"})"},
                    {"분리수거하다가 통이 꽉 차면 치워 달라고 요청해", R"({"intent":"sort","target":"all","when_bin_full":"request_empty"})"},
@@ -910,7 +914,7 @@ void Coordinator::finish_plan(const std::string& state) {
       srf::Json copy = item;
       const std::string s = copy["state"].as_string();
       if (s == "running") copy["state"] = state == "done" ? "done" : state == "cancelled" ? "cancelled" : "failed";
-      else if (s == "pending") copy["state"] = state == "done" ? "done" : "skipped";
+      else if (s == "pending") copy["state"] = "skipped";
       updated.push(std::move(copy));
     }
     plan_["steps"] = std::move(updated);
@@ -930,7 +934,7 @@ void Coordinator::remember_place(const std::string& requested, const std::string
   step(0, "running");
   srf::msgs::MapMarker marker;
   try {
-    const auto t = tf_buffer_.lookup_transform("map", "base_footprint", now() - 0.05);
+    const auto t = tf_buffer_.lookup_transform("map", "base_footprint", std::nullopt, 0.2);
     marker.pose.position = {t.transform.translation.x, t.transform.translation.y, 0.0};
     marker.pose.orientation = t.transform.rotation;
   } catch (const std::exception& error) {
