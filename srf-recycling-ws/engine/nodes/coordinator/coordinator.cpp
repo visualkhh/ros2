@@ -98,35 +98,32 @@ Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::Param
         emergency_stop();
         return srf::msgs::TriggerResponse{true, "stopped"};
       });
-  // 작업 취소: 하던 작업만 끝낸다 (그 작업의 움직임은 멈춘다). 비상 정지(stop)와 달리 다음 명령은 그대로 받는다.
-  create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
-      "coordinator/cancel", [this](const srf::msgs::TriggerRequest&) {
-        std::lock_guard<std::mutex> lock(task_mutex_);
-        if (current_ == nullptr) return srf::msgs::TriggerResponse{false, "하던 작업이 없다"};
-        current_->request_cancel();
-        return srf::msgs::TriggerResponse{true, "cancelled"};
-      });
-  // 미리 보기: 실행하지 않고 해석·단계 목록만
-  create_service<srf::msgs::String, srf::msgs::String>(
-      "coordinator/preview", [this](const srf::msgs::String& request) {
-        std::string error;
-        const srf::Json reply = parsed(call_optional("llm/parse", srf::strings::trim(request.data), error));
-        if (!error.empty() || !reply["ok"].as_bool()) {
-          return srf::msgs::String{
-              fields({{"ok", false}, {"error", error.empty() ? reply["error"] : srf::Json("llm 노드 없음: " + error)}}).dump()};
-        }
-        srf::Json steps = srf::Json::array();
-        const srf::Json plan = checked(reply["plan"]);
-        for (const auto& name : steps_for(plan)) steps.push(name);
-        return srf::msgs::String{fields({{"ok", true}, {"plan", plan}, {"steps", steps}}).dump()};
-      });
-  logger().info("Coordinator: ready (action=coordinator/task, service=coordinator/stop|cancel|preview)");
+  // 작업 취소는 action 취소 (coordinator/task 의 goal 을 cancel) — 별도 서비스 없음. 지금 goal id 는 coordinator/plan 에.
+  // 미리 보기 (action): 실행하지 않고 해석·단계 목록만. 진행(thinking) → 결과 {"ok","plan","steps"}
+  for (const char* name : {"llm/parse", "vlm/query", "vlm/select", "vlm/detect"}) {
+    asks_[name] = std::make_unique<StringClient>(context, name);
+  }
+  preview_server_ = std::make_unique<TaskServer>(context, "coordinator/preview", [this](TaskHandle& handle) {
+    handle.publish_feedback(srf::msgs::String{R"({"stage":"thinking"})"});
+    std::string error;
+    const srf::Json reply = parsed(ask("llm/parse", srf::strings::trim(handle.goal().data), 60.0, error,
+                                       [&handle] { return handle.is_cancel_requested(); }));
+    if (!error.empty() || !reply["ok"].as_bool()) {
+      return srf::msgs::String{fields({{"ok", false}, {"error", error.empty() ? reply["error"] : srf::Json(error)}}).dump()};
+    }
+    srf::Json steps = srf::Json::array();
+    const srf::Json plan = checked(reply["plan"]);
+    for (const auto& name : steps_for(plan)) steps.push(name);
+    return srf::msgs::String{fields({{"ok", true}, {"plan", plan}, {"steps", steps}}).dump()};
+  });
+  logger().info("Coordinator: ready (action=coordinator/task|preview, service=coordinator/stop)");
 }
 
 Coordinator::~Coordinator() {
   action_cancel_.store(true);
   drive_active_.store(false);
   server_.reset();
+  preview_server_.reset();
   shutdown();
 }
 
@@ -181,6 +178,7 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
     current_ = &handle;
     final_json_.clear();
     task_id_ = next_id_.fetch_add(1);
+    goal_id_ = handle.goal_id();
   }
   action_cancel_.store(false);
   dance_cancel_.store(false);
@@ -198,10 +196,9 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
   });
   report("thinking", fields({{"text", text}}));
   std::string error;
-  const std::string parsed_text = call_optional("llm/parse", text, error);
-  const srf::Json reply = parsed(parsed_text);
+  const srf::Json reply = parsed(ask("llm/parse", text, 60.0, error, [this, &handle] { return handle.is_cancel_requested(); }));
   if (!error.empty() || !reply["ok"].as_bool()) {
-    report("error", fields({{"error", error.empty() ? reply["error"].as_string("llm 실패") : "llm 노드 없음: " + error}}));
+    report("error", fields({{"error", error.empty() ? reply["error"].as_string("llm 실패") : error}}));
   } else {
     const srf::Json plan = checked(reply["plan"]);
     report("plan", fields({{"source", reply["source"]}, {"model", reply["model"]}, {"plan", plan}}));
@@ -373,9 +370,10 @@ void Coordinator::sort(const std::string& target) {
     step(s_nav, "done");
     step(s_select, "running");
     report("selecting", fields({{"round", round + 1}, {"target", target}}));
-    const srf::Json selected = parsed(call_optional("vlm/select", fields({{"target", target}}).dump(), error));
+    const srf::Json selected = parsed(ask("vlm/select", fields({{"target", target}}).dump(), 60.0, error,
+                                          [this] { return cancelled(); }));
     if (!error.empty()) {
-      report("error", summary({{"error", "vlm 노드 없음: " + error}}));
+      report("error", summary({{"error", error}}));
       return;
     }
     const std::string decision = selected["decision"].as_string("hold");
@@ -478,7 +476,7 @@ void Coordinator::explore() {
   // 3) 가는 동안 보고, 본 것을 지도 마커로
   const auto observe = [&] {
     std::string error;
-    const srf::Json detected = parsed(call_optional("vlm/detect", "{}", error));
+    const srf::Json detected = parsed(ask("vlm/detect", "{}", 60.0, error, [this] { return cancelled(); }));
     ++rounds;
     if (!error.empty() || detected.contains("error")) {
       ++vlm_errors;
@@ -677,7 +675,7 @@ void Coordinator::publish_plan() {
 void Coordinator::begin_plan(const std::string& text, const srf::Json& plan, const std::vector<std::string>& steps) {
   {
     std::lock_guard<std::mutex> lock(plan_mutex_);
-    plan_ = fields({{"task_id", static_cast<std::int64_t>(task_id_)}, {"text", text}, {"intent", plan["intent"]},
+    plan_ = fields({{"task_id", static_cast<std::int64_t>(task_id_)}, {"goal_id", goal_id_}, {"text", text}, {"intent", plan["intent"]},
                     {"args", plan}, {"state", "running"}});
     plan_["steps"] = srf::Json::array();
     for (const auto& name : steps) plan_["steps"].push(fields({{"name", name}, {"state", "pending"}}));
@@ -1022,8 +1020,8 @@ void Coordinator::dispatch(const std::string& intent, double meters,
   }
   if (intent == "vlm_query") {
     std::string error;    const std::string payload = fields({{"question", question}}).dump();
-    const std::string answer = call_optional("vlm/query", payload, error);
-    if (!error.empty()) {      report("error", fields({{"error", "VLM node 없음: " + error}}));
+    const std::string answer = ask("vlm/query", payload, 60.0, error, [this] { return cancelled(); });
+    if (!error.empty()) {      report("error", fields({{"error", error}}));
       return;
     }    report("done", fields({{"tool", "vlm_query"}, {"answer", answer}}));
     return;
@@ -1376,15 +1374,35 @@ std::string Coordinator::safety_stop_reason(const std::string& tool) const {
   return {};
 }
 
-std::string Coordinator::call_optional(const std::string& service,
-                                    const std::string& payload, std::string& error) {
+// 다른 노드의 String action 에 goal 을 보내고 결과를 기다린다. 멈춤 조건(stop)·시간 초과면 goal 을 취소한다.
+std::string Coordinator::ask(const std::string& name, const std::string& goal, double timeout_s, std::string& error,
+                             const std::function<bool()>& stop) {
   try {
-    const auto response = context().services().call<srf::msgs::String,
-                                                    srf::msgs::String>(
-        service, srf::msgs::String{payload});
-    return response.data;
+    const auto handle = asks_.at(name)->send_goal(srf::msgs::String{goal});
+    if (!handle->accepted()) {
+      error = name + " 이 goal 을 받지 않았다";
+      return {};
+    }
+    for (double waited = 0.0;; waited += 0.1) {
+      const auto result = handle->result(0.1);
+      if (result.status != srf::GoalStatus::Accepted) {
+        const auto* data = std::any_cast<srf::msgs::String>(&result.result);
+        if (data == nullptr) error = name + " 결과 없음 (" + std::to_string(static_cast<int>(result.status)) + ")";
+        return data != nullptr ? data->data : std::string{};
+      }
+      if (stop && stop()) {
+        handle->cancel();
+        error = "취소";
+        return {};
+      }
+      if (waited > timeout_s) {
+        handle->cancel();
+        error = name + " 응답 없음 (" + std::to_string(static_cast<int>(timeout_s)) + " s)";
+        return {};
+      }
+    }
   } catch (const std::exception& exception) {
-    error = exception.what();
+    error = name + " 노드 없음: " + exception.what();
     return {};
   }
 }

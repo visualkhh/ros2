@@ -7,7 +7,9 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
+#include "srf/action.hpp"
 #include "srf/msgs.hpp"
 #include "srf/node.hpp"
 #include "srf/tf/tf.hpp"
@@ -16,7 +18,8 @@
 namespace srf_recycling_ws {
 
 // 최신 카메라 프레임을 SmolVLM2 sidecar(HTTP, ml/vlm/serve.py)에 보내 묻는 노드.
-// service: vlm/query  (String JSON {"question":"..."}) -> 답 문자열
+// action (goal String JSON → feedback String {"stage":"asking"} → result String): 셋 다 같은 모양
+//          vlm/query  (String JSON {"question":"..."}) -> 답 문자열
 //          vlm/select (String JSON {"target":"can|pet|paper|all"}) -> String JSON
 //            {"decision":"select|hold","reason":"ok|ambiguous|absent",
 //             "target":{"category","label","bbox":[0~1000]}, "target_xyz":[x,y,z] (base_link, m), "answer":원출력}
@@ -53,6 +56,8 @@ class Vlm final : public srf::Node {
   // bbox(0~1000) → base_link 3D. 깊이·TF 가 없으면 nullopt
   std::optional<srf::msgs::Vector3> locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox);
 
+  using Server = srf::ActionServer<srf::msgs::String, srf::msgs::String, srf::msgs::String>;
+  std::vector<std::unique_ptr<Server>> servers_;
   std::string url_;
   Camera camera_;
   srf::Parameter<double> observe_period_;

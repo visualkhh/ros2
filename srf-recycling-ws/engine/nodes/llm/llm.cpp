@@ -65,15 +65,21 @@ Llm::Llm(srf::Context& context, std::string url, std::string model, double timeo
           image_seen_ = true;
         }, srf::QOS_SENSOR_DATA);
   }
-  create_service<srf::msgs::String, srf::msgs::String>("llm/parse", [this](const srf::msgs::String& request) {
-    const std::string text = srf::strings::trim(request.data);
+  server_ = std::make_unique<Server>(context, "llm/parse", [this](auto& handle) {
+    const std::string text = srf::strings::trim(handle.goal().data);
     if (text.empty()) return srf::msgs::String{failure("빈 명령")};
-    return srf::msgs::String{parse(text)};
+    handle.publish_feedback(srf::msgs::String{R"({"stage":"thinking"})"});
+    std::string reply = parse(text);
+    if (handle.is_cancel_requested()) reply = failure("취소");
+    return srf::msgs::String{reply};
   });
-  logger().info("Llm: ready (service=llm/parse, model=%s) — 규칙 없이 LLM 만", model_.c_str());
+  logger().info("Llm: ready (action=llm/parse, model=%s) — 규칙 없이 LLM 만", model_.c_str());
 }
 
-Llm::~Llm() { shutdown(); }
+Llm::~Llm() {
+  server_.reset();
+  shutdown();
+}
 
 // 출력 스키마: 스킬마다 객체 하나를 anyOf 로 → 고른 스킬의 인자만 쓸 수 있고 필수 인자(required)를 빠뜨릴 수 없다.
 //   키 순서 = 생성 순서 (Ollama format 문법은 required 키를 properties 순서대로 먼저 쓰게 한다):

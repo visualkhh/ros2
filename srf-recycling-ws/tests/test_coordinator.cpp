@@ -29,12 +29,14 @@ using StringServer = srf::ActionServer<srf::msgs::String, srf::msgs::String, srf
 using NavServer = srf::ActionServer<srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback,
                                     srf::msgs::nav2::NavigateToPoseResult>;
 
-// llm 노드 대역: llm/parse 가 정해진 plan 을 돌려준다
+// llm 노드 대역: llm/parse (action) 가 정해진 plan 을 돌려준다
 struct FakeLlm : srf::Node {
   std::mutex mutex;
   std::string plan;
+  std::unique_ptr<StringServer> server;
   explicit FakeLlm(srf::Context& c, std::string p) : Node(c, "llm"), plan(std::move(p)) {
-    create_service<srf::msgs::String, srf::msgs::String>("llm/parse", [this](const srf::msgs::String&) {
+    server = std::make_unique<StringServer>(c, "llm/parse", [this](auto& handle) {
+      handle.publish_feedback(srf::msgs::String{R"({"stage":"thinking"})"});
       std::lock_guard<std::mutex> lock(mutex);
       return srf::msgs::String{"{\"ok\":true,\"source\":\"llm\",\"model\":\"fake\",\"plan\":" + plan + "}"};
     });
@@ -45,12 +47,13 @@ struct FakeLlm : srf::Node {
   }
 };
 
-// vlm 노드 대역: vlm/select 가 준비된 답을 차례로 돌려준다
+// vlm 노드 대역: vlm/select (action) 가 준비된 답을 차례로 돌려준다
 struct FakeVlm : srf::Node {
   std::mutex mutex;
   std::deque<std::string> answers;
+  std::unique_ptr<StringServer> server;
   explicit FakeVlm(srf::Context& c, std::deque<std::string> a) : Node(c, "vlm"), answers(std::move(a)) {
-    create_service<srf::msgs::String, srf::msgs::String>("vlm/select", [this](const srf::msgs::String&) {
+    server = std::make_unique<StringServer>(c, "vlm/select", [this](auto&) {
       std::lock_guard<std::mutex> lock(mutex);
       std::string answer = answers.empty() ? R"({"decision":"hold","reason":"absent"})" : answers.front();
       if (!answers.empty()) answers.pop_front();
@@ -229,8 +232,9 @@ struct FakeExplorer : srf::Node {
 // vlm 대역: vlm/detect 가 캔(조금씩 다른 위치로 여러 번)과 페트를 본다
 struct FakeVlmDetect : srf::Node {
   std::atomic<int> calls{0};
+  std::unique_ptr<StringServer> server;
   explicit FakeVlmDetect(srf::Context& c) : Node(c, "vlm") {
-    create_service<srf::msgs::String, srf::msgs::String>("vlm/detect", [this](const srf::msgs::String&) {
+    server = std::make_unique<StringServer>(c, "vlm/detect", [this](auto&) {
       const int n = calls++;
       const double jitter = 0.05 * (n % 3);
       srf::Json out = srf::Json::object();

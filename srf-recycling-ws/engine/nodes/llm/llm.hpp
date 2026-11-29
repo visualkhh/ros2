@@ -4,6 +4,7 @@
 #include <mutex>
 #include <string>
 
+#include "srf/action.hpp"
 #include "srf/msgs.hpp"
 #include "srf/node.hpp"
 #include "srf/util/json.hpp"
@@ -19,7 +20,9 @@ namespace srf_recycling_ws {
 //       로봇 치수·자세, 지도, 아는 장소(지도 마커 전부), 구역, 카메라로 본 물체(VLM), 지금 작업, TF, 센서, AI 서버
 //     · 지금 떠 있는 노드·토픽·서비스·액션 (llm 만)
 //   카메라 영상도 같이 준다 (include_image).
-// service: llm/parse (String 문장 -> String JSON {"ok","source":"llm","model","plan":{"intent",...}} | {"ok":false,"error"})
+// action: llm/parse (goal String 문장 → feedback String {"stage":"thinking"} →
+//                    result String JSON {"ok","source":"llm","model","plan":{...}} | {"ok":false,"error"})
+//   취소하면 결과를 버린다 (Ollama HTTP 는 끝까지 기다리지만 coordinator 는 바로 다음으로 간다).
 class Llm final : public srf::Node {
  public:
   Llm(srf::Context& context, std::string url, std::string model, double timeout_s,
@@ -36,7 +39,9 @@ class Llm final : public srf::Node {
   [[nodiscard]] srf::Json schema();
 
  private:
+  using Server = srf::ActionServer<srf::msgs::String, srf::msgs::String, srf::msgs::String>;
   std::unique_ptr<OllamaClient> client_;
+  std::unique_ptr<Server> server_;
   std::string model_;
   std::string camera_topic_;
   bool include_image_ = true;

@@ -70,26 +70,27 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic,
         depth_ = message;
         depth_seen_ = true;
       });
-  create_service<srf::msgs::String, srf::msgs::String>(
-      "vlm/query", [this](const srf::msgs::String& request) {
-        return handle_query(request);
-      });
-  create_service<srf::msgs::String, srf::msgs::String>(
-      "vlm/select", [this](const srf::msgs::String& request) {
-        return handle_select(request);
-      });
-  create_service<srf::msgs::String, srf::msgs::String>(
-      "vlm/detect", [this](const srf::msgs::String& request) {
-        return handle_detect(request);
-      });
+  // 셋 다 action: 진행(asking)을 알리고, 끝나면 결과. 취소는 sidecar 답이 오면 버린다.
+  const auto serve = [this, &context](const std::string& name, srf::msgs::String (Vlm::*handler)(const srf::msgs::String&)) {
+    servers_.push_back(std::make_unique<Server>(context, name, [this, handler](auto& handle) {
+      handle.publish_feedback(srf::msgs::String{R"({"stage":"asking"})"});
+      srf::msgs::String result = (this->*handler)(handle.goal());
+      if (handle.is_cancel_requested()) result.data = R"({"ok":false,"error":"취소"})";
+      return result;
+    }));
+  };
+  serve("vlm/query", &Vlm::handle_query);
+  serve("vlm/select", &Vlm::handle_select);
+  serve("vlm/detect", &Vlm::handle_detect);
   observe_thread_ = std::thread([this] { observe_loop(); });
-  logger().info("Vlm: ready service=vlm/query,vlm/select,vlm/detect topic=vlm/objects observe=%.1fs sidecar=%s",
+  logger().info("Vlm: ready action=vlm/query|select|detect topic=vlm/objects observe=%.1fs sidecar=%s",
                 observe_period_.value(), url_.c_str());
 }
 
 Vlm::~Vlm() {
   stop_.store(true);
   if (observe_thread_.joinable()) observe_thread_.join();
+  servers_.clear();
   shutdown();
 }
 

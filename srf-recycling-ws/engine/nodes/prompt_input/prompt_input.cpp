@@ -22,32 +22,62 @@ std::string reply(bool accepted, const std::string& key, const std::string& valu
 }  // namespace
 
 PromptInput::PromptInput(srf::Context& context)
-    : Node(context, "prompt_input"), task_(std::make_unique<TaskClient>(context, "coordinator/task")) {
+    : Node(context, "prompt_input"),
+      task_(std::make_unique<TaskClient>(context, "coordinator/task")),
+      preview_(std::make_unique<TaskClient>(context, "coordinator/preview")) {
   create_service<srf::msgs::String, srf::msgs::String>(
       "prompt/submit", [this](const srf::msgs::String& request) { return submit(request); });
-  // 미리 보기 (실행하지 않음) · 작업 취소 · 비상 정지 — coordinator 로 넘긴다
+  // 지금 coordinator 가 하는 작업 (작업 취소에 goal id 가 필요하다 — 스케줄러 등 다른 곳이 맡긴 작업도)
+  plan_subscription_ = subscribe<srf::msgs::String>("coordinator/plan", [this](const srf::msgs::String& m) {
+    const srf::Json plan = srf::Json::parse(m.data).value_or(srf::Json());
+    std::lock_guard<std::mutex> lock(mutex_);
+    running_goal_ = plan["state"].as_string() == "running" ? plan["goal_id"].as_string() : std::string{};
+  }, srf::QOS_LATCHED);
+  // 미리 보기 (action coordinator/preview, 실행하지 않음)
   create_service<srf::msgs::String, srf::msgs::String>("prompt/preview", [this](const srf::msgs::String& request) {
     try {
-      return this->context().services().call<srf::msgs::String, srf::msgs::String>("coordinator/preview", request);
+      const auto handle = preview_->send_goal(request);
+      const auto result = handle->result(90.0);
+      if (result.status == srf::GoalStatus::Accepted) {
+        handle->cancel();
+        return srf::msgs::String{reply(false, "error", "미리 보기 응답 없음 (90 s)")};
+      }
+      const auto* data = std::any_cast<srf::msgs::String>(&result.result);
+      return data != nullptr ? *data : srf::msgs::String{reply(false, "error", "미리 보기 결과 없음")};
     } catch (const std::exception& error) {
       return srf::msgs::String{reply(false, "error", std::string("coordinator 없음: ") + error.what())};
     }
   });
-  for (const char* action : {"cancel", "stop"}) {
-    const std::string target = std::string("coordinator/") + action;
-    create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
-        std::string("prompt/") + action, [this, target](const srf::msgs::TriggerRequest& request) {
-          try {
-            return this->context().services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(target, request);
-          } catch (const std::exception& error) {
-            return srf::msgs::TriggerResponse{false, std::string("coordinator 없음: ") + error.what()};
-          }
-        });
-  }
+  // 작업 취소 = 지금 작업의 coordinator/task goal 을 action 취소
+  create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
+      "prompt/cancel", [this](const srf::msgs::TriggerRequest&) {
+        std::string goal;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          goal = running_goal_;
+        }
+        if (goal.empty()) return srf::msgs::TriggerResponse{false, "하던 작업이 없다"};
+        try {
+          return task_->cancel(goal) ? srf::msgs::TriggerResponse{true, "cancelled " + goal}
+                                     : srf::msgs::TriggerResponse{false, "이미 끝났다: " + goal};
+        } catch (const std::exception& error) {
+          return srf::msgs::TriggerResponse{false, std::string("coordinator 없음: ") + error.what()};
+        }
+      });
+  // 비상 정지 = 작업이 없어도 모든 움직임을 멈춘다 → coordinator/stop (Trigger)
+  create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
+      "prompt/stop", [this](const srf::msgs::TriggerRequest& request) {
+        try {
+          return this->context().services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("coordinator/stop", request);
+        } catch (const std::exception& error) {
+          return srf::msgs::TriggerResponse{false, std::string("coordinator 없음: ") + error.what()};
+        }
+      });
   logger().info("PromptInput: ready (service=prompt/submit|preview|cancel|stop → coordinator, topic=prompt/status)");
 }
 
 PromptInput::~PromptInput() { shutdown(); }
+
 
 void PromptInput::status(const std::string& goal_id, const std::string& text, const std::string& json) {
   // coordinator 의 feedback/result JSON 에 goal_id·text 를 붙여 화면으로

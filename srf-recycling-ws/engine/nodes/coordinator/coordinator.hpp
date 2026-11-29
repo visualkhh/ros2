@@ -3,6 +3,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -39,9 +40,9 @@ namespace srf_recycling_ws {
 //   5) 선점: 실행 중 새 명령이 오면 하던 작업을 취소(주행·VLA·탐사까지)하고 새 명령을 계획한다.
 //
 // action:  coordinator/task (goal String 문장 → feedback String JSON → result String JSON)
+// action:  coordinator/preview (goal String 문장 → result String JSON {"ok","plan","steps"}) — 실행하지 않고 계획만
+//          작업 취소 = coordinator/task goal 취소 (action cancel, goal id 는 coordinator/plan 의 goal_id)
 // service: coordinator/stop (Trigger) — 비상 정지 (하던 작업 취소 + 바퀴·팔·VLA·Nav 즉시 정지)
-//          coordinator/cancel (Trigger) — 작업 취소 (하던 작업만 끝낸다)
-//          coordinator/preview (String 문장 → String JSON {"ok","plan","steps"}) — 실행하지 않고 계획만
 // topic:   coordinator/skills (String JSON, 래치) — 할 수 있는 스킬 (llm 이 시스템 프롬프트로 쓴다)
 //          coordinator/plan   (String JSON, 래치) — 지금 작업의 단계 목록과 상태
 class Coordinator final : public srf::Node {
@@ -101,7 +102,8 @@ class Coordinator final : public srf::Node {
   void stop_drive();
   void send_arm_preset(const std::string& preset);
   void dance(const std::string& style);
-  std::string call_optional(const std::string& service, const std::string& payload, std::string& error);
+  std::string ask(const std::string& name, const std::string& goal, double timeout_s, std::string& error,
+                  const std::function<bool()>& stop);
   std::string safety_stop_reason(const std::string& tool) const;
   [[nodiscard]] bool cancelled() const { return action_cancel_.load(); }
 
@@ -115,6 +117,8 @@ class Coordinator final : public srf::Node {
   srf::Parameter<double> explore_observe_period_;
   srf::Parameter<double> explore_merge_radius_;
   std::unique_ptr<TaskServer> server_;
+  std::unique_ptr<TaskServer> preview_server_;
+  std::map<std::string, std::unique_ptr<StringClient>> asks_;  // llm/parse, vlm/query|select|detect
 
   // 지금 실행 중인 goal (feedback 보낼 곳)과 마지막 결과
   std::mutex task_mutex_;
@@ -124,6 +128,7 @@ class Coordinator final : public srf::Node {
   double last_report_ = 0.0;
   std::atomic<std::uint64_t> next_id_{1};
   std::uint64_t task_id_ = 0;
+  std::string goal_id_;  // 지금 coordinator/task goal (취소는 이 id 로)
 
   mutable std::mutex context_mutex_;
   std::string robot_context_;
