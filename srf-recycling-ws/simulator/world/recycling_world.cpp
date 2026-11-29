@@ -146,6 +146,43 @@ RecyclingWorld::RecyclingWorld(RecyclingLayout layout) : layout_(std::move(layou
     add_static({render::make_quad(bin.inner_x * 1.9, bin.inner_y * 1.9), Pose::translation(bin.x, bin.y, 0.0035),
                 shadow_material(0.35F)});
   }
+  // 호출 버튼 받침대 (충돌·라이다에 보인다)
+  const auto& panel = layout_.call_panel;
+  add_box(panel.x, panel.y, layout_.call_panel_height / 2, 0.20, 0.10, layout_.call_panel_height,
+          render::solid({0.30F, 0.32F, 0.36F}, 0.2F, 30), true);
+  add_box(panel.x, panel.y, layout_.call_panel_height + 0.001, 0.20, 0.10, 0.002, render::solid({0.9F, 0.9F, 0.88F}));
+  buttons_.resize(layout_.call_buttons.size());
+}
+
+void RecyclingWorld::touch(double x, double y, double z) {
+  for (std::size_t i = 0; i < layout_.call_buttons.size(); ++i) {
+    const auto& spec = layout_.call_buttons[i];
+    auto& state = buttons_[i];
+    const bool over = std::hypot(x - spec.x, y - spec.y) < kButtonRadius;
+    const bool pressing = over && z <= button_top() + 0.004 && z > button_top() - 0.04;
+    if (pressing && !state.down) {
+      state.down = true;
+      state.lit_until = time() + 1.5;
+      ++state.presses;
+      if (spec.action == "supply") {
+        (void)request_supply();
+      } else {
+        for (const auto& status : bin_status()) {
+          if (status.count > 0) (void)request_empty(status.category);
+        }
+      }
+    } else if (!over || z > button_top() + 0.015) {
+      state.down = false;  // 뗐다
+    }
+  }
+}
+
+int RecyclingWorld::button_presses(const std::string& action) const {
+  int total = 0;
+  for (std::size_t i = 0; i < layout_.call_buttons.size() && i < buttons_.size(); ++i) {
+    if (layout_.call_buttons[i].action == action) total += buttons_[i].presses;
+  }
+  return total;
 }
 
 void RecyclingWorld::add_box(double cx, double cy, double cz, double sx, double sy, double sz,
@@ -572,6 +609,14 @@ srf::msgs::MapMarkers RecyclingWorld::default_markers() const {
   }
   marker("operator_idle", "human", L.operator_idle.x, L.operator_idle.y, 0, 0, {}, {{"role", "cell_operator"}});
   marker("supply_pickup", "human", L.supply_pickup.x, L.supply_pickup.y, 0, 0, {}, {{"role", "receiving"}});
+  // 호출 버튼: 패널·접근 자세(남쪽에서 북쪽을 본다)·버튼(윗면 높이까지)
+  marker("call_panel", "panel", L.call_panel.x, L.call_panel.y, L.call_panel_height, 0, {0.20, 0.10, L.call_panel_height},
+         {{"buttons", "supply,empty"}});
+  marker("call_panel_approach", "waypoint", L.call_panel.x, L.call_panel.y - 0.40, 0, kPi / 2, {}, {{"for", "call_panel"}});
+  for (const auto& b : L.call_buttons) {
+    marker(b.name, "button", b.x, b.y, button_top(), 0, {2 * kButtonRadius, 2 * kButtonRadius, kButtonCap},
+           {{"action", b.action}, {"for", "call_panel"}});
+  }
   rect("robot_cell", "info", L.robot_cell, {{"owner", "robot"}});
   rect("work_area_slow", "speed", {w.min_x - 0.5, w.min_y - 0.5, w.max_x + 0.5, w.max_y + 0.5}, {{"speed_limit", "0.12"}});
   rect("bins_slow", "speed", {L.bins.front().x - 0.7, L.bins.front().y - 0.5, L.bins.back().x + 0.3, L.bins.back().y + 0.5},
@@ -609,6 +654,15 @@ void RecyclingWorld::add_render_instances(std::vector<render::Instance>& out) co
     render::Material light = render::solid(color);
     light.emissive = 0.95F;
     out.push_back({lamp, Pose::translation(8.585, layout_.bins[i].y + 0.3, 0.55) * Pose::axis_angle({0, 1, 0}, kPi / 2), light});
+  }
+  // 호출 버튼: 눌린 동안 6 mm 내려가고, 누른 뒤 1.5 초 불이 들어온다
+  static const auto cap = render::make_cylinder(kButtonRadius, kButtonCap, 24);
+  for (std::size_t i = 0; i < layout_.call_buttons.size() && i < buttons_.size(); ++i) {
+    const auto& spec = layout_.call_buttons[i];
+    render::Material m = render::solid(spec.color, 0.3F, 40);
+    if (buttons_[i].lit_until > time()) m.emissive = 0.9F;
+    const double z = layout_.call_panel_height + kButtonCap / 2 - (buttons_[i].down ? 0.006 : 0.0);
+    out.push_back({cap, Pose::translation(spec.x, spec.y, z), m});
   }
   for (const auto& object : objects()) {
     if (const auto* visual = dynamic_cast<const VisualObject*>(object.get())) {

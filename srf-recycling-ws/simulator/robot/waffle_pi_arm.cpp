@@ -230,6 +230,16 @@ WafflePiArm::Tcp WafflePiArm::tcp_pose(const std::array<double, 5>& joints) cons
           pose.theta + joints[0]};
 }
 
+std::array<double, 3> WafflePiArm::tcp_world() const {
+  std::array<double, 5> joints{};
+  {
+    std::lock_guard<std::mutex> lock(arm_mutex_);
+    joints = manual_ ? manual_position_ : controller_position_;
+  }
+  const Tcp tcp = tcp_pose(joints);
+  return {tcp.x, tcp.y, tcp.z};
+}
+
 void WafflePiArm::update_grasp() {
   std::array<double, 5> joints{};
   {

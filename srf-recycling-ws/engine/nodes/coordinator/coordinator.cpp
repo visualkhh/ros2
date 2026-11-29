@@ -159,7 +159,9 @@ void Coordinator::emergency_stop() {
 
 void Coordinator::report(const std::string& requested, srf::Json fields) {
   // 취소(사람의 취소·새 명령의 선점)로 끝난 것은 실패가 아니다 → 스킬마다 고치지 않고 여기서 한 번에
-  const std::string stage = requested == "error" && cancelled() ? "cancelled" : requested;
+  std::string stage = requested == "error" && cancelled() ? "cancelled" : requested;
+  // sequence 의 중간 단계가 끝난 것은 전체 끝이 아니다 (실패·보류·취소는 그대로 전체 끝)
+  if (stage == "done" && sequence_depth_ > 0) stage = "step_done";
   srf::Json out = fields.is_object() ? std::move(fields) : srf::Json::object();
   out["task_id"] = static_cast<std::int64_t>(task_id_);
   out["stage"] = stage;
@@ -418,7 +420,30 @@ void Coordinator::nav_behavior(const std::string& intent) {
 }
 
 // 분리수거 미션: 대상이 없어질 때까지 [매트로 → 고르기 → 집기 → 바구니로 → 넣기]. 보류는 멈추고 이유를 남긴다.
-void Coordinator::sort(const std::string& target) {
+// 호출 버튼 누르기: 패널 접근 자세로 이동 → VLA press (버튼 마커가 목표). step_offset = 이 일의 첫 단계 칸
+bool Coordinator::press_button(const std::string& action, std::size_t step_offset, std::string& error) {
+  const std::string button = "button_" + action;
+  step(step_offset, "running");
+  if (!navigate_to_marker("call_panel_approach", error)) {
+    step(step_offset, "failed", srf::Json(error));
+    return false;
+  }
+  step(step_offset, "done");
+  step(step_offset + 1, "running");
+  report("pressing", fields({{"button", button}}));
+  const std::string instruction = action == "supply" ? "press the supply button" : "press the empty bins button";
+  if (!vla_execute(fields({{"kind", "press"}, {"instruction", instruction}, {"bin", button}}).dump(), error)) {
+    step(step_offset + 1, "failed", srf::Json(error));
+    error = "버튼 누르기 실패: " + error;
+    return false;
+  }
+  step(step_offset + 1, "done");
+  if (action == "empty") bin_counts_.clear();  // 작업자가 비운다
+  notify(action == "supply" ? "리필을 요청했어요" : "바구니 비우기를 요청했어요", "beep");
+  return true;
+}
+
+void Coordinator::sort(const std::string& target, const std::string& where, const std::string& when_bin_full) {
   srf::Json placed = srf::Json::object();
   srf::Json holds = srf::Json::array();
   // 끝 보고: 넣은 개수·보류 목록 + extra
@@ -434,12 +459,14 @@ void Coordinator::sort(const std::string& target) {
       report("error", summary({{"error", "취소"}}));
       return;
     }
+    const bool here = where == "here";
+    if (here && round > 0) break;  // "앞에 있는 것" 은 하나만
     const std::string r = "#" + std::to_string(round + 1) + " ";
-    const std::size_t s_nav = add_step(r + "작업 매트로 이동"), s_select = add_step(r + "VLM 고르기 (보류면 멈춤)"),
-                      s_pick = add_step(r + "VLA 집기"), s_bin = add_step(r + "바구니로 이동"),
-                      s_place = add_step(r + "VLA 넣기");
+    const std::size_t s_nav = add_step(r + (here ? "지금 자리에서" : "작업 매트로 이동")),
+                      s_select = add_step(r + "VLM 고르기 (보류면 멈춤)"), s_pick = add_step(r + "VLA 집기"),
+                      s_bin = add_step(r + "바구니로 이동"), s_place = add_step(r + "VLA 넣기");
     step(s_nav, "running");
-    if (!navigate_to_marker("work_mat_approach", error)) {
+    if (!here && !navigate_to_marker("work_mat_approach", error)) {
       step(s_nav, "failed", srf::Json(error));
       report("error", summary({{"error", error}}));
       return;
@@ -468,6 +495,34 @@ void Coordinator::sort(const std::string& target) {
       return;
     }
     const std::string category = selected["target"]["category"].as_string("can");
+    // 그 바구니가 꽉 찼나 (넣은 개수 vs 마커 capacity). 집기 전에 정한다 — 쥔 채로 버튼을 누르지 않게.
+    // ponytail: 개수는 이 coordinator 가 넣은 것만 센다 (사람이 넣거나 비운 것은 모른다). 카메라로 채움을 재면 그걸로.
+    const std::string bin = "bin_" + category;
+    int capacity = 5;
+    {
+      std::lock_guard<std::mutex> lock(markers_mutex_);
+      if (const auto* m = srf::nodes::find_marker(markers_, bin)) {
+        capacity = static_cast<int>(srf::nodes::marker_property_number(m->properties, "capacity").value_or(5));
+      }
+    }
+    if (bin_counts_[bin] >= capacity) {
+      if (when_bin_full != "request_empty") {
+        notify(bin + " 이 꽉 찼어요 — 비워 주세요", "alarm");
+        report("hold", summary({{"reason", "bin_full"}, {"bin", bin}, {"count", bin_counts_[bin]}, {"capacity", capacity}}));
+        return;
+      }
+      const std::size_t s_call = add_step(r + "바구니 꽉 참 → 호출 패널로 이동");
+      (void)add_step(r + "VLA 로 '비우기' 버튼 누르기");
+      if (!press_button("empty", s_call, error)) {
+        report("error", summary({{"error", error}}));
+        return;
+      }
+      if (!here && !navigate_to_marker("work_mat_approach", error)) {  // 다시 매트로 (고른 물체를 집으러)
+        report("error", summary({{"error", error}}));
+        return;
+      }
+      continue;  // 자리를 옮겼으니 다시 고른다
+    }
     if (selected["target_xyz"].as_array().size() != 3) {
       report("hold", summary({{"reason", "no_depth"}, {"vlm", selected}}));
       return;
@@ -502,6 +557,7 @@ void Coordinator::sort(const std::string& target) {
     }
     step(s_place, "done");
     placed[category] = placed[category].as_double() + 1;
+    ++bin_counts_[bin];
     report("placed", summary({}));
   }
   report("done", summary({{"finished", "limit"}}));
@@ -707,10 +763,29 @@ srf::Json Coordinator::skills() {
                                "can answer; not weather, time or general knowledge)",
                   fields({{"question", arg("string", "the question in the user's words", {}, true)}}),
                   {{"앞에 뭐가 보여?", R"({"intent":"vlm_query","question":"앞에 뭐가 보여?"})"}}));
-  list.push(skill("sort", "recycling mission: put recyclables on the work mat into their bins until none is left",
-                  fields({{"target", arg("string", "", {"can", "pet", "paper", "all"}, true)}}),
+  list.push(skill("sort", "recycling mission: pick recyclables and put each into its bin. where=work_mat: go to the work "
+                          "mat and repeat until none is left; where=here: only the one in front of the robot now. "
+                          "when_bin_full: what to do if the bin for an item is full (request_empty = press the call "
+                          "button to ask a worker to empty bins, then continue; stop = stop and tell)",
+                  fields({{"target", arg("string", "", {"can", "pet", "paper", "all"}, true)},
+                          {"where", arg("string", "default work_mat", {"work_mat", "here"})},
+                          {"when_bin_full", arg("string", "default stop", {"stop", "request_empty"})}}),
                   {{"캔 넣어", R"({"intent":"sort","target":"can"})"},
-                   {"전부 분리수거해", R"({"intent":"sort","target":"all"})"}}));
+                   {"분리수거 진행해", R"({"intent":"sort","target":"all"})"},
+                   {"앞에 있는 캔을 주워 분리수거해", R"({"intent":"sort","target":"can","where":"here"})"},
+                   {"분리수거하다가 통이 꽉 차면 치워 달라고 요청해", R"({"intent":"sort","target":"all","when_bin_full":"request_empty"})"},
+                   {"페트병 정리하고 바구니가 차면 비워 달라고 해", R"({"intent":"sort","target":"pet","when_bin_full":"request_empty"})"}}));
+  list.push(skill("request_supply", "ask a worker to bring more items to the work mat (refill): go to the call panel and "
+                                    "press the supply button with the gripper", srf::Json::object(),
+                  {{"작업 리필 요청해", R"({"intent":"request_supply"})"}, {"물건 더 가져다 달라고 해", R"({"intent":"request_supply"})"}}));
+  list.push(skill("request_empty", "ask a worker to empty the bins: go to the call panel and press the empty button",
+                  srf::Json::object(), {{"바구니 비워 달라고 요청해", R"({"intent":"request_empty"})"}}));
+  list.push(skill("sequence", "several skills one after another, in order (only when the user asks for more than one "
+                              "thing, e.g. 'A and then B'). steps = the skill objects",
+                  fields({{"steps", arg("array", "skill objects in order (not sequence)", {}, true)}}),
+                  {{"분리수거하고 다 처리하고 나면 작업 리필 요청해",
+                    R"({"intent":"sequence","steps":[{"intent":"sort","target":"all"},{"intent":"request_supply"}]})"},
+                   {"캔 다 넣고 충전소로 가", R"({"intent":"sequence","steps":[{"intent":"sort","target":"can"},{"intent":"go_to","name":"충전소"}]})"}}));
   list.push(skill("explore", "drive around, build a new map with SLAM and record what the camera sees as map markers; "
                              "saves the map automatically when the area is closed",
                   srf::Json::object(), {{"주변을 둘러보며 환경을 조사해", R"({"intent":"explore"})"}}));
@@ -746,6 +821,7 @@ srf::Json Coordinator::skills() {
                   {{"매일 아침 9시에 분리수거해", R"({"intent":"schedule_add","name":"daily_sort","when":"0 9 * * *","task":"전부 분리수거해"})"},
                    {"평일 오후 6시 반마다 지도 저장해", R"({"intent":"schedule_add","name":"weekday_save","when":"30 18 * * 1-5","task":"지금까지 한 거 저장해"})"},
                    {"30분마다 주변을 조사해", R"({"intent":"schedule_add","name":"explore_30m","when":"*/30 * * * *","task":"주변을 둘러보며 환경을 조사해"})"},
+                   {"매주 월요일 오전 8시에 지도 저장해", R"({"intent":"schedule_add","name":"monday_save","when":"0 8 * * 1","task":"지도 저장해"})"},
                    {"10분 뒤에 충전소로 가", R"({"intent":"schedule_add","name":"dock_10m","when":"@in 10m","task":"충전소로 가"})"}}));
   list.push(skill("schedule_update", "change a registered schedule (when, task, or turn it on/off)",
                   fields({{"name", arg("string", "a name from the Schedules list", {}, true)},
@@ -800,10 +876,11 @@ std::size_t Coordinator::add_step(const std::string& name) {
     plan_["steps"].push(fields({{"name", name}, {"state", "pending"}}));
   }
   publish_plan();
-  return index;
+  return index - step_base_;  // step() 이 step_base_ 를 더한다 (sequence 의 한 단계 안에서도 같은 번호로)
 }
 
-void Coordinator::step(std::size_t index, const std::string& state, srf::Json detail) {
+void Coordinator::step(std::size_t relative, const std::string& state, srf::Json detail) {
+  const std::size_t index = step_base_ + relative;  // sequence 면 지금 단계의 첫 칸부터
   {
     std::lock_guard<std::mutex> lock(plan_mutex_);
     srf::Json steps = plan_["steps"];
@@ -952,6 +1029,33 @@ bool Coordinator::save_map(std::string name, std::string& saved_as) {
 // LLM 계획 검사: 스킬 표의 필수 인자(required)가 빠졌거나 없는 장소면 실행하지 않는다 (기본값·지어낸 값으로 움직이지 않게).
 srf::Json Coordinator::checked(const srf::Json& plan) {
   const std::string intent = plan["intent"].as_string("unsupported");
+  if (intent == "sequence") {
+    const auto& list = plan["steps"].as_array();
+    if (list.empty()) return fields({{"intent", "unsupported"}, {"reason", "sequence 에 단계가 없다"}, {"llm", plan}});
+    std::size_t n = 0;
+    for (const auto& sub : list) {
+      ++n;
+      if (sub["intent"].as_string() == "sequence") {
+        return fields({{"intent", "unsupported"}, {"reason", "sequence 안에 sequence"}, {"llm", plan}});
+      }
+      const srf::Json ok = checked(sub);
+      if (ok["intent"].as_string() == "unsupported") {
+        return fields({{"intent", "unsupported"},
+                       {"reason", std::to_string(n) + "번째 단계: " + ok["reason"].as_string(sub["reason"].as_string())},
+                       {"llm", plan}});
+      }
+    }
+    return plan;
+  }
+  // 스케줄 시각: crontab·@at·@in 형식이 아니면 등록하지 않는다 (scheduler 와 같은 해석기)
+  if ((intent == "schedule_add" || intent == "schedule_update") && !plan["when"].as_string().empty() &&
+      plan["when"].as_string().rfind("@in", 0) != 0) {
+    std::string error;
+    if (!srf::nodes::Cron::parse(plan["when"].as_string(), error)) {
+      return fields({{"intent", "unsupported"}, {"reason", "시각 형식이 crontab 이 아니다: " + plan["when"].as_string() + " (" + error + ")"},
+                     {"llm", plan}});
+    }
+  }
   // 환각 막기: 없는 장소로는 가지 않는다 (LLM 이 지어낸 이름) → 아는 장소를 알려 준다
   if (intent == "go_to") {
     const std::string name = plan["name"].as_string();
@@ -992,8 +1096,25 @@ std::vector<std::string> Coordinator::steps_for(const srf::Json& plan) {
             "닫힌 공간이면 지도·마커 자동 저장 + 알림"};
   }
   if (intent == "sort") {
-    return {"대상(" + plan["target"].as_string("all") + ")이 없어질 때까지 반복 — 회차마다: 작업 매트로 이동 → VLM 고르기"
-            "(보류면 멈춤) → VLA 집기 → 바구니로 이동 → VLA 넣기"};
+    const bool here = plan["where"].as_string() == "here";
+    const std::string full = plan["when_bin_full"].as_string("stop") == "request_empty"
+                                 ? " · 바구니가 차면 호출 버튼(비우기)을 누르고 계속"
+                                 : " · 바구니가 차면 멈추고 알림";
+    return {here ? "앞에 있는 " + plan["target"].as_string("all") + " 하나: VLM 고르기 → VLA 집기 → 바구니로 이동 → VLA 넣기" + full
+                 : "대상(" + plan["target"].as_string("all") + ")이 없어질 때까지 반복 — 회차마다: 작업 매트로 이동 → VLM 고르기"
+                   "(보류면 멈춤) → VLA 집기 → 바구니로 이동 → VLA 넣기" + full};
+  }
+  if (intent == "request_supply" || intent == "request_empty") {
+    return {"호출 패널로 이동", std::string("VLA 로 '") + (intent == "request_supply" ? "리필" : "비우기") + "' 버튼 누르기"};
+  }
+  if (intent == "sequence") {
+    std::vector<std::string> out;
+    std::size_t n = 0;
+    for (const auto& sub : plan["steps"].as_array()) {
+      ++n;
+      for (const auto& name : steps_for(sub)) out.push_back(std::to_string(n) + ") " + name);
+    }
+    return out;
   }
   if (intent == "remember_place") {
     const bool start = plan["role"].as_string() == "start";
@@ -1019,15 +1140,62 @@ void Coordinator::dispatch(const srf::Json& plan) {
     std::lock_guard<std::mutex> lock(plan_mutex_);
     text = plan_["text"].as_string();
   }
-  const std::string name = plan["name"].as_string();
   begin_plan(text, plan, steps_for(plan));
+  run(plan);
+}
+
+// 계획 하나를 실행 (sequence 면 단계마다 다시 run). 단계 칸 번호는 step_base_ 부터.
+void Coordinator::run(const srf::Json& plan) {
+  const std::string intent = plan["intent"].as_string("unsupported");
+  const std::string name = plan["name"].as_string();
+  if (intent == "sequence") {
+    const auto& list = plan["steps"].as_array();
+    std::size_t base = step_base_;
+    ++sequence_depth_;
+    for (std::size_t i = 0; i < list.size(); ++i) {
+      step_base_ = base;
+      {
+        std::lock_guard<std::mutex> lock(task_mutex_);
+        final_json_.clear();
+      }
+      report("sequence", fields({{"index", static_cast<std::int64_t>(i + 1)}, {"of", static_cast<std::int64_t>(list.size())},
+                                 {"step", list[i]}}));
+      run(list[i]);
+      base += steps_for(list[i]).size();
+      bool stopped = cancelled();
+      {
+        std::lock_guard<std::mutex> lock(task_mutex_);
+        stopped = stopped || !final_json_.empty();  // 실패·보류·취소는 끝으로 남는다 (성공은 step_done)
+      }
+      if (stopped) {
+        --sequence_depth_;
+        step_base_ = 0;
+        return;
+      }
+    }
+    --sequence_depth_;
+    step_base_ = 0;
+    report("done", fields({{"tool", "sequence"}, {"steps", static_cast<std::int64_t>(list.size())}}));
+    return;
+  }
+  if (intent == "request_supply" || intent == "request_empty") {
+    const std::string action = intent == "request_supply" ? "supply" : "empty";
+    std::string error;
+    if (press_button(action, 0, error)) {
+      report("done", fields({{"tool", intent}, {"button", "button_" + action}}));
+    } else {
+      report("error", fields({{"tool", intent}, {"error", error}}));
+    }
+    return;
+  }
   if (intent == "explore") {
     explore();
     return;
   }
   if (intent == "sort") {
     step(0, "running");
-    sort(srf::strings::lower(plan["target"].as_string("all")));
+    sort(srf::strings::lower(plan["target"].as_string("all")), plan["where"].as_string("work_mat"),
+         plan["when_bin_full"].as_string("stop"));
     return;
   }
   if (intent == "remember_place") {
@@ -1139,14 +1307,7 @@ void Coordinator::dispatch(const std::string& intent, double meters,
     }    report("done", fields({{"tool", "vlm_query"}, {"answer", answer}}));
     return;
   }
-  if (intent == "sort") {
-    sort(srf::strings::lower(target.empty() ? "all" : target));
-    return;
-  }
-  if (intent == "explore") {
-    explore();
-    return;
-  }  report("done", fields({{"tool", "unsupported"}}));
+  report("error", fields({{"tool", intent}, {"error", "실행할 수 없는 스킬: " + intent}}));
 }
 
 void Coordinator::dance(const std::string& style) {

@@ -296,8 +296,10 @@ int main(int argc, char** argv) {
   // 협동 작업: 스텝마다 셀 담당 작업자 동작·자동 요청 처리, 패널용 상태 복사 (0.2초마다).
   srf_recycling_ws::sim::SharedCell shared_cell;
   double cell_next = 0.0;
-  simulator.runner().add_listener([&shared_cell, &cell_next](srf::simulator::World& current) {
+  simulator.runner().add_listener([&shared_cell, &cell_next, robot_model](srf::simulator::World& current) {
     auto& recycling = static_cast<srf_recycling_ws::sim::RecyclingWorld&>(current);
+    const auto tip = robot_model->tcp_world();  // 호출 버튼 누르기
+    recycling.touch(tip[0], tip[1], tip[2]);
     recycling.update();
     if (current.time() < cell_next) {
       return;

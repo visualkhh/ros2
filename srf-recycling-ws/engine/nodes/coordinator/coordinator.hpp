@@ -85,7 +85,9 @@ class Coordinator final : public srf::Node {
   void notify(const std::string& message, const std::string& melody);
 
   // ---- 스킬 ----
-  void sort(const std::string& target);
+  void sort(const std::string& target, const std::string& where, const std::string& when_bin_full);
+  bool press_button(const std::string& action, std::size_t step_offset, std::string& error);
+  void run(const srf::Json& plan);
   void explore();
   void remember_place(const std::string& name, const std::string& role);
   void go_to(const std::string& name);
@@ -132,6 +134,9 @@ class Coordinator final : public srf::Node {
   std::uint64_t task_id_ = 0;
   std::string goal_id_;  // 지금 coordinator/task goal (취소는 이 id 로)
   std::string text_;     // 그 goal 의 문장
+  std::size_t step_base_ = 0;    // sequence: 지금 단계의 첫 칸 (step()·add_step() 이 더하고 뺀다)
+  int sequence_depth_ = 0;       // sequence 안이면 단계 끝 "done" → "step_done"
+  std::map<std::string, int> bin_counts_;  // 바구니마다 넣은 개수 (비우기 요청하면 0)
 
   mutable std::mutex context_mutex_;
   std::string robot_context_;

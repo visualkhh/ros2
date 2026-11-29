@@ -38,7 +38,7 @@ OllamaReply OllamaClient::chat(const std::string& system, const std::string& use
   request["stream"] = false;
   request["format"] = *schema;
   request["options"]["temperature"] = 0;
-  request["options"]["num_predict"] = 160;
+  request["options"]["num_predict"] = 320;  // sequence 여러 단계도 잘리지 않게
   request["messages"].push(std::move(system_message));
   request["messages"].push(std::move(user_message));
   const std::string body = request.dump();

@@ -159,14 +159,15 @@ std::optional<srf::Json> Vla::state_json(const std::optional<srf::msgs::Point>& 
     if (const auto* marker = srf::nodes::find_marker(markers, bin)) {
       const auto t = tf_buffer_.lookup_transform("base_link", marker->frame_id.empty() ? "map" : marker->frame_id, now() - 0.05);
       const auto p = srf::tfmath::apply(t.transform, marker->pose.position);
-      const double height = srf::nodes::marker_property_number(marker->properties, "height").value_or(0.10);
-      bin_xyz = {p.x, p.y, height - kBaseLinkZ};
+      // 바구니는 height 속성(테두리 높이), 버튼처럼 높이 속성이 없으면 마커 자세의 높이 그대로
+      const auto height = srf::nodes::marker_property_number(marker->properties, "height");
+      bin_xyz = {p.x, p.y, height ? *height - kBaseLinkZ : p.z};
     }
   } catch (const std::exception& exception) {
     error = std::string("TF: ") + exception.what();
     return std::nullopt;
   }
-  if (target_odom == std::nullopt) target = bin_xyz;  // place: 목표 = 바구니 (시범 데이터와 같다)
+  if (target_odom == std::nullopt) target = bin_xyz;  // place·press: 목표 = 바구니·버튼 마커 (시범 데이터와 같다)
   srf::Json state = srf::Json::object();
   state["odom"]["v"] = v;
   state["odom"]["w"] = w;

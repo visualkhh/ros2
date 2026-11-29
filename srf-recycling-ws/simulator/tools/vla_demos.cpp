@@ -8,6 +8,8 @@
 // - 회차: pick (작업 매트에서 대상에 다가가 집어 듦) → 성공하면 이어서 place (해당 바구니 앞으로 옮겨진 뒤
 //   다가가 바구니 위에서 놓음). 바구니 앞까지의 이동은 Nav 몫이라 순간이동으로 대신한다.
 // - DART: 일부 회차는 실행 행동에 잡음을 넣고 라벨은 조교의 깨끗한 행동 → 틀어졌을 때 되돌아오는 법을 배운다.
+// - press: 호출 버튼 패널 앞(Nav 대신 순간이동)에서 다가가 그리퍼를 닫고 버튼을 위에서 눌렀다 뗀다
+//   (리필 supply · 비우기 empty). 성공 = 월드가 그 버튼이 눌렸다고 셌다.
 // - 출력: DIR/episodes/NNNNNN_pick/{rgb/KKK.jpg, depth/KKK.png, steps.jsonl}, DIR/episodes.jsonl
 #include <QImage>
 
@@ -121,11 +123,12 @@ int main(int argc, char** argv) {
   std::uint32_t seed = 1;
   std::uint32_t width = 424, height = 240;
   double dart_ratio = 0.5;
+  double press_ratio = 0.2;  // 버튼 누르기 회차 비율
   int max_steps = 140;  // 35초
   const srf::Args args(argc, argv);
   if (args.help()) {
     std::cout << "usage: srf_recycling_ws_vla_demos --out DIR [--episodes 20] [--seed 1] [--camera 424x240]\n"
-                 "       [--dart 0.5 (잡음 넣는 회차 비율)] [--max-steps 140]\n";
+                 "       [--dart 0.5 (잡음 넣는 회차 비율)] [--press 0.2 (버튼 누르기 회차 비율)] [--max-steps 140]\n";
     return 0;
   }
   try {
@@ -137,6 +140,7 @@ int main(int argc, char** argv) {
       height = static_cast<std::uint32_t>((*v)[1]);
     }
     dart_ratio = args.get("--dart", dart_ratio);
+    press_ratio = args.get("--press", press_ratio);
     max_steps = args.get("--max-steps", max_steps);
   } catch (const std::invalid_argument& error) {
     std::cerr << error.what() << "\n";
@@ -193,6 +197,8 @@ int main(int argc, char** argv) {
       for (std::size_t i = 0; i < 5; ++i) q[i] = from[i] + (to[i] - from[i]) * t / kTicksPerAction;
       opencr.write_arm(q);
       world.step(kDt);
+      const auto tip = robot->tcp_world();  // 호출 버튼 누르기 (시뮬레이터와 같게)
+      world.touch(tip[0], tip[1], tip[2]);
       world.update();
     }
     commanded = to;
@@ -214,9 +220,9 @@ int main(int argc, char** argv) {
     return best;
   };
 
-  // 한 회차 실행 + 기록. kind: "pick" | "place". 반환: 성공 여부
+  // 한 회차 실행 + 기록. kind: "pick" | "place" | "press" (button 필요). 반환: 성공 여부
   const auto run_episode = [&](const std::string& kind, const RecyclableItem& item, const std::string& instruction,
-                               bool dart) -> bool {
+                               bool dart, const srf_recycling_ws::sim::CallButtonSpec* button = nullptr) -> bool {
     char name[64];
     std::snprintf(name, sizeof(name), "%06d_%s", written + 1, kind.c_str());
     const auto dir = std::filesystem::path(out_dir) / "episodes" / name;
@@ -229,11 +235,15 @@ int main(int argc, char** argv) {
       return nullptr;
     }();
 
-    enum class Phase { Approach, Pregrasp, Descend, Close, Lift, Carry, OverBin, Open, Retreat, Done };
+    enum class Phase { Approach, Pregrasp, Descend, Close, Lift, Carry, OverBin, Open, Retreat, AbovePress, Press, Release, Done };
     Phase phase = Phase::Approach;
-    const char* phase_names[] = {"approach", "pregrasp", "descend", "close", "lift", "carry", "over_bin", "open", "retreat", "done"};
+    const char* phase_names[] = {"approach", "pregrasp", "descend", "close", "lift", "carry", "over_bin", "open", "retreat",
+                                 "above_press", "press", "release", "done"};
     std::array<double, 4> goal = kReady;
-    double grip_goal = kind == "pick" ? kGripOpen : kGripClose;
+    double grip_goal = kind == "pick" ? kGripOpen : kGripClose;  // press 도 닫고 (손가락 끝을 모아) 누른다
+    const bool press = kind == "press" && button != nullptr;
+    const int presses_before = press ? world.button_presses(button->action) : 0;
+    const double button_z = world.button_top() - kBaseLinkZ;
     std::string reason = "timeout";
     bool success = false;
     int stuck = 0, settle = 0;
@@ -265,10 +275,14 @@ int main(int argc, char** argv) {
       const auto tcp = chain->tcp(q4);
       const auto item_local = base.local(item.pose.x, item.pose.y);
       const double item_center = std::max(0.02, item.z + item.height / 2) - kBaseLinkZ;
-      const auto bin_local = bin ? base.local(bin->x, bin->y) : std::array<double, 2>{0, 0};
+      // place 는 바구니, press 는 버튼 (엔진 vla 노드도 마커 위치를 bin_xyz·target_xyz 로 같이 준다)
+      const auto bin_local = press ? base.local(button->x, button->y)
+                                   : bin ? base.local(bin->x, bin->y) : std::array<double, 2>{0, 0};
       std::array<double, 3> target_truth{}, target_seen{};
       if (kind == "pick") {
         target_truth = {item_local[0], item_local[1], item_center};
+      } else if (press) {
+        target_truth = {bin_local[0], bin_local[1], button_z};
       } else {
         target_truth = {bin_local[0], bin_local[1], (bin ? bin->height : 0.1) - kBaseLinkZ};
       }
@@ -295,7 +309,8 @@ int main(int argc, char** argv) {
       a.gripper = grip_goal;
       a.buzzer = (k == 0 || (person < 1.5 && person_was >= 1.5)) ? 1 : 0;  // 시작 알림 · 사람이 다가오면
       person_was = person;
-      const double standoff = kind == "pick" ? 0.20 : 0.30;  // 대상(바구니 중심)을 이 거리 앞에 둔다
+      // 대상을 이 거리 앞에 둔다. 버튼은 받침대(앞면이 버튼 5 cm 앞)에 몸이 닿지 않으면서 팔이 닿는 0.24 m
+      const double standoff = kind == "pick" ? 0.20 : press ? 0.24 : 0.30;
       const double tx = kind == "pick" ? item_local[0] : bin_local[0];
       const double ty = kind == "pick" ? item_local[1] : bin_local[1];
       switch (phase) {
@@ -306,7 +321,7 @@ int main(int argc, char** argv) {
           a.v = std::abs(bearing) < 0.3 ? clampd(1.0 * (tx - standoff), -0.06, 0.08) : 0.0;
           if (std::abs(tx - standoff) < 0.025 && std::abs(ty) < 0.02 && reached(status.position, kReady, grip_goal, 0.05)) {
             a.v = a.w = 0.0;
-            phase = kind == "pick" ? Phase::Pregrasp : Phase::OverBin;
+            phase = kind == "pick" ? Phase::Pregrasp : press ? Phase::AbovePress : Phase::OverBin;
           }
           break;
         }
@@ -364,13 +379,43 @@ int main(int argc, char** argv) {
           break;
         case Phase::Retreat:
           goal = kReady;
-          if (reached(status.position, kReady, grip_goal) && ++settle > 2) {
+          if (press && reached(status.position, kReady, grip_goal)) {
+            success = world.button_presses(button->action) > presses_before;
+            reason = success ? "ok" : "not_pressed";
+            phase = Phase::Done;
+          } else if (!press && reached(status.position, kReady, grip_goal) && ++settle > 2) {
             const auto* in = world.bin_containing(item);
             success = in != nullptr && in->category == item.category && !item.dropped;
             reason = success ? "ok" : in == nullptr ? "missed_bin" : "wrong_bin";
             phase = Phase::Done;
           }
           break;
+        case Phase::AbovePress:
+        case Phase::Press:
+        case Phase::Release: {
+          // 버튼 위 5 cm → 윗면 3 mm 아래까지 (눌림) → 다시 6 cm 위. 45° 로 (수직이면 팔이 안 닿는다)
+          const double dz = phase == Phase::AbovePress ? 0.05 : phase == Phase::Press ? -0.003 : 0.06;
+          const auto q = expert.ik(bin_local[0], bin_local[1], button_z + dz, 45.0, q4);
+          if (!q) {
+            reason = "ik";
+            phase = Phase::Done;
+            break;
+          }
+          goal = *q;
+          if (phase == Phase::Press && world.button_presses(button->action) > presses_before) {
+            phase = Phase::Release;  // 눌렸다
+          } else if (reached(status.position, goal, grip_goal)) {
+            if (phase == Phase::AbovePress) {
+              phase = Phase::Press;
+            } else if (phase == Phase::Press) {
+              reason = "not_pressed";  // 끝까지 내려갔는데 안 눌렸다
+              phase = Phase::Done;
+            } else {
+              phase = Phase::Retreat;
+            }
+          }
+          break;
+        }
         case Phase::Done: break;
       }
       // 진행이 없으면 (충돌로 막힘 등) 실패. 단계가 바뀌면 다시 잰다.
@@ -396,7 +441,7 @@ int main(int argc, char** argv) {
       const double ee[5] = {tcp.x, tcp.y, tcp.z, chain->pitch_down(q4), chain->tool_yaw(q4)};
       const double action_joints[4] = {a.joints[0], a.joints[1], a.joints[2], a.joints[3]};
       const double robot_pose[3] = {robot->pose.x, robot->pose.y, robot->pose.theta};
-      const double bin_xyz[3] = {bin_local[0], bin_local[1], (bin ? bin->height : 0.1) - kBaseLinkZ};
+      const double bin_xyz[3] = {bin_local[0], bin_local[1], press ? button_z : (bin ? bin->height : 0.1) - kBaseLinkZ};
       srf::Json line = srf::Json::object();
       line["step"] = k;
       line["time"] = world.time();
@@ -451,6 +496,7 @@ int main(int argc, char** argv) {
     summary["success"] = success;
     summary["reason"] = reason;
     summary["dart"] = dart;
+    if (press) summary["button"] = button->name;
     index << summary.dump() << "\n";
     index.flush();
     return success;
@@ -493,6 +539,19 @@ int main(int argc, char** argv) {
     set_arm_now(r);
     for (int t = 0; t < 30; ++t) world.step(kDt);  // 카메라 첫 프레임
 
+    // ---- press: 호출 버튼 패널 앞 (Nav 가 call_panel_approach 로 데려다 놓은 자리 흉내) ----
+    if (u(rng) < press_ratio) {
+      const auto& buttons = world.layout().call_buttons;
+      const auto& b = buttons[std::uniform_int_distribution<std::size_t>(0, buttons.size() - 1)(rng)];
+      const auto& panel = world.layout().call_panel;
+      const double d = 0.45 + u(rng) * 0.3, side = (u(rng) - 0.5) * 0.2;
+      robot->pose = {panel.x + side, panel.y - d, wrap(kPi / 2 + (u(rng) - 0.5) * 2 * 0.4)};
+      set_arm_now(u(rng) < 0.5 ? WafflePiArm::kStow : std::array<double, 5>{kReady[0], kReady[1], kReady[2], kReady[3], kGripClose});
+      for (int t = 0; t < 30; ++t) world.step(kDt);
+      run_episode("press", *target, b.action == "supply" ? "press the supply button" : "press the empty bins button",
+                  u(rng) < dart_ratio, &b);
+      continue;
+    }
     const std::string word = category_word(target->category, rng);
     if (!run_episode("pick", *target, "pick up the " + word, u(rng) < dart_ratio) || written >= episodes) continue;
 

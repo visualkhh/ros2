@@ -25,8 +25,9 @@ namespace srf_recycling_ws {
 //   어댑터(모델 밖): 속도·관절 한계로 자르고(잘린 값은 기록), 팔은 arm_command_controller 로 직접.
 //   끝: 행동 청크가 멈춘 상태(바퀴 0, 관절 변화 없음)가 연속 2번 → 성공으로 보고. 시간 초과·취소는 실패.
 //
-// action:  vla/execute (goal String JSON {"kind":"pick|place","instruction","target_xyz":[x,y,z] (base_link),
-//                                           "bin":"bin_can"} → feedback String JSON → result String JSON {"ok",...})
+// action:  vla/execute (goal String JSON {"kind":"pick|place|press","instruction","target_xyz":[x,y,z] (base_link, pick 만),
+//                                           "bin":"bin_can" (place) | "button_supply" (press: 호출 버튼 마커)}
+//                       → feedback String JSON → result String JSON {"ok",...})
 // service: vla/stop (Trigger)
 class Vla final : public srf::Node {
  public:

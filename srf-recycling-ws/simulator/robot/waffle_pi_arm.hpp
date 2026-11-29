@@ -58,6 +58,8 @@ class WafflePiArm final : public srf::simulator::SimulatorRobot {
   [[nodiscard]] ArmStatus arm_status() const;
   // 그리퍼가 물체를 쥐고 있나 (진실값: 시범 조교·채점용).
   [[nodiscard]] bool holding() const { return held_ != nullptr; }
+  // 그리퍼 끝(end_effector, 손가락 사이)의 월드 위치 x, y, z — 호출 버튼 누르기 판정용
+  [[nodiscard]] std::array<double, 3> tcp_world() const;
   // 쥔 물체·상판 물체를 놓는다 (월드 물체를 지우기 전에 — randomize).
   void release_all();
   // 마지막 tick에서 팔을 막은 충돌 ("link5↔camera_link, ..."), 안 막혔으면 빈 문자열.

@@ -29,6 +29,13 @@ TurtleBot3 Waffle Pi base + OpenMANIPULATOR-X arm + Intel RealSense D435 camera,
 The user speaks Korean or English. Choose exactly ONE skill from the skill list that does what the user wants,
 and fill its arguments. If nothing fits, the request is unsafe, or it is impossible from the current robot state,
 return intent "unsupported" with a short reason. Never invent skills, places or arguments that are not listed.
+Rules:
+1. A condition "~면" (if/when something happens, e.g. 통이 꽉 차면) is NOT a time. "통이 꽉 차면 치워 달라고 요청해"
+   = sort with when_bin_full=request_empty.
+2. A clock/calendar time (N분 뒤에, N시에, 매일, 매주, 평일, N분마다) → schedule_add. task = the rest of the sentence as a
+   natural Korean command (e.g. "작업 매트로 가"), never skill syntax.
+3. Two or more actions in a row (A 하고 B, A 다 하고 B, A 끝나면 B) → sequence.
+4. Questions the camera cannot answer (weather, news, time of day) → unsupported.
 Only facts in the context below are true: places = "Known places", objects = "Objects seen by the camera".
 If the user names a place or object that is not there, return "unsupported" and say it is not known.
 go_to needs a name from the known places list; remember_place and save_map take the NEW name the user said
@@ -106,9 +113,22 @@ srf::Json Llm::schema() {
     return out;
   };
   srf::Json any = srf::Json::array();
+  srf::Json sequence_args;  // sequence 의 steps = 다른 스킬 객체들의 배열 (중첩 sequence 없음)
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& skill : skills_.as_array()) any.push(object(skill["name"].as_string(), skill["args"]));
+    for (const auto& skill : skills_.as_array()) {
+      if (skill["name"].as_string() == "sequence") {
+        sequence_args = skill["args"];
+        continue;
+      }
+      any.push(object(skill["name"].as_string(), skill["args"]));
+    }
+  }
+  if (sequence_args.is_object()) {
+    srf::Json sequence = object("sequence", sequence_args);
+    sequence["properties"]["steps"]["items"]["anyOf"] = any;
+    sequence["properties"]["steps"]["minItems"] = 2;
+    any.push(std::move(sequence));
   }
   srf::Json unsupported = srf::Json::object();
   unsupported["reason"]["type"] = "string";

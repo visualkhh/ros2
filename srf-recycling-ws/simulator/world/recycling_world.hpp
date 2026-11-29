@@ -41,6 +41,16 @@ struct Rect {
   [[nodiscard]] double center_y() const { return (min_y + max_y) / 2; }
 };
 
+// 호출 버튼 (작업자 부르기): 로봇이 그리퍼로 위에서 눌러 "리필(물품 공급)" · "바구니 비우기"를 요청한다.
+// 디지털 트윈이 아니라 실물에도 있는 버튼이라, 로봇이 직접 가서 누른다 (VLA 가 배운다).
+struct CallButtonSpec {
+  std::string name;    // 지도 마커 이름
+  std::string action;  // supply | empty
+  double x = 0.0;
+  double y = 0.0;
+  render::Color color{0.2F, 0.8F, 0.3F};
+};
+
 struct BinSpec {
   Category category = Category::Can;
   double x = 0.0;  // 안쪽 중심
@@ -66,6 +76,13 @@ struct RecyclingLayout {
       {Category::Can, 7.6, 2.9, 0.24, 0.24, 0.10, 0.012, "crate_can", {0.80F, 0.18F, 0.16F}},
       {Category::Pet, 7.6, 3.9, 0.24, 0.24, 0.10, 0.012, "crate_pet", {0.16F, 0.40F, 0.80F}},
       {Category::Paper, 7.6, 4.9, 0.24, 0.24, 0.10, 0.012, "crate_paper", {0.18F, 0.58F, 0.28F}},
+  };
+  // 호출 버튼 패널: 받침대(충돌) 위에 버튼. 로봇은 남쪽(call_panel.y - 0.40)에서 북쪽을 보고 다가가 누른다.
+  srf::msgs::Pose2D call_panel{5.5, 6.45, 0.0};
+  double call_panel_height = 0.10;  // 받침대 윗면 (버튼은 그 위 1.2 cm)
+  std::vector<CallButtonSpec> call_buttons{
+      {"button_supply", "supply", 5.45, 6.45, {0.15F, 0.75F, 0.25F}},
+      {"button_empty", "empty", 5.55, 6.45, {0.95F, 0.75F, 0.10F}},
   };
   // 셀 담당 작업자 동선
   srf::msgs::Pose2D operator_idle{0.7, 5.5, 0.0};  // 대기 (셀 북서쪽 구석, 로봇 동선 밖)
@@ -170,6 +187,13 @@ class RecyclingWorld final : public srf::simulator::World {
   // 요청: 하역장에서 물품 공급 / 바구니 비우기. 이미 대기 중이거나 하고 있으면 false.
   bool request_supply();
   bool request_empty(Category bin);
+  // 로봇 그리퍼 끝(월드 좌표)이 호출 버튼 윗면까지 내려오면 한 번 눌린다 (떼야 다시). 시뮬레이션 루프가 스텝마다 부른다.
+  //   supply → request_supply(), empty → 물품이 든 바구니 전부 request_empty
+  void touch(double x, double y, double z);
+  static constexpr double kButtonRadius = 0.02;
+  static constexpr double kButtonCap = 0.012;
+  [[nodiscard]] double button_top() const { return layout_.call_panel_height + kButtonCap; }
+  [[nodiscard]] int button_presses(const std::string& action) const;
   void set_auto(bool supply, bool empty) {
     scene_.auto_supply = supply;
     scene_.auto_empty = empty;
@@ -208,6 +232,12 @@ class RecyclingWorld final : public srf::simulator::World {
     bool supply = true;
     Category bin = Category::Can;
   };
+  struct ButtonState {
+    bool down = false;
+    double lit_until = 0.0;
+    int presses = 0;
+  };
+  std::vector<ButtonState> buttons_;
   std::deque<Job> jobs_;
   std::optional<Job> current_job_;
   std::vector<std::pair<CellAction, Category>> pending_;
