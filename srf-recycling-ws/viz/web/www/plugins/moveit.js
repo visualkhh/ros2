@@ -845,7 +845,12 @@ export function init(host) {
     const text = message.data || '-';
     const level = /fail|error|reject|abort/i.test(text) ? 'bad'
       : /ok|done|succeed|ready|완료/i.test(text) ? 'ok' : 'warn';
-    setLevel(status, text, level);
+    // 위치는 가까운데 pitch만 안 맞는 경우가 많다 — 4DOF wrist 한계.
+    const ik = /IK 도달 불가 \(pos err ([\d.]+) m, pitch err ([\d.]+)°\)/.exec(text);
+    const hint = ik && Number(ik[1]) < 0.06 && Number(ik[2]) > 1
+      ? ' — 위치는 닿음, 자세(pitch) 한계: pitch를 낮추거나 목표를 더 가깝게'
+      : '';
+    setLevel(status, text + hint, level);
   });
   host.onTopic('moveit_state', (message) => {
     const values = parseFields(message.data);
