@@ -49,8 +49,6 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kDt = 0.01;          // 시뮬레이션 스텝
 constexpr int kTicksPerAction = 25;   // 4 Hz (vla 노드 주기)
 constexpr double kActionPeriod = kDt * kTicksPerAction;
-constexpr double kJointStep = 0.20;   // 행동 한 번에 관절 최대 변화 (0.8 rad/s)
-constexpr double kGripStep = 0.006;   // 그리퍼 (m, 24 mm/s)
 constexpr double kGripOpen = 0.019;
 constexpr double kGripClose = -0.005;
 constexpr double kBaseLinkZ = 0.010;  // base_footprint → base_link
@@ -97,8 +95,8 @@ struct Expert {
   }
 };
 
-void step_toward(std::array<double, 4>& from, const std::array<double, 4>& goal) {
-  for (std::size_t i = 0; i < 4; ++i) from[i] += clampd(goal[i] - from[i], -kJointStep, kJointStep);
+void step_toward(std::array<double, 4>& from, const std::array<double, 4>& goal, double max_step) {
+  for (std::size_t i = 0; i < 4; ++i) from[i] += clampd(goal[i] - from[i], -max_step, max_step);
 }
 
 bool reached(const std::array<double, 5>& q, const std::array<double, 4>& goal, double grip, double tol = 0.03) {
@@ -241,6 +239,8 @@ int main(int argc, char** argv) {
     const char* phase_names[] = {"approach", "pregrasp", "descend", "close", "lift", "carry", "over_bin", "open", "retreat",
                                  "above_press", "press", "release", "done"};
     std::array<double, 4> goal = kReady;
+    // 회차마다 관절 최대 변화량을 다르게 → arm_speed 라벨이 0.2~1.0 rad/s로 다양해진다.
+    const double joint_step = 0.05 + u(rng) * 0.20;
     double grip_goal = kind == "pick" ? kGripOpen : kGripClose;  // press 도 닫고 (손가락 끝을 모아) 누른다
     const bool press = kind == "press" && button != nullptr;
     const int presses_before = press ? world.button_presses(button->action) : 0;
@@ -436,7 +436,7 @@ int main(int argc, char** argv) {
       }
       if (phase == Phase::Done) a.v = a.w = 0.0;
       a.joints = q4;
-      step_toward(a.joints, goal);  // 한 번에 0.2 rad 까지
+      step_toward(a.joints, goal, joint_step);
       double joint_delta = 0.0;
       for (std::size_t i = 0; i < 4; ++i) {
         joint_delta = std::max(joint_delta, std::abs(a.joints[i] - q4[i]));

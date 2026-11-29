@@ -2,7 +2,7 @@
 # VLM → VLA 를 처음부터 다시 학습한다 (CPU, 오래 걸린다). 이미 끝난 단계는 건너뛴다 → 멈춰도 다시 돌리면 이어서.
 #
 #   ./ml/train-pipeline.sh            (srf-recycling-ws 에서)
-#   VERSION=v3 VLA_EPISODES=1000 ./ml/train-pipeline.sh
+#   VERSION=v4 VLA_EPISODES=200 ./ml/train-pipeline.sh
 #
 # 단계 (진행·결과는 각 폴더의 report.html, 로그는 artifacts/logs/train-pipeline.log):
 #   1) 데이터  artifacts/datasets/$VERSION/{train,val,test}  시드 11 · 99 · 123 (장면·화소 잡음이 안 겹친다)
@@ -18,7 +18,7 @@ cd "$(dirname "$0")/.."
 source ./paths.sh
 VERSION="${VERSION:-v3}"
 VLM_EPOCHS="${VLM_EPOCHS:-4}"
-VLA_EPISODES="${VLA_EPISODES:-1000}"
+VLA_EPISODES="${VLA_EPISODES:-200}"
 P=ml/vlm/.venv/bin/python
 D=artifacts/datasets/$VERSION
 R=artifacts/models/vlm/runs/$VERSION
@@ -30,7 +30,7 @@ log() { echo "[train-pipeline $(date '+%m-%d %H:%M')] $*"; }
 ./build.sh simulator >/dev/null
 
 # 1) 데이터
-for split in "train 2000 11 1" "val 100 99 2" "test 100 123 3"; do
+for split in "train 4000 11 1" "val 300 99 2" "test 300 123 3"; do
   set -- $split
   if [ ! -f "$D/$1.jsonl" ]; then
     log "데이터 $1 ($2장, 시드 $3)"

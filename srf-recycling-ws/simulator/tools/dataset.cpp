@@ -155,14 +155,14 @@ int main(int argc, char** argv) {
     SceneConfig scene;
     const double r = u(rng);
     // 모호(hold) 사례가 드물어 30%로 올린다. 부재는 vqa.py 의 무작위 대상 질문에서도 충분히 나온다.
-    scene.scene = r < 0.35 ? Scene::Normal : r < 0.55 ? Scene::Multi : r < 0.85 ? Scene::Ambiguous : Scene::Absent;
+    scene.scene = r < 0.40 ? Scene::Normal : r < 0.60 ? Scene::Multi : r < 0.87 ? Scene::Ambiguous : Scene::Absent;
     const std::array<Category, 3> kinds{Category::Can, Category::Pet, Category::Paper};
     if (pick(0.7)) scene.target = kinds[static_cast<std::size_t>(rng() % 3)];
-    scene.items = 2 + static_cast<int>(rng() % 5);
-    scene.distractors = static_cast<int>(rng() % 3);
+    scene.items = 2 + static_cast<int>(rng() % 6);
+    scene.distractors = static_cast<int>(rng() % 4);
     scene.people = static_cast<int>(rng() % 5);
     scene.forklifts = pick(0.6) ? 1 : 0;
-    scene.lying_ratio = 0.3 + u(rng) * 0.4;
+    scene.lying_ratio = 0.2 + u(rng) * 0.6;
     scene.seed = seed * 100003U + static_cast<std::uint32_t>(sample);
     scene.auto_supply = false;
     world.randomize(scene);
