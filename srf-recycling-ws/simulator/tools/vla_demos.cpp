@@ -78,6 +78,7 @@ struct Action {
   double v = 0.0, w = 0.0;
   std::array<double, 4> joints{};
   double gripper = 0.0;
+  double arm_speed = 0.0;  // 이 스텝에서 요구한 최대 관절 속도 (rad/s)
   int buzzer = 0;
 };
 
@@ -436,6 +437,11 @@ int main(int argc, char** argv) {
       if (phase == Phase::Done) a.v = a.w = 0.0;
       a.joints = q4;
       step_toward(a.joints, goal);  // 한 번에 0.2 rad 까지
+      double joint_delta = 0.0;
+      for (std::size_t i = 0; i < 4; ++i) {
+        joint_delta = std::max(joint_delta, std::abs(a.joints[i] - q4[i]));
+      }
+      a.arm_speed = joint_delta / kActionPeriod;
 
       // ---- 기록 ----
       const double ee[5] = {tcp.x, tcp.y, tcp.z, chain->pitch_down(q4), chain->tool_yaw(q4)};
@@ -472,6 +478,7 @@ int main(int argc, char** argv) {
       action["joints"] = numbers(action_joints, 4);
       action["gripper"] = a.gripper;
       action["buzzer"] = a.buzzer;
+      action["arm_speed"] = a.arm_speed;
       steps << line.dump() << "\n";
 
       // ---- 실행 (DART: 잡음 섞은 행동을 실행, 라벨은 위의 깨끗한 행동) ----

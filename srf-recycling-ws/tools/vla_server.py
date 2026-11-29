@@ -7,7 +7,7 @@
   GET  /health → {"ok":true,"model":...}
   POST /act    {"instruction", "state":{odom, arm, ee, scan_front_min, target_xyz, bin_xyz},
                 "rgb":{"b64","encoding","width","height"}, "depth":{"b64","encoding":"16UC1","width","height","step"}}
-             → {"ok":true,"actions":[[v, w, j1, j2, j3, j4, gripper, buzzer], ...]}   (물리 단위, 부저 0/1)
+             → {"ok":true,"actions":[[v, w, j1, j2, j3, j4, gripper, buzzer, arm_speed], ...]}   (물리 단위, 부저 0/1)
 학습과 같은 입력 처리 (ml/vla/data.py·features.py): 얼린 VLM 의 장면 이해 벡터 + 깊이 격자 + 상태 29개.
 """
 import argparse
@@ -99,7 +99,7 @@ def main():
     if args.threads > 0:
         torch.set_num_threads(args.threads)
     saved = torch.load(args.head, map_location="cpu", weights_only=False)
-    head = train.Head(vlm_dim=saved["vlm_dim"], depth_dim=saved["depth_dim"])
+    head = train.Head(vlm_dim=saved["vlm_dim"], depth_dim=saved["depth_dim"], n_act=len(saved.get("config",{}).get("action_names",data.ACTION_NAMES)))
     head.load_state_dict(saved["state_dict"])
     head.eval()
     processor, net = smol.load(args.vlm)
@@ -115,6 +115,8 @@ def main():
         for step in raw.numpy():
             physical = data.physical_action(step)
             physical[7] = 1.0 if step[7] > 0 else 0.0  # 부저: logit > 0
+            if len(physical) > 8:
+                physical[8] = max(0.05, min(1.2, float(physical[8])))  # arm_speed
             out.append([round(float(x), 5) for x in physical])
         return out
 

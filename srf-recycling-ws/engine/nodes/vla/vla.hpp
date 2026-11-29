@@ -18,7 +18,7 @@
 
 namespace srf_recycling_ws {
 
-// VLA: 영상 + 지시 + 로봇 상태 → 로봇이 움직일 수 있는 모든 것 (바퀴 v·ω, 팔 j1-4, 그리퍼, 부저).
+// VLA: 영상 + 지시 + 로봇 상태 → 로봇이 움직일 수 있는 모든 것 (바퀴 v·ω, 팔 j1-4, 그리퍼, 부저, 팔 속도).
 //   4 Hz 로 관측(ml/vla/data.py 와 같은 29개 상태 + RGB + 깊이)을 sidecar(ml/vla/serve.py /act)에 보내
 //   앞으로 8 스텝 행동 청크를 받아 replan_steps 만큼 실행하고 다시 묻는다.
 //   대상 3D 는 goal 시작 때 odom 에 고정해 로봇이 움직여도 같은 물체를 가리키고, 바구니는 map_marker + TF.
@@ -53,14 +53,14 @@ class Vla final : public srf::Node {
  private:
   using Server = srf::ActionServer<srf::msgs::String, srf::msgs::String, srf::msgs::String>;
   using Handle = srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>;
-  using Action = std::array<double, 8>;  // v, w, j1, j2, j3, j4, gripper, buzzer
+  using Action = std::array<double, 9>;  // v, w, j1, j2, j3, j4, gripper, buzzer, arm_speed
 
   srf::msgs::String execute(Handle& handle);
   std::optional<std::vector<Action>> request(const std::string& instruction, const srf::Json& state,
                                              std::string& error);
   std::optional<srf::Json> state_json(const std::optional<srf::msgs::Point>& target_odom, const std::string& bin,
                                         std::string& error);
-  void apply(const Action& action, bool& buzzer_on, std::string& clipped);
+  void apply(const Action& action, double duration, bool& buzzer_on, std::string& clipped);
   void stop_motion();
   bool switch_arm(bool manual, std::string& error);
 
@@ -78,6 +78,7 @@ class Vla final : public srf::Node {
   double odom_v_ = 0.0;
   double odom_w_ = 0.0;
   double front_ = 3.5;
+  std::array<double, 5> commanded_{};  // 4Hz 위치 목표를 속도 제한으로 보간한 마지막 명령
   srf::msgs::MapMarkers markers_;
   bool color_seen_ = false, depth_seen_ = false, joints_seen_ = false, odom_seen_ = false;
 

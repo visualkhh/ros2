@@ -404,7 +404,7 @@ SRF_TEST(coordinator_new_command_preempts_running_task) {
   for (int i = 0; i < 100 && !saved; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     std::lock_guard<std::mutex> lock(catalog.mutex);
-    saved = std::find(catalog.saved.begin(), catalog.saved.end(), "half") != catalog.saved.end();
+    saved = !catalog.saved.empty();  // 규칙 저장은 이름을 비우면 자동 이름
   }
   CHECK(saved);
   CHECK(explorer.cancelled.load());  // 하던 탐사는 취소됐다
@@ -493,6 +493,30 @@ SRF_TEST(coordinator_preview_shows_steps_without_running) {
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   std::lock_guard<std::mutex> lock(catalog.mutex);
   CHECK(catalog.modes.empty());  // 실행하지 않았다 (SLAM 모드를 바꾸지 않음)
+}
+
+SRF_TEST(coordinator_rule_plan_overrides_llm_misroute) {
+  srf::Context context;
+  // LLM 은 일부러 전부 sort 로 오라우팅한다. 규칙이 먼저 잡아야 한다.
+  FakeLlm llm(context, R"({"intent":"sort","target":"can"})");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context);
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto preview = [&context](const std::string& text) {
+    return srf::Json::parse(context.services()
+                                .call<srf::msgs::String, srf::msgs::String>(
+                                    "prompt/preview", srf::msgs::String{text})
+                                .data)
+        .value_or(srf::Json());
+  };
+  const auto empty = preview("바구니 비워 달라고 해");
+  CHECK_EQ(std::string("request_empty"), empty["plan"]["intent"].as_string());
+  const auto save = preview("지금까지 한 거 저장해");
+  CHECK_EQ(std::string("save_map"), save["plan"]["intent"].as_string());
+  const auto dance = preview("춤춰");
+  CHECK_EQ(std::string("dance"), dance["plan"]["intent"].as_string());
 }
 
 SRF_TEST(coordinator_cancel_stops_current_task_only) {

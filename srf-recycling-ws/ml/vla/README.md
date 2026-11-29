@@ -79,7 +79,7 @@ DIR/episodes/000001_pick/rgb/000.jpg ...   관측 영상
 ## 학습 (Python, CPU — venv 는 `ml/vlm/.venv` 를 같이 쓴다)
 
 ```
-data.py         상태 29개·행동 8개 벡터, 물리 범위 정규화, 행동 청크(8 스텝)
+data.py         상태 29개·행동 9개 벡터, 물리 범위 정규화, 행동 청크(8 스텝)
 features.py     얼린 VLM 으로 스텝마다 장면 이해 벡터(576) + 깊이 격자(768) → 회차마다 features.npz
 train.py        행동 헤드 학습, 회차 단위 train/val/test 분할(80/10/10, 이름 해시), val 로 최고 head 선택, metrics.csv/report.html
 evaluate.py     오프라인 (기본 test 회차): v·ω·관절·그리퍼 오차, 그리퍼/부저 일치, 단계별 오차
@@ -87,7 +87,7 @@ export_onnx.py  vla_head.onnx (물리 단위 출력) + vla_head.json (순서·�
 ```
 
 ```bash
-P=ml/vlm/.venv/bin/python; D=artifacts/datasets/vla; R=artifacts/models/vla/runs/v1
+P=ml/vlm/.venv/bin/python; D=artifacts/datasets/vla; R=artifacts/models/vla/runs/v3
 $P ml/vla/features.py $D --vlm artifacts/models/vlm/runs/v1/merged
 $P ml/vla/train.py $D --out $R && open $R/report.html
 $P ml/vla/evaluate.py $D --head $R/head.pt              # 최종 = test (학습·head 선택에 안 쓴 회차)
@@ -98,5 +98,5 @@ $P ml/vla/export_onnx.py --head $R/head.pt --out artifacts/models/vla/onnx/v1
 
 1. VLM v1 이 끝나면 얼려서 특징 캐시 → 행동 헤드 학습 (CPU), 보고서는 ml/vlm 과 같은 metrics.csv/report.html.
 2. 시뮬에서 정책을 닫힌 루프로 돌려 채점 (집기 성공률·놓기 성공률·충돌·낙하) — 조교 대신 정책을 넣는다.
-3. 엔진 `vla 노드` 를 이 입출력(8개 출력, 위 입력)으로 바꾸고 ONNX 로 내보낸다.
+3. 엔진 `vla 노드` 를 이 입출력(9개 출력, 위 입력)으로 바꾸고 ONNX 로 내보낸다.
 4. 실물 시연 소량(텔레옵)으로 미세조정·평가.

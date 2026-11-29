@@ -51,6 +51,66 @@ const char* category_word(const std::string& category) {
   return "item";
 }
 
+// LLM 이 흔들리는 핵심 명령은 규칙으로 먼저 고정한다. (같은 문장이 매번 다른 스킬로 가는 것 방지)
+std::optional<srf::Json> rule_plan(const std::string& text) {
+  std::string compact;
+  for (unsigned char character : text) {
+    if (!std::isspace(character)) {
+      compact.push_back(static_cast<char>(std::tolower(character)));
+    }
+  }
+  const auto has = [&compact](const char* word) { return compact.find(word) != std::string::npos; };
+  const auto make = [](Fields items) { return std::optional<srf::Json>(fields(items)); };
+
+  if (has("스케줄") && (has("뭐") || has("목록") || has("알려"))) {
+    return make({{"intent", "schedule_list"}});
+  }
+  if (has("춤")) {
+    return make({{"intent", "dance"}, {"style", "dance"}});
+  }
+  if (has("앞에") && (has("뭐") || has("보여"))) {
+    return make({{"intent", "vlm_query"}, {"question", text}});
+  }
+  if (has("저장") && (has("지도") || has("지금까지") || has("한거")) && !has("분리수거")) {
+    return make({{"intent", "save_map"}, {"name", ""}});
+  }
+  if (has("리필") && !has("분리수거")) {
+    return make({{"intent", "request_supply"}});
+  }
+  if (has("비워") && (has("바구니") || has("통")) && !has("분리수거")) {
+    return make({{"intent", "request_empty"}});
+  }
+  if ((has("작업매트") || has("매트") || has("작업대")) && (has("가") || has("이동"))) {
+    return make({{"intent", "go_to"}, {"name", "work_mat"}});
+  }
+  if (has("충전소") && has("기억")) {
+    return make({{"intent", "remember_place"}, {"name", "충전소"}, {"role", "place"}});
+  }
+  if (has("초기위치") && has("기억")) {
+    return make({{"intent", "remember_place"}, {"name", ""}, {"role", "start"}});
+  }
+  // 반복/예약/시퀀스 문장은 LLM 에 맡긴다.
+  if (has("매일") || has("매주") || has("평일") || has("분마다") || has("뒤에") ||
+      has("하고") || has("나면") || has("그리고")) {
+    return std::nullopt;
+  }
+  if (has("분리수거") || has("정리해")) {
+    const char* target = has("페트") ? "pet" : has("종이") ? "paper" : has("캔") ? "can" : "all";
+    srf::Json plan = fields({{"intent", "sort"}, {"target", target}});
+    if (has("앞에") || has("지금")) {
+      plan["where"] = "here";
+    }
+    if (has("비워") || has("꽉") || has("차면") || has("치워")) {
+      plan["when_bin_full"] = "request_empty";
+    }
+    return std::optional<srf::Json>(std::move(plan));
+  }
+  if (has("멈춰") || has("정지")) {
+    return make({{"intent", "stop"}});
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::ParamValue> parameters)
@@ -110,8 +170,14 @@ Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::Param
   preview_server_ = std::make_unique<TaskServer>(context, "coordinator/preview", [this](TaskHandle& handle) {
     handle.publish_feedback(srf::msgs::String{R"({"stage":"thinking"})"});
     std::string error;
-    const srf::Json reply = parsed(ask("llm/parse", srf::strings::trim(handle.goal().data), 60.0, error,
-                                       [&handle] { return handle.is_cancel_requested(); }));
+    const std::string text = srf::strings::trim(handle.goal().data);
+    srf::Json reply;
+    if (const auto ruled = rule_plan(text)) {
+      reply = fields({{"ok", true}, {"source", "rule"}, {"model", "rule"}, {"plan", *ruled}});
+    } else {
+      reply = parsed(ask("llm/parse", text, 60.0, error,
+                         [&handle] { return handle.is_cancel_requested(); }));
+    }
     if (!error.empty() || !reply["ok"].as_bool()) {
       return srf::msgs::String{fields({{"ok", false}, {"error", error.empty() ? reply["error"] : srf::Json(error)}}).dump()};
     }
@@ -208,7 +274,12 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
   });
   report("thinking", fields({{"text", text}}));
   std::string error;
-  const srf::Json reply = parsed(ask("llm/parse", text, 60.0, error, [this, &handle] { return handle.is_cancel_requested(); }));
+  srf::Json reply;
+  if (const auto ruled = rule_plan(text)) {
+    reply = fields({{"ok", true}, {"source", "rule"}, {"model", "rule"}, {"plan", *ruled}});
+  } else {
+    reply = parsed(ask("llm/parse", text, 60.0, error, [this, &handle] { return handle.is_cancel_requested(); }));
+  }
   if (!error.empty() || !reply["ok"].as_bool()) {
     report("error", fields({{"error", error.empty() ? reply["error"].as_string("llm 실패") : error}}));
   } else {

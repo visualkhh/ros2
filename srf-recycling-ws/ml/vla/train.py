@@ -3,7 +3,7 @@
 
   ml/vlm/.venv/bin/python ml/vla/train.py DEMOS --out artifacts/models/vla/runs/v1
 
-- 출력: 스텝마다 8개 (v, w, j1-4, 그리퍼, 부저) × CHUNK. 연속값은 smooth L1, 부저는 BCE.
+- 출력: 스텝마다 9개 (v, w, j1-4, 그리퍼, 부저, arm_speed) × CHUNK. 연속값은 smooth L1, 부저는 BCE.
 - 회차 단위로 검증 10% 를 뗀다 (같은 회차의 비슷한 프레임이 양쪽에 섞이지 않게).
 - 보고서: <out>/metrics.csv, report.html (ml/vlm 과 같은 형식), 가장 좋은 검증 손실의 head.pt.
 """
@@ -24,16 +24,17 @@ N_ACT = len(data.ACTION_NAMES)
 
 class Head(nn.Module):
     # ponytail: 깊이는 32×24 격자를 MLP 로. 대상 주변 정밀도가 모자라면 작은 CNN·대상 중심 크롭으로.
-    def __init__(self, vlm_dim=576, state_dim=len(data.STATE_NAMES), depth_dim=768, hidden=384):
+    def __init__(self, vlm_dim=576, state_dim=len(data.STATE_NAMES), depth_dim=768, hidden=384, n_act=None):
         super().__init__()
+        self.n_act = int(n_act or N_ACT)
         self.depth = nn.Sequential(nn.Linear(depth_dim, 128), nn.SiLU())
         width = vlm_dim + state_dim + 128
         self.net = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, hidden), nn.SiLU(), nn.Dropout(0.1),
-                                 nn.Linear(hidden, hidden), nn.SiLU(), nn.Linear(hidden, data.CHUNK * N_ACT))
+                                 nn.Linear(hidden, hidden), nn.SiLU(), nn.Linear(hidden, data.CHUNK * self.n_act))
 
     def forward(self, vlm, state, depth):
         x = torch.cat([vlm, state, self.depth(depth)], dim=-1)
-        return self.net(x).reshape(-1, data.CHUNK, N_ACT)  # 정규화된 값 (부저는 logit)
+        return self.net(x).reshape(-1, data.CHUNK, self.n_act)  # 정규화된 값 (부저는 logit)
 
 
 def load_arrays(demos):
@@ -57,9 +58,12 @@ def load_arrays(demos):
 
 
 def loss_fn(pred, target, mask):
+    # 0-6: v,w,j1-4,gripper / 7: buzzer(logit) / 8: arm_speed
     cont = nn.functional.smooth_l1_loss(pred[..., :7], target[..., :7], reduction="none").mean(-1)
+    speed = nn.functional.smooth_l1_loss(pred[..., 8], target[..., 8], reduction="none")
     buzz = nn.functional.binary_cross_entropy_with_logits(pred[..., 7], target[..., 7], reduction="none")
-    return ((cont + 0.2 * buzz) * mask).sum() / mask.sum().clamp(min=1)
+    # 속도는 보조 출력이라 0.2 무게. 위치/그리퍼 정확도를 우선한다.
+    return ((cont + 0.2 * speed + 0.2 * buzz) * mask).sum() / mask.sum().clamp(min=1)
 
 
 def split(episodes, val_ratio, test_ratio):

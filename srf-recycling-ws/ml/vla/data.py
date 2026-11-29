@@ -2,7 +2,7 @@
 
 입력 상태 29개 (순서 고정, 엔진 vla 노드 도 같은 순서로 만든다):
   odom v, w | 팔 위치 j1-4·그리퍼 | 팔 속도 ×5 | 팔 전류 ×5 | EE x,y,z,하향각,yaw | 앞 장애물 거리 | 대상 xyz | 바구니 xyz
-출력 행동 8개: v, w, j1, j2, j3, j4, 그리퍼, 부저(0/1)
+출력 행동 9개: v, w, j1, j2, j3, j4, 그리퍼, 부저(0/1), arm_speed(rad/s)
 """
 import json
 import sys
@@ -14,12 +14,12 @@ sys.path.append(str(Path(__file__).resolve().parents[1] / "vlm"))  # smol.py, re
 
 STATE_NAMES = (["v", "w"] + [f"q{i}" for i in range(5)] + [f"dq{i}" for i in range(5)] + [f"cur{i}" for i in range(5)]
                + ["ee_x", "ee_y", "ee_z", "ee_pitch", "ee_yaw", "front"] + ["tx", "ty", "tz", "bx", "by", "bz"])
-ACTION_NAMES = ["v", "w", "j1", "j2", "j3", "j4", "gripper", "buzzer"]
+ACTION_NAMES = ["v", "w", "j1", "j2", "j3", "j4", "gripper", "buzzer", "arm_speed"]
 # 고정 정규화 (데이터 통계가 아니라 물리 범위 → 실기·다른 데이터셋에서도 같은 값)
 STATE_SCALE = np.array([0.1, 0.5] + [3.0, 2.0, 1.5, 2.0, 0.02] + [1.0] * 4 + [0.03] + [1.0] * 5
                        + [0.4, 0.4, 0.4, 1.6, 3.0, 3.5] + [1.0] * 6, dtype=np.float32)
-ACTION_CENTER = np.array([0, 0, 0, 0, 0, 0, 0.007, 0], dtype=np.float32)
-ACTION_SCALE = np.array([0.1, 0.5, 3.0, 2.0, 1.5, 2.0, 0.012, 1.0], dtype=np.float32)
+ACTION_CENTER = np.array([0, 0, 0, 0, 0, 0, 0.007, 0, 0.4], dtype=np.float32)
+ACTION_SCALE = np.array([0.1, 0.5, 3.0, 2.0, 1.5, 2.0, 0.012, 1.0, 0.4], dtype=np.float32)
 CHUNK = 8  # 4 Hz × 8 = 앞으로 2초
 
 
@@ -30,13 +30,17 @@ def state_vector(state):
     return np.asarray(v, dtype=np.float32) / STATE_SCALE
 
 
-def action_vector(action):
-    v = [action["v"], action["w"]] + action["joints"] + [action["gripper"], action["buzzer"]]
+def action_vector(action, arm_speed=None):
+    speed = action.get("arm_speed", arm_speed)
+    if speed is None:
+        speed = 0.8
+    v = [action["v"], action["w"]] + action["joints"] + [action["gripper"], action["buzzer"], speed]
     return (np.asarray(v, dtype=np.float32) - ACTION_CENTER) / ACTION_SCALE
 
 
 def physical_action(normalized):
-    return np.asarray(normalized) * ACTION_SCALE + ACTION_CENTER
+    n = len(normalized)
+    return np.asarray(normalized) * ACTION_SCALE[:n] + ACTION_CENTER[:n]
 
 
 def episodes(root, success_only=True):
@@ -55,7 +59,16 @@ def episodes(root, success_only=True):
 
 def chunks(steps):
     """스텝마다 앞으로 CHUNK 개 행동 (끝을 넘으면 마지막 행동 반복, mask=0)."""
-    actions = np.stack([action_vector(s["action"]) for s in steps])
+    actions = []
+    for s in steps:
+        speed = s["action"].get("arm_speed")
+        if speed is None:
+            # 예전 데모에는 속도 라벨이 없다. 관측 위치 → 목표 위치 변화량으로 복원.
+            current = s["state"]["arm"]["position"][:4]
+            speed = max(abs(a - b) for a, b in zip(s["action"]["joints"], current)) / 0.25
+            speed = max(0.05, min(1.2, speed))
+        actions.append(action_vector(s["action"], speed))
+    actions = np.stack(actions)
     n = len(steps)
     target = np.zeros((n, CHUNK, len(ACTION_NAMES)), np.float32)
     mask = np.zeros((n, CHUNK), np.float32)
@@ -86,4 +99,5 @@ if __name__ == "__main__":  # 확인: python data.py DIR
     assert s.shape == (len(STATE_NAMES),) and t.shape[1:] == (CHUNK, len(ACTION_NAMES))
     back = physical_action(action_vector(steps[3]["action"]))
     assert abs(back[2] - steps[3]["action"]["joints"][0]) < 1e-5
+    assert back.shape == (len(ACTION_NAMES),)
     print(f"회차 {len(eps)}, 첫 회차 스텝 {len(steps)}, 상태 {s.shape}, 청크 {t.shape}, 깊이 {depth_grid(d / steps[0]['depth']).shape}")

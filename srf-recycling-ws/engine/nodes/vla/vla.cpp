@@ -211,30 +211,50 @@ std::optional<std::vector<Vla::Action>> Vla::request(const std::string& instruct
   std::vector<Action> actions;
   for (const auto& step : (*reply)["actions"].as_array()) {
     const auto& values = step.as_array();
-    if (values.size() != 8) {
-      error = "actions 한 스텝은 8개 (v, w, j1-4, gripper, buzzer)";
+    if (values.size() != 8 && values.size() != 9) {
+      error = "actions 한 스텝은 8개 또는 9개 (v, w, j1-4, gripper, buzzer[, arm_speed])";
       return std::nullopt;
     }
     Action a{};
-    for (std::size_t i = 0; i < 8; ++i) a[i] = values[i].as_double();
+    for (std::size_t i = 0; i < values.size(); ++i) a[i] = values[i].as_double();
+    if (values.size() == 8) a[8] = 0.8;  // 구버전 v1 head
     actions.push_back(a);
   }
   return actions;
 }
 
-void Vla::apply(const Action& a, bool& buzzer_on, std::string& clipped) {
+void Vla::apply(const Action& a, double duration, bool& buzzer_on, std::string& clipped) {
   const double v = std::clamp(a[0], -kMaxV, kMaxV), w = std::clamp(a[1], -kMaxW, kMaxW);
   if (v != a[0] || w != a[1]) clipped = "base";
   publish<srf::msgs::Twist>("cmd_vel_nav", srf::msgs::Twist{{v, 0.0, 0.0}, {0.0, 0.0, w}});
-  srf::msgs::JointState command;
-  command.header.stamp = now();
-  command.name.assign(kJointNames.begin(), kJointNames.end());
+
+  std::array<double, 5> target{};
   for (std::size_t j = 0; j < 5; ++j) {
-    const double value = std::clamp(a[2 + j], kJointLimits[j][0], kJointLimits[j][1]);
-    if (value != a[2 + j]) clipped = kJointNames[j];
-    command.position.push_back(value);
+    target[j] = std::clamp(a[2 + j], kJointLimits[j][0], kJointLimits[j][1]);
+    if (target[j] != a[2 + j]) clipped = kJointNames[j];
   }
-  publish<srf::msgs::JointState>("arm_joint_command", std::move(command));
+  const double speed = std::isfinite(a[8]) ? std::clamp(a[8], 0.05, 1.2) : 0.8;
+  if (std::abs(speed - a[8]) > 1e-9) clipped = "speed";
+
+  // 4Hz 위치 목표를 50ms 간격으로 보간한다. arm_speed = 최대 관절 속도(rad/s).
+  // 그리퍼는 별도 속도(24 mm/s)로 움직인다.
+  const int substeps = std::max(1, static_cast<int>(std::lround(duration / 0.05)));
+  const double dt = duration / substeps;
+  constexpr double kGripperSpeed = 0.024;
+  for (int step = 0; step < substeps; ++step) {
+    for (std::size_t j = 0; j < 4; ++j) {
+      const double delta = std::clamp(target[j] - commanded_[j], -speed * dt, speed * dt);
+      commanded_[j] += delta;
+    }
+    commanded_[4] += std::clamp(target[4] - commanded_[4], -kGripperSpeed * dt, kGripperSpeed * dt);
+    srf::msgs::JointState command;
+    command.header.stamp = now();
+    command.name.assign(kJointNames.begin(), kJointNames.end());
+    for (double value : commanded_) command.position.push_back(value);
+    publish<srf::msgs::JointState>("arm_joint_command", std::move(command));
+    std::this_thread::sleep_for(std::chrono::duration<double>(dt));
+  }
+
   const bool on = a[7] > 0.5;
   if (on && !buzzer_on) {
     try {
@@ -245,6 +265,7 @@ void Vla::apply(const Action& a, bool& buzzer_on, std::string& clipped) {
   }
   buzzer_on = on;
 }
+
 
 srf::msgs::String Vla::execute(Handle& handle) {
   stop_.store(false);
@@ -280,6 +301,18 @@ srf::msgs::String Vla::execute(Handle& handle) {
   }
   std::string error;
   if (!switch_arm(true, error)) return failure("컨트롤러 전환: " + error);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (std::size_t j = 0; j < 5; ++j) {
+      commanded_[j] = 0.0;
+      for (std::size_t i = 0; i < joints_.name.size() && i < joints_.position.size(); ++i) {
+        if (joints_.name[i] == kJointNames[j]) {
+          commanded_[j] = joints_.position[i];
+          break;
+        }
+      }
+    }
+  }
 
   const auto started = std::chrono::steady_clock::now();
   const auto period = std::chrono::duration<double>(options_.period_s);
@@ -318,10 +351,9 @@ srf::msgs::String Vla::execute(Handle& handle) {
     const std::size_t run = std::min(options_.replan_steps == 0 ? chunk->size() : options_.replan_steps, chunk->size());
     for (std::size_t k = 0; k < run; ++k) {
       if (handle.is_cancel_requested() || stop_.load()) return failure("취소");
-      const auto tick = std::chrono::steady_clock::now();
       std::string clipped;
       const Action& a = (*chunk)[k];
-      apply(a, buzzer_on, clipped);
+      apply(a, period.count(), buzzer_on, clipped);
       if (!clipped.empty()) clipped_log = clipped;  // 마지막으로 범위 밖이었던 것
       srf::Json feedback = srf::Json::object();
       feedback["kind"] = kind;
@@ -330,10 +362,10 @@ srf::msgs::String Vla::execute(Handle& handle) {
       feedback["w"] = a[1];
       feedback["gripper"] = a[6];
       feedback["buzzer"] = a[7] > 0.5;
+      feedback["speed"] = a[8];
       if (!clipped.empty()) feedback["clipped"] = clipped;
       handle.publish_feedback(srf::msgs::String{feedback.dump()});
       ++step;
-      std::this_thread::sleep_until(tick + std::chrono::duration_cast<std::chrono::steady_clock::duration>(period));
     }
   }
 }

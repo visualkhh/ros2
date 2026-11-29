@@ -3,8 +3,9 @@
 
   ml/vlm/.venv/bin/python ml/vla/export_onnx.py --head RUN/head.pt --out artifacts/models/vla/onnx/v1
 
-  vla_head.onnx: vlm[b,576], state[b,29], depth[b,768] → actions[b,8,8]
-    actions[..., :7] = v(m/s), w(rad/s), j1-4(rad), 그리퍼(m), actions[..., 7] = 부저 확률(0~1)
+  vla_head.onnx: vlm[b,576], state[b,29], depth[b,768] → actions[b,8,9]
+    actions[..., :7] = v(m/s), w(rad/s), j1-4(rad), 그리퍼(m)
+    actions[..., 7] = 부저 확률(0~1), actions[..., 8] = arm_speed(rad/s)
   vla_head.json: 상태·행동 순서, 상태 정규화(state 는 STATE_SCALE 로 나눈 값을 넣는다), 청크 길이
 """
 import argparse
@@ -28,7 +29,7 @@ class Physical(torch.nn.Module):
     def forward(self, vlm, state, depth):
         raw = self.head(vlm, state, depth)
         physical = raw * self.scale + self.center
-        return torch.cat([physical[..., :7], torch.sigmoid(raw[..., 7:])], dim=-1)
+        return torch.cat([physical[..., :7], torch.sigmoid(raw[..., 7:8]), physical[..., 8:9]], dim=-1)
 
 
 def main():
@@ -37,7 +38,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     saved = torch.load(args.head, map_location="cpu", weights_only=False)
-    head = train.Head(vlm_dim=saved["vlm_dim"], depth_dim=saved["depth_dim"])
+    head = train.Head(vlm_dim=saved["vlm_dim"], depth_dim=saved["depth_dim"], n_act=len(saved.get("config",{}).get("action_names",data.ACTION_NAMES)))
     head.load_state_dict(saved["state_dict"])
     model = Physical(head).eval()
     args.out.mkdir(parents=True, exist_ok=True)

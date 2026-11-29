@@ -156,7 +156,7 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 `./status-ai-servers.sh` 로 AI 서버 상태(`/health`). 로봇은 모델을 돌리지 않고 HTTP 로 붙는다 — `run-ai-servers.sh` 가
 로봇(Pi)에 넣을 `SRF_RECYCLING_WS_*_URL` 을 출력한다. 실제 동작은 `tools/ai-sidecars.sh start|stop|status [llm] [vlm] [vla]`.
 `run-simulator-vizweb-ai.sh` 는 AI 서버를 백그라운드로 띄운 뒤 시뮬레이터 + 웹 Viz를 실행한다. VLA는
-`artifacts/models/vla/runs/v1/head.pt` 가 있을 때만 뜨고, 없으면 건너뛴다 (나머지 LLM·VLM은 정상).
+`artifacts/models/vla/runs/v3/head.pt` 가 있을 때만 뜨고, 없으면 건너뛴다 (나머지 LLM·VLM은 정상). 9출력(v,w,j1-4,gripper,buzzer,arm_speed)이다.
 
 ### AI 명령 (viz AI 패널 또는 CLI)
 

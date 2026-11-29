@@ -10,7 +10,7 @@
 #   SRF_RECYCLING_WS_AI_THREADS=8           torch CPU 스레드 수
 #   SRF_RECYCLING_WS_LLM_MODEL=gemma3:4b    Ollama 모델
 #   SRF_RECYCLING_WS_VLM_MODEL=artifacts/models/vlm/runs/v1/merged   (또는 SRF_RECYCLING_WS_VLM_ONNX=폴더)
-#   SRF_RECYCLING_WS_VLA_HEAD=artifacts/models/vla/runs/v1/head.pt  (없으면 VLA 는 건너뛴다)
+#   SRF_RECYCLING_WS_VLA_HEAD=artifacts/models/vla/runs/v3/head.pt  (없으면 VLA 는 건너뛴다; 8/9출력 모두 지원)
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -20,7 +20,7 @@ bind="${SRF_RECYCLING_WS_AI_BIND:-0.0.0.0}"
 threads="${SRF_RECYCLING_WS_AI_THREADS:-8}"
 vlm_model="${SRF_RECYCLING_WS_VLM_MODEL:-$ws/artifacts/models/vlm/runs/v1/merged}"
 vlm_onnx="${SRF_RECYCLING_WS_VLM_ONNX:-}"
-vla_head="${SRF_RECYCLING_WS_VLA_HEAD:-$ws/artifacts/models/vla/runs/v1/head.pt}"
+vla_head="${SRF_RECYCLING_WS_VLA_HEAD:-$ws/artifacts/models/vla/runs/v3/head.pt}"
 log_dir="$ws/artifacts/logs"
 run_dir="$ws/artifacts/run"
 mkdir -p "$log_dir" "$run_dir"
