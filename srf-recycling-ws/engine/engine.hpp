@@ -31,6 +31,8 @@ class CollisionMonitor;
 }
 namespace srf::moveit {
 class MoveGroup;
+class MoveItPlanner;
+class MoveItExecutor;
 }
 namespace srf::nodes::nav2 {
 class BehaviorServer;
@@ -186,6 +188,8 @@ class Engine {
   std::unique_ptr<srf::control::ControlManager> controls_;
   std::unique_ptr<srf::control::ControllerManager> controller_manager_;
   std::unique_ptr<srf::nodes::Ekf> ekf_;
+  std::unique_ptr<srf::moveit::MoveItPlanner> moveit_planner_;
+  std::unique_ptr<srf::moveit::MoveItExecutor> moveit_executor_;
   std::unique_ptr<srf::moveit::MoveGroup> move_group_;
 
   std::unique_ptr<srf::nodes::Cartographer> cartographer_;

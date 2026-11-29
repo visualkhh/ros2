@@ -27,6 +27,8 @@
 #include "srf/nodes/map/map_marker.hpp"
 #include "srf/nodes/map/map_server.hpp"
 #include "srf/nodes/moveit/move_group.hpp"
+#include "srf/nodes/moveit/moveit_executor.hpp"
+#include "srf/nodes/moveit/moveit_planner.hpp"
 #include "srf/nodes/nav2/behavior_server.hpp"
 #include "srf/nodes/nav2/bt_navigator.hpp"
 #include "srf/nodes/nav2/controller_server.hpp"
@@ -344,24 +346,29 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   }
 
   if (options_.enable_moveit) {
+    const std::map<std::string, srf::ParamValue> moveit_parameters{
+        {"base_link", std::string("base_link")},
+        {"tip_link", std::string("end_effector_link")},
+        {"joint_names", std::vector<std::string>{"joint1", "joint2", "joint3", "joint4"}},
+        {"lower_limits", std::vector<double>{-2.827433388230814, -1.790707812546182, -0.9424777960769379, -1.790707812546182}},
+        {"upper_limits", std::vector<double>{2.827433388230814, 1.5707963267948966, 1.382300767579509, 2.0420352248333655}},
+        {"max_joint_speed", 0.35},
+        {"max_joint_accel", 1.0},
+        {"cartesian_speed", 0.08},
+        {"cartesian_accel", 0.25},
+        {"sample_time", 0.05},
+        {"kinematics.plugin", std::string("srf_moveit/ArmChainKinematics")},
+        {"planner.plugin", std::string("srf_moveit/CartesianPlanner")},
+        {"controller_manager.plugin", std::string("srf_moveit/SimpleControllerManager")},
+        {"controller_manager.action",
+         std::string("joint_trajectory_controller/follow_joint_trajectory")}};
+    // nav2처럼 planning(planner)과 실행(executor)을 별도 노드로 나눈다.
+    moveit_planner_ = std::make_unique<srf::moveit::MoveItPlanner>(
+        context_, "moveit_planner", moveit_parameters);
+    moveit_executor_ = std::make_unique<srf::moveit::MoveItExecutor>(
+        context_, "moveit_executor", moveit_parameters);
     move_group_ = std::make_unique<srf::moveit::MoveGroup>(
-        context_, "move_group",
-        std::map<std::string, srf::ParamValue>{
-            {"base_link", std::string("base_link")},
-            {"tip_link", std::string("end_effector_link")},
-            {"joint_names", std::vector<std::string>{"joint1", "joint2", "joint3", "joint4"}},
-            {"lower_limits", std::vector<double>{-2.827433388230814, -1.790707812546182, -0.9424777960769379, -1.790707812546182}},
-            {"upper_limits", std::vector<double>{2.827433388230814, 1.5707963267948966, 1.382300767579509, 2.0420352248333655}},
-            {"max_joint_speed", 0.35},
-            {"max_joint_accel", 1.0},
-            {"cartesian_speed", 0.08},
-            {"cartesian_accel", 0.25},
-            {"sample_time", 0.05},
-            {"kinematics.plugin", std::string("srf_moveit/ArmChainKinematics")},
-            {"planner.plugin", std::string("srf_moveit/CartesianPlanner")},
-            {"controller_manager.plugin", std::string("srf_moveit/SimpleControllerManager")},
-            {"controller_manager.action",
-             std::string("joint_trajectory_controller/follow_joint_trajectory")}});
+        context_, "move_group", moveit_parameters);
   }
 
   if (options_.enable_map) {

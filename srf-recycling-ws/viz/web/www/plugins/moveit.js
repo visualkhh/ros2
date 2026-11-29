@@ -604,10 +604,10 @@ export function init(host) {
     grid.append(wrapper);
     return input;
   };
-  const xInput = numeric('X', 0.334, 0.001);
-  const yInput = numeric('Y', 0.0, 0.001);
-  const zInput = numeric('Z', 0.318, 0.001);
-  const pitchInput = numeric('Pitch', 0.0, 0.1);
+  const xInput = numeric('X', 0.334, 0.0001);
+  const yInput = numeric('Y', 0.0, 0.0001);
+  const zInput = numeric('Z', 0.318, 0.0001);
+  const pitchInput = numeric('Pitch', 0.0, 0.01);
   const gripInput = numeric('Grip', 0.0, 0.1);
   const cartesianRow = document.createElement('label');
   cartesianRow.className = 'moveit-check';
