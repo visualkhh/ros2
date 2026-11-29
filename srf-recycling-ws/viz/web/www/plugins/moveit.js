@@ -14,6 +14,8 @@ export function init(host) {
 
   const camera = { yaw: -0.6, pitch: 0.45, distance: 1.05, tx: 0.15, ty: 0.0, tz: 0.18 };
   let targetScreenPoint = null;
+  let workspacePoints = [];
+  let workspaceKey = '';
   let draggingTarget = false;
   let targetHold = false;       // 드래그 후 서버 target 갱신 전까지 로컬 목표 유지
   let targetHoldKey = '';
@@ -263,6 +265,18 @@ export function init(host) {
           for (let i = 1; i < points.length; ++i) context.lineTo(points[i].x, points[i].y);
           context.stroke();
           context.setLineDash([]);
+        }
+      }
+
+      // 현재 target pitch에서 4DOF wrist가 실제로 닿는 공간. FK 샘플(파란 점).
+      if (workspaceToggle && workspaceToggle.checked) {
+        updateWorkspace();
+        if (workspacePoints.length > 0) {
+          context.fillStyle = 'rgba(90, 170, 255, 0.34)';
+          for (const point of workspacePoints) {
+            const projected = project({ x: point[0], y: point[1], z: point[2] }, width, height);
+            if (projected) context.fillRect(projected.x - 0.9, projected.y - 0.9, 1.8, 1.8);
+          }
         }
       }
 
@@ -582,6 +596,29 @@ export function init(host) {
   cartesian.checked = true;
   cartesianRow.append(cartesian, document.createTextNode('Cartesian'));
   grid.append(cartesianRow);
+  const workspaceRow = document.createElement('label');
+  workspaceRow.className = 'moveit-check';
+  const workspaceToggle = document.createElement('input');
+  workspaceToggle.type = 'checkbox';
+  workspaceToggle.checked = true;
+  workspaceRow.append(workspaceToggle, document.createTextNode('접근 가능 공간'));
+  grid.append(workspaceRow);
+  workspaceToggle.addEventListener('change', () => { workspaceKey = ''; });
+  function updateWorkspace() {
+    if (!workspaceToggle.checked) {
+      workspacePoints = [];
+      workspaceKey = 'off';
+      return;
+    }
+    const pitchDeg = Number(pitchInput.value) || 0;
+    const x = Number(xInput.value) || 0;
+    const y = Number(yInput.value) || 0;
+    const q1 = Math.atan2(y + 0.000230, x - 0.059985);
+    const key = `${pitchDeg.toFixed(1)}|${q1.toFixed(2)}`;
+    if (key === workspaceKey) return;
+    workspaceKey = key;
+    workspacePoints = host.urdfWorkspace ? host.urdfWorkspace(pitchDeg * Math.PI / 180, q1, 14) : [];
+  }
 
   let updating = false;
   let targetInitialized = false;
