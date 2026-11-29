@@ -53,12 +53,18 @@ struct FakeVlm : srf::Node {
   std::mutex mutex;
   std::deque<std::string> answers;
   std::unique_ptr<StringServer> server;
+  std::unique_ptr<StringServer> query;
+  std::string query_answer = "yes";
   explicit FakeVlm(srf::Context& c, std::deque<std::string> a) : Node(c, "vlm"), answers(std::move(a)) {
     server = std::make_unique<StringServer>(c, "vlm/select", [this](auto&) {
       std::lock_guard<std::mutex> lock(mutex);
       std::string answer = answers.empty() ? R"({"decision":"hold","reason":"absent"})" : answers.front();
       if (!answers.empty()) answers.pop_front();
       return srf::msgs::String{answer};
+    });
+    query = std::make_unique<StringServer>(c, "vlm/query", [this](auto&) {
+      std::lock_guard<std::mutex> lock(mutex);
+      return srf::msgs::String{query_answer};
     });
   }
 };
@@ -67,15 +73,21 @@ struct FakeVlm : srf::Node {
 struct FakeVla : srf::Node {
   std::mutex mutex;
   std::vector<std::string> goals;
+  int fail_next = 0;
   std::unique_ptr<StringServer> server;
   explicit FakeVla(srf::Context& c) : Node(c, "vla") {
     server = std::make_unique<StringServer>(c, "vla/execute", [this](auto& handle) {
+      bool fail = false;
       {
         std::lock_guard<std::mutex> lock(mutex);
         goals.push_back(handle.goal().data);
+        if (fail_next > 0) {
+          --fail_next;
+          fail = true;
+        }
       }
       handle.publish_feedback(srf::msgs::String{R"({"step":0})"});
-      return srf::msgs::String{R"({"ok":true})"};
+      return srf::msgs::String{fail ? R"({"ok":false,"error":"injected"})" : R"({"ok":true})"};
     });
   }
 };
@@ -117,7 +129,8 @@ std::string run_prompt(srf::Context& context, const std::string& text) {
   std::string final_status;
   auto sub = client.subscribe<srf::msgs::String>("prompt/status", [&](const srf::msgs::String& m) {
     if (m.data.find("\"stage\":\"done\"") != std::string::npos || m.data.find("\"stage\":\"error\"") != std::string::npos ||
-        m.data.find("\"stage\":\"hold\"") != std::string::npos) {
+        m.data.find("\"stage\":\"hold\"") != std::string::npos ||
+        m.data.find("\"stage\":\"unverified\"") != std::string::npos) {
       std::lock_guard<std::mutex> lock(mutex);
       final_status = m.data;
     }
@@ -866,6 +879,44 @@ SRF_TEST(coordinator_sort_retries_vlm_absent_then_selects) {
   CHECK_NEAR(1.0, done["placed"]["can"].as_double(), 1e-9);
   std::lock_guard<std::mutex> lock(vla.mutex);
   CHECK_EQ(std::size_t{2}, vla.goals.size());  // pick + place
+}
+
+SRF_TEST(coordinator_sort_retries_pick_then_verifies) {
+  srf::Context context;
+  srf::Node map(context, "map_marker");
+  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(5), srf::QOS_LATCHED);
+  FakeLlm llm(context, R"({"intent":"sort","target":"can","where":"here"})");
+  const std::string can = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})";
+  FakeVlm vlm(context, {can});
+  FakeVla vla(context);
+  vla.fail_next = 1;
+  FakeNav nav(context);
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto done = srf::Json::parse(run_prompt(context, "앞에 있는 캔을 주워 분리수거해")).value_or(srf::Json());
+  CHECK_EQ(std::string("done"), done["stage"].as_string());
+  CHECK_NEAR(1.0, done["placed"]["can"].as_double(), 1e-9);
+  std::lock_guard<std::mutex> lock(vla.mutex);
+  CHECK_EQ(std::size_t{3}, vla.goals.size());  // pick 실패 1 + pick 성공 1 + place 1
+}
+
+SRF_TEST(coordinator_sort_unverified_when_camera_says_no) {
+  srf::Context context;
+  srf::Node map(context, "map_marker");
+  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(5), srf::QOS_LATCHED);
+  FakeLlm llm(context, R"({"intent":"sort","target":"can","where":"here"})");
+  const std::string can = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})";
+  FakeVlm vlm(context, {can});
+  vlm.query_answer = "no";
+  FakeVla vla(context);
+  FakeNav nav(context);
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto done = srf::Json::parse(run_prompt(context, "앞에 있는 캔을 주워 분리수거해")).value_or(srf::Json());
+  CHECK_EQ(std::string("unverified"), done["stage"].as_string());
+  CHECK(!done["placed"].contains("can"));  // 확인 못 했으면 성공으로 세지 않는다
 }
 
 SRF_TEST(coordinator_sort_holds_when_bin_full_by_default) {

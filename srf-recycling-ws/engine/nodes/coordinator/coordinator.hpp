@@ -86,6 +86,7 @@ class Coordinator final : public srf::Node {
 
   // ---- 스킬 ----
   void sort(const std::string& target, const std::string& where, const std::string& when_bin_full);
+  [[nodiscard]] bool verify_place(const std::string& category, srf::Json& detail, std::string& error);
   bool press_button(const std::string& action, std::size_t step_offset, std::string& error);
   void run(const srf::Json& plan);
   void explore();

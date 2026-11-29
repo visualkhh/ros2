@@ -243,7 +243,8 @@ void Coordinator::report(const std::string& requested, srf::Json fields) {
   out["stage"] = stage;
   const std::string json = out.dump();
   std::lock_guard<std::mutex> lock(task_mutex_);
-  const bool final = stage == "done" || stage == "error" || stage == "hold" || stage == "cancelled";
+  const bool final = stage == "done" || stage == "error" || stage == "hold" || stage == "cancelled" ||
+                     stage == "unverified";
   if (final) final_json_ = json;
   // 진행은 같은 단계면 0.3 s 에 한 번만 (nav2·VLA 피드백이 수십 Hz 라 화면·기록이 넘친다). 끝·단계 변화·계획은 늘 보낸다.
   const double t = now();
@@ -315,7 +316,10 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
   {
     std::lock_guard<std::mutex> lock(task_mutex_);
     const std::string stage = parsed(final_json_)["stage"].as_string("done");
-    finish_plan(handle.is_cancel_requested() ? "cancelled" : stage == "done" ? "done" : stage == "hold" ? "hold" : "failed");
+    finish_plan(handle.is_cancel_requested() ? "cancelled"
+                : stage == "done"            ? "done"
+                : stage == "hold" || stage == "unverified" ? "hold"
+                                             : "failed");
   }
   std::lock_guard<std::mutex> lock(task_mutex_);
   current_ = nullptr;
@@ -555,7 +559,8 @@ void Coordinator::sort(const std::string& target, const std::string& where, cons
     const std::string r = "#" + std::to_string(round + 1) + " ";
     const std::size_t s_nav = add_step(r + (here ? "지금 자리에서" : "작업 매트로 이동")),
                       s_select = add_step(r + "VLM 고르기 (보류면 멈춤)"), s_pick = add_step(r + "VLA 집기"),
-                      s_bin = add_step(r + "바구니로 이동"), s_place = add_step(r + "VLA 넣기");
+                      s_bin = add_step(r + "바구니로 이동"), s_place = add_step(r + "VLA 넣기"),
+                      s_verify = add_step(r + "배치 확인 (새 관측)");
     step(s_nav, "running");
     if (!here && !navigate_to_marker("work_mat_approach", error)) {
       step(s_nav, "failed", srf::Json(error));
@@ -630,40 +635,91 @@ void Coordinator::sort(const std::string& target, const std::string& where, cons
       report("hold", summary({{"reason", "no_depth"}, {"vlm", selected}}));
       return;
     }
-    report("picking", fields({{"category", category}, {"vlm", selected}}));
     step(s_pick, "running");
-    if (!vla_execute(fields({{"kind", "pick"}, {"instruction", std::string("pick up the ") + category_word(category)},
-                             {"target_xyz", selected["target_xyz"]}, {"bin", "bin_" + category}})
-                         .dump(),
-                     error)) {
-      step(s_pick, "failed", srf::Json(error));
+    bool picked = false;
+    int pick_attempts = 0;
+    // 집기 실패는 현재 상태를 다시 보며 최대 2회 더 시도한다 (발제 재시도 규칙).
+    for (; pick_attempts < 3; ++pick_attempts) {
+      report("picking", fields({{"category", category}, {"vlm", selected},
+                                {"attempt", static_cast<std::int64_t>(pick_attempts + 1)}}));
+      picked = vla_execute(fields({{"kind", "pick"}, {"instruction", std::string("pick up the ") + category_word(category)},
+                                   {"target_xyz", selected["target_xyz"]}, {"bin", "bin_" + category}})
+                               .dump(),
+                           error)
+                   .has_value();
+      if (picked || cancelled()) break;
+      if (pick_attempts < 2) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      }
+    }
+    if (!picked) {
+      step(s_pick, "failed", fields({{"error", error}, {"attempts", static_cast<std::int64_t>(pick_attempts + 1)}}));
       report("error", summary({{"error", "집기 실패: " + error}}));
       return;
     }
-    step(s_pick, "done");
+    step(s_pick, "done", fields({{"attempts", static_cast<std::int64_t>(pick_attempts + 1)}}));
     step(s_bin, "running");
     if (!navigate_to_marker("bin_" + category + "_approach", error)) {
       report("error", summary({{"error", error}}));
       return;
     }
     step(s_bin, "done");
-    report("placing", fields({{"category", category}}));
     step(s_place, "running");
-    if (!vla_execute(fields({{"kind", "place"},
-                             {"instruction", std::string("put the ") + category_word(category) + " in the " + category + " bin"},
-                             {"bin", "bin_" + category}})
-                         .dump(),
-                     error)) {
-      step(s_place, "failed", srf::Json(error));
+    bool placed_ok = false;
+    int place_attempts = 0;
+    for (; place_attempts < 3; ++place_attempts) {
+      report("placing", fields({{"category", category}, {"attempt", static_cast<std::int64_t>(place_attempts + 1)}}));
+      placed_ok = vla_execute(fields({{"kind", "place"},
+                                      {"instruction", std::string("put the ") + category_word(category) + " in the " + category + " bin"},
+                                      {"bin", "bin_" + category}})
+                                  .dump(),
+                              error)
+                      .has_value();
+      if (placed_ok || cancelled()) break;
+      if (place_attempts < 2) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      }
+    }
+    if (!placed_ok) {
+      step(s_place, "failed", fields({{"error", error}, {"attempts", static_cast<std::int64_t>(place_attempts + 1)}}));
       report("error", summary({{"error", "넣기 실패: " + error}}));
       return;
     }
-    step(s_place, "done");
+    step(s_place, "done", fields({{"attempts", static_cast<std::int64_t>(place_attempts + 1)}}));
+    // 새 관측으로 바구니 안/그리퍼 분리를 확인한다. 못 하면 성공으로 세지 않는다.
+    step(s_verify, "running");
+    srf::Json verification;
+    std::string verify_error;
+    if (!verify_place(category, verification, verify_error)) {
+      step(s_verify, "unverified", fields({{"error", verify_error}, {"vlm", verification}}));
+      report("unverified", summary({{"reason", "verify_failed"}, {"category", category}, {"vlm", verification}}));
+      return;
+    }
+    step(s_verify, "done", verification);
     placed[category] = placed[category].as_double() + 1;
     ++bin_counts_[bin];
-    report("placed", summary({}));
+    report("placed", summary({{"verified", true}}));
   }
   report("done", summary({{"finished", "limit"}}));
+}
+
+bool Coordinator::verify_place(const std::string& category, srf::Json& detail, std::string& error) {
+  const std::string question =
+      "Is the " + std::string(category_word(category)) + " inside the " + category + " bin? Answer yes or no.";
+  error.clear();
+  const std::string answer = ask("vlm/query", question, 30.0, error, [this] { return cancelled(); });
+  if (!error.empty()) {
+    return false;
+  }
+  std::string lowered = answer;
+  for (char& character : lowered) {
+    character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+  }
+  const bool verified = lowered.find("yes") != std::string::npos ||
+                        lowered.find("true") != std::string::npos ||
+                        lowered.find("예") != std::string::npos;
+  detail = fields({{"question", question}, {"answer", answer}, {"verified", verified}});
+  return verified;
 }
 
 // 탐사: 지도를 새로 만들며(SLAM) 프론티어를 따라 돌아다니고, 본 것을 지도 마커로 계속 고친다.

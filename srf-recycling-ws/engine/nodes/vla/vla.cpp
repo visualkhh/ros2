@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <thread>
 #include <utility>
 
@@ -317,6 +318,17 @@ srf::msgs::String Vla::execute(Handle& handle) {
   const auto started = std::chrono::steady_clock::now();
   const auto period = std::chrono::duration<double>(options_.period_s);
   int step = 0, still = 0, requests = 0;
+  double best_distance = std::numeric_limits<double>::infinity();
+  int no_progress = 0;
+  const auto goal_distance = [&](const srf::Json& state) -> std::optional<double> {
+    const auto& ee = state["ee"].as_array();
+    const auto& goal = kind == "pick" ? state["target_xyz"].as_array() : state["bin_xyz"].as_array();
+    if (ee.size() < 3 || goal.size() < 3) return std::nullopt;
+    const double dx = ee[0].as_double() - goal[0].as_double();
+    const double dy = ee[1].as_double() - goal[1].as_double();
+    const double dz = ee[2].as_double() - goal[2].as_double();
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+  };
   bool buzzer_on = false;
   std::string clipped_log;
   while (true) {
@@ -329,6 +341,21 @@ srf::msgs::String Vla::execute(Handle& handle) {
     }
     const auto state = state_json(target_odom, bin, error);
     if (!state) return failure(error);
+    if (const auto distance = goal_distance(*state)) {
+      if (*distance < best_distance - 0.005) {
+        best_distance = *distance;
+        no_progress = 0;
+      } else {
+        ++no_progress;
+      }
+      if (no_progress >= 10) {
+        srf::Json extra = srf::Json::object();
+        extra["error"] = "목표에 접근하지 못함";
+        extra["distance"] = *distance;
+        extra["steps"] = step;
+        return result(false, std::move(extra));
+      }
+    }
     const auto chunk = request(instruction, *state, error);
     if (!chunk) return failure(error);
     ++requests;
