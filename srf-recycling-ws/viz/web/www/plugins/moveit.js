@@ -427,7 +427,6 @@ export function init(host) {
         const point = project(pose, width, height);
         if (point) {
           targetScreenPoint = point;
-          window.__targetPoint = point;
           // Qt Viz처럼 목표 자세 평면에 놓인 동그란 판(링) + 3축으로 그린다.
           // 드래그/입력 중에는 로컬 pitch로 즉시 회전한다 (응답 대기 없음).
           const r = followCurrent ? localRotation(pose.x, pose.y, currentPitch)
@@ -840,13 +839,8 @@ export function init(host) {
     const localY = event.clientY - rect.top;
     const hit = targetScreenPoint !== null &&
       Math.hypot(localX - targetScreenPoint.x, localY - targetScreenPoint.y) <= 34;
-    if (hit && followCurrent && currentTcp) {
-      updating = true;
-      xInput.value = String(currentTcp.x);
-      yInput.value = String(currentTcp.y);
-      zInput.value = String(currentTcp.z);
-      pitchInput.value = String(currentPitch);
-      updating = false;
+    if (hit && followCurrent) {
+      // 필드는 state 핸들러가 현재 TCP로 계속 맞춰 놓았다. 여기서는 추적만 끈다.
       followCurrent = false;
     }
     dragView = true;
@@ -857,7 +851,6 @@ export function init(host) {
     dragAxis = null;
     dragLast = { x: event.clientX, y: event.clientY };
     draggingTarget = dragMode !== 'orbit';
-    window.__dragDebug = { phase: 'down', hit, dragMode, localX, localY, targetScreenPoint };
     canvas.setPointerCapture(event.pointerId);
     event.preventDefault();
   });
@@ -910,7 +903,6 @@ export function init(host) {
     if (dragMode !== 'orbit') {
       lastLocalEdit = performance.now();
     }
-    window.__dragDebug = { phase: 'move', dragMode, dx, dy, x: xInput.value, y: yInput.value, z: zInput.value }; 
     event.preventDefault();
   });
   canvas.addEventListener('pointerup', (event) => {
@@ -920,7 +912,6 @@ export function init(host) {
       targetHoldKey = targetKey(host.latest('moveit_target_pose'));
       schedulePreview();
     }
-    window.__dragDebug = { phase: 'up', dragMode, x: xInput.value, y: yInput.value };
     dragView = false;
     draggingTarget = false;
     event.preventDefault();
