@@ -97,3 +97,11 @@
 - VLM은 640x480에서도 정상 캔을 3회 연속 absent로 보류했다. v1 test select 40.5%와 일치하는 붕괴.
 - VLA press/pick은 120 s 안에 완료되지 않는다. v1/v3 모두 전진만 하거나 그리퍼만 닫는다.
 - 따라서 "캔 1개 → 캔 바구니" 전체 공정은 VLM 선택 단계에서 멈춘다. VLA까지 도달한 회차도 pick이 held를 만들지 못했다.
+
+## VLA arm_speed 실측
+
+- v3 head(9출력)로 press goal 실행 중 `arm_joint_command`가 **17~19 Hz**(50 ms 간격)로 publish됨.
+  기존 4 Hz 위치 명령을 `arm_speed` 한계로 50 ms 보간하는 경로가 실제로 동작한다.
+- feedback 원출력: `v=0.0526, w=-0.0025, gripper=-0.0034, speed=0.3079`.
+- v1 head(8출력)도 C++ 노드가 받아 speed 기본 0.8로 실행한다(하위호환).
+- 단, press 동작 자체는 120 s 안에 버튼을 누르지 못했다(모델 정책 문제, 위 2절).
