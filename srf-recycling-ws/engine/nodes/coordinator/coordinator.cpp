@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <ctime>
 #include <exception>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -82,6 +83,15 @@ std::optional<srf::Json> rule_plan(const std::string& text) {
   }
   if ((has("작업매트") || has("매트") || has("작업대")) && (has("가") || has("이동"))) {
     return make({{"intent", "go_to"}, {"name", "work_mat"}});
+  }
+  if ((has("수거함") || has("바구니") || has("분리수거함")) && (has("가") || has("이동"))) {
+    const char* bin = has("페트") ? "bin_pet" : has("종이") ? "bin_paper" : has("캔") ? "bin_can" : nullptr;
+    if (bin != nullptr) {
+      return make({{"intent", "go_to"}, {"name", bin}});
+    }
+  }
+  if (has("호출패널") && (has("가") || has("이동"))) {
+    return make({{"intent", "go_to"}, {"name", "call_panel"}});
   }
   if (has("충전소") && has("기억")) {
     return make({{"intent", "remember_place"}, {"name", "충전소"}, {"role", "place"}});
@@ -320,11 +330,21 @@ void Coordinator::wait_drive() {
 
 bool Coordinator::navigate_to_marker(const std::string& marker, std::string& error) {
   srf::msgs::MapMarker target;
+  std::string actual = marker;
   {
     std::lock_guard<std::mutex> lock(markers_mutex_);
-    const auto* found = markers_seen_ ? srf::nodes::find_marker(markers_, marker) : nullptr;
+    if (markers_seen_) {
+      // 바구니/매트/패널 중심은 로봇이 들어갈 수 없는 물체 위치다. 앞(approach) 마커로 간다.
+      static const std::set<std::string> kNeedApproach{"work_mat", "bin_can", "bin_pet", "bin_paper",
+                                                        "call_panel", "button_supply", "button_empty"};
+      if (kNeedApproach.count(marker) != 0 &&
+          srf::nodes::find_marker(markers_, marker + "_approach") != nullptr) {
+        actual = marker + "_approach";
+      }
+    }
+    const auto* found = markers_seen_ ? srf::nodes::find_marker(markers_, actual) : nullptr;
     if (found == nullptr) {
-      error = "지도 마커가 없다: " + marker;
+      error = "지도 마커가 없다: " + actual;
       return false;
     }
     target = *found;
@@ -332,10 +352,10 @@ bool Coordinator::navigate_to_marker(const std::string& marker, std::string& err
   srf::msgs::nav2::NavigateToPoseGoal goal;
   goal.pose.header = srf::msgs::Header{now(), target.frame_id.empty() ? "map" : target.frame_id};
   goal.pose.pose = target.pose;
-  report("navigating", fields({{"marker", marker}}));
+  report("navigating", fields({{"marker", actual}}));
   try {
-    const auto handle = nav_->send_goal(goal, [this, marker](const srf::msgs::nav2::NavigateToPoseFeedback& feedback) {
-      report("navigating", fields({{"marker", marker}, {"remaining", feedback.distance_remaining}}));
+    const auto handle = nav_->send_goal(goal, [this, actual](const srf::msgs::nav2::NavigateToPoseFeedback& feedback) {
+      report("navigating", fields({{"marker", actual}, {"remaining", feedback.distance_remaining}}));
     });
     {
       std::lock_guard<std::mutex> lock(move_mutex_);
@@ -349,10 +369,10 @@ bool Coordinator::navigate_to_marker(const std::string& marker, std::string& err
     if (result.status == srf::GoalStatus::Succeeded) return true;
     if (result.status == srf::GoalStatus::Accepted) {  // 시간 안에 끝을 안 알렸다 → 뒤늦게 움직이지 않게 취소
       nav_->cancel(handle->goal_id());
-      error = "이동 응답 없음 (180 s): " + marker;
+      error = "이동 응답 없음 (180 s): " + actual;
       return false;
     }
-    error = cancelled() ? "취소" : "이동 실패: " + marker;
+    error = cancelled() ? "취소" : "이동 실패: " + actual;
     if (const auto* nav = std::any_cast<srf::msgs::nav2::NavigateToPoseResult>(&result.result);
         nav != nullptr && !nav->error_msg.empty()) {
       error += " (" + nav->error_msg + ")";

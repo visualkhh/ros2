@@ -517,6 +517,7 @@ SRF_TEST(coordinator_rule_plan_overrides_llm_misroute) {
   CHECK_EQ(std::string("save_map"), save["plan"]["intent"].as_string());
   const auto dance = preview("춤춰");
   CHECK_EQ(std::string("dance"), dance["plan"]["intent"].as_string());
+
 }
 
 SRF_TEST(coordinator_cancel_stops_current_task_only) {
