@@ -649,6 +649,14 @@ void Coordinator::sort(const std::string& target, const std::string& where, cons
                    .has_value();
       if (picked || cancelled()) break;
       if (pick_attempts < 2) {
+        // 다시 본다: 놓친 뒤 물체가 굴렀거나 처음 위치가 틀렸을 수 있다. 같은 분류면 새 위치로 고친다.
+        std::string observe_error;
+        const srf::Json again = parsed(ask("vlm/select", fields({{"target", target}}).dump(), 60.0, observe_error,
+                                           [this] { return cancelled(); }));
+        if (observe_error.empty() && again["decision"].as_string("hold") == "select" &&
+            again["target_xyz"].as_array().size() == 3 && again["target"]["category"].as_string() == category) {
+          selected = again;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
       }
     }

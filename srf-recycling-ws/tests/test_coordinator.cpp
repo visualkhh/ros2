@@ -901,6 +901,27 @@ SRF_TEST(coordinator_sort_retries_pick_then_verifies) {
   CHECK_EQ(std::size_t{3}, vla.goals.size());  // pick 실패 1 + pick 성공 1 + place 1
 }
 
+SRF_TEST(coordinator_sort_repicks_with_fresh_target_after_failure) {
+  srf::Context context;
+  srf::Node map(context, "map_marker");
+  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(5), srf::QOS_LATCHED);
+  FakeLlm llm(context, R"({"intent":"sort","target":"can","where":"here"})");
+  const std::string first = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})";
+  const std::string second = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[5,6,7,8]},"target_xyz":[0.4,0.1,0.03]})";
+  FakeVlm vlm(context, {first, second});
+  FakeVla vla(context);
+  vla.fail_next = 1;
+  FakeNav nav(context);
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto done = srf::Json::parse(run_prompt(context, "앞에 있는 캔을 주워 분리수거해")).value_or(srf::Json());
+  CHECK_EQ(std::string("done"), done["stage"].as_string());
+  std::lock_guard<std::mutex> lock(vla.mutex);
+  CHECK_EQ(std::size_t{3}, vla.goals.size());
+  CHECK(vla.goals[1].find("0.4") != std::string::npos);  // 두 번째 pick 은 새 관측 위치
+}
+
 SRF_TEST(coordinator_sort_unverified_when_camera_says_no) {
   srf::Context context;
   srf::Node map(context, "map_marker");
