@@ -23,6 +23,8 @@ namespace srf_recycling_ws {
 // action: llm/parse (goal String 문장 → feedback String {"stage":"thinking"} →
 //                    result String JSON {"ok","source":"llm","model","plan":{...}} | {"ok":false,"error"})
 //   취소하면 결과를 버린다 (Ollama HTTP 는 끝까지 기다리지만 coordinator 는 바로 다음으로 간다).
+// action: llm/ask (goal String 질문 → result String JSON {"ok":true,"answer":"..."} | {"ok":false,"error"})
+//   카메라 프레임을 그대로 넣고 자유롭게 답한다 (JSON 스키마 없음). 물체 선택/bbox 는 vlm/select·detect 가 맡는다.
 class Llm final : public srf::Node {
  public:
   Llm(srf::Context& context, std::string url, std::string model, double timeout_s,
@@ -34,6 +36,8 @@ class Llm final : public srf::Node {
 
   // 문장 하나를 해석한다 (서비스와 시험이 같이 쓴다).
   [[nodiscard]] std::string parse(const std::string& text);
+  // 카메라 프레임 + 질문 → 자유 답변 (JSON {"ok":true,"answer":...} 문자열).
+  [[nodiscard]] std::string answer_question(const std::string& question);
   // 지금 상태로 만든 시스템 프롬프트·스키마 (시험·디버그용)
   [[nodiscard]] std::string system_prompt();
   [[nodiscard]] srf::Json schema();
@@ -42,6 +46,7 @@ class Llm final : public srf::Node {
   using Server = srf::ActionServer<srf::msgs::String, srf::msgs::String, srf::msgs::String>;
   std::unique_ptr<OllamaClient> client_;
   std::unique_ptr<Server> server_;
+  std::unique_ptr<Server> ask_server_;
   std::string model_;
   std::string camera_topic_;
   bool include_image_ = true;

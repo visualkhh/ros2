@@ -104,7 +104,7 @@ Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::Param
       });
   // 작업 취소는 action 취소 (coordinator/task 의 goal 을 cancel) — 별도 서비스 없음. 지금 goal id 는 coordinator/plan 에.
   // 미리 보기 (action): 실행하지 않고 해석·단계 목록만. 진행(thinking) → 결과 {"ok","plan","steps"}
-  for (const char* name : {"llm/parse", "vlm/query", "vlm/select", "vlm/detect"}) {
+  for (const char* name : {"llm/parse", "llm/ask", "vlm/query", "vlm/select", "vlm/detect"}) {
     asks_[name] = std::make_unique<StringClient>(context, name);
   }
   preview_server_ = std::make_unique<TaskServer>(context, "coordinator/preview", [this](TaskHandle& handle) {
@@ -1300,11 +1300,21 @@ void Coordinator::dispatch(const std::string& intent, double meters,
     return;
   }
   if (intent == "vlm_query") {
-    std::string error;    const std::string payload = fields({{"question", question}}).dump();
-    const std::string answer = ask("vlm/query", payload, 60.0, error, [this] { return cancelled(); });
-    if (!error.empty()) {      report("error", fields({{"error", error}}));
+    // 자유 질문은 일반 VLM(gemma3, llm/ask)이 카메라 프레임을 보고 답한다.
+    // 물체 선택·개수·bbox 같은 구조화 작업은 pick/explore 가 vlm/select·vlm/detect(SmolVLM)로 따로 부른다.
+    std::string error;
+    const std::string raw = ask("llm/ask", question, 60.0, error, [this] { return cancelled(); });
+    if (!error.empty()) {
+      report("error", fields({{"error", error}}));
       return;
-    }    report("done", fields({{"tool", "vlm_query"}, {"answer", answer}}));
+    }
+    const srf::Json reply = srf::Json::parse(raw).value_or(srf::Json());
+    if (reply.is_object() && !reply["ok"].as_bool(true)) {
+      report("error", fields({{"error", reply["error"].as_string("VLM 답 실패")}}));
+      return;
+    }
+    const std::string answer = reply.is_object() ? reply["answer"].as_string(raw) : raw;
+    report("done", fields({{"tool", "vlm_query"}, {"answer", answer}}));
     return;
   }
   report("error", fields({{"tool", intent}, {"error", "실행할 수 없는 스킬: " + intent}}));

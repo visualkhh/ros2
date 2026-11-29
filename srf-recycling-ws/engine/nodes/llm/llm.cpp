@@ -6,6 +6,11 @@
 #include <sstream>
 #include <utility>
 
+#ifdef SRF_RECYCLING_WS_HAS_OPENCV
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+#endif
+
 #include "srf/tf/math.hpp"
 #include "srf/util/base64.hpp"
 #include "srf/util/strings.hpp"
@@ -21,6 +26,30 @@ std::string failure(const std::string& error) {
   out["ok"] = false;
   out["error"] = error;
   return out.dump();
+}
+
+// 카메라 프레임 → Ollama images[] 용 base64. 실기는 JPEG, 시뮬레이터는 RGB8 이라
+//   OpenCV 가 있으면 JPEG 로 바꿔 보낸다 (없으면 JPEG/PNG 만 그대로).
+std::string encode_image(const srf::msgs::Image& image) {
+  if (image.data.empty()) return {};
+  if (image.encoding == "jpeg" || image.encoding == "jpg" || image.encoding == "png") {
+    return srf::base64::encode(image.data);
+  }
+#ifdef SRF_RECYCLING_WS_HAS_OPENCV
+  if (image.encoding == "rgb8" && image.width > 0 && image.height > 0) {
+    try {
+      const std::uint32_t step = image.step > 0 ? image.step : image.width * 3;
+      cv::Mat rgb(static_cast<int>(image.height), static_cast<int>(image.width), CV_8UC3,
+                  const_cast<std::uint8_t*>(image.data.data()), static_cast<std::size_t>(step));
+      std::vector<uchar> jpeg;
+      if (cv::imencode(".jpg", rgb, jpeg, {cv::IMWRITE_JPEG_QUALITY, 85})) {
+        return srf::base64::encode(jpeg.data(), jpeg.size());
+      }
+    } catch (const std::exception&) {
+    }
+  }
+#endif
+  return {};
 }
 
 constexpr const char* kRole =
@@ -42,6 +71,11 @@ go_to needs a name from the known places list; remember_place and save_map take 
 (never copy a known place name for them). Follow the examples: they show the exact JSON for typical requests.
 Example of something no skill does: "오늘 날씨 어때?" -> {"intent":"unsupported","reason":"날씨는 알 수 없어요"}
 Reply with the JSON object only.)";
+
+// 자유 질문용. 스키마 없이 카메라 프레임을 그대로 보고 답한다.
+constexpr const char* kQaRole =
+    "너는 로봇의 카메라 화면을 보는 도우미다. 이미지에서 실제로 보이는 것만 한국어로 간단히 답한다. "
+    "보이지 않거나 확실하지 않으면 모른다고 한다. 추측하거나 일반 상식을 섞지 않는다. 두세 문장 이내.";
 
 }  // namespace
 
@@ -80,10 +114,19 @@ Llm::Llm(srf::Context& context, std::string url, std::string model, double timeo
     if (handle.is_cancel_requested()) reply = failure("취소");
     return srf::msgs::String{reply};
   });
-  logger().info("Llm: ready (action=llm/parse, model=%s) — 규칙 없이 LLM 만", model_.c_str());
+  ask_server_ = std::make_unique<Server>(context, "llm/ask", [this](auto& handle) {
+    const std::string question = srf::strings::trim(handle.goal().data);
+    if (question.empty()) return srf::msgs::String{failure("빈 질문")};
+    handle.publish_feedback(srf::msgs::String{R"({"stage":"seeing"})"});
+    std::string reply = answer_question(question);
+    if (handle.is_cancel_requested()) reply = failure("취소");
+    return srf::msgs::String{reply};
+  });
+  logger().info("Llm: ready (action=llm/parse|llm/ask, model=%s) — 규칙 없이 LLM 만", model_.c_str());
 }
 
 Llm::~Llm() {
+  ask_server_.reset();
   server_.reset();
   shutdown();
 }
@@ -190,10 +233,7 @@ std::string Llm::parse(const std::string& text) {
   std::string image_b64;
   if (include_image_) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (image_seen_ && (image_.encoding == "jpeg" || image_.encoding == "jpg" || image_.encoding == "png") &&
-        !image_.data.empty()) {
-      image_b64 = srf::base64::encode(image_.data);
-    }
+    if (image_seen_) image_b64 = encode_image(image_);
   }
   const OllamaReply reply = client_->chat(system_prompt(), text, schema().dump(), image_b64);
   if (!reply.ok) return failure("LLM: " + reply.error);
@@ -211,6 +251,23 @@ std::string Llm::parse(const std::string& text) {
   out["source"] = "llm";
   out["model"] = model_;
   out["plan"] = *plan;
+  return out.dump();
+}
+
+std::string Llm::answer_question(const std::string& question) {
+  std::string image_b64;
+  if (include_image_) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (image_seen_) image_b64 = encode_image(image_);
+  }
+  if (image_b64.empty()) return failure("카메라 프레임이 아직 없다");
+  const OllamaReply reply = client_->chat(kQaRole, question, "", image_b64);
+  if (!reply.ok) return failure("LLM: " + reply.error);
+  const std::string answer = srf::strings::trim(reply.content);
+  if (answer.empty()) return failure("빈 답");
+  srf::Json out = srf::Json::object();
+  out["ok"] = true;
+  out["answer"] = answer;
   return out.dump();
 }
 

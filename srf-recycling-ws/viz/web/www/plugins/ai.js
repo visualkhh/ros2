@@ -123,7 +123,19 @@ export function init(host) {
 
   // ---- 지금 작업 ----
   title(body, '지금 작업');
-  const taskRow = row(body, '명령');
+  // 상태·진행·해석이 어느 명령에 대한 것인지 한눈에 보이게 명령을 헤더로 둔다.
+  const taskHead = element('div');
+  taskHead.style.cssText =
+    'font-weight:600; padding:2px 0 4px; border-bottom:1px solid var(--line); margin-bottom:4px; color:var(--text);';
+  taskHead.textContent = '아직 작업 없음';
+  body.append(taskHead);
+  let activeTaskId = null;
+  let activeTaskText = '';
+  const setTask = (id, text) => {
+    if (id !== undefined && id !== null) activeTaskId = id;
+    if (text) activeTaskText = text;
+    taskHead.textContent = activeTaskId === null ? '아직 작업 없음' : `#${activeTaskId} ${activeTaskText}`.trim();
+  };
   const stateRow = row(body, '상태');
   const progressRow = row(body, '진행');
   progressRow.classList.add('nowrap');
@@ -205,7 +217,7 @@ export function init(host) {
         setLevel(reply, `거부: ${(result && result.error) || '알 수 없음'}`, 'bad');
         return;
       }
-      setLevel(reply, result.tool === 'stop' ? '정지' : `접수 ${result.goal_id || ''}`, 'ok');
+      setLevel(reply, `${result.tool === 'stop' ? '정지' : `접수: ${text}`}${result.goal_id ? ` (${result.goal_id})` : ''}`, 'ok');
       previewBox.style.display = 'none';
     } catch (error) {
       setLevel(reply, `RPC 실패: ${error.message}`, 'bad');
@@ -259,8 +271,15 @@ export function init(host) {
   host.onTopic('coordinator/plan', (message) => {
     let plan;
     try { plan = JSON.parse(message.data); } catch { return; }
+    if (plan.task_id !== undefined && plan.task_id !== null) {
+      const same = activeTaskId !== null && String(plan.task_id) === String(activeTaskId);
+      // 래치된 지난 작업의 계획(끝난 상태)은 현재 작업 화면에 섞지 않는다.
+      if (!same && plan.state !== 'running') return;
+      setTask(plan.task_id, plan.text);
+    }
+    setTask(plan.task_id, plan.text);
     renderSteps(stepList, plan.steps);
-    if (plan.args) setLevel(planRow, JSON.stringify(plan.args), plan.intent === 'unsupported' ? 'bad' : '');
+    setLevel(planRow, plan.args ? JSON.stringify(plan.args) : '-', plan.intent === 'unsupported' ? 'bad' : '');
   }, { kind: 2, qos: 'latched' });
 
   // 진행·결과는 coordinator/status (사람이 보낸 것·스케줄이 보낸 것 모두)
@@ -268,8 +287,16 @@ export function init(host) {
     let event;
     try { event = JSON.parse(message.data); } catch { return; }
     if (event.stage === 'steps') return;  // 단계는 coordinator/plan 으로 그린다
+    const sameTask = event.task_id === undefined || activeTaskId === null || String(event.task_id) === String(activeTaskId);
+    if (!sameTask) {
+      // 새 작업: 지난 작업의 해석·계획·진행이 새 명령 밑에 남지 않게 지운다.
+      setLevel(planRow, '-');
+      renderSteps(stepList, []);
+      setLevel(stateRow, '-');
+      setLevel(progressRow, '-');
+    }
+    setTask(event.task_id, event.text);
     const id = event.task_id ? `#${event.task_id} ` : '';
-    if (event.text) setLevel(taskRow, `${id}${event.text}`);
     if (event.stage === 'notice') {
       host.toast?.(event.message || '알림');
       addLog(`${id}알림 · ${event.message || ''}`);
@@ -281,10 +308,12 @@ export function init(host) {
     setLevel(stateRow, STAGES[event.stage] || event.stage || '-', LEVEL[event.stage] || (FINAL.has(event.stage) ? '' : 'warn'));
     setLevel(progressRow, progressText(event), event.error && !FINAL.has(event.stage) ? 'warn' : LEVEL[event.stage] || '');
     if (FINAL.has(event.stage)) {
-      // 최종 답은 '응답' 줄에 남긴다. 진행 줄에만 두면 접수 ID와 헷갈린다.
-      if (event.answer) setLevel(reply, `답: ${event.answer}`, 'ok');
-      else if (event.error) setLevel(reply, `오류: ${event.error}`, 'bad');
-      else setLevel(reply, STAGES[event.stage] || event.stage, LEVEL[event.stage] || '');
+      // 최종 답은 '응답' 줄에 남긴다. 어느 명령에 대한 답인지 같이 적는다.
+      const head = [event.task_id ? `#${event.task_id}` : '', event.text || ''].filter(Boolean).join(' ');
+      const prefix = head ? `${head} → ` : '';
+      if (event.answer) setLevel(reply, `${prefix}답: ${event.answer}`, 'ok');
+      else if (event.error) setLevel(reply, `${prefix}오류: ${event.error}`, 'bad');
+      else setLevel(reply, `${prefix}${STAGES[event.stage] || event.stage}`, LEVEL[event.stage] || '');
       addLog(`${id}${event.text || ''} → ${progressText(event)}`);
     }
   });

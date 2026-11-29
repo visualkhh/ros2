@@ -20,7 +20,7 @@ OllamaReply OllamaClient::chat(const std::string& system, const std::string& use
                                const std::string& image_b64) const {
   OllamaReply reply;
   const auto schema = srf::Json::parse(format_schema);
-  if (!schema) {
+  if (!format_schema.empty() && !schema) {
     reply.error = "format 스키마가 JSON 이 아니다";
     return reply;
   }
@@ -36,7 +36,7 @@ OllamaReply OllamaClient::chat(const std::string& system, const std::string& use
   srf::Json request = srf::Json::object();
   request["model"] = model_;
   request["stream"] = false;
-  request["format"] = *schema;
+  if (schema) request["format"] = *schema;
   request["options"]["temperature"] = 0;
   request["options"]["num_predict"] = 320;  // sequence 여러 단계도 잘리지 않게
   request["messages"].push(std::move(system_message));
