@@ -178,7 +178,19 @@ srf service call prompt/submit  "매일 아침 9시에 분리수거해" --timeou
 
 정해진 시각에 문장을 coordinator 로 보낸다 (crontab `분 시 일 월 요일`, `@daily`, `@at YYYY-MM-DD HH:MM`, 말로는 `@in 10m`).
 등록·수정·삭제·목록·회차 기록(성공·실패·취소·건너뜀·시간 초과)·강제 실행·강제 취소 = 서비스 `scheduler/*`, 상태 = `scheduler/status`(래치),
-viz 의 **스케줄** 패널, 또는 AI 패널에 말로. 작업·기록은 `artifacts/schedules.json` 에 남는다 (다시 켜도).
+viz 의 **스케줄** 패널, 또는 AI 패널에 말로.
+
+### 영속 — 껐다 켜도 이어진다
+
+| 파일 | 내용 | 언제 저장 |
+|---|---|---|
+| `artifacts/schedule/schedule.yaml` | 스케줄 작업 목록 (이름·cron·할 일·켜짐·시간 제한) | 추가·수정·삭제 즉시 |
+| `artifacts/schedule/<이름>.log` | 회차 기록: `시각 start …` · `시각 progress {단계}` · `시각 end {상태, 걸린 초, 결과}` | 시작·단계 변화·끝 (작업을 지워도 남는다) |
+| `artifacts/maps/map.json` | 마지막 지도 이름 · 지도상 위치 (x, y, yaw) · 위치 출처 (initialpose / tracked / restored) | 지도 불러오기·저장·내리기·삭제·매핑 전환, initialpose, 움직일 때 (1 초마다 보고 5 cm·3° 넘게 바뀌면) |
+
+켤 때: 실기는 **마지막 지도 + 마지막 위치**(σ 10 cm·5° 로 initialpose)로, 시뮬레이터는 마지막 지도 + 출발 마커로 시작한다
+(시뮬레이터는 켤 때마다 로봇이 출발점에 다시 놓이므로). `--map NAME` 으로 강제, `--slam`·`--no-map` 은 이어 받지 않는다.
+모두 임시 파일에 쓰고 이름을 바꿔 저장한다 — 쓰다가 전원이 꺼져도 앞 파일이 남는다.
 
 ### 다시 학습 (VLM → VLA)
 

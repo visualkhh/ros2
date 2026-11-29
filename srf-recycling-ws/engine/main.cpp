@@ -105,7 +105,7 @@ std::vector<std::string> local_addresses() {
 }
 
 void usage() {
-  std::cout << "usage: srf_recycling_ws_real [--opencr PORT] [--lidar PORT] [--port PORT] [--urdf PATH] [--maps DIR]\n"
+  std::cout << "usage: srf_recycling_ws_real [--opencr PORT] [--lidar PORT] [--port PORT] [--urdf PATH] [--maps DIR] [--map NAME (기본: 마지막 지도)]\n"
                "                  [--scan-topic NAME] [--scan-rate HZ] [--imu-topic NAME] [--imu-rate HZ]\n"
                "                  [--camera-serial SERIAL] [--camera-rate HZ] [--camera-depth-rate HZ]\n"
                "                  [--camera-width PX] [--camera-height PX] [--camera-fps N]\n"
@@ -144,6 +144,7 @@ int main(int argc, char** argv) {
   std::string lidar_port;
   std::string urdf_path;
   std::string maps_dir;
+  std::string startup_map;
   int server_port = 9000;
   bool enable_lidar = true;
   bool enable_camera = true;
@@ -172,6 +173,7 @@ int main(int argc, char** argv) {
     lidar_port = args.get("--lidar", srf::env::get("LIDAR_PORT", ""));
     urdf_path = args.get("--urdf", SRF_RECYCLING_WS_URDF_PATH);
     maps_dir = args.get("--maps", srf::env::get("SRF_RECYCLING_WS_MAPS_DIR", SRF_RECYCLING_WS_MAPS_DIR));
+    startup_map = args.get("--map", std::string());  // 없으면 마지막 지도 (maps/map.json)
     server_port = args.get("--port", srf::env::get("SRF_RECYCLING_WS_SERVER_PORT", 9000));
     enable_lidar = !args.flag("--no-lidar");
     enable_camera = srf::env::flag("SRF_RECYCLING_WS_CAMERA", true) && !args.flag("--no-camera");
@@ -318,8 +320,12 @@ int main(int argc, char** argv) {
   srf_recycling_ws::EngineOptions engine_options;
   engine_options.urdf_path = urdf_path;
   engine_options.maps_dir = maps_dir;
-  engine_options.schedules_file =
-      srf::env::get("SRF_RECYCLING_WS_SCHEDULES", (std::filesystem::path(maps_dir) / ".." / "schedules.json").lexically_normal().string());
+  // 영속: 스케줄 (artifacts/schedule/), 마지막 지도·위치 (maps/map.json) — 다시 켜면 그 지도·그 자리에서 이어서
+  engine_options.schedule_dir =
+      srf::env::get("SRF_RECYCLING_WS_SCHEDULE_DIR", (std::filesystem::path(maps_dir) / ".." / "schedule").lexically_normal().string());
+  engine_options.map_state_file = (std::filesystem::path(maps_dir) / "map.json").lexically_normal().string();
+  engine_options.map_restore = "map_and_pose";
+  engine_options.startup_map = startup_map;
   engine_options.slam = slam;
   engine_options.enable_moveit = true;
   engine_options.enable_map = true;

@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
                  "         [--no-auto-supply] [--no-auto-empty] [--bin-capacity 5] [--supply-items 4]\n"
                  "  협동 작업: recycling/request 서비스 (String JSON {\"action\":\"supply\"} | {\"action\":\"empty\",\"bin\":\"can\"})\n"
                  "         [--camera 424x240] [--no-noise] [--slam] [--arm] [--screenshot PATH] [--headless]\n"
-                 "         [--map recycling_facility | --no-map]   (지도 + 지도 마커·구역을 불러오고 시작 위치를 알려 준다)\n"
+                 "         [--map NAME | --no-map]   (기본: 마지막 지도, 없으면 recycling_facility. 지도 마커·구역·시작 위치도)\n"
                  "  재배치: srf/recycling/reset 서비스 (String JSON {\"seed\":7,\"scene\":\"multi\",\"target\":\"can\",\"items\":5})\n"
                  "  진실값: recycling/truth 토픽 (String JSON, 2Hz)\n";
     return 0;
@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
   std::uint32_t camera_height = 240;
   std::uint32_t seed = 42;
   std::string screenshot;  // 6초 뒤 창을 저장하고 끝낸다 (문서·확인용)
-  std::string map_name = "recycling_facility";  // 시작할 때 불러올 지도 (빈 문자열이면 안 불러옴)
+  std::string map_name;  // --map 으로 정하면 그 지도, 없으면 마지막 지도 (없으면 recycling_facility), "-" = --no-map
   bool noisy = true;
   bool slam = false;
   bool arm = true;  // srf_recycling_ws 로봇은 매니퓰레이터/MoveIt 포함이 기본
@@ -186,7 +186,7 @@ int main(int argc, char** argv) {
       camera_width = static_cast<std::uint32_t>((*size)[0]);
       camera_height = static_cast<std::uint32_t>((*size)[1]);
     }
-    map_name = args.flag("--no-map") ? std::string() : args.get("--map", map_name);
+    map_name = args.flag("--no-map") ? std::string("-") : args.get("--map", map_name);
     screenshot = args.get("--screenshot", screenshot);
     seed = args.get("--seed", seed);
     noisy = !args.flag("--no-noise");
@@ -246,7 +246,13 @@ int main(int argc, char** argv) {
   srf_recycling_ws::EngineOptions options;
   options.urdf_path = SRF_RECYCLING_WS_URDF_PATH;
   options.maps_dir = SRF_RECYCLING_WS_MAPS_DIR;
-  options.schedules_file = (std::filesystem::path(SRF_RECYCLING_WS_MAPS_DIR) / ".." / "schedules.json").lexically_normal().string();
+  // 영속: 스케줄 (artifacts/schedule/), 마지막 지도 (artifacts/maps/map.json).
+  //   시뮬레이터는 켤 때마다 로봇이 출발점에 다시 놓이므로 지도만 이어 받고 위치는 출발 마커로 (restore=map).
+  options.schedule_dir = (std::filesystem::path(SRF_RECYCLING_WS_MAPS_DIR) / ".." / "schedule").lexically_normal().string();
+  options.map_state_file = (std::filesystem::path(SRF_RECYCLING_WS_MAPS_DIR) / "map.json").lexically_normal().string();
+  options.map_restore = map_name == "-" ? "off" : "map";  // --no-map 이면 지도 없이
+  options.startup_map = map_name == "-" ? std::string() : map_name;
+  options.default_map = "recycling_facility";
   options.enable_moveit = true;
   // 맵 목록/로드/저장은 SLAM 여부와 무관하게 항상 쓸 수 있어야 한다.
   options.enable_map = true;
@@ -429,25 +435,8 @@ int main(int argc, char** argv) {
     simulator.stop();
     return 1;
   }
-  // 선별장 지도 + 지도 마커·구역 (map_catalog가 markers.yaml도 같이 불러온다). --slam이면 지도를 새로 만든다.
-  if (!map_name.empty() && !slam) {
-    try {
-      const auto loaded = ui_node.call_service<srf::msgs::nav2::LoadMapRequest, srf::msgs::nav2::LoadMapResponse>(
-          "map_catalog/load_map", srf::msgs::nav2::LoadMapRequest{map_name});
-      if (loaded.result == srf::msgs::nav2::LoadMapResponse::RESULT_SUCCESS) {
-        // 시작 위치는 map_catalog 가 지도의 출발 마커(role=start)로 initialpose 를 알린다 (공분산 포함, 여기서 따로 안 보낸다)
-        const auto& start = world->layout().robot_start;
-        std::printf("[srf_recycling_ws_sim] 지도 %s + 지도 마커 불러옴, 시작 위치 (%.2f, %.2f)\n", map_name.c_str(), start.x,
-                    start.y);
-      } else {
-        std::printf("[srf_recycling_ws_sim] 지도 %s를 불러오지 못했다 (%d) — srf_recycling_ws_snapshot --export-map으로 만든다\n",
-                    map_name.c_str(), loaded.result);
-      }
-    } catch (const std::exception& error) {
-      std::printf("[srf_recycling_ws_sim] 지도 불러오기 실패: %s\n", error.what());
-    }
-  }
-
+  // 지도: map_catalog 가 켜질 때 불러온다 (--map > 마지막 지도(maps/map.json) > recycling_facility) + 출발 마커로 initialpose.
+  //   --slam 이면 지도를 새로 만든다 (이어 받지 않는다).
   std::printf("[srf_recycling_ws_sim] noise: body[%s] opencr[%s] lds[%s] camera[%s]\n",
               robot_model->noise_summary().c_str(), opencr.noise_summary().c_str(),
               lds.noise_summary().c_str(), camera.noise_summary().c_str());

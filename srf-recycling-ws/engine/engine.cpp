@@ -393,7 +393,12 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
             {"maps_directory", options_.maps_dir},
             {"map_server", std::string("map_server")},
             {"map_saver", std::string("map_saver")},
-            {"list_period", 1.0}});
+            {"list_period", 1.0},
+            // 영속: 마지막 지도·위치 (SLAM 으로 새로 만들 때는 이어 받지 않는다)
+            {"state_file", options_.map_state_file},
+            {"restore", options_.slam ? std::string("off") : options_.map_restore},
+            {"startup_map", options_.startup_map},
+            {"default_map", options_.default_map}});
   }
 
   global_costmap_ = std::make_unique<srf::nodes::nav2::Costmap2DROS>(
@@ -477,7 +482,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   // 스케줄: 정해진 시각에 coordinator/task 로 문장을 보낸다 ("매일 9시에 분리수거해")
   scheduler_ = std::make_unique<srf::nodes::Scheduler>(
       context_, "scheduler",
-      std::map<std::string, srf::ParamValue>{{"file", options_.schedules_file},
+      std::map<std::string, srf::ParamValue>{{"directory", options_.schedule_dir},
                                              {"default_action", std::string("coordinator/task")}});
   mux_ = std::make_unique<srf::nodes::TwistMux>(
       context_, "twist_mux",

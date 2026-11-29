@@ -63,7 +63,12 @@ class AiContextNode;
 struct EngineOptions {
   std::string urdf_path;
   std::string maps_dir;
-  std::string schedules_file;  // 스케줄(작업·기록) 저장 파일. 빈 문자열이면 저장 안 함
+  // 영속 (다시 켜도 이어진다)
+  std::string schedule_dir;    // <dir>/schedule.yaml (작업 목록) + <dir>/<이름>.log (회차 기록). 빈 문자열 = 저장 안 함
+  std::string map_state_file;  // 마지막 지도·위치 (maps/map.json). 빈 문자열 = 저장 안 함
+  std::string map_restore = "map_and_pose";  // 켤 때: map_and_pose (실기) | map (시뮬레이터: 위치는 출발 마커) | off
+  std::string startup_map;     // 켤 때 이 지도를 강제 (--map). 빈 문자열 = 마지막 지도
+  std::string default_map;     // 마지막 지도가 없을 때
   bool slam = false;
   bool enable_moveit = true;
   bool enable_map = true;
