@@ -267,6 +267,11 @@ bool Coordinator::navigate_to_marker(const std::string& marker, std::string& err
       nav_goal_id_.clear();
     }
     if (result.status == srf::GoalStatus::Succeeded) return true;
+    if (result.status == srf::GoalStatus::Accepted) {  // 시간 안에 끝을 안 알렸다 → 뒤늦게 움직이지 않게 취소
+      nav_->cancel(handle->goal_id());
+      error = "이동 응답 없음 (180 s): " + marker;
+      return false;
+    }
     error = cancelled() ? "취소" : "이동 실패: " + marker;
     if (const auto* nav = std::any_cast<srf::msgs::nav2::NavigateToPoseResult>(&result.result);
         nav != nullptr && !nav->error_msg.empty()) {
@@ -291,6 +296,11 @@ std::optional<std::string> Coordinator::vla_execute(const std::string& goal_json
     {
       std::lock_guard<std::mutex> lock(move_mutex_);
       vla_goal_id_.clear();
+    }
+    if (result.status == srf::GoalStatus::Accepted) {  // 응답 없음 → 취소하고 멈춘다
+      vla_->cancel(handle->goal_id());
+      error = "VLA 응답 없음 (120 s)";
+      return std::nullopt;
     }
     const auto* data = std::any_cast<srf::msgs::String>(&result.result);
     const std::string json = data != nullptr ? data->data : std::string{};    const srf::Json reply = parsed(json);
@@ -326,7 +336,7 @@ void Coordinator::nav_behavior(const std::string& intent) {
       return;
     }
     const std::string error = result.status == srf::GoalStatus::Accepted ? "응답 없음 (120 s)" : reply["error"].as_string("실패");
-    if (result.status == srf::GoalStatus::Accepted) emergency_stop();
+    if (result.status == srf::GoalStatus::Accepted) behaviors_.at(intent)->cancel(handle->goal_id());
     report("error", fields({{"tool", intent}, {"error", error}}));
   } catch (const std::exception& exception) {
     report("error", fields({{"tool", intent}, {"error", std::string("nav_behavior 노드 없음: ") + exception.what()}}));
@@ -526,8 +536,15 @@ void Coordinator::explore() {
                                 {"markers", static_cast<std::int64_t>(seen.size())}}));
   };
   srf::Json explored;
+  // explore 는 max_seconds 안에 끝을 알린다. 그보다 1분 더 지나도 소식이 없으면 응답 없음 (노드가 죽었다)
+  const double deadline = now() + max_seconds + 60.0;
   while (true) {
     const auto outcome = run->result(observe_period);
+    if (outcome.status == srf::GoalStatus::Accepted && now() > deadline) {
+      explore_->cancel(run->goal_id());
+      report("error", fields({{"tool", "explore"}, {"error", "탐사 응답 없음"}, {"markers", static_cast<std::int64_t>(seen.size())}}));
+      return;
+    }
     if (cancelled()) {
       explore_->cancel(run->goal_id());
       report("error", fields({{"tool", "explore"}, {"error", "취소"}, {"markers", static_cast<std::int64_t>(seen.size())}}));
@@ -1286,6 +1303,11 @@ void Coordinator::send_arm_preset(const std::string& preset) {
       }
     }
     if (result.status == srf::GoalStatus::Succeeded) {      report("done", fields({{"tool", "arm_preset"}, {"preset", preset}}));
+      return;
+    }
+    if (result.status == srf::GoalStatus::Accepted) {  // 응답 없음 → 취소
+      move_->cancel(handle->goal_id());
+      report("error", fields({{"tool", "arm_preset"}, {"error", "MoveIt 응답 없음 (60 s)"}}));
       return;
     }
     std::string detail = "MoveIt 실패";
