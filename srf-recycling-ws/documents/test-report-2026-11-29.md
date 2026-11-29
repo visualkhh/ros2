@@ -79,3 +79,21 @@
 2. VLA 데모를 더 다양하게(속도·접근 방향·실패 복구) 생성하고 v4 학습. closed-loop press/pick부터 성공률 측정.
 3. `sort`에 결과 확인(새 카메라 관측 + `recycling/truth` 대조)과 2회 재시도 루프 추가.
 4. VLM 정상 선택이 안정되면 `캔 1개 → 캔 바구니` 전체 공정을 같은 회차 ID로 녹화·재생.
+
+## 2026-11-29 23:20 추가 시험 (규칙·재시도·approach 배포 후)
+
+| 시험 | 결과 |
+|---|---|
+| "지금까지 한 거 저장해" (submit) | `save_map` done, `artifacts/maps/map_20261129_231544` 생성 |
+| "캔 수거함 앞으로 가" | `bin_can_approach`로 리다이렉트, (6.99,2.95) 도착 |
+| "작업 매트로 이동해" | `work_mat_approach` (3.3,3.9) |
+| "종이 수거함으로 가" | `bin_paper` 계획, approach 마커 사용 |
+| VLM 재시도 (can, 640x480) | 3회 모두 `hold/absent` → pick 단계 skipped |
+| VLM 재시도 (all, 640x480) | 한 번 `pet/small_juice` 오선택(target 1.43 m), 다른 회차 absent |
+| "앞으로 1미터 가" → "멈춰" | 즉시 정지, vel 0, 이전 task cancelled |
+| bag 15 s | 52 topics, 9,508 msgs, 87.5 MB, dropped 0 |
+
+### 확인된 미션 차단
+- VLM은 640x480에서도 정상 캔을 3회 연속 absent로 보류했다. v1 test select 40.5%와 일치하는 붕괴.
+- VLA press/pick은 120 s 안에 완료되지 않는다. v1/v3 모두 전진만 하거나 그리퍼만 닫는다.
+- 따라서 "캔 1개 → 캔 바구니" 전체 공정은 VLM 선택 단계에서 멈춘다. VLA까지 도달한 회차도 pick이 held를 만들지 못했다.

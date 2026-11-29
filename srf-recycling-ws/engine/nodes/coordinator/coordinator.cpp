@@ -564,9 +564,21 @@ void Coordinator::sort(const std::string& target, const std::string& where, cons
     }
     step(s_nav, "done");
     step(s_select, "running");
-    report("selecting", fields({{"round", round + 1}, {"target", target}}));
-    const srf::Json selected = parsed(ask("vlm/select", fields({{"target", target}}).dump(), 60.0, error,
-                                          [this] { return cancelled(); }));
+    srf::Json selected;
+    int select_attempts = 0;
+    // 인식 실패(특히 absent)는 새 관측으로 최대 2회 더 시도한다 (발제 재시도 규칙).
+    for (; select_attempts < 3; ++select_attempts) {
+      report("selecting", fields({{"round", round + 1}, {"target", target}, {"attempt", select_attempts + 1}}));
+      selected = parsed(ask("vlm/select", fields({{"target", target}}).dump(), 60.0, error,
+                            [this] { return cancelled(); }));
+      if (!error.empty()) break;
+      const std::string decision = selected["decision"].as_string("hold");
+      const std::string reason = selected["reason"].as_string("unknown");
+      if (decision == "select" || reason != "absent") break;
+      if (select_attempts < 2) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(350));
+      }
+    }
     if (!error.empty()) {
       report("error", summary({{"error", error}}));
       return;
@@ -574,7 +586,7 @@ void Coordinator::sort(const std::string& target, const std::string& where, cons
     const std::string decision = selected["decision"].as_string("hold");
     const std::string reason = selected["reason"].as_string("unknown");
     step(s_select, decision == "select" ? "done" : reason == "absent" ? "done" : "failed",
-         fields({{"decision", decision}, {"reason", reason}}));
+         fields({{"decision", decision}, {"reason", reason}, {"attempts", static_cast<std::int64_t>(select_attempts)}}));
     if (decision != "select") {
       holds.push(selected);
       if (reason == "absent") {  // 더 없다 → 끝

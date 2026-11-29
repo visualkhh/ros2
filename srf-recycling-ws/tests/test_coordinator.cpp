@@ -849,6 +849,25 @@ SRF_TEST(coordinator_sort_here_does_not_go_to_mat) {
   CHECK((nav.xs == std::vector<double>{2.0}));  // 매트로 가지 않고 바로 캔 바구니로, 하나만
 }
 
+SRF_TEST(coordinator_sort_retries_vlm_absent_then_selects) {
+  srf::Context context;
+  srf::Node map(context, "map_marker");
+  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(5), srf::QOS_LATCHED);
+  FakeLlm llm(context, R"({"intent":"sort","target":"can","where":"here"})");
+  const std::string can = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})";
+  FakeVlm vlm(context, {R"({"decision":"hold","reason":"absent"})", can});
+  FakeVla vla(context);
+  FakeNav nav(context);
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto done = srf::Json::parse(run_prompt(context, "앞에 있는 캔을 주워 분리수거해")).value_or(srf::Json());
+  CHECK_EQ(std::string("done"), done["stage"].as_string());
+  CHECK_NEAR(1.0, done["placed"]["can"].as_double(), 1e-9);
+  std::lock_guard<std::mutex> lock(vla.mutex);
+  CHECK_EQ(std::size_t{2}, vla.goals.size());  // pick + place
+}
+
 SRF_TEST(coordinator_sort_holds_when_bin_full_by_default) {
   srf::Context context;
   srf::Node map(context, "map_marker");
