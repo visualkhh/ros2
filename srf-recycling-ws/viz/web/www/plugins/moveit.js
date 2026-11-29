@@ -268,14 +268,34 @@ export function init(host) {
         }
       }
 
-      // 현재 target pitch에서 4DOF wrist가 실제로 닿는 공간. FK 샘플(파란 점).
+      // 현재 target pitch에서 4DOF wrist가 실제로 닿는 공간. FK 샘플 → 2cm 셀 영역.
       if (workspaceToggle && workspaceToggle.checked) {
         updateWorkspace();
         if (workspacePoints.length > 0) {
-          context.fillStyle = 'rgba(90, 170, 255, 0.34)';
+          const cell = 0.02;
+          const cells = new Map();
           for (const point of workspacePoints) {
-            const projected = project({ x: point[0], y: point[1], z: point[2] }, width, height);
-            if (projected) context.fillRect(projected.x - 0.9, projected.y - 0.9, 1.8, 1.8);
+            const key = `${Math.round(point[0] / cell)}|${Math.round(point[2] / cell)}`;
+            if (!cells.has(key)) cells.set(key, point);
+          }
+          context.fillStyle = 'rgba(90, 170, 255, 0.16)';
+          context.strokeStyle = 'rgba(90, 170, 255, 0.30)';
+          context.lineWidth = 0.6;
+          for (const point of cells.values()) {
+            const [x, y, z] = point;
+            const corners = [
+              [x - cell / 2, y, z - cell / 2],
+              [x + cell / 2, y, z - cell / 2],
+              [x + cell / 2, y, z + cell / 2],
+              [x - cell / 2, y, z + cell / 2],
+            ].map((corner) => project({ x: corner[0], y: corner[1], z: corner[2] }, width, height));
+            if (corners.some((corner) => !corner)) continue;
+            context.beginPath();
+            context.moveTo(corners[0].x, corners[0].y);
+            for (const corner of corners.slice(1)) context.lineTo(corner.x, corner.y);
+            context.closePath();
+            context.fill();
+            context.stroke();
           }
         }
       }

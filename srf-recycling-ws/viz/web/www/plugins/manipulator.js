@@ -3,7 +3,7 @@ import { button, buttonRow, row, setLevel, select } from './util.js';
 const DEG = 180 / Math.PI;
 const RAD = Math.PI / 180;
 const NAMES = ['joint1', 'joint2', 'joint3', 'joint4', 'gripper_left_joint'];
-const RANGES = [[-180, 180], [-126, 126], [-114, 114], [-114, 126]];
+const RANGES = [[-162, 162], [-102.6, 90], [-54, 79.2], [-102.6, 117]];
 
 export function init(host) {
   const body = host.addPanel('Manipulator');
@@ -31,7 +31,7 @@ export function init(host) {
       const response = await host.rpc('controller/switch', {
         start: manual ? ['arm_command_controller'] : ['joint_trajectory_controller'],
         stop: manual ? ['joint_trajectory_controller'] : ['arm_command_controller'],
-        strictness: 1,
+        strictness: 0,
       });
       if (!response.ok) {
         setLevel(status, `controller 전환 실패: ${response.message}`, 'bad');
