@@ -10,6 +10,7 @@ const STAGES = {
   moveit: '팔 이동', navigating: '이동 중', selecting: 'VLM 고르는 중', picking: 'VLA 집기',
   placing: 'VLA 넣기', placed: '넣음', vla: 'VLA', mapping: 'SLAM 지도 시작', exploring: '탐사 주행',
   observing: 'VLM 관찰', notice: '알림', done: '완료', error: '실패', cancelled: '취소됨', hold: '보류',
+  sequence: '여러 단계', step_done: '단계 완료', pressing: '호출 버튼 누르기',
 };
 const FINAL = new Set(['done', 'error', 'cancelled', 'hold']);
 const LEVEL = { done: 'ok', error: 'bad', hold: 'bad', cancelled: 'warn' };
@@ -71,6 +72,8 @@ function progressText(event) {
   if (event.tool) parts.push(event.tool);
   if (event.marker) parts.push(event.marker);
   if (event.remaining !== undefined) parts.push(`남은 ${Number(event.remaining).toFixed(1)} m`);
+  if (event.stage === 'sequence') parts.push(`${event.index}/${event.of} ${event.step?.intent || ''}`);
+  if (event.button) parts.push(event.button);
   if (event.stage === 'observing') {
     parts.push(`#${event.round ?? '-'}`);
     if (event.added !== undefined) parts.push(`새 ${event.added} · 갱신 ${event.updated} · 마커 ${event.markers}`);

@@ -44,19 +44,27 @@
 | drive | direction(필수) meters degrees | "앞으로 50센티 가", "오른쪽으로 45도 돌아" |
 | stop · arm_preset · buzzer · dance | | "멈춰", "팔 접어", "노래 불러줘", "춤춰" |
 | vlm_query | question | "앞에 뭐가 보여?" |
-| sort | target | "캔 치워", "전부 분리수거해" |
-| explore | | "주변을 둘러보며 환경을 조사해" — SLAM 지도 + 프론티어 주행 + VLM 관찰 마커, 닫힌 공간이면 자동 저장 + 알림 |
-| save_map | name | "지금까지 한 거 저장해" (탐사 중이면 선점해서 멈추고 저장) |
-| remember_place | name role(place\|start) | "여기를 충전소로 기억해", "지금 위치를 초기 위치로 기억해" |
-| go_to | name(필수) | "충전소로 이동해", "처음 위치로 돌아가" (role=start 마커) |
+| sort | target(필수) where(work_mat\|here) when_bin_full(stop\|request_empty) | "분리수거 진행해", "앞에 있는 캔을 주워 분리수거해", "분리수거 진행하고 통이 꽉 차면 비워 달라고 해" |
+| request_supply · request_empty | | "작업 리필 요청해", "바구니 비워 달라고 해" — 호출 패널로 가서 VLA 로 버튼을 누른다 |
+| sequence | steps(스킬 객체 배열) | "분리수거하고 다 처리하고 나면 작업 리필 요청해", "캔 다 넣고 처음 위치로 돌아가" |
+| explore · save_map | name | "주변을 둘러보며 환경을 조사해", "지금까지 한 거 저장해" |
+| remember_place · go_to | name role | "여기를 충전소로 기억해", "지금 위치를 초기 위치로 기억해", "충전소로 이동해" |
+| schedule_add · update · remove · list · history · run · cancel | name when task enabled | "매일 아침 9시에 분리수거해", "10분 뒤에 충전소로 가"(@in 10m → coordinator 가 @at 으로), "스케줄 뭐 있어?" |
 | hide · approach | | "숨어", "앞에 붙어" |
 | unsupported | reason | "날씨 어때" |
 
+규칙 (kRole): 조건 "~면" 은 시각이 아니다 · 시각 표현은 schedule_add (task 는 사람 말) · 여러 동작은 sequence · 카메라가 못 답하는 질문은 unsupported.
+coordinator 검사 (checked): 필수 인자 · 없는 장소 · crontab 형식 · sequence 의 각 단계.
+
 ## 측정 (2026-11-29, 시뮬레이터 + 실제 gemma3:4b, 미리 보기로)
 
-18문장 중 17개 정확. 틀린 것: "지금 위치를 휴게실**이라고** 기억해" → 이름이 빠져 자동 이름(`place_N`)으로 저장.
-실행까지 확인: 50센티 → 0.51 m, 뒤로 20센티 → 0.21 m, 왼쪽 → 89°, 장소 기억 → 이동 0.12 m 안, 탐사 → 저장 선점, 작업 취소, 비상 정지.
-한 번 해석에 3~4 초 (M 시리즈 CPU/GPU, Ollama).
+1차 18문장 중 17개, 큰 맥락·스케줄을 넣은 2차 14문장 중 13개 정확. 해석 한 번 3~4 초.
+- 틀리는 것: "분리수거 통이 꽉차면 치워달라고 요청해" → 지금 바로 request_empty (조건으로 못 읽음).
+  "분리수거 진행하고 통이 꽉 차면 비워 달라고 해" 처럼 동작을 앞에 두면 맞힌다.
+- 시도하고 되돌린 것: 결론 앞에 한 줄 요약(think)을 먼저 쓰게 하면 위 문장은 맞히지만, 장소 이름이 빠지고
+  "지금 위치를 기억해" 가 출발 위치로 바뀌는 등 다른 것이 틀리고 시간이 2배(7 초) → 되돌림.
+  이 문장까지 맞히려면 더 큰 모델(gemma3:12b 등)과 비교해 볼 것.
+- 실행까지 확인: 50센티 → 0.51 m, 뒤로 20센티 → 0.21 m, 왼쪽 → 89°, 장소 기억 → 이동 0.12 m 안, 탐사 → 저장 선점, 작업 취소, 비상 정지.
 
 ## 다음
 

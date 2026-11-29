@@ -139,22 +139,51 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 `ml/` — CPU만 쓴다. `ml/vlm`은 `srf_recycling_ws_dataset`(헤드리스 라벨 데이터 생성기)로 SmolVLM2를 미세조정해 ONNX로 낸다. 시뮬레이터는 데이터 출처 중 하나라 워크스페이스 최상위에 둔다 (시뮬레이터 내부가 아니라 스냅샷·데이터셋 도구, bag, 토픽으로 쓴다):
 [전체](ml/README.md) · [vlm](ml/vlm/README.md) (물품 선택·보류) · [vla](ml/vla/README.md) (접근·집기·놓기) · [llm](ml/llm/README.md) (말 → 스킬, 시스템 프롬프트·출력 스키마)
 
-### AI 서버 (PC) — 로봇은 모델을 돌리지 않는다
+### 실행·정지 스크립트 (워크스페이스 루트)
 
-```bash
-./tools/ai-sidecars.sh start     # LLM :8767 (→ Ollama gemma3:4b) · VLM :8766 /query · VLA :8765 /act (행동 헤드가 있으면)
-./tools/ai-sidecars.sh status    # 로봇(Pi)에 넣을 SRF_RECYCLING_WS_*_URL 도 start 가 출력한다
-./tools/ai-sidecars.sh stop
-```
+| 하는 일 | 실행 | 정지 |
+|---|---|---|
+| AI 서버 전부 (PC) | `./run-ai-servers.sh` | `./stop-ai-servers.sh` |
+| LLM 게이트웨이 :8767 (→ Ollama gemma3:4b) | `./run-llm-server.sh` | `./stop-llm-server.sh` |
+| VLM :8766 `/query` | `./run-vlm-server.sh` | `./stop-vlm-server.sh` |
+| VLA :8765 `/act` (행동 헤드가 있으면) | `./run-vla-server.sh` | `./stop-vla-server.sh` |
+| 시뮬레이터 (Qt) · 시뮬레이터 + 웹 viz | `./run-simulator.sh` · `./run-simulator-vizweb.sh` | `./stop-simulator.sh` |
+| 웹 viz (실기에 붙기) | `./run-viz-web.sh` | `./stop-viz-web.sh` |
+| 실기 (Pi) | | `./stop.sh` |
+
+`./status-ai-servers.sh` 로 AI 서버 상태(`/health`). 로봇은 모델을 돌리지 않고 HTTP 로 붙는다 — `run-ai-servers.sh` 가
+로봇(Pi)에 넣을 `SRF_RECYCLING_WS_*_URL` 을 출력한다. 실제 동작은 `tools/ai-sidecars.sh start|stop|status [llm] [vlm] [vla]`.
 
 ### AI 명령 (viz AI 패널 또는 CLI)
 
-prompt_input → coordinator → llm(해석) · vlm · vla · Nav · 탐사. viz AI 패널에서 명령·**미리 보기**(실행 없이 계획)·작업 취소·비상 정지,
-지금 작업의 **계획 단계**(coordinator/plan)·진행·알림·기록·AI 서버 연결·스킬을 본다.
+prompt_input → (action) coordinator → (action) llm 해석 · vlm · vla · Nav · 숨기/접근 · 탐사. 진행·취소·결과를 action 으로 주고받는다.
+viz AI 패널: 명령·**미리 보기**(실행 없이 계획)·작업 취소·비상 정지, **계획 단계**(coordinator/plan)·진행·알림·기록·AI 서버·스킬.
+
+| 말 | 하는 일 |
+|---|---|
+| "분리수거 진행해" · "앞에 있는 캔을 주워 분리수거해" | sort (매트로 가서 반복 · 지금 앞의 하나만) |
+| "분리수거 진행하고 통이 꽉 차면 비워 달라고 해" | sort + 바구니가 차면 **호출 버튼(비우기)** 을 로봇이 직접 누르고 계속 |
+| "작업 리필 요청해" · "바구니 비워 달라고 해" | 호출 패널로 가서 VLA 로 버튼 누르기 (시뮬레이터: 리필 초록 · 비우기 노랑, 5.5, 6.45) |
+| "분리수거하고 다 처리하고 나면 작업 리필 요청해" | sequence (단계 차례로, 실패하면 멈춤) |
+| "매일 아침 9시에 분리수거해" · "10분 뒤에 충전소로 가" · "스케줄 뭐 있어?" | 스케줄 (scheduler 노드, crontab) |
+| "주변을 둘러보며 환경을 조사해" · "지금까지 한 거 저장해" | 탐사(SLAM + 프론티어 + VLM 마커) · 지도 저장 |
+| "여기를 충전소로 기억해" · "지금 위치를 초기 위치로 기억해" · "충전소로 이동해" | 장소 마커 · 출발 위치 · 이동 |
 
 ```bash
-srf service call prompt/preview "주변을 둘러보며 환경을 조사해" --timeout 60 --robot 127.0.0.1:9000   # 계획만
-srf service call prompt/submit  "지금 위치를 초기 위치로 기억해" --timeout 60 --robot 127.0.0.1:9000  # 실행
+srf service call prompt/preview "분리수거하고 다 처리하고 나면 작업 리필 요청해" --timeout 60 --robot 127.0.0.1:9000  # 계획만
+srf service call prompt/submit  "매일 아침 9시에 분리수거해" --timeout 60 --robot 127.0.0.1:9000                    # 실행
+```
+
+### 스케줄 (srf scheduler 노드)
+
+정해진 시각에 문장을 coordinator 로 보낸다 (crontab `분 시 일 월 요일`, `@daily`, `@at YYYY-MM-DD HH:MM`, 말로는 `@in 10m`).
+등록·수정·삭제·목록·회차 기록(성공·실패·취소·건너뜀·시간 초과)·강제 실행·강제 취소 = 서비스 `scheduler/*`, 상태 = `scheduler/status`(래치),
+viz 의 **스케줄** 패널, 또는 AI 패널에 말로. 작업·기록은 `artifacts/schedules.json` 에 남는다 (다시 켜도).
+
+### 다시 학습 (VLM → VLA)
+
+```bash
+./ml/train-pipeline.sh     # 데이터(train/val/test) → VLM → test 채점 → VLA 시범(집기·놓기·버튼) → 특징 → VLA → test 채점
 ```
 
 ## 빌드·테스트
