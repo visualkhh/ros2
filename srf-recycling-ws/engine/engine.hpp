@@ -18,6 +18,7 @@ class SensorManager;
 namespace srf::nodes {
 class Cartographer;
 class Ekf;
+class FrontierExplorer;
 class MapCatalog;
 class MapMarker;
 class MapSaver;
@@ -196,6 +197,7 @@ class Engine {
   std::unique_ptr<srf::nodes::nav2::ControllerServer> controller_;
   std::unique_ptr<srf::nodes::nav2::BehaviorServer> behavior_;
   std::unique_ptr<srf::nodes::nav2::BtNavigator> bt_navigator_;
+  std::unique_ptr<srf::nodes::FrontierExplorer> explorer_;
   std::unique_ptr<srf::nodes::TwistMux> mux_;
   std::unique_ptr<srf::nodes::VelocitySmoother> smoother_;
   std::unique_ptr<srf::nodes::CollisionMonitor> collision_;

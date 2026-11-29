@@ -48,11 +48,15 @@ const char* category_word(const std::string& category) {
 
 }  // namespace
 
-Coordinator::Coordinator(srf::Context& context)
-    : Node(context, "coordinator"),
+Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::ParamValue> parameters)
+    : Node(context, "coordinator", std::move(parameters)),
       move_(std::make_unique<MoveClient>(context, srf::msgs::moveit::MOVE_ACTION)),
       nav_(std::make_unique<NavClient>(context, srf::msgs::nav2::NAVIGATE_TO_POSE_ACTION)),
-      vla_(std::make_unique<StringClient>(context, "vla/execute")) {
+      vla_(std::make_unique<StringClient>(context, "vla/execute")),
+      explore_(std::make_unique<StringClient>(context, "explore")),
+      explore_max_seconds_(declare_parameter<double>("explore.max_seconds", 600.0, [](double v) { return v > 0.0; })),
+      explore_observe_period_(declare_parameter<double>("explore.observe_period", 3.0, [](double v) { return v > 0.0; })),
+      explore_merge_radius_(declare_parameter<double>("explore.merge_radius", 0.5, [](double v) { return v > 0.0; })) {
   context_subscription_ = subscribe<srf::msgs::String>(
       "robot_context", [this](const srf::msgs::String& message) {
         std::lock_guard<std::mutex> lock(context_mutex_);
@@ -124,9 +128,11 @@ void Coordinator::emergency_stop() {
   if (move_ && !move_goal_id_.empty()) move_->cancel(move_goal_id_);
   if (nav_ && !nav_goal_id_.empty()) nav_->cancel(nav_goal_id_);
   if (vla_ && !vla_goal_id_.empty()) vla_->cancel(vla_goal_id_);
+  if (explore_ && !explore_goal_id_.empty()) explore_->cancel(explore_goal_id_);
   move_goal_id_.clear();
   nav_goal_id_.clear();
   vla_goal_id_.clear();
+  explore_goal_id_.clear();
 }
 
 void Coordinator::report(const std::string& stage, srf::Json fields) {
@@ -321,6 +327,134 @@ void Coordinator::sort(const std::string& target) {
   report("done", summary({{"finished", "limit"}}));
 }
 
+// 탐사: 지도를 새로 만들며(SLAM) 프론티어를 따라 돌아다니고, 본 것을 지도 마커로 계속 고친다.
+void Coordinator::explore() {
+  const double max_seconds = explore_max_seconds_.value();
+  const double observe_period = explore_observe_period_.value();
+  const double merge_radius = explore_merge_radius_.value();
+  struct Seen {
+    std::string name, category, label;
+    double x = 0.0, y = 0.0, z = 0.0;
+    int count = 0;
+  };
+  std::vector<Seen> seen;
+  int rounds = 0, vlm_errors = 0;
+  // 1) SLAM 을 지도 만들기로 (map_catalog 가 옛 지도와 그 마커를 내린다)
+  report("mapping", fields({{"slam", "mapping"}}));
+  try {
+    const auto ok = context().services().call<srf::msgs::String, srf::msgs::Bool>("map_catalog/set_slam_mode",
+                                                                               srf::msgs::String{"mapping"});
+    if (!ok.data) {
+      report("error", fields({{"tool", "explore"}, {"error", "SLAM 을 지도 만들기로 바꾸지 못했다"}}));
+      return;
+    }
+  } catch (const std::exception& error) {
+    report("error", fields({{"tool", "explore"}, {"error", std::string("map_catalog 없음: ") + error.what()}}));
+    return;
+  }
+  // 2) 프론티어 탐사 주행
+  std::shared_ptr<srf::ClientGoalHandle<srf::msgs::String, srf::msgs::String, srf::msgs::String>> run;
+  try {
+    run = explore_->send_goal(srf::msgs::String{fields({{"max_seconds", max_seconds}}).dump()},
+                              [this](const srf::msgs::String& feedback) {
+                                report("exploring", fields({{"explore", parsed(feedback.data)}}));
+                              });
+    std::lock_guard<std::mutex> lock(move_mutex_);
+    explore_goal_id_ = run->goal_id();
+  } catch (const std::exception& error) {
+    report("error", fields({{"tool", "explore"}, {"error", std::string("explore 노드 없음: ") + error.what()}}));
+    return;
+  }
+  // 3) 가는 동안 보고, 본 것을 지도 마커로
+  const auto observe = [&] {
+    std::string error;
+    const srf::Json detected = parsed(call_optional("vlm/detect", "{}", error));
+    ++rounds;
+    if (!error.empty() || detected.contains("error")) {
+      ++vlm_errors;
+      report("observing", fields({{"round", rounds}, {"error", error.empty() ? detected["error"] : srf::Json(error)}}));
+      return;
+    }
+    srf::msgs::MapMarkers changed;
+    changed.header = srf::msgs::Header{now(), "map"};
+    int added = 0, updated = 0;
+    for (const auto& object : detected["objects"].as_array()) {
+      const auto& p = object["map_xyz"].as_array();
+      if (p.size() != 3) continue;  // map 좌표가 없으면 (SLAM 이 아직 안 붙음) 건너뛴다
+      const std::string category = object["category"].as_string("unknown");
+      const double x = p[0].as_double(), y = p[1].as_double(), z = p[2].as_double();
+      auto match = std::find_if(seen.begin(), seen.end(), [&](const Seen& s) {
+        return s.category == category && std::hypot(s.x - x, s.y - y) < merge_radius;
+      });
+      if (match == seen.end()) {
+        Seen fresh;
+        fresh.category = category;
+        fresh.label = object["label"].as_string();
+        fresh.name = "seen_" + category + "_" + std::to_string(seen.size() + 1);
+        seen.push_back(fresh);
+        match = std::prev(seen.end());
+        ++added;
+      } else {
+        ++updated;
+      }
+      // 본 위치들의 평균 (볼 때마다 조금씩 고쳐진다)
+      match->x = (match->x * match->count + x) / (match->count + 1);
+      match->y = (match->y * match->count + y) / (match->count + 1);
+      match->z = (match->z * match->count + z) / (match->count + 1);
+      ++match->count;
+      if (match->label.empty()) match->label = object["label"].as_string();
+      srf::msgs::MapMarker marker;
+      marker.name = match->name;
+      marker.kind = "observed";
+      marker.frame_id = "map";
+      marker.pose.position = {match->x, match->y, match->z};
+      marker.pose.orientation.w = 1.0;
+      marker.scale = {0.1, 0.1, 0.1};
+      marker.properties = {{"category", match->category}, {"label", match->label},
+                           {"seen", std::to_string(match->count)}, {"source", "vlm"}};
+      changed.markers.push_back(std::move(marker));
+    }
+    if (!changed.markers.empty()) {
+      try {
+        (void)context().services().call<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", changed);
+      } catch (const std::exception& exception) {
+        report("observing", fields({{"round", rounds}, {"error", std::string("map_marker 없음: ") + exception.what()}}));
+        return;
+      }
+    }
+    report("observing", fields({{"round", rounds}, {"added", added}, {"updated", updated},
+                                {"markers", static_cast<std::int64_t>(seen.size())}}));
+  };
+  srf::Json explored;
+  while (true) {
+    const auto outcome = run->result(observe_period);
+    if (cancelled()) {
+      explore_->cancel(run->goal_id());
+      report("error", fields({{"tool", "explore"}, {"error", "취소"}, {"markers", static_cast<std::int64_t>(seen.size())}}));
+      return;
+    }
+    if (outcome.status != srf::GoalStatus::Accepted) {
+      const auto* data = std::any_cast<srf::msgs::String>(&outcome.result);
+      explored = parsed(data != nullptr ? data->data : std::string("{}"));
+      break;
+    }
+    observe();
+  }
+  observe();  // 마지막 자리에서 한 번 더
+  {
+    std::lock_guard<std::mutex> lock(move_mutex_);
+    explore_goal_id_.clear();
+  }
+  srf::Json list = srf::Json::array();
+  for (const auto& s : seen) {
+    list.push(fields({{"name", s.name}, {"category", s.category}, {"label", s.label}, {"seen", s.count},
+                      {"x", s.x}, {"y", s.y}}));
+  }
+  report("done", fields({{"tool", "explore"}, {"explore", explored}, {"markers", list}, {"rounds", rounds},
+                         {"vlm_errors", vlm_errors},
+                         {"save", "지도와 마커를 남기려면 map_catalog/save_map (마커는 그 지도 폴더에 같이 저장)"}}));
+}
+
 void Coordinator::dispatch(const std::string& intent, double meters,
                         double degrees, const std::string& direction,
                         const std::string& preset, const std::string& melody,
@@ -424,6 +558,10 @@ void Coordinator::dispatch(const std::string& intent, double meters,
   }
   if (intent == "sort") {
     sort(srf::strings::lower(target.empty() ? "all" : target));
+    return;
+  }
+  if (intent == "explore") {
+    explore();
     return;
   }  report("done", fields({{"tool", "unsupported"}}));
 }

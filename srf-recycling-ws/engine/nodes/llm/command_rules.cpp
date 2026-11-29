@@ -142,6 +142,13 @@ std::optional<Plan> parse_command(std::string_view input) {
     }
   }
 
+  // 2.4) 탐사: 돌아다니며 지도를 만들고(SLAM) 본 것을 지도 마커로 남긴다
+  if (has_any(text, {"둘러보", "둘러 보", "조사", "탐색", "탐사", "살펴", "지도 만들", "지도를 만들", "explore",
+                     "look around", "survey", "map the"})) {
+    plan.intent = "explore";
+    return plan;
+  }
+
   // 2.5) 분리수거 미션 (coordinator 의 sort 스킬). "캔 넣어", "페트병 치워", "전부 분리수거해"
   {
     const bool can = has_any(text, {"캔", "can"});

@@ -22,6 +22,7 @@
 #include "srf/nodes/ekf.hpp"
 #include "srf/nodes/map/map_catalog.hpp"
 #include "srf/nodes/map/map_saver.hpp"
+#include "srf/nodes/explore/frontier_explorer.hpp"
 #include "srf/nodes/map/map_marker.hpp"
 #include "srf/nodes/map/map_server.hpp"
 #include "srf/nodes/moveit/move_group.hpp"
@@ -462,6 +463,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       std::map<std::string, srf::ParamValue>{{"replanning_period", 1.0},
                                                {"number_of_recoveries", std::int64_t{3}},
                                                {"recovery_backup", true}});
+  // 탐사: SLAM 지도의 프론티어를 따라 돈다 (coordinator explore 스킬이 부른다)
+  explorer_ = std::make_unique<srf::nodes::FrontierExplorer>(
+      context_, "explore", std::map<std::string, srf::ParamValue>{{"robot_base_frame", std::string("base_footprint")}});
   mux_ = std::make_unique<srf::nodes::TwistMux>(
       context_, "twist_mux",
       std::map<std::string, srf::ParamValue>{

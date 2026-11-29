@@ -18,6 +18,8 @@ namespace srf_recycling_ws {
 //          vlm/select (String JSON {"target":"can|pet|paper|all"}) -> String JSON
 //            {"decision":"select|hold","reason":"ok|ambiguous|absent",
 //             "target":{"category","label","bbox":[0~1000]}, "target_xyz":[x,y,z] (base_link, m), "answer":원출력}
+//          vlm/detect (String "{}") -> String JSON {"objects":[{"category","label","bbox","base_xyz","map_xyz"}],"answer"}
+//            보이는 물체 전부 (탐사 중 지도 마커). map_xyz 는 map TF 가 있을 때만.
 //            학습 때(ml/vlm/vqa.py)와 같은 질문 문장을 쓴다. 3D 는 bbox 안 깊이(가까운 면) + TF.
 struct VlmCamera {
   std::string color_frame = "camera_color_optical_frame";
@@ -38,6 +40,7 @@ class VlmNode final : public srf::Node {
  private:
   srf::msgs::String handle_query(const srf::msgs::String& request);
   srf::msgs::String handle_select(const srf::msgs::String& request);
+  srf::msgs::String handle_detect(const srf::msgs::String& request);
   // sidecar 에 묻는다. 실패면 nullopt + error
   std::optional<std::string> ask(const std::string& question, srf::msgs::Image& image, std::string& error);
   // bbox(0~1000) → base_link 3D. 깊이·TF 가 없으면 nullopt

@@ -176,3 +176,19 @@ SRF_TEST(commands_beep_20) {
     check_case(item);
   }
 }
+
+SRF_TEST(commands_mission_sort_and_explore) {
+  const std::vector<CommandCase> cases = {
+      {"캔 넣어", "sort", "", -1, -1, "", "can"},
+      {"페트병 치워", "sort", "", -1, -1, "", "pet"},
+      {"종이 분리수거해", "sort", "", -1, -1, "", "paper"},
+      {"전부 분리수거해", "sort", "", -1, -1, "", "all"},
+      {"주변을 둘러보며 환경을 조사해", "explore"},
+      {"여기 지도 만들어", "explore"},
+      {"탐색해봐", "explore"},
+      {"look around", "explore"},
+  };
+  for (const auto& item : cases) {
+    check_case(item);
+  }
+}

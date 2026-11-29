@@ -77,7 +77,11 @@ VlmNode::VlmNode(srf::Context& context, std::string url, std::string camera_topi
       "vlm/select", [this](const srf::msgs::String& request) {
         return handle_select(request);
       });
-  logger().info("VlmNode: ready service=vlm/query,vlm/select sidecar=%s", url_.c_str());
+  create_service<srf::msgs::String, srf::msgs::String>(
+      "vlm/detect", [this](const srf::msgs::String& request) {
+        return handle_detect(request);
+      });
+  logger().info("VlmNode: ready service=vlm/query,vlm/select,vlm/detect sidecar=%s", url_.c_str());
 }
 
 srf::msgs::String VlmNode::handle_query(const srf::msgs::String& request) {
@@ -231,6 +235,52 @@ srf::msgs::String VlmNode::handle_select(const srf::msgs::String& request) {
   status["stage"] = "select";
   status["result"] = out;
   publish<srf::msgs::String>("vlm/status", srf::msgs::String{status.dump()}, srf::QOS_DEFAULT);
+  return srf::msgs::String{out.dump()};
+}
+
+srf::msgs::String VlmNode::handle_detect(const srf::msgs::String&) {
+  // ml/vlm/vqa.py 의 detect 문장과 같게
+  const std::string question = "List every object you can see on the work mat in JSON.";
+  srf::msgs::Image image;
+  std::string error;
+  srf::Json out = srf::Json::object();
+  out["objects"] = srf::Json::array();
+  const auto answer = ask(question, image, error);
+  if (!answer) {
+    out["error"] = error;
+    return srf::msgs::String{out.dump()};
+  }
+  out["answer"] = *answer;
+  const srf::Json reply = srf::Json::parse(*answer).value_or(srf::Json());
+  if (!reply.is_array()) {
+    out["error"] = "답이 JSON 목록이 아니다";
+    return srf::msgs::String{out.dump()};
+  }
+  for (const auto& item : reply.as_array()) {
+    const auto& box = item["bbox"].as_array();
+    if (box.size() != 4 || !(box[2].as_double() > box[0].as_double()) || !(box[3].as_double() > box[1].as_double())) continue;
+    srf::Json object = srf::Json::object();
+    object["category"] = item["category"].as_string("unknown");
+    object["label"] = item["label"].as_string();
+    object["bbox"] = item["bbox"];
+    const std::array<double, 4> bbox{box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()};
+    if (const auto base = locate(image, bbox)) {
+      object["base_xyz"].push(base->x);
+      object["base_xyz"].push(base->y);
+      object["base_xyz"].push(base->z);
+      try {
+        const auto t = tf_buffer_.lookup_transform("map", "base_link",
+                                                   image.header.stamp > 0.0 ? image.header.stamp - 0.05 : now());
+        const auto map = srf::tfmath::apply(t.transform, *base);
+        object["map_xyz"].push(map.x);
+        object["map_xyz"].push(map.y);
+        object["map_xyz"].push(map.z);
+      } catch (const std::exception&) {
+        // map TF 가 아직 없다 (SLAM 시작 직후) — base_xyz 만
+      }
+    }
+    out["objects"].push(std::move(object));
+  }
   return srf::msgs::String{out.dump()};
 }
 

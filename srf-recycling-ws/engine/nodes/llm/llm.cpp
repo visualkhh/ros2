@@ -25,7 +25,7 @@ namespace {
 constexpr const char* kSchema = R"({
   "type": "object",
   "properties": {
-    "intent": {"type": "string", "enum": ["drive", "arm_preset", "stop", "buzzer", "pick", "place", "hide", "approach", "dance", "vlm_query", "vla_pick", "sort", "unsupported"]},
+    "intent": {"type": "string", "enum": ["drive", "arm_preset", "stop", "buzzer", "pick", "place", "hide", "approach", "dance", "vlm_query", "vla_pick", "sort", "explore", "unsupported"]},
     "meters": {"type": "number", "description": "forward/backward distance in meters; 0 otherwise"},
     "degrees": {"type": "number", "description": "turn angle in degrees for left/right; 0 otherwise"},
     "direction": {"type": "string", "enum": ["forward", "backward", "left", "right"]},
@@ -60,6 +60,8 @@ Convert the user's Korean or English request into exactly one intent.
 - pick: deterministic manipulator pick, normally for the yellow puck or known objects. Red/blue cube or "VLA" requests should use vla_pick.
 - sort: the recycling mission. Put recyclables on the work mat into their bins. target = can | pet | paper | all.
   Examples: "캔 넣어" -> sort target can; "페트병 치워" -> sort target pet; "종이 분리수거해" -> sort target paper; "전부 분리수거해" -> sort target all.
+- explore: drive around to build a new map (SLAM) and record what the camera sees as map markers. No arguments.
+  Examples: "주변을 둘러보며 환경을 조사해" -> explore; "여기 지도 만들어" -> explore; "탐색해봐" -> explore.
 - unsupported: multiple actions, missing distance/preset, or anything else.
 The user message includes a compact JSON snapshot of the robot state (pose/TF, lidar, camera/depth, arm, wheels, battery). Before choosing, use it to check reachability, obstacles, stale sensors, and whether the manipulator is already holding something. If the requested action is unsafe or impossible from the current state, return unsupported.
 When the user asks about the camera/scene, choose vlm_query. When the user asks for a red/blue cube, VLA, or a learned pick, choose vla_pick. Use pick for the deterministic yellow puck/known object.

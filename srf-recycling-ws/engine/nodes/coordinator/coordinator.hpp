@@ -22,7 +22,9 @@ namespace srf_recycling_ws {
 //   1) llm/parse 로 할 일(intent)을 받는다 (해석만 LLM, 실행 판단은 여기서 결정적으로).
 //   2) intent 에 맞는 스킬을 실행한다:
 //      drive/turn/dance(cmd_vel_nav), arm_preset(MoveIt), buzzer, pick/place(pick_place), hide/approach(nav_behavior),
-//      vlm_query(vlm), sort = 분리수거 미션:
+//      vlm_query(vlm), explore = 탐사: SLAM 지도 만들기 + 프론티어 탐사(explore) 주행 + 몇 초마다 vlm/detect 로
+//        본 것을 지도 마커로 (같은 종류가 가까우면 위치 평균·본 횟수 갱신, 아니면 새로). 지도 저장은 사람이 정한다.
+//      sort = 분리수거 미션:
 //        반복 { Nav → 작업 매트 접근점(map_marker) · vlm/select (보류면 멈추고 기록) · vla/execute pick ·
 //               Nav → 해당 바구니 접근점 · vla/execute place }  대상이 없어질 때까지
 //   3) 진행은 action feedback 으로, 끝은 result 로 (모두 String JSON). 취소하면 하던 동작을 전부 멈춘다.
@@ -31,7 +33,7 @@ namespace srf_recycling_ws {
 // service: coordinator/stop (Trigger) — 즉시 정지 (하던 goal 취소 + 주행·pick·nav·vla 정지)
 class Coordinator final : public srf::Node {
  public:
-  explicit Coordinator(srf::Context& context);
+  explicit Coordinator(srf::Context& context, std::map<std::string, srf::ParamValue> parameters = {});
   ~Coordinator() override;
 
   Coordinator(const Coordinator&) = delete;
@@ -70,6 +72,7 @@ class Coordinator final : public srf::Node {
 
   // ---- 스킬 ----
   void sort(const std::string& target);
+  void explore();
   bool navigate_to_marker(const std::string& marker, std::string& error);
   std::optional<std::string> vla_execute(const std::string& goal_json, std::string& error);
   std::string play_melody(const std::string& name, std::string& error);
@@ -91,6 +94,11 @@ class Coordinator final : public srf::Node {
   std::unique_ptr<MoveClient> move_;
   std::unique_ptr<NavClient> nav_;
   std::unique_ptr<StringClient> vla_;
+  std::unique_ptr<StringClient> explore_;
+  // 탐사 파라미터: 최대 시간(s) · VLM 에 묻는 간격(s, CPU 로 한 번 2~3초) · 같은 물체로 합칠 거리(m)
+  srf::Parameter<double> explore_max_seconds_;
+  srf::Parameter<double> explore_observe_period_;
+  srf::Parameter<double> explore_merge_radius_;
   std::unique_ptr<TaskServer> server_;
 
   // 지금 실행 중인 goal (feedback 보낼 곳)과 마지막 결과
@@ -139,6 +147,7 @@ class Coordinator final : public srf::Node {
   std::string move_goal_id_;
   std::string nav_goal_id_;
   std::string vla_goal_id_;
+  std::string explore_goal_id_;
 
   srf::Timer drive_timer_;
   srf::Subscription<srf::msgs::String> context_subscription_;

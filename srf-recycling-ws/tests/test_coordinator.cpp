@@ -1,5 +1,6 @@
 // coordinator 흐름 시험: prompt_input → coordinator → llm / vlm / vla / Nav.
 // 대역은 진짜 노드와 1:1 (같은 노드 이름·서비스·액션 이름, 각자 따로 교체 가능).
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <mutex>
@@ -13,6 +14,7 @@
 #include "srf/context.hpp"
 #include "srf/msgs/nav2_msgs.hpp"
 #include "srf/node.hpp"
+#include "srf/nodes/map/map_marker.hpp"
 #include "srf/util/json.hpp"
 #include "test_framework.hpp"
 
@@ -167,4 +169,99 @@ SRF_TEST(coordinator_hold_blocks_vla) {
   CHECK((status.find("\"stage\":\"hold\"") != std::string::npos));
   CHECK((status.find("\"reason\":\"ambiguous\"") != std::string::npos));
   CHECK(vla.goals.empty());  // 보류면 뒤 동작(집기)을 하지 않는다
+}
+
+namespace {
+
+// map_catalog 대역: set_slam_mode 를 기록
+struct FakeMapCatalog : srf::Node {
+  std::mutex mutex;
+  std::vector<std::string> modes;
+  explicit FakeMapCatalog(srf::Context& c) : Node(c, "map_catalog") {
+    create_service<srf::msgs::String, srf::msgs::Bool>("map_catalog/set_slam_mode", [this](const srf::msgs::String& r) {
+      std::lock_guard<std::mutex> lock(mutex);
+      modes.push_back(r.data);
+      return srf::msgs::Bool{true};
+    });
+  }
+};
+
+// explore(FrontierExplorer) 대역: 1.5초 돌다가 끝
+struct FakeExplorer : srf::Node {
+  std::unique_ptr<StringServer> server;
+  explicit FakeExplorer(srf::Context& c) : Node(c, "explore") {
+    server = std::make_unique<StringServer>(c, "explore", [](auto& handle) {
+      for (int i = 0; i < 15 && !handle.is_cancel_requested(); ++i) {
+        handle.publish_feedback(srf::msgs::String{R"({"frontiers":3})"});
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+      return srf::msgs::String{R"({"ok":true,"reason":"complete","goals":2})"};
+    });
+  }
+};
+
+// vlm 대역: vlm/detect 가 캔(조금씩 다른 위치로 여러 번)과 페트를 본다
+struct FakeVlmDetect : srf::Node {
+  std::atomic<int> calls{0};
+  explicit FakeVlmDetect(srf::Context& c) : Node(c, "vlm") {
+    create_service<srf::msgs::String, srf::msgs::String>("vlm/detect", [this](const srf::msgs::String&) {
+      const int n = calls++;
+      const double jitter = 0.05 * (n % 3);
+      srf::Json out = srf::Json::object();
+      srf::Json can = srf::Json::object();
+      can["category"] = "can";
+      can["label"] = "cola";
+      can["map_xyz"].push(2.0 + jitter);
+      can["map_xyz"].push(1.0);
+      can["map_xyz"].push(0.05);
+      out["objects"].push(can);
+      if (n > 0) {
+        srf::Json pet = srf::Json::object();
+        pet["category"] = "pet";
+        pet["label"] = "water";
+        pet["map_xyz"].push(4.0);
+        pet["map_xyz"].push(3.0);
+        pet["map_xyz"].push(0.1);
+        out["objects"].push(pet);
+      }
+      return srf::msgs::String{out.dump()};
+    });
+  }
+};
+
+}  // namespace
+
+SRF_TEST(coordinator_explore_maps_and_marks_what_vlm_sees) {
+  srf::Context context;
+  FakeLlm llm(context, R"({"intent":"explore"})");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context);
+  FakeVlmDetect vlm(context);
+  srf::nodes::MapMarker markers(context, "map_marker");  // 진짜 지도 마커 노드
+  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.3}});
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  const std::string status = run_prompt(context, "주변을 둘러보며 환경을 조사해");
+  const auto result = srf::Json::parse(status).value_or(srf::Json());
+  CHECK_EQ(std::string("done"), result["stage"].as_string());
+  CHECK_EQ(std::string("complete"), result["explore"]["reason"].as_string());
+  {
+    std::lock_guard<std::mutex> lock(catalog.mutex);
+    CHECK((catalog.modes == std::vector<std::string>{"mapping"}));  // SLAM 지도 만들기로
+  }
+  // 캔은 여러 번 봤어도 마커 하나 (가까운 같은 종류는 합친다), 페트는 따로
+  const auto all = markers.markers();
+  CHECK_EQ(std::size_t{2}, all.markers.size());
+  const auto* can = srf::nodes::find_marker(all, "seen_can_1");
+  const auto* pet = srf::nodes::find_marker(all, "seen_pet_2");
+  CHECK(can != nullptr);
+  CHECK(pet != nullptr);
+  if (can != nullptr) {
+    CHECK(srf::nodes::marker_property_number(can->properties, "seen").value_or(0) >= 2);
+    CHECK_NEAR(1.0, can->pose.position.y, 1e-9);
+    CHECK(can->pose.position.x > 1.99 && can->pose.position.x < 2.11);  // 본 위치들의 평균
+    CHECK_EQ(std::string("observed"), can->kind);
+  }
+  CHECK(vlm.calls.load() >= 2);
 }
