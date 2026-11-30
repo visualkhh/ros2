@@ -10,28 +10,24 @@
 #include <QSet>
 #include <QWidget>
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "render/scene_renderer.hpp"
+#include "view/shared_scene.hpp"
 #include "srf/simulator/snapshot.hpp"
 
 class QTimer;
+class QLabel;
 
 namespace srf {
 class Node;
 }
 
 namespace srf_recycling_ws::sim {
-
-// 시뮬레이션 스레드가 채우고(30Hz) 화면 스레드가 복사해 그린다. 메시는 불변이라 복사가 싸다.
-struct SharedScene {
-  std::mutex mutex;
-  std::vector<render::Instance> instances;
-  double next_time = 0.0;
-};
 
 class RecyclingView final : public QWidget {
  public:
@@ -86,11 +82,25 @@ class RecyclingView final : public QWidget {
 class RecyclingWindow final : public QMainWindow {
  public:
   RecyclingWindow(SharedScene& scene, srf::simulator::SnapshotStore& snapshots, srf::Node& node,
-                  std::string teleop_topic, std::vector<QWidget*> side_panels);
-  [[nodiscard]] RecyclingView& view() { return *view_; }
+                  std::string teleop_topic, std::vector<QWidget*> side_panels,
+                  std::function<void(double)> set_speed = {}, double initial_speed = 1.0);
+  [[nodiscard]] QWidget& view() { return *canvas_; }
 
  private:
-  RecyclingView* view_ = nullptr;
+  void apply_speed(double speed);
+  void toggle_pause();
+  void update_stats();
+  [[nodiscard]] QString speed_text() const;
+
+  QWidget* canvas_ = nullptr;
+  std::function<void(double)> set_speed_;
+  double speed_ = 1.0;
+  double last_speed_ = 1.0;
+  QLabel* speed_label_ = nullptr;
+  QLabel* stats_label_ = nullptr;
+  srf::simulator::SnapshotStore* snapshots_ = nullptr;
+  QElapsedTimer stats_clock_;
+  double stats_time_ = 0.0;
 };
 
 }  // namespace srf_recycling_ws::sim

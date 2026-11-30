@@ -95,14 +95,19 @@ def main():
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"],
+                        help="VLM 특징 추출 장치 (auto: CUDA 있으면 GPU, 없으면 CPU)")
     args = parser.parse_args()
     if args.threads > 0:
         torch.set_num_threads(args.threads)
+    device = args.device
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
     saved = torch.load(args.head, map_location="cpu", weights_only=False)
     head = train.Head(vlm_dim=saved["vlm_dim"], depth_dim=saved["depth_dim"], n_act=len(saved.get("config",{}).get("action_names",data.ACTION_NAMES)))
     head.load_state_dict(saved["state_dict"])
     head.eval()
-    processor, net = smol.load(args.vlm)
+    processor, net = smol.load(args.vlm, device=device)
     net.eval()
 
     def act(request):
@@ -121,7 +126,7 @@ def main():
         return out
 
     Handler.act = staticmethod(act)
-    Handler.model = f"head:{args.head} vlm:{args.vlm}"
+    Handler.model = f"head:{args.head} vlm:{args.vlm} ({device})"
     print(f"[vla server] {Handler.model} → http://{args.host}:{args.port}/act", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 

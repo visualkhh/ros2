@@ -75,6 +75,8 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--model", help="torch 모델 (train.py 의 RUN/merged 또는 HF 이름)")
     group.add_argument("--onnx", help="export_onnx.py 결과 폴더")
+    parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"],
+                        help="torch 추론 장치 (auto: CUDA 있으면 GPU, 없으면 CPU)")
     parser.add_argument("--host", default="0.0.0.0")  # 로봇(Pi)이 LAN 으로 붙는다
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--threads", type=int, default=0)
@@ -86,12 +88,15 @@ def main():
         Handler.model = f"onnx:{args.onnx}"
     else:
         import torch
+        device = args.device
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
         if args.threads > 0:
             torch.set_num_threads(args.threads)
-        processor, net = smol.load(args.model)
+        processor, net = smol.load(args.model, device=device)
         net.eval()
         Handler.answer = staticmethod(lambda image, question: smol.generate(processor, net, image, question))
-        Handler.model = f"torch:{args.model}"
+        Handler.model = f"torch:{args.model} ({device})"
     print(f"[vlm serve] {Handler.model} → http://{args.host}:{args.port}/query", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 

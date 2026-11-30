@@ -425,7 +425,13 @@ SRF_TEST(coordinator_new_command_preempts_running_task) {
     saved = !catalog.saved.empty();  // 규칙 저장은 이름을 비우면 자동 이름
   }
   CHECK(saved);
-  CHECK(explorer.cancelled.load());  // 하던 탐사는 취소됐다
+  // 저장이 먼저 끝나고 탐사 취소 콜백이 조금 늦게 도착할 수 있다 → 취소도 잠깐 기다린다.
+  bool cancelled = explorer.cancelled.load();
+  for (int i = 0; i < 40 && !cancelled; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    cancelled = explorer.cancelled.load();
+  }
+  CHECK(cancelled);  // 하던 탐사는 취소됐다
 }
 
 SRF_TEST(llm_system_prompt_has_skills_places_and_graph) {

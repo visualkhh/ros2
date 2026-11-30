@@ -668,8 +668,9 @@ void RecyclingWorld::add_render_instances(std::vector<render::Instance>& out) co
     if (const auto* visual = dynamic_cast<const VisualObject*>(object.get())) {
       visual->add_render(out, time());
     }
-    // 접지 그림자 (바닥에 있는 것만)
-    if (object->radius > 0.0 && object->z < 0.3 && !object->held) {
+    // 접지 그림자 (바닥에 있는 것만). 로봇 자신의 그림자는 바퀴/상판과 겹쳐 z-fighting이
+    // 생기므로 그리지 않는다 (CPU·GPU 진실 화면 모두).
+    if (object->kind() != "waffle_pi_arm" && object->radius > 0.0 && object->z < 0.3 && !object->held) {
       const double s = object->radius * (object->kind() == "worker" ? 2.6 : 2.2);
       const Pose pose = Pose::translation(object->pose.x, object->pose.y, 0.0045) * Pose::yaw(object->pose.theta);
       out.push_back({render::make_quad(s, s * (object->kind() == "forklift" ? 0.6 : 1.0)), pose,

@@ -33,13 +33,36 @@ SimulatorRealSense::SimulatorRealSense(WafflePiArm& robot, const std::string& ur
   robot_.set_camera_callback([this](double time) { render(time); });
 }
 
-SimulatorRealSense::~SimulatorRealSense() { robot_.set_camera_callback({}); }
+SimulatorRealSense::~SimulatorRealSense() {
+  stop();
+  robot_.set_camera_callback({});
+}
 
-void SimulatorRealSense::start() { running_.store(true); }
+void SimulatorRealSense::start() {
+  if (running_.exchange(true)) {
+    return;
+  }
+  if (!worker_.joinable()) {
+    worker_ = std::thread([this] { worker_loop(); });
+  }
+}
 
-void SimulatorRealSense::stop() { running_.store(false); }
+void SimulatorRealSense::stop() {
+  running_.store(false);
+  {
+    std::lock_guard<std::mutex> lock(job_mutex_);
+    worker_stop_ = true;
+    job_.reset();
+  }
+  job_cv_.notify_all();
+  if (worker_.joinable()) {
+    worker_.join();
+  }
+  worker_stop_ = false;
+}
 
-// 시뮬레이션 스레드에서 불린다 (월드를 읽어도 안전하다).
+// 시뮬레이션 스레드: 장면을 복사해 큐에 넣기만 한다. 실제 래스터화는 worker_loop.
+// 이렇게 해야 카메라 렌더(수십 ms)가 월드 스텝과 센서/제어 주기를 막지 않는다.
 void SimulatorRealSense::render(double time) {
   (void)time;
   if (!running_.load()) {
@@ -75,52 +98,79 @@ void SimulatorRealSense::render(double time) {
   const auto joints = robot_.joint_positions();
   robot_mesh_->add_instances(robot_.pose, joints, instances_);
 
-  render::Camera camera;
-  camera.width = static_cast<int>(width_);
-  camera.height = static_cast<int>(height_);
-  camera.set_fov(kHorizontalFov);
-  camera.world_from_optical = robot_mesh_->link_pose("camera_color_optical_frame", robot_.pose, joints);
-  render::RenderOptions options;
-  options.supersample = 2;  // 계단 없이 (실제 센서 영상처럼)
-  options.threads = 4;
-  options.noise = noisy_ ? 0.008F : 0.0F;
-  options.seed = static_cast<std::uint32_t>(frames_ + 1);
-  render::render(camera, instances_, lighting_, frame_, options);
+  Job job;
+  job.camera.width = static_cast<int>(width_);
+  job.camera.height = static_cast<int>(height_);
+  job.camera.set_fov(kHorizontalFov);
+  job.camera.world_from_optical = robot_mesh_->link_pose("camera_color_optical_frame", robot_.pose, joints);
+  job.instances = std::move(instances_);
+  job.lighting = lighting_;
+  job.options.supersample = 2;  // 계단 없이 (실제 센서 영상처럼)
+  job.options.threads = 4;
+  job.options.noise = noisy_ ? 0.008F : 0.0F;
+  job.options.seed = submit_seq_.fetch_add(1, std::memory_order_relaxed) + 1;
 
-  RealSenseImage color;
-  color.width = width_;
-  color.height = height_;
-  color.encoding = "rgb8";
-  color.step = width_ * 3;
-  color.data = frame_.rgb;
-  RealSenseImage depth;
-  depth.width = width_;
-  depth.height = height_;
-  depth.encoding = "16UC1";
-  depth.step = width_ * 2;
-  depth.data.resize(frame_.depth_mm.size() * 2);
-  std::normal_distribution<double> normal(0.0, 1.0);
-  for (std::size_t i = 0; i < frame_.depth_mm.size(); ++i) {
-    double millimeters = frame_.depth_mm[i];
-    if (millimeters > 0.0 && noisy_) {
-      millimeters = std::clamp(millimeters + normal(rng_) * depth_sigma_ * 1000.0, 1.0, 65535.0);
+  {
+    std::lock_guard<std::mutex> lock(job_mutex_);
+    if (worker_stop_) {
+      return;
     }
-    const auto mm = static_cast<std::uint16_t>(millimeters);
-    depth.data[i * 2 + 0] = static_cast<std::uint8_t>(mm & 0xFFu);  // 16UC1 little-endian
-    depth.data[i * 2 + 1] = static_cast<std::uint8_t>((mm >> 8) & 0xFFu);
+    job_ = std::move(job);  // 렌더가 밀리면 이전 프레임은 버리고 최신만
   }
+  job_cv_.notify_one();
+}
 
-  const auto now = Clock::now();
-  std::lock_guard<std::mutex> lock(mutex_);
-  color_ = std::move(color);
-  depth_ = std::move(depth);
-  ++color_seq_;
-  ++depth_seq_;
-  ++frames_;
-  ++color_frames_;
-  ++depth_frames_;
-  color_time_ = now;
-  depth_time_ = now;
+void SimulatorRealSense::worker_loop() {
+  render::Frame frame;
+  while (true) {
+    Job job;
+    {
+      std::unique_lock<std::mutex> lock(job_mutex_);
+      job_cv_.wait(lock, [this] { return worker_stop_ || job_.has_value(); });
+      if (worker_stop_ || !job_.has_value()) {
+        return;
+      }
+      job = std::move(*job_);
+      job_.reset();
+    }
+
+    render::render(job.camera, job.instances, job.lighting, frame, job.options);
+
+    RealSenseImage color;
+    color.width = width_;
+    color.height = height_;
+    color.encoding = "rgb8";
+    color.step = width_ * 3;
+    color.data = frame.rgb;
+    RealSenseImage depth;
+    depth.width = width_;
+    depth.height = height_;
+    depth.encoding = "16UC1";
+    depth.step = width_ * 2;
+    depth.data.resize(frame.depth_mm.size() * 2);
+    std::normal_distribution<double> normal(0.0, 1.0);
+    for (std::size_t i = 0; i < frame.depth_mm.size(); ++i) {
+      double millimeters = frame.depth_mm[i];
+      if (millimeters > 0.0 && noisy_) {
+        millimeters = std::clamp(millimeters + normal(rng_) * depth_sigma_ * 1000.0, 1.0, 65535.0);
+      }
+      const auto mm = static_cast<std::uint16_t>(millimeters);
+      depth.data[i * 2 + 0] = static_cast<std::uint8_t>(mm & 0xFFu);  // 16UC1 little-endian
+      depth.data[i * 2 + 1] = static_cast<std::uint8_t>((mm >> 8) & 0xFFu);
+    }
+
+    const auto now = Clock::now();
+    std::lock_guard<std::mutex> lock(mutex_);
+    color_ = std::move(color);
+    depth_ = std::move(depth);
+    ++color_seq_;
+    ++depth_seq_;
+    ++frames_;
+    ++color_frames_;
+    ++depth_frames_;
+    color_time_ = now;
+    depth_time_ = now;
+  }
 }
 
 std::optional<RealSenseImage> SimulatorRealSense::take_color() {

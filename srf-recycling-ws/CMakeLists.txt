@@ -194,7 +194,7 @@ target_compile_options(srf_recycling_ws_real PRIVATE -Wall -Wextra -Wpedantic)
 if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|armv.*)$"))
   add_subdirectory(../srf/simulator simulator_build)
   # 시뮬레이터 버저 소리: Qt Multimedia가 있으면 실제 스피커로 낸다.
-  find_package(Qt6 QUIET COMPONENTS Multimedia)
+  find_package(Qt6 QUIET COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets Multimedia)
   # macOS SDK에는 AGL.framework가 없다. Qt가 WrapOpenGL에 다시 넣는 경우가 있어
   # Multimedia find 이후 한 번 더 걷어낸다 (srf/simulator 쪽 필터와 같은 처리).
   if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
@@ -262,6 +262,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     simulator/panels/arm_panel.cpp
     simulator/panels/camera_panel.cpp
     simulator/view/recycling_view.cpp
+    simulator/view/gpu_recycling_view.cpp
     simulator/panels/cell_panel.cpp
     engine/engine.cpp
     engine/nodes/robot_status/robot_status.cpp
@@ -292,6 +293,13 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   endif()
   target_link_libraries(srf_recycling_ws_simulator PRIVATE
     srf::core srf::simulator_assets srf::simulator srf::simulator_qt srf_recycling_ws_sim_world)
+  if(TARGET Qt6::OpenGLWidgets)
+    target_link_libraries(srf_recycling_ws_simulator PRIVATE Qt6::OpenGLWidgets)
+    target_compile_definitions(srf_recycling_ws_simulator PRIVATE SRF_RECYCLING_WS_HAS_OPENGL=1)
+    message(STATUS "srf_recycling_ws: GPU(OpenGL) 진실 화면 활성 — GPU가 없으면 CPU로 자동 대체")
+  else()
+    message(STATUS "srf_recycling_ws: Qt6OpenGLWidgets 없음 — CPU 소프트웨어 렌더러만 사용")
+  endif()
   if(OpenCV_FOUND)
     target_include_directories(srf_recycling_ws_simulator PRIVATE ${OpenCV_INCLUDE_DIRS})
     target_link_libraries(srf_recycling_ws_simulator PRIVATE ${OpenCV_LIBS})

@@ -1,12 +1,18 @@
 #include "view/recycling_view.hpp"
 
 #include <QKeyEvent>
+#include <QKeySequence>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScrollArea>
+#include <QShortcut>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTimer>
+#include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -14,6 +20,8 @@
 #include <cmath>
 #include <initializer_list>
 #include <thread>
+
+#include "view/gpu_recycling_view.hpp"
 
 #include "srf/msgs.hpp"
 #include "srf/node.hpp"
@@ -42,7 +50,8 @@ RecyclingView::RecyclingView(SharedScene& scene, srf::simulator::SnapshotStore& 
 QString RecyclingView::help_text() {
   return QStringLiteral(
       "진실 화면 (카메라와 같은 렌더러) · W/A/S/D 주행 · Q/Z 속도 · F 따라가기 · L 라이다 · C 전경 · "
-      "드래그 회전 · 오른쪽 드래그 이동 · 휠 줌");
+      "드래그 회전 · 오른쪽 드래그 이동 · 휠 줌 · "
+      "배속: << 느리게 · | 일시정지 · > 1× · >> 빠르게 (Space 일시정지, [ ] 배속)");
 }
 
 void RecyclingView::reset_camera() {
@@ -145,7 +154,8 @@ void RecyclingView::paintEvent(QPaintEvent* event) {
     font.setStyleHint(QFont::Monospace);
     font.setPointSize(11);
     painter.setFont(font);
-    const QRect box = painter.boundingRect(QRect(12, 12, 600, 200), Qt::AlignLeft | Qt::AlignTop, hud);
+    const QRect box = painter.boundingRect(QRect(12, std::max(12, height() - 130), 600, 200),
+                                           Qt::AlignLeft | Qt::AlignTop, hud);
     painter.fillRect(box.adjusted(-8, -6, 8, 6), QColor(10, 14, 20, 190));
     painter.setPen(QColor(230, 236, 245));
     painter.drawText(box, Qt::AlignLeft | Qt::AlignTop, hud);
@@ -235,12 +245,100 @@ void RecyclingView::publish_teleop() {
 }
 
 RecyclingWindow::RecyclingWindow(SharedScene& scene, srf::simulator::SnapshotStore& snapshots, srf::Node& node,
-                                 std::string teleop_topic, std::vector<QWidget*> side_panels) {
+                                 std::string teleop_topic, std::vector<QWidget*> side_panels,
+                                 std::function<void(double)> set_speed, double initial_speed)
+    : set_speed_(std::move(set_speed)), snapshots_(&snapshots) {
   setWindowTitle("srf recycling sim (truth)");
   resize(1500, 900);
+
+  // 배속: << 느리게 · | 일시정지 · > 1× · >> 빠르게. 월드 스텝(dt)은 그대로라 물리 품질이 유지되고,
+  // 엔진 타이머는 SimulatedTimeSource 를 따르므로 주행·팔·AI 계획이 함께 빨라진다.
+  auto* toolbar = addToolBar(QStringLiteral("시뮬레이션 배속"));
+  toolbar->setMovable(false);
+  toolbar->setFloatable(false);
+  toolbar->setIconSize(QSize(18, 18));
+  toolbar->setStyleSheet(QStringLiteral(R"(
+    QToolBar { background: #141922; border: 0; padding: 6px 10px; spacing: 6px; }
+    QToolButton { background: #242c3b; border: 1px solid #354153; border-radius: 10px; padding: 5px 10px; }
+    QToolButton:hover { background: #33405a; border-color: #4b6288; }
+    QToolButton:pressed { background: #465b82; }
+    QToolButton#play { background: #1d6b47; border-color: #2e9a67; }
+    QToolButton#play:hover { background: #278a5b; }
+    QToolButton#preset { background: #1b2330; border-color: #2a3444; padding: 5px 8px;
+                         font-size: 12px; color: #b8c8dc; }
+    QLabel#speed { color: #e8f1ff; background: #1b2330; border: 1px solid #354153;
+                   border-radius: 10px; padding: 5px 12px; font-weight: 700; }
+    QLabel#gpu { color: #7cffb2; background: #102b1c; border: 1px solid #1f6f4a;
+                 border-radius: 10px; padding: 5px 10px; font-weight: 700; }
+    QLabel#cpu { color: #ffd479; background: #2f2511; border: 1px solid #7a5a1c;
+                 border-radius: 10px; padding: 5px 10px; font-weight: 700; }
+    QLabel#stats { color: #9fb0c6; background: #10161f; border: 1px solid #2a3444;
+                   border-radius: 10px; padding: 5px 10px; font-family: monospace; }
+  )"));
+  auto add_button = [this, toolbar](QStyle::StandardPixmap icon, const QString& tip,
+                                    const char* name, std::function<void()> action) {
+    auto* button = new QToolButton(toolbar);
+    button->setIcon(style()->standardIcon(icon));
+    button->setIconSize(QSize(18, 18));
+    button->setToolTip(tip);
+    button->setAutoRaise(true);
+    button->setObjectName(QString::fromLatin1(name));
+    connect(button, &QToolButton::clicked, this, [action = std::move(action)] { action(); });
+    toolbar->addWidget(button);
+  };
+  add_button(QStyle::SP_MediaSeekBackward, QStringLiteral("느리게 (절반)  ["), "slower",
+             [this] { apply_speed((speed_ > 0.0 ? speed_ : last_speed_) * 0.5); });
+  add_button(QStyle::SP_MediaPause, QStringLiteral("일시정지 / 다시 재생  [Space]"), "pause",
+             [this] { toggle_pause(); });
+  add_button(QStyle::SP_MediaPlay, QStringLiteral("1× 재생"), "play", [this] { apply_speed(1.0); });
+  add_button(QStyle::SP_MediaSeekForward, QStringLiteral("빠르게 (두 배)  ]"), "faster",
+             [this] { apply_speed((speed_ > 0.0 ? speed_ : last_speed_) * 2.0); });
+  // 2의 거듭제곱 외에 자주 쓰는 배속 프리셋.
+  auto add_preset = [this, toolbar](const QString& text, double speed) {
+    auto* button = new QToolButton(toolbar);
+    button->setText(text);
+    button->setToolTip(QStringLiteral("%1배속").arg(text));
+    button->setObjectName(QStringLiteral("preset"));
+    button->setAutoRaise(true);
+    connect(button, &QToolButton::clicked, this, [this, speed] { apply_speed(speed); });
+    toolbar->addWidget(button);
+  };
+  add_preset(QStringLiteral("3×"), 3.0);
+  add_preset(QStringLiteral("5×"), 5.0);
+  add_preset(QStringLiteral("10×"), 10.0);
+  speed_label_ = new QLabel(this);
+  speed_label_->setObjectName(QStringLiteral("speed"));
+  speed_label_->setContentsMargins(0, 0, 0, 0);
+  speed_label_->setToolTip(QStringLiteral("시뮬레이션 배속 (Space 일시정지, [ ] 조절)"));
+  toolbar->addSeparator();
+  toolbar->addWidget(speed_label_);
+  toolbar->addSeparator();
+  auto* renderer_badge = new QLabel(gpu_renderer_available() ? QStringLiteral("GPU") : QStringLiteral("CPU"), this);
+  renderer_badge->setObjectName(gpu_renderer_available() ? QStringLiteral("gpu") : QStringLiteral("cpu"));
+  renderer_badge->setToolTip(gpu_renderer_available() ? QStringLiteral("OpenGL GPU 렌더러")
+                                                      : QStringLiteral("CPU 소프트웨어 렌더러 (GPU 없음)"));
+  toolbar->addWidget(renderer_badge);
+  stats_label_ = new QLabel(QStringLiteral("—"), this);
+  stats_label_->setObjectName(QStringLiteral("stats"));
+  stats_label_->setToolTip(QStringLiteral("시뮬레이션 시간 / 실제 배속 (CPU·엔진이 따라가는 속도)"));
+  toolbar->addWidget(stats_label_);
+
+  auto shortcut = [this](int key, std::function<void()> action) {
+    auto* sc = new QShortcut(QKeySequence(key), this);
+    connect(sc, &QShortcut::activated, this, [action = std::move(action)] { action(); });
+  };
+  shortcut(Qt::Key_Space, [this] { toggle_pause(); });
+  shortcut(Qt::Key_BracketLeft, [this] { apply_speed((speed_ > 0.0 ? speed_ : last_speed_) * 0.5); });
+  shortcut(Qt::Key_BracketRight, [this] { apply_speed((speed_ > 0.0 ? speed_ : last_speed_) * 2.0); });
+
+  stats_clock_.start();
+  auto* stats_timer = new QTimer(this);
+  connect(stats_timer, &QTimer::timeout, this, [this] { update_stats(); });
+  stats_timer->start(1000);
+
   auto* splitter = new QSplitter(this);
-  view_ = new RecyclingView(scene, snapshots, node, std::move(teleop_topic), splitter);
-  splitter->addWidget(view_);
+  canvas_ = make_scene_view(scene, snapshots, node, std::move(teleop_topic), splitter);
+  splitter->addWidget(canvas_);
   auto* container = new QWidget;
   auto* layout = new QVBoxLayout(container);
   for (auto* panel : side_panels) {
@@ -254,7 +352,64 @@ RecyclingWindow::RecyclingWindow(SharedScene& scene, srf::simulator::SnapshotSto
   splitter->addWidget(scroll);
   splitter->setStretchFactor(0, 1);
   setCentralWidget(splitter);
+  apply_speed(initial_speed);
+  statusBar()->setStyleSheet(QStringLiteral("QStatusBar { background: #141922; color: #a9b8cc; }"));
   statusBar()->showMessage(RecyclingView::help_text());
+}
+
+void RecyclingWindow::apply_speed(double speed) {
+  constexpr double kMinSpeed = 0.125;
+  constexpr double kMaxSpeed = 100.0;
+  if (!std::isfinite(speed) || speed < 0.0) {
+    speed = 0.0;
+  }
+  if (speed > 0.0) {
+    speed = std::clamp(speed, kMinSpeed, kMaxSpeed);
+    last_speed_ = speed;
+  }
+  speed_ = speed;
+  if (set_speed_) {
+    set_speed_(speed_);
+  }
+  if (speed_label_ != nullptr) {
+    speed_label_->setText(speed_text());
+  }
+}
+
+void RecyclingWindow::toggle_pause() {
+  if (speed_ > 0.0) {
+    apply_speed(0.0);
+  } else {
+    apply_speed(last_speed_);
+  }
+}
+
+void RecyclingWindow::update_stats() {
+  if (snapshots_ == nullptr) {
+    return;
+  }
+  const auto snapshot = snapshots_->latest();
+  if (!snapshot) {
+    return;
+  }
+  if (!stats_clock_.isValid()) {
+    stats_clock_.start();
+    stats_time_ = snapshot->time;
+    return;
+  }
+  const double wall = static_cast<double>(stats_clock_.restart()) / 1000.0;
+  const double real = wall > 0.0 ? (snapshot->time - stats_time_) / wall : 0.0;
+  stats_time_ = snapshot->time;
+  stats_label_->setText(QStringLiteral("t %1s · real %2×")
+                            .arg(snapshot->time, 0, 'f', 1)
+                            .arg(real, 0, 'f', 2));
+}
+
+QString RecyclingWindow::speed_text() const {
+  if (speed_ <= 0.0) {
+    return QStringLiteral("일시정지");
+  }
+  return QStringLiteral("%1×").arg(speed_, 0, 'g', 4);
 }
 
 }  // namespace srf_recycling_ws::sim

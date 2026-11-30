@@ -157,6 +157,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("body must be a JSON object")
             # Pi가 보낸 model은 무시하고 gateway 설정을 사용한다.
             payload["model"] = self.model
+            # 엔진 프롬프트(문서·예시·이미지)는 4096 토큰을 넘는다. Ollama 기본값을 올린다.
+            options = payload.setdefault("options", {})
+            if isinstance(options, dict):
+                options.setdefault("num_ctx", int(os.environ.get("SRF_RECYCLING_WS_LLM_NUM_CTX", "8192")))
             payload = augment_chat(payload)
             self._proxy("/api/chat", method="POST", payload=payload)
         except Exception as error:  # noqa: BLE001 - report request errors to the robot

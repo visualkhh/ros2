@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <filesystem>
 #include <QApplication>
 #include <QTimer>
@@ -135,6 +136,7 @@ int main(int argc, char** argv) {
                  "         [--no-auto-supply] [--no-auto-empty] [--bin-capacity 5] [--supply-items 4]\n"
                  "  협동 작업: recycling/request 서비스 (String JSON {\"action\":\"supply\"} | {\"action\":\"empty\",\"bin\":\"can\"})\n"
                  "         [--camera 424x240] [--no-noise] [--slam] [--arm] [--screenshot PATH] [--headless]\n"
+                 "         [--speed 1.0]   (실시간 배속: 0=일시정지, 2=두 배. 창의 << | > >> 로도 바꾼다)\n"
                  "         [--map NAME | --no-map]   (기본: 마지막 지도, 없으면 recycling_facility. 지도 마커·구역·시작 위치도)\n"
                  "  재배치: srf/recycling/reset 서비스 (String JSON {\"seed\":7,\"scene\":\"multi\",\"target\":\"can\",\"items\":5})\n"
                  "  진실값: recycling/truth 토픽 (String JSON, 2Hz)\n";
@@ -144,6 +146,7 @@ int main(int argc, char** argv) {
   const bool headless = args.flag("--headless");
   if (headless) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
+    qputenv("SRF_RECYCLING_WS_VIEW", "cpu");  // 창이 없으면 GPU 컨텍스트를 만들지 않는다
   }
   QApplication application(argc, argv);
 
@@ -153,6 +156,7 @@ int main(int argc, char** argv) {
   std::uint32_t camera_width = 424;
   std::uint32_t camera_height = 240;
   std::uint32_t seed = 42;
+  double sim_speed = 1.0;  // --speed: 실시간 대비 배속 (0 = 일시정지)
   std::string screenshot;  // 6초 뒤 창을 저장하고 끝낸다 (문서·확인용)
   std::string map_name;  // --map 으로 정하면 그 지도, 없으면 마지막 지도 (없으면 recycling_facility), "-" = --no-map
   bool noisy = true;
@@ -189,6 +193,11 @@ int main(int argc, char** argv) {
     map_name = args.flag("--no-map") ? std::string("-") : args.get("--map", map_name);
     screenshot = args.get("--screenshot", screenshot);
     seed = args.get("--seed", seed);
+    sim_speed = args.get("--speed", sim_speed);
+    if (!(sim_speed >= 0.0)) {
+      std::cerr << "--speed 는 0 이상이어야 한다 (0 = 일시정지)\n";
+      return 2;
+    }
     noisy = !args.flag("--no-noise");
     slam = args.flag("--slam");
     arm = args.flag("--arm") || arm;
@@ -225,6 +234,11 @@ int main(int argc, char** argv) {
   }
   srf::Context& context = *context_holder;
   srf::Node ui_node(context, "sim_ui");
+
+  if (!screenshot.empty()) {
+    // 창을 이미지로 저장할 때는 GPU 프레임버퍼 대신 CPU 렌더러를 쓴다 (문서·데이터와 같은 그림).
+    qputenv("SRF_RECYCLING_WS_VIEW", "cpu");
+  }
 
   scene.seed = seed;
   auto world = std::make_unique<srf_recycling_ws::sim::RecyclingWorld>();
@@ -401,13 +415,16 @@ int main(int argc, char** argv) {
       });
   auto* arm_panel = new srf_recycling_ws::sim::ArmPanel(*robot_model);
   auto* camera_panel = new srf_recycling_ws::sim::CameraPanel(camera);
-  // 진실 화면: 카메라와 같은 렌더러로 같은 장면을 그린다. 장면은 시뮬레이션 스레드가 30Hz로 복사해 둔다.
+  // 진실 화면: 카메라와 같은 장면 데이터를 그린다(GPU/CPU). 장면은 시뮬레이션 스레드가 실시간 60Hz로 복사해 둔다.
   srf_recycling_ws::sim::SharedScene shared_scene;
   simulator.runner().add_listener([&shared_scene, &camera, robot_model](srf::simulator::World& current) {
-    if (current.time() < shared_scene.next_time) {
+    // 장면 복사는 실시간 60Hz로 제한한다. 배속을 올려도 화면 스레드/뮤텍스가 과부하되지 않는다.
+    const double wall =
+        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (wall < shared_scene.next_wall) {
       return;
     }
-    shared_scene.next_time = current.time() + 1.0 / 30.0;
+    shared_scene.next_wall = wall + 1.0 / 60.0;
     std::vector<srf_recycling_ws::sim::render::Instance> instances;
     static_cast<srf_recycling_ws::sim::RecyclingWorld&>(current).add_render_instances(instances);
     camera.robot_mesh().add_instances(robot_model->pose, robot_model->joint_positions(), instances);
@@ -421,8 +438,14 @@ int main(int argc, char** argv) {
         });
       },
       shared_cell);
+  std::atomic<double> target_speed{sim_speed};
   srf_recycling_ws::sim::RecyclingWindow window(shared_scene, simulator.snapshots(), ui_node, "cmd_vel_teleop",
-                                                {cell_panel, camera_panel, arm_panel});
+                                                {cell_panel, camera_panel, arm_panel},
+                                                [&simulator, &target_speed](double speed) {
+                                                  target_speed.store(speed);
+                                                  simulator.runner().set_speed(speed);
+                                                },
+                                                sim_speed);
   if (!headless) {
     window.show();
     window.raise();
@@ -430,6 +453,7 @@ int main(int argc, char** argv) {
     window.view().setFocus();
   }
   simulator.start();
+  simulator.runner().set_speed(sim_speed);
   if (!engine.start()) {
     std::cerr << "[srf_recycling_ws_sim] 로봇 시작 실패\n";
     simulator.stop();
@@ -450,10 +474,47 @@ int main(int argc, char** argv) {
   const auto start_time = std::chrono::steady_clock::now();
   auto last_sim_status = std::chrono::steady_clock::now();
   auto last_objects = last_sim_status;
+  auto last_status_wall = last_sim_status;
+  auto last_governor = start_time;
+  std::uint64_t last_missed = engine.sensor_missed() + engine.control_missed();
+  double effective_speed = sim_speed;
+  double last_target_speed = sim_speed;
+  double last_status_time = 0.0;
   while (!g_stop.load()) {
     application.processEvents();
     engine.log_status();
     const auto now = std::chrono::steady_clock::now();
+    // 속도 governor: 목표 배속을 그대로 따르되, 센서/제어가 주기를 놓치거나 SLAM 스캔이
+    // 밀리면(scan_lag) 실제 배속을 낮춘다. 시뮬레이션 시간 기준 동작(odom/localization)을
+    // 1×와 같게 유지하는 것이 목적이다.
+    if (now - last_governor >= std::chrono::milliseconds(500)) {
+      last_governor = now;
+      const double target = target_speed.load();
+      if (std::abs(target - last_target_speed) > 1e-3) {
+        last_target_speed = target;
+        effective_speed = target;  // 사용자가 바꾼 목표는 먼저 반영하고, 뒤처지면 아래에서 낮춘다
+      }
+      const std::uint64_t missed = engine.sensor_missed() + engine.control_missed();
+      const std::uint64_t missed_delta = missed - last_missed;
+      last_missed = missed;
+      const double lag = engine.slam_lag();
+      if (target <= 0.0) {
+        effective_speed = 0.0;
+      } else {
+        const bool behind = missed_delta > 4 || lag > 0.5;
+        if (behind) {
+          effective_speed = std::max(0.125, std::min(effective_speed, target) * 0.85);
+        } else if (missed_delta == 0 && lag < 0.2) {
+          effective_speed = std::min(target, std::max(effective_speed, 0.125) * 1.15);
+        }
+      }
+      if (std::abs(effective_speed - simulator.runner().speed()) > 1e-3) {
+        simulator.runner().set_speed(effective_speed);
+        std::printf("[srf_recycling_ws_sim] governor: target=%.2fx effective=%.2fx missed+=%llu lag=%.2fs\n",
+                    target, effective_speed, static_cast<unsigned long long>(missed_delta), lag);
+        std::fflush(stdout);
+      }
+    }
     if (now - last_objects >= std::chrono::milliseconds(250)) {
       last_objects = now;
       srf::msgs::Path path;
@@ -471,8 +532,12 @@ int main(int argc, char** argv) {
     if (now - last_sim_status >= std::chrono::seconds(2)) {
       last_sim_status = now;
       if (auto snapshot = simulator.snapshots().latest()) {
-        std::printf("[srf_recycling_ws_sim] pose=%.2f,%.2f,%.1f° cmd=%.2f,%.2f\n",
-                    snapshot->robot_pose.x, snapshot->robot_pose.y,
+        const double wall = std::chrono::duration<double>(now - last_status_wall).count();
+        last_status_wall = now;
+        const double real = wall > 0.0 ? (snapshot->time - last_status_time) / wall : 0.0;
+        last_status_time = snapshot->time;
+        std::printf("[srf_recycling_ws_sim] t=%.1fs speed=%.2fx real=%.2fx pose=%.2f,%.2f,%.1f° cmd=%.2f,%.2f\n",
+                    snapshot->time, simulator.runner().speed(), real, snapshot->robot_pose.x, snapshot->robot_pose.y,
                     snapshot->robot_pose.theta * 180.0 / 3.141592653589793,
                     snapshot->command.linear.x, snapshot->command.angular.z);
         std::fflush(stdout);

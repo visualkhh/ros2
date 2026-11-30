@@ -377,12 +377,13 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
         std::map<std::string, srf::ParamValue>{
             {"mode", std::string(options_.slam ? "mapping" : "idle")},
             {"match_every", std::int64_t{1}},
-            {"num_matching_points", std::int64_t{20}},
+            {"num_matching_points", std::int64_t{40}},
             {"linear_search_window", 0.25},
             {"angular_search_window", 15.0 * std::numbers::pi / 180.0},
-            // 예상 위치에서 벗어난 만큼 점수를 깎는다 (25 cm → ×0.94): 지도에 없는 사람·물품 몇 점에 끌려가지 않게
-            {"translation_delta_cost_weight", 1.0},
-            {"rotation_delta_cost_weight", 1.0},
+            // 예상 위치에서 벗어난 만큼 점수를 깎는다. odom이 정확한데도 스캔 매칭이
+            // 사람/물품에 끌려 map→odom을 끌고 가지 않게 강하게 둔다 (1.0 → 4.0).
+            {"translation_delta_cost_weight", 4.0},
+            {"rotation_delta_cost_weight", 4.0},
             {"map_publish_period_sec", 2.0},
             {"tf_publish_period_sec", 0.02},
             {"tf_smoothing", 0.35}});
@@ -424,7 +425,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       std::map<std::string, srf::ParamValue>{
           {"global_frame", std::string("odom")},
           {"robot_base_frame", std::string("base_footprint")},
-          {"plugins", std::vector<std::string>{"obstacle_layer", "keepout_filter", "inflation_layer"}},
+          // 로컬 costmap은 센서(라이다) 장애물만 본다. 지도 마커의 keepout/speed 구역은
+          // 전역 costmap(계획)에만 적용해, 마커와 로컬 costmap이 섞여 보이지 않게 한다.
+          {"plugins", std::vector<std::string>{"obstacle_layer", "inflation_layer"}},
           {"rolling_window", true},
           {"width", 3.0},
           {"height", 3.0},
@@ -522,6 +525,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"ignore_collision_during_teleop", true}});
 
   sensors_ = std::make_unique<srf::sensor::SensorManager>();
+  sensors_->set_time_source(&context_.time_source());
   (void)sensors_->add(*imu_, "opencr_imu", options_.imu_period);
   if (lds_sensor_) {
     (void)sensors_->add(*lds_sensor_, "lds03_scan", options_.scan_period);
@@ -530,6 +534,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     (void)sensors_->add(*camera_sensor_, "realsense", options_.camera_period);
   }
   controls_ = std::make_unique<srf::control::ControlManager>();
+  controls_->set_time_source(&context_.time_source());
   (void)controls_->add(*control_, "opencr_control", options_.control_read_period,
                        options_.control_write_period);
   controls_->set_control_hook(
@@ -593,6 +598,12 @@ void Engine::publish_ai_info() {
   context_.topics().publish<srf::msgs::String>(
       "ai_info", srf::msgs::String{out.str()}, srf::QOS_LATCHED);
 }
+
+std::uint64_t Engine::sensor_missed() const { return sensors_ ? sensors_->missed() : 0; }
+
+std::uint64_t Engine::control_missed() const { return controls_ ? controls_->missed() : 0; }
+
+double Engine::slam_lag() const { return cartographer_ ? cartographer_->scan_lag() : 0.0; }
 
 bool Engine::is_connected() const {
   if (!opencr_.is_connected()) {
@@ -669,9 +680,12 @@ void Engine::log_status() {
   // latched만 보내면 gateway 재접속 후 브라우저가 못 받을 수 있다. 5초마다 갱신.
   publish_ai_info();
   if (cartographer_) {
-    std::printf("[srf_recycling_ws] slam: mode=%s scans=%d rejected=%d localized=%s cells=%zu\n",
+    const auto map_odom = cartographer_->map_to_odom();
+    std::printf("[srf_recycling_ws] slam: mode=%s scans=%d rejected=%d localized=%s cells=%zu "
+                "map_odom=%.3f,%.3f,%.1fdeg\n",
                 cartographer_->mode().c_str(), cartographer_->scans(), cartographer_->rejected(),
-                cartographer_->localized() ? "yes" : "no", cartographer_->map_cells());
+                cartographer_->localized() ? "yes" : "no", cartographer_->map_cells(), map_odom[0], map_odom[1],
+                map_odom[2] * 180.0 / 3.141592653589793);
     std::fflush(stdout);
   }
   if (ekf_) {  // EKF 가 측정을 버리면(늦음·거절) odom TF 가 멈춘다 — 위치 추정 문제를 가려내려고

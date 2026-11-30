@@ -98,9 +98,9 @@ SRF로 만드는 미션 워크스페이스. 로봇이 작업 영역의 캔·페�
 |---|---|---|---|
 | ![](documents/images/camera_normal.png) | ![](documents/images/camera_multi.png) | ![](documents/images/camera_ambiguous.png) | ![](documents/images/camera_absent.png) |
 
-### 렌더링 — 카메라와 진실 화면이 같다
+### 렌더링 — 카메라(CPU, 결정적) · 진실 화면(GPU)
 
-`simulator/render/`의 3D 소프트웨어 렌더러(CPU만, Pi·CI·헤드리스에서 같은 결과)가 **로봇 카메라(D435 스텁)와 진실 화면을 같은 장면 데이터로** 그린다.
+`simulator/render/`의 3D 소프트웨어 렌더러(CPU, Pi·CI·헤드리스에서 같은 결과)가 **로봇 카메라(D435 스텁)를 결정적으로** 그린다. 진실 화면은 **같은 장면 데이터(`render::Instance`)** 를 OpenGL GPU로 그린다 — GPU가 없거나 `SRF_RECYCLING_WS_VIEW=cpu`, `--headless`, `--screenshot`이면 CPU 렌더러로 자동 대체한다. 툴바 오른쪽 배지가 `GPU`/`CPU`를 표시한다.
 
 - 텍스처(UV)·픽셀 음영(부드러운 법선, 금속 광택)·투명(페트병·유리·비닐)·접지 그림자·2×2 슈퍼샘플링·멀티스레드·센서 잡음
 - 텍스처는 Qt로 절차 생성 (`simulator/render/textures.cpp`): 콘크리트·에폭시·골판·브랜드 라벨(한글)·표지판·형광 조끼·베일 등. 외부 이미지 없음, 같은 이름이면 같은 그림
@@ -112,6 +112,8 @@ SRF로 만드는 미션 워크스페이스. 로봇이 작업 영역의 캔·페�
 | ![](documents/images/truth_view.png) | ![](documents/images/camera_reach.png) | ![](documents/images/cell.png) |
 
 진실 화면: 드래그 회전 · 오른쪽 드래그 이동 · 휠 줌 · W/A/S/D 주행(`cmd_vel_teleop`) · Q/Z 속도 · F 따라가기 · L 라이다 · C 전경. `--screenshot PATH`면 6초 뒤 창을 저장하고 끝낸다. `--headless`면 창 없이 돈다 (시뮬레이션·카메라·네트워크·토픽은 그대로 → viz web으로 본다).
+
+**배속**: 툴바 `<<`(절반) · `|`(일시정지) · `>`(1×) · `>>`(두 배) — 0.125×~100×. `Space` 일시정지, `[` `]` 배속. 월드 스텝(dt)은 그대로 두고 실시간 페이싱만 바꾸므로 물리 품질이 유지되고, **센서·제어 주기와 엔진 타이머도 `SimulatedTimeSource`를 따라 시뮬레이션 초 기준으로 함께 빨라진다**. 실행 로그에 목표 배속과 실제 배속(`real=`)이 같이 찍힌다. CLI: `--speed 2`.
 
 팔 충돌: URDF `<collision>`(실제 부품 STL 메시)로 팔이 차체·LDS·RealSense·D435 마운트·바닥에 닿는지 매 tick 검사하고, 새로 닿는 관절은 그 자리에서 멈춘다 (실기 서보가 걸리는 것처럼, 수동·MoveIt 궤적 모두). 검사하지 않는 쌍(이웃 링크 등)은 MoveIt과 같이 SRDF `disable_collisions`를 따른다 — `engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf`. 막히면 `[waffle_pi_arm] 팔 충돌로 멈춤: link5↔camera_link` 로그.
 
@@ -145,7 +147,7 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 | 하는 일 | 실행 | 정지 |
 |---|---|---|
 | AI 서버 전부 (PC) | `./run-ai-servers.sh` | `./stop-ai-servers.sh` |
-| LLM 게이트웨이 :8767 (→ Ollama gemma3:4b) | `./run-llm-server.sh` | `./stop-llm-server.sh` |
+| LLM 게이트웨이 :8767 (→ Ollama, 기본 gemma3:4b) | `./run-llm-server.sh` | `./stop-llm-server.sh` |
 | VLM :8766 `/query` | `./run-vlm-server.sh` | `./stop-vlm-server.sh` |
 | VLA :8765 `/act` (행동 헤드가 있으면) | `./run-vla-server.sh` | `./stop-vla-server.sh` |
 | 시뮬레이터 (Qt) · 시뮬레이터 + 웹 viz | `./run-simulator.sh` · `./run-simulator-vizweb.sh` | `./stop-simulator.sh` |
@@ -157,6 +159,8 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 로봇(Pi)에 넣을 `SRF_RECYCLING_WS_*_URL` 을 출력한다. 실제 동작은 `tools/ai-sidecars.sh start|stop|status [llm] [vlm] [vla]`.
 `run-simulator-vizweb-ai.sh` 는 AI 서버를 백그라운드로 띄운 뒤 시뮬레이터 + 웹 Viz를 실행한다. VLA는
 `artifacts/models/vla/runs/v3/head.pt` 가 있을 때만 뜨고, 없으면 건너뛴다 (나머지 LLM·VLM은 정상). 9출력(v,w,j1-4,gripper,buzzer,arm_speed)이다.
+VLM/VLA는 `SRF_RECYCLING_WS_AI_DEVICE=auto`(기본)로 CUDA가 있으면 GPU, 없으면 CPU를 쓴다 (`cpu`/`cuda` 강제 가능).
+LLM은 Ollama가 고른다 — `SRF_RECYCLING_WS_LLM_MODEL`(기본 `gemma3:4b`)로 바꾼다.
 
 ### AI 명령 (viz AI 패널 또는 CLI)
 

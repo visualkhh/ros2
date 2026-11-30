@@ -18,6 +18,7 @@ ws="$(cd "$here/.." && pwd)"
 python="${SRF_RECYCLING_WS_AI_PYTHON:-$ws/ml/vlm/.venv/bin/python}"
 bind="${SRF_RECYCLING_WS_AI_BIND:-0.0.0.0}"
 threads="${SRF_RECYCLING_WS_AI_THREADS:-8}"
+device="${SRF_RECYCLING_WS_AI_DEVICE:-auto}"  # auto: CUDA 있으면 GPU, 없으면 CPU
 vlm_model="${SRF_RECYCLING_WS_VLM_MODEL:-$ws/artifacts/models/vlm/runs/v1/merged}"
 vlm_onnx="${SRF_RECYCLING_WS_VLM_ONNX:-}"
 vla_head="${SRF_RECYCLING_WS_VLA_HEAD:-$ws/artifacts/models/vla/runs/v3/head.pt}"
@@ -96,13 +97,13 @@ case "$command" in
       if [ -n "$vlm_onnx" ]; then
         start_one vlm 8766 "$here/vlm_server.py" --onnx "$vlm_onnx" --threads "$threads"
       else
-        start_one vlm 8766 "$here/vlm_server.py" --model "$vlm_model" --threads "$threads"
+        start_one vlm 8766 "$here/vlm_server.py" --model "$vlm_model" --threads "$threads" --device "$device"
       fi
     fi
     vla_on=false
     if wants vla; then
       if [ -f "$vla_head" ]; then
-        start_one vla 8765 "$here/vla_server.py" --head "$vla_head" --vlm "$vlm_model" --threads "$threads"
+        start_one vla 8765 "$here/vla_server.py" --head "$vla_head" --vlm "$vlm_model" --threads "$threads" --device "$device"
         vla_on=true
       else
         echo "[ai-sidecars] vla 건너뜀: 행동 헤드 없음 ($vla_head) — ml/vla/README.md 로 학습"

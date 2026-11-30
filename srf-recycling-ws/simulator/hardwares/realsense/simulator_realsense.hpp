@@ -2,12 +2,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "hardwares/realsense/realsense_camera.hpp"
@@ -19,7 +21,8 @@ namespace srf_recycling_ws::sim {
 // 시뮬레이터의 D435 스텁. URDF 로봇 메시(관절 FK)와 월드(재활용 월드면 방·수거함·물품)를
 // 3D 소프트웨어 렌더러로 camera_color_optical_frame에서 그려 color(RGB8)/depth(16UC1, mm)를 만든다.
 // 실기와 같은 RealSenseCamera 인터페이스를 쓴다.
-// 렌더는 WafflePiArm::tick의 camera callback(시뮬레이션 스레드)에서 한다.
+// 렌더는 WafflePiArm::tick의 camera callback(시뮬레이션 스레드)에서 장면만 복사해 큐에 넣고,
+// 실제 래스터화는 워커 스레드가 한다 — 카메라 렌더가 월드 스텝/센서 주기를 막지 않는다.
 class SimulatorRealSense final : public RealSenseCamera {
  public:
   SimulatorRealSense(WafflePiArm& robot, const std::string& urdf_path, bool noisy = true,
@@ -47,7 +50,15 @@ class SimulatorRealSense final : public RealSenseCamera {
   [[nodiscard]] const render::RobotMesh& robot_mesh() const { return *robot_mesh_; }
 
  private:
-  void render(double time);
+  struct Job {
+    std::vector<render::Instance> instances;
+    render::Camera camera;
+    render::Lighting lighting;
+    render::RenderOptions options;
+  };
+
+  void render(double time);  // 시뮬레이션 스레드: 장면을 복사해 큐에 넣는다
+  void worker_loop();        // 워커 스레드: 실제 래스터화
 
   WafflePiArm& robot_;
   const bool noisy_;
@@ -55,6 +66,13 @@ class SimulatorRealSense final : public RealSenseCamera {
   const std::uint32_t height_;
   std::mt19937 rng_;
   std::atomic<bool> running_{false};
+  std::atomic<std::uint32_t> submit_seq_{0};
+
+  std::thread worker_;
+  std::mutex job_mutex_;
+  std::condition_variable job_cv_;
+  std::optional<Job> job_;
+  bool worker_stop_ = false;
 
   mutable std::mutex mutex_;
   RealSenseImage color_;
@@ -74,7 +92,6 @@ class SimulatorRealSense final : public RealSenseCamera {
   std::unique_ptr<render::RobotMesh> robot_mesh_;
   std::vector<render::Instance> instances_;
   render::Lighting lighting_;
-  render::Frame frame_;
 };
 
 }  // namespace srf_recycling_ws::sim

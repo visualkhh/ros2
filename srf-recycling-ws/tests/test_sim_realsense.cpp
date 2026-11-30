@@ -1,6 +1,8 @@
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <thread>
 
 #include "hardwares/realsense/simulator_realsense.hpp"
 #include "srf/simulator/worlds/maze_world.hpp"
@@ -18,11 +20,22 @@ SRF_TEST(sim_realsense_renders_color_and_depth) {
     world.step(0.05);
   }
 
-  const auto color = camera.take_color();
-  const auto depth = camera.take_depth();
+  // 카메라 래스터화는 워커 스레드에서 비동기로 끝난다 → 첫 프레임을 잠깐 기다린다.
+  std::optional<srf_recycling_ws::RealSenseImage> color;
+  std::optional<srf_recycling_ws::RealSenseImage> depth;
+  for (int i = 0; i < 200 && (!color || !depth); ++i) {
+    if (!color) {
+      color = camera.take_color();
+    }
+    if (!depth) {
+      depth = camera.take_depth();
+    }
+    if (!color || !depth) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
   CHECK(color.has_value());
-  CHECK(depth.has_value());
-  if (color && depth) {
+  CHECK(depth.has_value());  if (color && depth) {
     CHECK_EQ(64u, color->width);
     CHECK_EQ(48u, color->height);
     CHECK_EQ(std::string("rgb8"), color->encoding);

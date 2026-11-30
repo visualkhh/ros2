@@ -18,8 +18,9 @@ import torch
 @torch.inference_mode()
 def vlm_feature(processor, net, image, instruction):
     inputs = smol.encode(processor, image, instruction)
+    inputs = inputs.to(next(net.parameters()).device)
     out = net.model(**inputs, use_cache=False)
-    return out.last_hidden_state[0, -1].float().numpy()
+    return out.last_hidden_state[0, -1].float().cpu().numpy()
 
 
 def main():

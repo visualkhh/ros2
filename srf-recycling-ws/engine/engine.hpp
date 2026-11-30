@@ -160,6 +160,11 @@ class Engine {
   [[nodiscard]] OpenCrDevice& opencr() { return opencr_; }
   [[nodiscard]] LdsDevice* lidar() { return lidar_; }
 
+  // 시뮬레이터 속도 governor용: 센서/제어가 주기를 놓친 횟수와 SLAM 스캔 지연(시뮬레이션 초).
+  [[nodiscard]] std::uint64_t sensor_missed() const;
+  [[nodiscard]] std::uint64_t control_missed() const;
+  [[nodiscard]] double slam_lag() const;
+
  private:
   void publish_ai_info();
 
