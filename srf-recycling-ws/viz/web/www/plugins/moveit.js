@@ -169,7 +169,7 @@ export function init(host) {
   // URDF STL mesh: 3D 뷰와 같은 정점/삼각형을 이 뷰의 카메라로 투영해 깊이 정렬 후 채운다.
   function drawMesh(item, width, height, options = {}) {
     const color = options.color || [185, 195, 210];
-    const alpha = options.alpha ?? 0.96;
+    const alpha = options.alpha ?? 1.0;  // 3D 뷰는 불투명
     const light = [0.35, -0.45, 0.82];
     const faces = [];
     for (const triangle of item.triangles) {

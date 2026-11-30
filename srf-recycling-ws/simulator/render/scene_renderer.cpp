@@ -490,9 +490,6 @@ void raster_band(const std::vector<ScreenTriangle>& tris, int y_begin, int y_end
         const auto rgba = shade(tri, w0, w1, w2, ctx);
         float* dst = &color[index * 3];
         if (!transparent) {
-          if (rgba[3] < 0.5F) {
-            continue;  // 잘라낸 부분 (알파 테스트)
-          }
           zbuf[index] = z;
           if (ids != nullptr) (*ids)[index] = tri.id;
           dst[0] = rgba[0];
@@ -565,8 +562,12 @@ void render(const Camera& base_camera, const std::vector<Instance>& instances, c
         std::abs(c.x) - r > std::max(c.z, 0.0) * tan_x + r || std::abs(c.y) - r > std::max(c.z, 0.0) * tan_y + r) {
       continue;
     }
-    const bool is_transparent = instance.material.blend != Blend::Opaque;
-    auto& out = is_transparent ? transparent : opaque;
+    // 진실 화면은 불투명만 그린다 (겹친 부분이 비쳐 보이지 않게). 그림자 데칼은 뺀다.
+    if (instance.material.blend == Blend::Multiply) {
+      continue;
+    }
+    const bool is_transparent = false;
+    auto& out = opaque;
     const bool has_normals = mesh->normals.size() == mesh->positions.size();
     const bool has_uvs = mesh->uvs.size() == mesh->positions.size();
     for (std::size_t t = 0; t < mesh->positions.size(); ++t) {

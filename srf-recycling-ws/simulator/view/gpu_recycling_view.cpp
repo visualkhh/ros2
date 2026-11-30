@@ -374,6 +374,10 @@ void GpuRecyclingView::paintGL() {
 
   QPainter painter(this);
   painter.beginNativePainting();
+  // QPainter가 프레임마다 GL 상태를 바꾼다. 깊이 테스트를 여기서 다시 켜야
+  // 앞의 물체가 뒤의 물체를 가린다 (로봇이 작업자 몸을 뚫고 보이던 문제).
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_LESS);
   const double dpr = devicePixelRatioF();
   glViewport(0, 0, static_cast<GLsizei>(w * dpr), static_cast<GLsizei>(h * dpr));
   glClearColor(lighting_.background[0], lighting_.background[1], lighting_.background[2], 1.0F);
@@ -393,10 +397,12 @@ void GpuRecyclingView::paintGL() {
     glUniform1f(u_key_, lighting_.key);
     glUniform1f(u_fill_, lighting_.fill);
 
+    // 진실 화면은 불투명(opaque)만 그린다. 반투명 그림자·유리·비닐을 섞으면
+    // 겹친 부분이 비쳐 보여 형상이 헷갈린다. 가려진 부분은 카메라를 돌려 본다.
     glDisable(GL_BLEND);
     glDepthMask(GL_TRUE);
     for (const auto& instance : instances_) {
-      if (!instance.mesh || instance.material.blend != render::Blend::Opaque) {
+      if (!instance.mesh || instance.material.blend == render::Blend::Multiply) {
         continue;
       }
       // 첫 사용이면 여기서 GPU 버퍼를 만든다.
@@ -405,46 +411,6 @@ void GpuRecyclingView::paintGL() {
       }
       draw_instance(instance);
     }
-
-    std::vector<const render::Instance*> blended;
-    blended.reserve(instances_.size());
-    for (const auto& instance : instances_) {
-      if (instance.mesh && instance.material.blend != render::Blend::Opaque) {
-        if (meshes_.find(instance.mesh.get()) == meshes_.end()) {
-          mesh_buffer(*instance.mesh);
-        }
-        blended.push_back(&instance);
-      }
-    }
-    const auto distance2 = [&eye](const render::Instance& instance) {
-      const double dx = instance.pose.t.x - eye.x;
-      const double dy = instance.pose.t.y - eye.y;
-      const double dz = instance.pose.t.z - eye.z;
-      return dx * dx + dy * dy + dz * dz;
-    };
-    std::sort(blended.begin(), blended.end(), [&distance2](const auto* a, const auto* b) {
-      return distance2(*a) > distance2(*b);
-    });
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDepthFunc(GL_LEQUAL);  // 같은 평면의 그림자 데칼이 서로 깜빡이지 않게
-    glDepthMask(GL_FALSE);
-    for (const auto* instance : blended) {
-      // 접지 그림자 데칼은 바닥과 거의 같은 평면이라 z-fighting(깜빡임)이 난다.
-      // 폴리곤 오프셋으로 카메라 쪽으로 살짝 당겨 안정적으로 그린다.
-      const bool decal = instance->material.blend == render::Blend::Multiply;
-      if (decal) {
-        glEnable(GL_POLYGON_OFFSET_FILL);
-        glPolygonOffset(-2.0F, -2.0F);
-      }
-      draw_instance(*instance);
-      if (decal) {
-        glDisable(GL_POLYGON_OFFSET_FILL);
-      }
-    }
-    glDepthMask(GL_TRUE);
-    glDepthFunc(GL_LESS);
-    glDisable(GL_BLEND);
     program_->release();
   }
   painter.endNativePainting();
