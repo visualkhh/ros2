@@ -19,6 +19,7 @@ source ./paths.sh
 VERSION="${VERSION:-v3}"
 VLM_EPOCHS="${VLM_EPOCHS:-4}"
 VLM_DEVICE="${VLM_DEVICE:-cpu}"  # 애플 실리콘은 mps 가 2배쯤 빠르다
+VLA_DEVICE="${VLA_DEVICE:-cpu}"  # VLA 특징(얼린 VLM)도 mps 로 돌릴 수 있다
 VLA_EPISODES="${VLA_EPISODES:-200}"
 P=ml/vlm/.venv/bin/python
 D=artifacts/datasets/$VERSION
@@ -63,7 +64,7 @@ fi
 
 # 5) VLA 특징 (회차마다 features.npz, 있으면 건너뛴다)
 log "VLA 특징 (VLM $R/merged)"
-$P ml/vla/features.py "$V" --vlm "$R/merged"
+$P ml/vla/features.py "$V" --vlm "$R/merged" --device "$VLA_DEVICE"
 
 # 6) VLA 헤드 → 7) test
 if [ ! -f "$H/head.pt" ]; then

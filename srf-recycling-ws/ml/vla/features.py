@@ -27,9 +27,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("demos")
     parser.add_argument("--vlm", default=smol.BASE_MODEL)
+    parser.add_argument("--device", default="cpu", help="cpu | mps | cuda (애플 실리콘은 mps)")
     parser.add_argument("--limit", type=int, default=0, help="회차 N 개만")
     args = parser.parse_args()
-    processor, net = smol.load(args.vlm)
+    processor, net = smol.load(args.vlm, args.device)
     net.eval()
     eps = data.episodes(args.demos)
     if args.limit:
