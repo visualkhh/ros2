@@ -1,0 +1,86 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+
+<title>VLA 학습 · v4</title>
+<style>
+:root{--bg:#fafaf9;--fg:#1c1917;--muted:#78716c;--card:#fff;--line:#e7e5e4}
+@media (prefers-color-scheme:dark){:root{--bg:#1c1917;--fg:#f5f5f4;--muted:#a8a29e;--card:#292524;--line:#44403c}}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}
+main{max-width:1340px;margin:auto} h1{font-size:20px;margin:0 0 4px} .muted{color:var(--muted)}
+.bar{height:10px;background:var(--line);border-radius:5px;overflow:hidden;margin:10px 0 16px}
+.bar>div{height:100%;width:100.0%;background:#2563eb}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px}
+.chart{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.chart h3{margin:0 0 6px;font-size:14px;font-weight:600} .chart h3 span{float:right;color:var(--muted);font-weight:500}
+svg{width:100%;height:auto} svg text{fill:var(--muted);font-size:11px} svg .grid{stroke:var(--line)}
+pre{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;overflow:auto;font-size:12px}
+</style></head><body><main>
+<h1>VLA 학습 · v4</h1>
+<div class="muted">끝 · 에폭 40/40 · 샘플 1/1 · 갱신 10:26:52</div>
+<div class="bar"><div></div></div>
+<div class="grid2">
+<div class='chart'><h3>학습 손실 (누적 평균) <span>0.03045</span></h3><svg viewBox='0 0 640 220' role='img' aria-label='학습 손실 (누적 평균)'><line x1='64' x2='628' y1='192.0' y2='192.0' class='grid'/><text x='58' y='196.0' text-anchor='end'>0</text><line x1='64' x2='628' y1='146.5' y2='146.5' class='grid'/><text x='58' y='150.5' text-anchor='end'>0.0444</text><line x1='64' x2='628' y1='101.0' y2='101.0' class='grid'/><text x='58' y='105.0' text-anchor='end'>0.0889</text><line x1='64' x2='628' y1='55.5' y2='55.5' class='grid'/><text x='58' y='59.5' text-anchor='end'>0.133</text><line x1='64' x2='628' y1='10.0' y2='10.0' class='grid'/><text x='58' y='14.0' text-anchor='end'>0.178</text><text x='64.0' y='212' text-anchor='middle'>1</text><text x='205.0' y='212' text-anchor='middle'>10.8</text><text x='346.0' y='212' text-anchor='middle'>20.5</text><text x='487.0' y='212' text-anchor='middle'>30.2</text><text x='628.0' y='212' text-anchor='middle'>40</text><path d='M64.0,18.7 L78.5,85.9 L92.9,99.0 L107.4,106.1 L121.8,114.1 L136.3,119.8 L150.8,125.0 L165.2,128.4 L179.7,132.0 L194.2,134.1 L208.6,136.5 L223.1,139.2 L237.5,141.4 L252.0,143.3 L266.5,145.3 L280.9,145.9 L295.4,148.0 L309.8,149.3 L324.3,150.5 L338.8,151.3 L353.2,152.6 L367.7,153.6 L382.2,154.8 L396.6,155.7 L411.1,156.2 L425.5,156.9 L440.0,156.8 L454.5,158.3 L468.9,158.8 L483.4,159.4 L497.8,159.7 L512.3,159.9 L526.8,160.0 L541.2,160.3 L555.7,160.4 L570.2,160.6 L584.6,160.7 L599.1,160.8 L613.5,160.8 L628.0,160.8' fill='none' stroke='#2563eb' stroke-width='2'/><text x='64' y='20' class='unit'>loss</text></svg></div>
+<div class='chart'><h3>검증 손실 (에폭마다) <span>0.0471</span></h3><svg viewBox='0 0 640 220' role='img' aria-label='검증 손실 (에폭마다)'><line x1='64' x2='628' y1='192.0' y2='192.0' class='grid'/><text x='58' y='196.0' text-anchor='end'>0</text><line x1='64' x2='628' y1='146.5' y2='146.5' class='grid'/><text x='58' y='150.5' text-anchor='end'>0.0312</text><line x1='64' x2='628' y1='101.0' y2='101.0' class='grid'/><text x='58' y='105.0' text-anchor='end'>0.0623</text><line x1='64' x2='628' y1='55.5' y2='55.5' class='grid'/><text x='58' y='59.5' text-anchor='end'>0.0935</text><line x1='64' x2='628' y1='10.0' y2='10.0' class='grid'/><text x='58' y='14.0' text-anchor='end'>0.125</text><text x='64.0' y='212' text-anchor='middle'>1</text><text x='205.0' y='212' text-anchor='middle'>10.8</text><text x='346.0' y='212' text-anchor='middle'>20.5</text><text x='487.0' y='212' text-anchor='middle'>30.2</text><text x='628.0' y='212' text-anchor='middle'>40</text><path d='M64.0,18.7 L78.5,38.6 L92.9,44.3 L107.4,59.9 L121.8,63.1 L136.3,76.1 L150.8,78.5 L165.2,86.4 L179.7,87.5 L194.2,93.7 L208.6,98.1 L223.1,99.9 L237.5,102.9 L252.0,106.4 L266.5,108.4 L280.9,111.2 L295.4,111.4 L309.8,112.0 L324.3,111.6 L338.8,116.0 L353.2,115.0 L367.7,116.8 L382.2,116.9 L396.6,118.8 L411.1,119.7 L425.5,117.8 L440.0,120.9 L454.5,122.0 L468.9,121.9 L483.4,122.5 L497.8,122.4 L512.3,122.1 L526.8,122.8 L541.2,123.2 L555.7,123.4 L570.2,123.1 L584.6,123.2 L599.1,123.1 L613.5,123.2 L628.0,123.2' fill='none' stroke='#dc2626' stroke-width='2'/><text x='64' y='20' class='unit'>val loss</text></svg></div>
+<div class='chart'><h3>검증 그리퍼 열림/닫힘 정답률 <span>0.9876</span></h3><svg viewBox='0 0 640 220' role='img' aria-label='검증 그리퍼 열림/닫힘 정답률'><line x1='64' x2='628' y1='192.0' y2='192.0' class='grid'/><text x='58' y='196.0' text-anchor='end'>0</text><line x1='64' x2='628' y1='146.5' y2='146.5' class='grid'/><text x='58' y='150.5' text-anchor='end'>0.26</text><line x1='64' x2='628' y1='101.0' y2='101.0' class='grid'/><text x='58' y='105.0' text-anchor='end'>0.519</text><line x1='64' x2='628' y1='55.5' y2='55.5' class='grid'/><text x='58' y='59.5' text-anchor='end'>0.779</text><line x1='64' x2='628' y1='10.0' y2='10.0' class='grid'/><text x='58' y='14.0' text-anchor='end'>1.04</text><text x='64.0' y='212' text-anchor='middle'>1</text><text x='205.0' y='212' text-anchor='middle'>10.8</text><text x='346.0' y='212' text-anchor='middle'>20.5</text><text x='487.0' y='212' text-anchor='middle'>30.2</text><text x='628.0' y='212' text-anchor='middle'>40</text><path d='M64.0,58.2 L78.5,53.8 L92.9,48.8 L107.4,45.4 L121.8,39.8 L136.3,31.7 L150.8,25.2 L165.2,28.0 L179.7,23.6 L194.2,24.6 L208.6,20.2 L223.1,19.6 L237.5,20.2 L252.0,19.6 L266.5,19.6 L280.9,19.3 L295.4,19.3 L309.8,19.6 L324.3,19.3 L338.8,19.3 L353.2,18.7 L367.7,19.6 L382.2,19.0 L396.6,20.2 L411.1,19.3 L425.5,19.3 L440.0,19.0 L454.5,19.3 L468.9,19.0 L483.4,19.0 L497.8,19.0 L512.3,19.0 L526.8,19.0 L541.2,19.0 L555.7,19.0 L570.2,19.0 L584.6,19.0 L599.1,19.0 L613.5,19.0 L628.0,19.0' fill='none' stroke='#16a34a' stroke-width='2'/><text x='64' y='20' class='unit'>0~1</text></svg></div>
+<div class='chart'><h3>학습률 <span>0</span></h3><svg viewBox='0 0 640 220' role='img' aria-label='학습률'><line x1='64' x2='628' y1='192.0' y2='192.0' class='grid'/><text x='58' y='196.0' text-anchor='end'>0</text><line x1='64' x2='628' y1='146.5' y2='146.5' class='grid'/><text x='58' y='150.5' text-anchor='end'>0.000262</text><line x1='64' x2='628' y1='101.0' y2='101.0' class='grid'/><text x='58' y='105.0' text-anchor='end'>0.000524</text><line x1='64' x2='628' y1='55.5' y2='55.5' class='grid'/><text x='58' y='59.5' text-anchor='end'>0.000786</text><line x1='64' x2='628' y1='10.0' y2='10.0' class='grid'/><text x='58' y='14.0' text-anchor='end'>0.00105</text><text x='64.0' y='212' text-anchor='middle'>1</text><text x='205.0' y='212' text-anchor='middle'>10.8</text><text x='346.0' y='212' text-anchor='middle'>20.5</text><text x='487.0' y='212' text-anchor='middle'>30.2</text><text x='628.0' y='212' text-anchor='middle'>40</text><path d='M64.0,18.7 L78.5,19.5 L92.9,20.8 L107.4,22.6 L121.8,25.0 L136.3,27.9 L150.8,31.2 L165.2,35.0 L179.7,39.2 L194.2,43.8 L208.6,48.8 L223.1,54.2 L237.5,59.8 L252.0,65.8 L266.5,72.0 L280.9,78.4 L295.4,84.9 L309.8,91.6 L324.3,98.4 L338.8,105.2 L353.2,112.0 L367.7,118.8 L382.2,125.5 L396.6,132.0 L411.1,138.4 L425.5,144.6 L440.0,150.6 L454.5,156.2 L468.9,161.6 L483.4,166.6 L497.8,171.2 L512.3,175.4 L526.8,179.2 L541.2,182.5 L555.7,185.4 L570.2,187.8 L584.6,189.6 L599.1,190.9 L613.5,191.7 L628.0,192.0' fill='none' stroke='#9333ea' stroke-width='2'/><text x='64' y='20' class='unit'>lr</text></svg></div>
+<div class='chart'><h3>속도 (초/에폭) <span>0.106</span></h3><svg viewBox='0 0 640 220' role='img' aria-label='속도 (초/에폭)'><line x1='64' x2='628' y1='192.0' y2='192.0' class='grid'/><text x='58' y='196.0' text-anchor='end'>0</text><line x1='64' x2='628' y1='146.5' y2='146.5' class='grid'/><text x='58' y='150.5' text-anchor='end'>0.0331</text><line x1='64' x2='628' y1='101.0' y2='101.0' class='grid'/><text x='58' y='105.0' text-anchor='end'>0.0662</text><line x1='64' x2='628' y1='55.5' y2='55.5' class='grid'/><text x='58' y='59.5' text-anchor='end'>0.0992</text><line x1='64' x2='628' y1='10.0' y2='10.0' class='grid'/><text x='58' y='14.0' text-anchor='end'>0.132</text><text x='64.0' y='212' text-anchor='middle'>1</text><text x='205.0' y='212' text-anchor='middle'>10.8</text><text x='346.0' y='212' text-anchor='middle'>20.5</text><text x='487.0' y='212' text-anchor='middle'>30.2</text><text x='628.0' y='212' text-anchor='middle'>40</text><path d='M64.0,18.7 L78.5,31.0 L92.9,36.6 L107.4,39.3 L121.8,39.3 L136.3,40.7 L150.8,42.1 L165.2,42.1 L179.7,42.1 L194.2,43.4 L208.6,43.4 L223.1,43.4 L237.5,43.4 L252.0,43.4 L266.5,44.8 L280.9,44.8 L295.4,44.8 L309.8,44.8 L324.3,44.8 L338.8,44.8 L353.2,44.8 L367.7,44.8 L382.2,44.8 L396.6,44.8 L411.1,44.8 L425.5,44.8 L440.0,46.2 L454.5,46.2 L468.9,46.2 L483.4,46.2 L497.8,46.2 L512.3,46.2 L526.8,46.2 L541.2,46.2 L555.7,46.2 L570.2,46.2 L584.6,46.2 L599.1,46.2 L613.5,46.2 L628.0,46.2' fill='none' stroke='#ea580c' stroke-width='2'/><text x='64' y='20' class='unit'>초</text></svg></div>
+</div>
+<h3>설정</h3><pre>{
+  &quot;demos&quot;: &quot;artifacts/datasets/vla/v4&quot;,
+  &quot;out&quot;: &quot;artifacts/models/vla/runs/v4&quot;,
+  &quot;epochs&quot;: &quot;40&quot;,
+  &quot;batch&quot;: &quot;256&quot;,
+  &quot;lr&quot;: &quot;0.001&quot;,
+  &quot;val_ratio&quot;: &quot;0.1&quot;,
+  &quot;test_ratio&quot;: &quot;0.1&quot;,
+  &quot;seed&quot;: &quot;0&quot;,
+  &quot;steps&quot;: 6316,
+  &quot;train_steps&quot;: 5137,
+  &quot;val_steps&quot;: 563,
+  &quot;test_steps&quot;: 616,
+  &quot;state_names&quot;: [
+    &quot;v&quot;,
+    &quot;w&quot;,
+    &quot;q0&quot;,
+    &quot;q1&quot;,
+    &quot;q2&quot;,
+    &quot;q3&quot;,
+    &quot;q4&quot;,
+    &quot;dq0&quot;,
+    &quot;dq1&quot;,
+    &quot;dq2&quot;,
+    &quot;dq3&quot;,
+    &quot;dq4&quot;,
+    &quot;cur0&quot;,
+    &quot;cur1&quot;,
+    &quot;cur2&quot;,
+    &quot;cur3&quot;,
+    &quot;cur4&quot;,
+    &quot;ee_x&quot;,
+    &quot;ee_y&quot;,
+    &quot;ee_z&quot;,
+    &quot;ee_pitch&quot;,
+    &quot;ee_yaw&quot;,
+    &quot;front&quot;,
+    &quot;tx&quot;,
+    &quot;ty&quot;,
+    &quot;tz&quot;,
+    &quot;bx&quot;,
+    &quot;by&quot;,
+    &quot;bz&quot;
+  ],
+  &quot;action_names&quot;: [
+    &quot;v&quot;,
+    &quot;w&quot;,
+    &quot;j1&quot;,
+    &quot;j2&quot;,
+    &quot;j3&quot;,
+    &quot;j4&quot;,
+    &quot;gripper&quot;,
+    &quot;buzzer&quot;,
+    &quot;arm_speed&quot;
+  ],
+  &quot;chunk&quot;: 8
+}</pre>
+<p class="muted">x축 = 에폭 (1.5 = 2번째 에폭 절반). 원본 값: metrics.csv</p>
+</main></body></html>
