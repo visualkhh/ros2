@@ -10,6 +10,7 @@
   --val 을 주면 에폭마다 검증 손실 + 판단(다음 step 첫 것) 정답률도 적는다.
 """
 import argparse
+import functools
 import atexit
 import json
 import os
@@ -65,27 +66,29 @@ def _identity(batch):
     return batch[0]
 
 
+def _collate(pad_id, batch):
+    """샘플 dict들을 패딩해 batch 로 만든다 (right padding). 최상위 함수 — macOS(spawn) worker 로 넘기려면 pickle 이 돼야 한다."""
+    max_len = max(item["input_ids"].shape[-1] for item in batch)
+    out = {}
+    for key, fill in (("input_ids", pad_id), ("attention_mask", 0), ("labels", -100)):
+        if key not in batch[0]:
+            continue
+        padded = torch.full((len(batch), max_len), fill, dtype=torch.long)
+        for n, item in enumerate(batch):
+            seq = item[key]
+            padded[n, : seq.shape[-1]] = seq[0]
+        out[key] = padded
+    for key in batch[0]:
+        if key in out:
+            continue
+        tensors = [item[key] for item in batch]
+        if all(torch.is_tensor(t) for t in tensors):
+            out[key] = torch.cat(tensors, dim=0)
+    return out
+
+
 def _make_collate(pad_id):
-    """샘플 dict들을 패딩해 batch 로 만든다 (right padding)."""
-    def _collate(batch):
-        max_len = max(item["input_ids"].shape[-1] for item in batch)
-        out = {}
-        for key, fill in (("input_ids", pad_id), ("attention_mask", 0), ("labels", -100)):
-            if key not in batch[0]:
-                continue
-            padded = torch.full((len(batch), max_len), fill, dtype=torch.long)
-            for n, item in enumerate(batch):
-                seq = item[key]
-                padded[n, : seq.shape[-1]] = seq[0]
-            out[key] = padded
-        for key in batch[0]:
-            if key in out:
-                continue
-            tensors = [item[key] for item in batch]
-            if all(torch.is_tensor(t) for t in tensors):
-                out[key] = torch.cat(tensors, dim=0)
-        return out
-    return _collate
+    return functools.partial(_collate, pad_id)
 
 
 def _worker_init(_):
@@ -117,7 +120,10 @@ def main():
                         help="auto=최신 step → epoch, none=처음부터")
     parser.add_argument("--val", type=Path, help="검증 jsonl (vqa.py). 에폭마다 손실·판단 정답률")
     parser.add_argument("--val-limit", type=int, default=64, help="검증 손실에 쓸 문항 수")
-    parser.add_argument("--val-generate", type=int, default=24, help="답을 생성해 판단을 채점할 step 문항 수")
+    parser.add_argument("--val-generate", type=int, default=16,
+                        help="답을 직접 생성해 채점할 문항 수 (과제 step·detect·fixtures·where 에 똑같이 나눈다)")
+    parser.add_argument("--val-every", type=int, default=4096,
+                        help="에폭 중간에도 N 샘플마다 검증 (0=에폭이 끝날 때만). 검증하는 동안 학습은 멈춘다")
     args = parser.parse_args()
     args.batch = max(1, args.batch)
     args.accum = max(1, args.accum)
@@ -214,6 +220,13 @@ def main():
     (args.out / "config.json").write_text(json.dumps(
         {k: str(v) for k, v in vars(args).items()} | {"train_rows": len(rows), "resume_step": resume_step},
         ensure_ascii=False, indent=2))
+    # 리포트가 보여 줄 데이터 구성 (과제별 문항 수)
+    counts = {}
+    for r in rows:
+        counts[r["task"]] = counts.get(r["task"], 0) + 1
+    (args.out / "dataset.json").write_text(json.dumps(
+        {"train_rows": len(rows), "tasks": counts,
+         "val_rows": sum(1 for _ in args.val.open()) if args.val else 0}, ensure_ascii=False))
     # 리포트가 "진행 중/끝/중단"을 구분할 수 있게 상태 파일을 남긴다.
     finished = False
 
@@ -226,17 +239,67 @@ def main():
     report.set_status(args.out, "running", phase="train")
     val_rows = [json.loads(line) for line in args.val.open()] if args.val else []
 
-    def validate():
+    def verdict_ok(task, j):
+        """과제별로 "맞았다" 의 기준 (evaluate.judge 가 낸 값에서)."""
+        if not j.get("parsed"):
+            return False
+        if task == "step":
+            return bool(j.get("decision"))
+        if task in ("detect", "fixtures"):
+            return j.get("hit") == j.get("truth") == j.get("pred")  # 다 찾았고 군더더기가 없다
+        return bool(j.get("visible")) and j.get("box", True)  # where
+
+    def pick_val_rows():
+        """검증 문항 중 과제마다 같은 수를 고르게 퍼진 간격으로 뽑는다 (앞쪽만 보면 장면이 비슷하다)."""
+        by_task = {}
+        for r in val_rows:
+            by_task.setdefault(r["task"], []).append(r)
+        per = max(1, args.val_generate // max(1, len(by_task)))
+        chosen = []
+        for rs in by_task.values():
+            stride = max(1, len(rs) // per)
+            chosen += rs[::stride][:per]
+        return chosen
+
+    def validate(epoch_no, sample_no):
         net.eval()
         with torch.no_grad():
             losses = [net(**smol.encode(processor, smol.open_image(r["image"]), r["question"], r["answer"])
                           .to(args.device)).loss.item() for r in val_rows[: args.val_limit]]
-        chosen = [r for r in val_rows if r["task"] == "step"][: args.val_generate]
-        verdicts = [evaluate.judge(r, evaluate.parse(smol.generate(processor, net, smol.open_image(r["image"]),
-                                                                   r["question"]))) for r in chosen]
+        tasks, samples = {}, []
+        for r in pick_val_rows():
+            text = smol.generate(processor, net, smol.open_image(r["image"]), r["question"])
+            j = evaluate.judge(r, evaluate.parse(text))
+            ok = verdict_ok(r["task"], j)
+            t = tasks.setdefault(r["task"], {"n": 0, "ok": 0, "parsed": 0})
+            t["n"] += 1
+            t["ok"] += int(ok)
+            t["parsed"] += int(bool(j.get("parsed")))
+            samples.append({"task": r["task"], "ok": bool(ok), "truth": r["answer"], "pred": text})
         net.train()
-        return (sum(losses) / max(1, len(losses)), sum(bool(v.get("decision")) for v in verdicts) / max(1, len(verdicts)),
-                sum(v["parsed"] for v in verdicts) / max(1, len(verdicts)))
+        n = sum(t["n"] for t in tasks.values())
+        step_t = tasks.get("step")
+        record = {"time": round(time.time()), "epoch": epoch_no, "epochs": args.epochs, "sample": sample_no,
+                  "total": len(rows), "step": step, "val_loss": sum(losses) / max(1, len(losses)),
+                  "decision": step_t["ok"] / step_t["n"] if step_t else None,
+                  "parsed": sum(t["parsed"] for t in tasks.values()) / max(1, n), "tasks": tasks, "outputs": samples}
+        with (args.out / "validation.jsonl").open("a") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        return record
+
+    def run_validation(epoch_no, sample_no):
+        report.set_status(args.out, "running", phase="validation")
+        report.write_report(args.out)  # "검증 중" 으로 바로 보이게
+        record = validate(epoch_no, sample_no)
+        per_task = " ".join(f"{k} {v['ok']}/{v['n']}" for k, v in record["tasks"].items())
+        print(f"[train] 검증 (에폭 {epoch_no} · {sample_no}/{len(rows)}) 손실 {record['val_loss']:.4f} "
+              f"JSON {record['parsed']:.0%} · {per_task}", flush=True)
+        report.append(args.out, {"time": record["time"], "epoch": epoch_no, "epochs": args.epochs,
+                                 "val_loss": round(record["val_loss"], 5),
+                                 "val_decision": round(record["decision"], 4) if record["decision"] is not None else "",
+                                 "val_json": round(record["parsed"], 4)})
+        report.set_status(args.out, "running", phase="train")
+        report.write_report(args.out)
 
     def save_checkpoint(step_no, epoch_no, sample_no, loss_value, running_value, elapsed_value):
         path = args.out / "checkpoints" / f"step_{step_no:06d}"
@@ -256,6 +319,7 @@ def main():
                            key=lambda p: int(p.name.split("_")[1]))
             for old in items[:-args.keep_checkpoints]:
                 shutil.rmtree(old, ignore_errors=True)
+        report.set_status(args.out, "running", phase="train", checkpoint=step_no, checkpoint_time=round(time.time()))
         tqdm.write(f"[train] checkpoint step {step_no} → {path}")
 
     pad_id = processor.tokenizer.pad_token_id
@@ -333,18 +397,13 @@ def main():
                 if args.save_every > 0 and step % args.save_every == 0:
                     save_checkpoint(step, epoch + 1, i, running / i, running, time.time() - started)
                     last_saved = step
+                if val_rows and args.val_every > 0 and i < len(rows) and i // args.val_every > (i - batch_n * args.accum) // args.val_every:
+                    run_validation(epoch + 1, i)
         bar.close()
         net.save_pretrained(args.out / "adapter")
         done_file.write_text(str(epoch + 1))
         if val_rows:
-            report.set_status(args.out, "running", phase="validation")
-            val_loss, decision, parsed = validate()
-            print(f"[train] epoch {epoch + 1} 검증 손실 {val_loss:.4f} 판단 {decision:.1%} JSON {parsed:.1%}", flush=True)
-            report.append(args.out, {"time": round(time.time()), "epoch": epoch + 1, "epochs": args.epochs,
-                                     "val_loss": round(val_loss, 5), "val_decision": round(decision, 4),
-                                     "val_json": round(parsed, 4)})
-            report.write_report(args.out)
-            report.set_status(args.out, "running", phase="train")
+            run_validation(epoch + 1, len(rows))
         if args.save_every > 0 and step != last_saved:
             save_checkpoint(step, epoch + 1, len(rows), running / len(rows), running, time.time() - started)
             last_saved = step

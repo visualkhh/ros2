@@ -92,7 +92,7 @@ for spec in "train $TRAIN_COUNT 11 1" "val $VAL_COUNT 99 2" "test $TEST_COUNT 12
   jobs="$JOBS"
   [ "$count" -lt "$jobs" ] && jobs="$count"
   [ "$jobs" -lt 1 ] && jobs=1
-  log "$split: $count장 → ${jobs}개 shard 병렬 (scene seed=$seed, vqa seed=$vqa_seed)"
+  log "$split: ${count}장 → ${jobs}개 shard 병렬 (scene seed=$seed, vqa seed=$vqa_seed)"
   rm -rf "$D/$split" "$D/$split.jsonl" "$D/$split".part*
   mkdir -p "$D/$split"
   base=$((count / jobs))
