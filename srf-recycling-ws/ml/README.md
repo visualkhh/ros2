@@ -57,6 +57,19 @@
 | `artifacts/models/{vlm,vla}/<이름>/` | **서버가 읽는 배포용 최종 모델** (ONNX). runs 의 onnx 를 링크/복사한다 |
 | `artifacts/logs/` | 서버 로그 (`llm_server.log` · `vlm_server.log` · `vla_server.log`) |
 
+## 로봇(Pi)에 올리기
+
+로봇(Pi)에는 **엔진만** 올린다. 모델은 PC 서버에서 돌고 엔진이 HTTP 로 붙는다.
+
+```bash
+# Pi (/home/pak/ros2): 사람이 git pull 한 뒤 — srf 는 접근 권한이 없으면 PC 에서 rsync 로 넣는다
+rsync -a --exclude build --exclude .git srf/ pak@pak.local:/home/pak/ros2/srf/
+ssh pak@pak.local 'cd /home/pak/ros2/srf-recycling-ws && ./build.sh robot'     # srf_recycling_ws_real 만 (Pi 는 2 jobs, 오래 걸린다)
+# 엔진이 PC 서버를 보게 (PC 의 IP; ./run-ai-servers.sh 가 마지막에 출력해 준다)
+export SRF_RECYCLING_WS_OLLAMA_URL=http://<PC-IP>:8767 SRF_RECYCLING_WS_VLM_URL=http://<PC-IP>:8766/query SRF_RECYCLING_WS_VLA_URL=http://<PC-IP>:8765/act
+```
+모델 파일(`artifacts/models/{vlm,vla}/<이름>`)은 서버가 읽는다. Pi 에 복사해 둘 수는 있지만 Pi 의 엔진은 읽지 않는다 (ONNX 는 PC GPU 에서 돈다).
+
 ## 서버 실행
 
 ```bash
