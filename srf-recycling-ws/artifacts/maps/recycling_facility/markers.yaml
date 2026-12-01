@@ -103,6 +103,27 @@ markers:
     position: [4.012525425, 3.807314127, 0]
     orientation: [0, 0, 0.2631123749, 0.9647651933]
     properties: {source: user}
+  - name: seen_can_1
+    kind: dynamic
+    frame_id: map
+    position: [3.703688856, 3.87529487, 0.02572508429]
+    orientation: [0, 0, 0, 1]
+    scale: [0.1, 0.1, 0.1]
+    properties: {category: can, label: beer, seen: 8, owner: object_marker}
+  - name: seen_other_2
+    kind: dynamic
+    frame_id: map
+    position: [4.315307137, 3.558758508, 0.07592577129]
+    orientation: [0, 0, 0, 1]
+    scale: [0.1, 0.1, 0.1]
+    properties: {category: other, label: styrofoam_tray, seen: 1, owner: object_marker}
+  - name: seen_pet_3
+    kind: dynamic
+    frame_id: map
+    position: [3.659494135, 3.573161766, 0.04375]
+    orientation: [0, 0, 0, 1]
+    scale: [0.1, 0.1, 0.1]
+    properties: {category: pet, label: tea, seen: 1, owner: object_marker}
 zones:
   - name: robot_cell
     kind: info

@@ -102,6 +102,16 @@ Coordinator::Outcome Coordinator::explore() {
     return {false, std::string("map_catalog 없음: ") + error.what(), {}};
   }
   report("progress", make({{"explore", "mapping"}}));
+  {  // 탐사를 시작한 자리 = 출발 위치. 지도에 없으면 기억해 둔다 ("처음 위치로 와" 가 갈 곳)
+    bool has_start = false;
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      has_start = std::any_of(markers_.markers.begin(), markers_.markers.end(), [](const auto& m) {
+        return srf::nodes::marker_property(m.properties, "role").value_or("") == "start";
+      });
+    }
+    if (!has_start) (void)remember_place("", "start");
+  }
   using RunHandle = std::shared_ptr<srf::ClientGoalHandle<srf::msgs::String, srf::msgs::String, srf::msgs::String>>;
   RunHandle run;
   std::string run_id;
