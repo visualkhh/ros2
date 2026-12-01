@@ -130,7 +130,7 @@ Coordinator::Outcome Coordinator::explore() {
   const auto marker_count = [&] {
     std::lock_guard<std::mutex> lock(state_mutex_);
     return static_cast<std::int64_t>(std::count_if(markers_.markers.begin(), markers_.markers.end(),
-                                                   [](const auto& m) { return m.kind == "observed"; }));
+                                                   [](const auto& m) { return m.kind == "dynamic"; }));
   };
   srf::Json explored;
   const auto deadline = started_at + std::chrono::duration<double>(max_seconds + 60.0);
