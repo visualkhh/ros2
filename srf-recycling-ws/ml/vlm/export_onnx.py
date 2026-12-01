@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """미세조정한 SmolVLM2 → ONNX 3개 (공식 HuggingFaceTB/SmolVLM2-*/onnx 와 같은 파일·입출력 이름).
 
-  ml/vlm/.venv/bin/python ml/vlm/export_onnx.py --model RUN/merged --out artifacts/models/vlm/onnx/v1
+  ml/.venv/bin/python ml/vlm/export_onnx.py --model RUN/merged --out artifacts/ml/vlm/onnx/v1
 
   vision_encoder.onnx        pixel_values[b,n,3,512,512], pixel_attention_mask[b,n,512,512] → image_features[N,64,576]
   embed_tokens.onnx          input_ids[b,s] → inputs_embeds[b,s,576]
@@ -74,7 +74,7 @@ def kv_shape(config):
 
 def export(model_dir, out):
     out.mkdir(parents=True, exist_ok=True)
-    processor, net = smol.load(str(model_dir))
+    processor, net = smol.load(str(model_dir), "cpu")
     net.config.text_config._attn_implementation = "eager"  # sdpa 는 추적이 불안정
     net.eval()
     image = smol.Image.new("RGB", (640, 480), (128, 128, 128))
@@ -118,12 +118,20 @@ def export(model_dir, out):
 class OnnxVlm:
     """ONNX 3개로 답을 만든다 (greedy). evaluate.py --onnx 도 이걸 쓴다."""
 
-    def __init__(self, onnx_dir, threads=0):
+    def __init__(self, onnx_dir, threads=0, device="cpu"):
         onnx_dir = Path(onnx_dir)
         options = ort.SessionOptions()
         if threads > 0:
             options.intra_op_num_threads = threads
-        session = lambda name: ort.InferenceSession(str(onnx_dir / name), options, providers=["CPUExecutionProvider"])  # noqa: E731
+        providers = ["CPUExecutionProvider"]
+        if str(device).startswith("cuda") and "CUDAExecutionProvider" in ort.get_available_providers():
+            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+        def session(name):
+            try:
+                return ort.InferenceSession(str(onnx_dir / name), options, providers=providers)
+            except Exception:
+                return ort.InferenceSession(str(onnx_dir / name), options, providers=["CPUExecutionProvider"])
         self.vision = session("vision_encoder.onnx")
         self.embed = session("embed_tokens.onnx")
         self.decoder = session("decoder_model_merged.onnx")
@@ -172,7 +180,7 @@ def main():
     export(args.model, args.out)
     if args.check:
         image = smol.open_image(args.check)
-        processor, net = smol.load(args.model)
+        processor, net = smol.load(args.model, "cpu")
         expected = smol.generate(processor, net, image, args.question)
         got = OnnxVlm(args.out).generate(image, args.question)
         print(f"[check] torch: {expected}\n[check] onnx : {got}\n[check] {'같음' if expected == got else '다름'}")

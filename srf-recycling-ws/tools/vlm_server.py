@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""VLM sidecar (PC): 엔진 vlm 노드(vlm/query·vlm/select·vlm/detect)가 HTTP 로 묻는다. 로봇(Pi)은 모델을 돌리지 않는다.
+"""VLM sidecar (PC): 엔진 vlm 노드(vlm/query·vlm/select·vlm/detect)가 HTTP 로 묻는다.
 
-  ml/vlm/.venv/bin/python tools/vlm_server.py --model artifacts/models/vlm/runs/v1/merged   # torch
-  ml/vlm/.venv/bin/python tools/vlm_server.py --onnx artifacts/models/vlm/onnx/v1           # ONNX (export_onnx.py)
+  tools/.venv/bin/python tools/vlm_server.py --onnx artifacts/models/vlm/v3-onnx
+  tools/.venv/bin/python tools/vlm_server.py --model artifacts/ml/vlm/runs/v1/merged
 
-  GET  /health → {"ok":true,"model":...}
-  POST /query  {"image_b64","encoding":"jpeg|png|rgb8|bgr8","width","height","question"} → {"ok":true,"answer":...}
+  GET  /            모델 선택 페이지 (artifacts/models/vlm/* 폴더 목록)
+  GET  /health      {"ok":true,"model":...,"name":...,"models":[...]}
+  GET  /models      {"ok":true,"models":[...],"name":...}
+  POST /query       {"image_b64","encoding","width","height","question"} → {"ok":true,"answer":...}
+  POST /model       {"name":"v3-onnx"} → 그 폴더의 ONNX로 교체
 """
 import argparse
 import base64
@@ -14,14 +17,16 @@ import json
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
-sys.path.append(str(Path(__file__).resolve().parents[1] / "ml" / "vlm"))  # smol.py, export_onnx.py
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "ml" / "vlm"))  # smol.py, export_onnx.py
 import smol  # noqa: E402
+
+MODELS_ROOT = ROOT / "artifacts" / "models" / "vlm"
 
 
 def image_from(payload):
@@ -33,36 +38,175 @@ def image_from(payload):
     return Image.fromarray(array[:, :, ::-1] if encoding == "bgr8" else array, "RGB")
 
 
+def is_onnx(path):
+    return (Path(path) / "decoder_model_merged.onnx").exists()
+
+
+def list_models():
+    if not MODELS_ROOT.exists():
+        return []
+    return sorted(p.name for p in MODELS_ROOT.iterdir() if p.is_dir() and is_onnx(p))
+
+
+class VlmModel:
+    """모델 하나를 들고 있다가 /model 요청에서 원자적으로 교체한다."""
+
+    def __init__(self, path, device, threads):
+        self.device = device
+        self.threads = threads
+        self.lock = threading.Lock()       # answer 교체/호출
+        self.load_lock = threading.Lock()  # 동시에 두 모델을 로드하지 않는다
+        self.answer = None
+        self.label = ""
+        self.path = Path(path).resolve()
+        self.name = self.path.name
+        self.load(self.path)
+
+    def _load(self, path):
+        path = Path(path).resolve()
+        if is_onnx(path):
+            from export_onnx import OnnxVlm
+            vlm = OnnxVlm(path, threads=self.threads, device=self.device)
+            return (lambda image, question: vlm.generate(image, question)), f"onnx:{path} ({self.device})"
+        import torch
+        if self.threads > 0:
+            torch.set_num_threads(self.threads)
+        processor, net = smol.load(str(path), device=self.device)
+        net.eval()
+        return (lambda image, question: smol.generate(processor, net, image, question)), f"torch:{path} ({self.device})"
+
+    def load(self, path):
+        answer, label = self._load(path)
+        with self.lock:
+            self.answer = answer
+            self.label = label
+            self.path = Path(path).resolve()
+            self.name = self.path.name
+        print(f"[vlm serve] model → {self.label}", flush=True)
+
+    def select(self, name):
+        if not name or Path(name).name != name:
+            raise ValueError("모델 이름이 잘못됐다")
+        path = MODELS_ROOT / name
+        if not path.is_dir() or not is_onnx(path):
+            raise ValueError(f"ONNX 모델 폴더가 아니다: {path}")
+        with self.load_lock:
+            answer, label = self._load(path)
+            with self.lock:
+                self.answer = answer
+                self.label = label
+                self.path = path.resolve()
+                self.name = name
+        print(f"[vlm serve] selected → {self.label}", flush=True)
+        return label
+
+    def generate(self, image, question):
+        with self.lock:
+            if self.answer is None:
+                raise RuntimeError("모델이 없다")
+            return self.answer(image, question)
+
+
+def page():
+    return """<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VLM 모델 선택</title>
+<style>
+body{margin:0;padding:24px;background:#141a22;color:#e7edf5;font:14px/1.5 system-ui,sans-serif}
+main{max-width:720px;margin:auto}h1{font-size:20px;margin:0 0 6px}.muted{color:#8fa2b8}
+select,button{font:inherit;padding:8px 10px;border-radius:6px;border:1px solid #33445c;background:#1d2735;color:#e7edf5}
+button{cursor:pointer;background:#2563eb;border-color:#2563eb;margin-left:8px}
+pre{background:#1d2735;border:1px solid #33445c;border-radius:8px;padding:12px;overflow:auto}
+.row{margin:16px 0}
+</style></head><body><main>
+<h1>VLM 모델 선택</h1>
+<div class="muted">artifacts/models/vlm 아래 ONNX 폴더를 고른다.</div>
+<div class="row">
+  <select id="model"></select>
+  <button id="apply">적용</button>
+</div>
+<pre id="status">불러오는 중...</pre>
+<script>
+const sel = document.getElementById('model');
+const status = document.getElementById('status');
+async function refresh() {
+  const r = await fetch('/models');
+  const j = await r.json();
+  sel.replaceChildren(...(j.models || []).map(name => {
+    const o = document.createElement('option');
+    o.value = name; o.textContent = name;
+    if (name === j.name) o.selected = true;
+    return o;
+  }));
+  status.textContent = `현재: ${j.name || '-'}\\n모델: ${(j.models || []).join('\\n') || '(없음)'}`;
+}
+document.getElementById('apply').addEventListener('click', async () => {
+  if (!sel.value) return;
+  status.textContent = `적용 중: ${sel.value}`;
+  const r = await fetch('/model', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                  body: JSON.stringify({name: sel.value})});
+  const j = await r.json();
+  status.textContent = j.ok ? `적용됨: ${j.model}` : `실패: ${j.error}`;
+  refresh();
+});
+refresh().catch(e => { status.textContent = `오류: ${e}`; });
+</script>
+</main></body></html>"""
+
+
 class Handler(BaseHTTPRequestHandler):
-    answer = None  # (image, question) -> str
-    model = ""
-    lock = threading.Lock()  # 모델 하나를 여러 요청이 같이 쓰지 않게
+    state = None
 
     def reply(self, status, body):
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(data)
 
+    def reply_html(self, text):
+        data = text.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
     def do_GET(self):
         if self.path == "/health":
-            self.reply(200, {"ok": True, "model": self.model})
+            self.reply(200, {"ok": True, "model": self.state.label, "name": self.state.name,
+                             "models": list_models()})
+        elif self.path == "/models":
+            self.reply(200, {"ok": True, "models": list_models(), "name": self.state.name})
+        elif self.path in ("/", "/index.html"):
+            self.reply_html(page())
         else:
             self.reply(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
-        if self.path != "/query":
-            self.reply(404, {"ok": False, "error": "not found"})
-            return
         try:
-            payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8"))
-            question = str(payload.get("question", "")).strip() or "What do you see?"
-            image = image_from(payload)
-            with self.lock:
-                text = self.answer(image, question)
-            self.reply(200, {"ok": True, "answer": text})
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            if self.path == "/query":
+                question = str(payload.get("question", "")).strip() or "What do you see?"
+                image = image_from(payload)
+                text = self.state.generate(image, question)
+                self.reply(200, {"ok": True, "answer": text})
+            elif self.path == "/model":
+                name = str(payload.get("name", "")).strip()
+                label = self.state.select(name)
+                self.reply(200, {"ok": True, "model": label, "name": self.state.name})
+            else:
+                self.reply(404, {"ok": False, "error": "not found"})
         except Exception as error:  # noqa: BLE001 - 노드에 그대로 알린다
             self.reply(400, {"ok": False, "error": str(error)})
 
@@ -71,33 +215,32 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global MODELS_ROOT
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--model", help="torch 모델 (train.py 의 RUN/merged 또는 HF 이름)")
     group.add_argument("--onnx", help="export_onnx.py 결과 폴더")
+    parser.add_argument("--models-root", default=str(ROOT / "artifacts" / "models" / "vlm"),
+                        help="선택 가능한 ONNX 모델 폴더 루트")
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"],
-                        help="torch 추론 장치 (auto: CUDA 있으면 GPU, 없으면 CPU)")
+                        help="torch/ONNX 추론 장치 (auto: CUDA 있으면 GPU, 없으면 CPU)")
     parser.add_argument("--host", default="0.0.0.0")  # 로봇(Pi)이 LAN 으로 붙는다
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--threads", type=int, default=0)
     args = parser.parse_args()
-    if args.onnx:
-        from export_onnx import OnnxVlm
-        vlm = OnnxVlm(args.onnx, threads=args.threads)
-        Handler.answer = staticmethod(lambda image, question: vlm.generate(image, question))
-        Handler.model = f"onnx:{args.onnx}"
-    else:
-        import torch
-        device = args.device
-        if device == "auto":
+
+    MODELS_ROOT = Path(args.models_root).resolve()
+    device = args.device
+    if device == "auto":
+        try:
+            import torch
             device = "cuda" if torch.cuda.is_available() else "cpu"
-        if args.threads > 0:
-            torch.set_num_threads(args.threads)
-        processor, net = smol.load(args.model, device=device)
-        net.eval()
-        Handler.answer = staticmethod(lambda image, question: smol.generate(processor, net, image, question))
-        Handler.model = f"torch:{args.model} ({device})"
-    print(f"[vlm serve] {Handler.model} → http://{args.host}:{args.port}/query", flush=True)
+        except ImportError:
+            device = "cpu"
+    state = VlmModel(args.onnx or args.model, device=device, threads=args.threads)
+    Handler.state = state
+    print(f"[vlm serve] {state.label} → http://{args.host}:{args.port}/query  "
+          f"(models: http://{args.host}:{args.port}/)", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 
 

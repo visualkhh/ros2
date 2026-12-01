@@ -139,7 +139,7 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 
 ## 머신러닝 (설계)
 
-`ml/` — CPU만 쓴다. `ml/vlm`은 `srf_recycling_ws_dataset`(헤드리스 라벨 데이터 생성기)로 SmolVLM2를 미세조정해 ONNX로 낸다. 시뮬레이터는 데이터 출처 중 하나라 워크스페이스 최상위에 둔다 (시뮬레이터 내부가 아니라 스냅샷·데이터셋 도구, bag, 토픽으로 쓴다):
+`ml/` — 장치는 auto(CUDA→MPS→CPU)로 고르고, 없으면 CPU로 fallback한다. 공통 venv는 `ml/.venv`이고 `ml/setting-venv.sh`로 만든다. `ml/vlm`은 `srf_recycling_ws_dataset`(헤드리스 라벨 데이터 생성기)로 SmolVLM2를 미세조정해 **ONNX로 export**한다. 시뮬레이터는 데이터 출처 중 하나라 워크스페이스 최상위에 둔다 (시뮬레이터 내부가 아니라 스냅샷·데이터셋 도구, bag, 토픽으로 쓴다):
 [전체](ml/README.md) · [vlm](ml/vlm/README.md) (물품 선택·보류) · [vla](ml/vla/README.md) (접근·집기·놓기) · [llm](ml/llm/README.md) (말 → 스킬, 시스템 프롬프트·출력 스키마)
 
 ### 실행·정지 스크립트 (워크스페이스 루트)
@@ -158,7 +158,7 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 `./status-ai-servers.sh` 로 AI 서버 상태(`/health`). 로봇은 모델을 돌리지 않고 HTTP 로 붙는다 — `run-ai-servers.sh` 가
 로봇(Pi)에 넣을 `SRF_RECYCLING_WS_*_URL` 을 출력한다. 실제 동작은 `tools/ai-sidecars.sh start|stop|status [llm] [vlm] [vla]`.
 `run-simulator-vizweb-ai.sh` 는 AI 서버를 백그라운드로 띄운 뒤 시뮬레이터 + 웹 Viz를 실행한다. VLA는
-`artifacts/models/vla/runs/v3/head.pt` 가 있을 때만 뜨고, 없으면 건너뛴다 (나머지 LLM·VLM은 정상). 9출력(v,w,j1-4,gripper,buzzer,arm_speed)이다.
+`artifacts/ml/vla/runs/v3/head.pt` 가 있을 때만 뜨고, 없으면 건너뛴다 (나머지 LLM·VLM은 정상). 9출력(v,w,j1-4,gripper,buzzer,arm_speed)이다.
 VLM/VLA는 `SRF_RECYCLING_WS_AI_DEVICE=auto`(기본)로 CUDA가 있으면 GPU, 없으면 CPU를 쓴다 (`cpu`/`cuda` 강제 가능).
 LLM은 Ollama가 고른다 — `SRF_RECYCLING_WS_LLM_MODEL`(기본 `gemma3:4b`)로 바꾼다.
 

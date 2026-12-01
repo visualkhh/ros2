@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """VLA 행동 헤드 → ONNX (물리 단위 출력). VLM 부분은 ml/vlm/export_onnx.py 의 ONNX 를 쓴다.
 
-  ml/vlm/.venv/bin/python ml/vla/export_onnx.py --head RUN/head.pt --out artifacts/models/vla/onnx/v1
+  ml/.venv/bin/python ml/vla/export_onnx.py --head RUN/head.pt --out artifacts/ml/vla/onnx/v1
 
   vla_head.onnx: vlm[b,576], state[b,29], depth[b,768] → actions[b,8,9]
     actions[..., :7] = v(m/s), w(rad/s), j1-4(rad), 그리퍼(m)
@@ -49,7 +49,8 @@ def main():
                       dynamic_axes={"vlm": {0: "b"}, "state": {0: "b"}, "depth": {0: "b"}, "actions": {0: "b"}})
     (args.out / "vla_head.json").write_text(json.dumps({
         "state_names": data.STATE_NAMES, "state_scale": data.STATE_SCALE.tolist(),
-        "action_names": data.ACTION_NAMES, "chunk": data.CHUNK, "period_s": 0.25}, ensure_ascii=False, indent=2))
+        "action_names": data.ACTION_NAMES, "chunk": data.CHUNK, "period_s": 0.25,
+        "vlm_model": saved.get("config", {}).get("vlm_model", "")}, ensure_ascii=False, indent=2))
     # torch 와 같은지
     x = [torch.randn_like(t) for t in inputs]
     with torch.no_grad():

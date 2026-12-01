@@ -85,6 +85,10 @@ void RecyclingView::paintEvent(QPaintEvent* event) {
   {
     std::lock_guard<std::mutex> lock(scene_.mutex);
     instances_ = scene_.instances;
+    for (auto& instance : instances_) {
+      instance.material.blend = render::Blend::Opaque;
+      instance.material.opacity = 1.0F;
+    }
   }
   // 창보다 작게 그려 늘린다 (CPU 렌더러: 큰 창에서도 프레임을 지킨다)
   const double scale = width() > 1000 ? 0.6 : 0.8;
@@ -93,6 +97,7 @@ void RecyclingView::paintEvent(QPaintEvent* event) {
   const render::Camera camera = make_camera(w, h);
   render::RenderOptions options;
   options.supersample = 1;
+  options.opaque = true;  // truth 뷰: 유리/텍스처 알파로 뒤가 비치지 않게
   options.threads = static_cast<int>(std::max(2U, std::thread::hardware_concurrency() / 2));
   options.vignette = 0.0F;
   QElapsedTimer timer;
@@ -245,9 +250,9 @@ void RecyclingView::publish_teleop() {
 }
 
 RecyclingWindow::RecyclingWindow(SharedScene& scene, srf::simulator::SnapshotStore& snapshots, srf::Node& node,
-                                 std::string teleop_topic, std::vector<QWidget*> side_panels,
+                                 std::string teleop_topic, std::vector<QWidget*> side_panels, QWidget* camera_view,
                                  std::function<void(double)> set_speed, double initial_speed)
-    : set_speed_(std::move(set_speed)), snapshots_(&snapshots) {
+    : set_speed_(std::move(set_speed)), snapshots_(&snapshots), camera_view_(camera_view) {
   setWindowTitle("srf recycling sim (truth)");
   resize(1500, 900);
 
@@ -306,6 +311,18 @@ RecyclingWindow::RecyclingWindow(SharedScene& scene, srf::simulator::SnapshotSto
   add_preset(QStringLiteral("3×"), 3.0);
   add_preset(QStringLiteral("5×"), 5.0);
   add_preset(QStringLiteral("10×"), 10.0);
+  auto* view_button = new QToolButton(toolbar);
+  view_button->setText(QStringLiteral("CAM"));
+  view_button->setToolTip(QStringLiteral("3D 진실 뷰 ↔ D435 카메라 (C)"));
+  view_button->setObjectName(QStringLiteral("preset"));
+  view_button->setAutoRaise(true);
+  toolbar->addWidget(view_button);
+  connect(view_button, &QToolButton::clicked, this, [this, view_button] {
+    if (stack_ == nullptr || stack_->count() < 2) return;
+    const int next = (stack_->currentIndex() + 1) % stack_->count();
+    stack_->setCurrentIndex(next);
+    view_button->setText(next == 0 ? QStringLiteral("CAM") : QStringLiteral("3D"));
+  });
   speed_label_ = new QLabel(this);
   speed_label_->setObjectName(QStringLiteral("speed"));
   speed_label_->setContentsMargins(0, 0, 0, 0);
@@ -330,6 +347,7 @@ RecyclingWindow::RecyclingWindow(SharedScene& scene, srf::simulator::SnapshotSto
   shortcut(Qt::Key_Space, [this] { toggle_pause(); });
   shortcut(Qt::Key_BracketLeft, [this] { apply_speed((speed_ > 0.0 ? speed_ : last_speed_) * 0.5); });
   shortcut(Qt::Key_BracketRight, [this] { apply_speed((speed_ > 0.0 ? speed_ : last_speed_) * 2.0); });
+  shortcut(Qt::Key_C, [view_button] { view_button->click(); });
 
   stats_clock_.start();
   auto* stats_timer = new QTimer(this);
@@ -337,8 +355,13 @@ RecyclingWindow::RecyclingWindow(SharedScene& scene, srf::simulator::SnapshotSto
   stats_timer->start(1000);
 
   auto* splitter = new QSplitter(this);
-  canvas_ = make_scene_view(scene, snapshots, node, std::move(teleop_topic), splitter);
-  splitter->addWidget(canvas_);
+  stack_ = new QStackedWidget(splitter);
+  canvas_ = make_scene_view(scene, snapshots, node, std::move(teleop_topic), stack_);
+  stack_->addWidget(canvas_);
+  if (camera_view_ != nullptr) {
+    stack_->addWidget(camera_view_);
+  }
+  splitter->addWidget(stack_);
   auto* container = new QWidget;
   auto* layout = new QVBoxLayout(container);
   for (auto* panel : side_panels) {

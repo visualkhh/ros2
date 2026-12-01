@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """srf_recycling_ws_dataset 의 labels.jsonl → VLM 질문·답(VQA) jsonl.
 
-  ml/vlm/.venv/bin/python ml/vlm/vqa.py DATASET_DIR [DATASET_DIR ...] --out vqa.jsonl
+  ml/.venv/bin/python ml/vlm/vqa.py DATASET_DIR [DATASET_DIR ...] --out vqa.jsonl
 
 한 줄: {"image": 절대경로, "task": select|detect|where, "question", "answer"(JSON 문자열), "expect", "context"}
 - 질문 앞에 맥락 한 줄 (context_line): 지금 화면 안의 지도 마커(매트·바구니·호출 패널·버튼) 상자.

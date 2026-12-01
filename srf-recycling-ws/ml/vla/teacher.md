@@ -1,0 +1,107 @@
+# VLA teacher (조교) — `ml/vla/teacher.json`
+
+VLA는 **RL이 아니라 모방학습(behavior cloning)** 이다. 학습에 쓰는 정답 행동은
+`simulator/tools/vla_demos.cpp`의 **스크립트 조교(teacher)** 가 시뮬레이터 안에서 만든다.
+이 파일은 그 조교의 파라미터를 `ml/vla`에서 직접 고칠 수 있게 밖으로 꺼낸 것이다.
+
+## 티쳐가 하는 일
+
+```text
+시뮬레이터 진실값 (물체 위치, 바구니 위치, 관절 상태)
+        │
+        ▼
+  phase 상태 머신 + IK + 바퀴 비례제어
+        │
+        ▼
+  매 0.25초 (4 Hz) 행동 9개
+  v, w, j1..j4, gripper, buzzer, arm_speed
+        │
+        ▼
+  episodes/*/steps.jsonl   ← VLA의 정답(label)
+```
+
+- `pick`: `approach` → `pregrasp` → `descend` → `close` → `lift` → `carry`
+- `place`: `over_bin` → `open` → `retreat`
+- `press`: `above_press` → `press` → `release` → `retreat`
+
+`approach`는 바퀴로 대상 앞 `standoff_pick` m까지 가는 단계다. 실제 런타임에서는
+Nav2가 대략 접근한 뒤 VLA가 마지막 바퀴 정렬을 한다.
+
+## 파라미터
+
+| 키 | 단위 | 의미 |
+|---|---|---|
+| `ready_pose` | rad ×4 | 들고 다니는 팔 자세 |
+| `grip_open` / `grip_close` | m | 그리퍼 열림/닫힘 |
+| `standoff_pick` | m | 집기 전 대상 앞 정지 거리 |
+| `standoff_press` | m | 버튼 패널 앞 정지 거리 |
+| `standoff_place` | m | 바구니 앞 정지 거리 |
+| `base_max_v` / `base_min_v` | m/s | 접근 속도 상·하한 |
+| `base_max_w` | rad/s | 회전 속도 상한 |
+| `base_v_gain` / `base_w_gain` | - | 거리/각도 → v,w 비례 이득 |
+| `base_align_angle` | rad | 이 각도보다 작을 때만 전진 |
+| `shoulder_offset` | m | 어깨 기준으로 쓸 x 오프셋 |
+| `approach_tol_*` | m | 접근 완료 판정 |
+| `ready_tol` | rad | ready 자세 도달 판정 |
+| `joint_step_min/max` | rad | 한 스텝 관절 변화량 (arm_speed 다양화) |
+| `pregrasp_dz` / `descend_dz` / `lift_dz` | m | 집기 높이 |
+| `pregrasp_pitch` / `descend_pitch` / `lift_pitch` | deg | 손목 하향각 |
+| `place_drop_dx` | m | 바구니 안쪽으로 놓는 오프셋 |
+| `place_over_dz` | m | 바구니 위 높이 |
+| `place_over_pitch` | deg | 놓을 때 손목 각도 |
+| `press_above_dz` / `press_dz` / `press_release_dz` | m | 버튼 위/누름/뗌 높이 |
+| `press_pitch` | deg | 버튼 누를 때 손목 각도 |
+
+## 티쳐를 눈으로 보기
+
+헤드리스 생성기는 창이 없다. `--view`를 주면 D435 카메라 화면과 현재 phase/step/action을
+실시간 창으로 보여준다 (데스크톱 `DISPLAY` 필요).
+
+```bash
+./build/srf_recycling_ws_vla_demos \
+  --out /tmp/vla-view \
+  --episodes 5 \
+  --seed 7 \
+  --teacher ml/vla/teacher.json \
+  --view
+```
+
+- `--episodes 5`: 5회 반복 (Ctrl+C로 중지)
+- `--press 0`: 버튼 누르기 회차 제외
+- `--dart 0`: 잡음 없는 깨끗한 데모
+- `--seed N`: 장면/배치 변경
+
+`--view`는 **로봇 카메라(D435) 시점**이다. 월드 전체를 3D로 보려면 별도 GUI
+시뮬레이터(`./run-simulator.sh`)를 쓰되, 그쪽에는 이 조교가 붙어 있지 않다.
+
+## 고친 뒤 데이터 다시 만들기
+
+`teacher.json`을 고치면 기존 데모는 그대로이므로 **새로 생성**해야 한다.
+
+```bash
+FORCE=1 VLA_EPISODES=200 ./ml/make-vla-data.sh
+```
+
+일부만 확인하려면:
+
+```bash
+VLA_TEACHER=ml/vla/teacher.json VLA_EPISODES=5 FORCE=1 ./ml/make-vla-data.sh
+```
+
+그다음:
+
+```bash
+./ml/train-vla.sh
+```
+
+## VLM의 “teacher”는 따로 있다
+
+VLM은 행동을 배우는 게 아니라 **이미지+질문 → 정답 JSON**을 배운다.
+
+- 정답 라벨 생성: `simulator/tools/dataset.cpp` + `ml/vlm/vqa.py`
+- 정답 종류: `select/hold`, `normal/ambiguous/absent`, category, bbox
+- 손실: 답 토큰 cross-entropy
+- 보상/환경 루프 없음
+
+즉 VLM의 teacher는 **자동 라벨러(labeler)** 이고, VLA의 teacher는 **행동 조교**다.
+둘 다 시뮬레이터의 진실값을 사용해 데이터를 만든다.

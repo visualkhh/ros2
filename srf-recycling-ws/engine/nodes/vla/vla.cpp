@@ -31,6 +31,9 @@ constexpr std::array<std::array<double, 2>, 5> kJointLimits{{{-2.827433388230814
 constexpr double kMaxV = 0.10;  // VLA 접근 속도 상한 (m/s) — Nav 보다 훨씬 느리게
 constexpr double kMaxW = 0.50;  // rad/s
 constexpr double kBaseLinkZ = 0.010;
+constexpr const char* kVlaCmdTopic = "cmd_vel_vla";  // Nav2(cmd_vel_nav)와 분리, twist_mux가 우선순위로 고른다
+constexpr double kPickAlign = 0.30;  // 이 거리부터 제자리 정렬
+constexpr double kPickStop = 0.24;   // teacher standoff_pick 과 같게
 
 srf::Json numbers(const double* v, std::size_t n) {
   srf::Json out = srf::Json::array();
@@ -46,6 +49,18 @@ srf::Json image_json(const srf::msgs::Image& image) {
   out["height"] = static_cast<std::int64_t>(image.height);
   out["step"] = static_cast<std::int64_t>(image.step);
   return out;
+}
+
+std::string sidecar_base(const std::string& url) {
+  const auto slash = url.rfind('/');
+  return slash == std::string::npos ? url : url.substr(0, slash);
+}
+
+srf::msgs::String http_error(const srf::http::Response& response) {
+  srf::Json out = srf::Json::object();
+  out["ok"] = false;
+  out["error"] = response.error.empty() ? "http " + std::to_string(response.status) : response.error;
+  return srf::msgs::String{out.dump()};
 }
 
 }  // namespace
@@ -96,11 +111,32 @@ Vla::Vla(srf::Context& context, Options options) : Node(context, "vla"), options
     markers_ = m;
   }, srf::QOS_LATCHED);
   server_ = std::make_unique<Server>(context, "vla/execute", [this](Handle& handle) { return execute(handle); });
+  truth_subscription_ = subscribe<srf::msgs::String>(
+      "recycling/truth", [this](const srf::msgs::String& message) {
+        const auto document = srf::Json::parse(message.data);
+        if (!document || !document->is_object()) return;
+        bool held = false;
+        std::string category;
+        for (const auto& item : (*document)["items"].as_array()) {
+          if (item["state"].as_string() == "held") {
+            held = true;
+            category = item["category"].as_string();
+            break;
+          }
+        }
+        std::lock_guard<std::mutex> lock(truth_mutex_);
+        truth_held_.store(held);
+        truth_held_category_ = std::move(category);
+      }, srf::QOS_DEFAULT);
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
       "vla/stop", [this](const srf::msgs::TriggerRequest&) {
         emergency_stop();
         return srf::msgs::TriggerResponse{true, "vla stop"};
       });
+  create_service<srf::msgs::String, srf::msgs::String>(
+      "vla/models", [this](const srf::msgs::String& request) { return handle_models(request); });
+  create_service<srf::msgs::String, srf::msgs::String>(
+      "vla/model", [this](const srf::msgs::String& request) { return handle_model(request); });
   logger().info("Vla: ready action=vla/execute sidecar=%s period=%.2fs replan=%zu", options_.url.c_str(),
                 options_.period_s, options_.replan_steps);
 }
@@ -116,7 +152,7 @@ void Vla::emergency_stop() {
   stop_motion();
 }
 
-void Vla::stop_motion() { publish<srf::msgs::Twist>("cmd_vel_nav", srf::msgs::Twist{}); }
+void Vla::stop_motion() { publish<srf::msgs::Twist>(kVlaCmdTopic, srf::msgs::Twist{}); }
 
 std::optional<srf::Json> Vla::state_json(const std::optional<srf::msgs::Point>& target_odom,
                                                const std::string& bin, std::string& error) {
@@ -227,7 +263,7 @@ std::optional<std::vector<Vla::Action>> Vla::request(const std::string& instruct
 void Vla::apply(const Action& a, double duration, bool& buzzer_on, std::string& clipped) {
   const double v = std::clamp(a[0], -kMaxV, kMaxV), w = std::clamp(a[1], -kMaxW, kMaxW);
   if (v != a[0] || w != a[1]) clipped = "base";
-  publish<srf::msgs::Twist>("cmd_vel_nav", srf::msgs::Twist{{v, 0.0, 0.0}, {0.0, 0.0, w}});
+  publish<srf::msgs::Twist>(kVlaCmdTopic, srf::msgs::Twist{{v, 0.0, 0.0}, {0.0, 0.0, w}});
 
   std::array<double, 5> target{};
   for (std::size_t j = 0; j < 5; ++j) {
@@ -267,6 +303,132 @@ void Vla::apply(const Action& a, double duration, bool& buzzer_on, std::string& 
   buzzer_on = on;
 }
 
+
+bool Vla::scripted_grasp(const srf::Json& state, double period, bool& buzzer_on, std::string& error) {
+  if (!chain_) {
+    error = "scripted grasp: 팔 체인 없음";
+    return false;
+  }
+  const auto& target = state["target_xyz"].as_array();
+  if (target.size() != 3) {
+    error = "scripted grasp: target_xyz 없음";
+    return false;
+  }
+  const double tx = target[0].as_double();
+  const double ty = target[1].as_double();
+  const double tz = std::max(0.02, target[2].as_double());
+  std::array<double, 4> q4{};
+  double grip_now = 0.0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (std::size_t j = 0; j < 4; ++j) q4[j] = commanded_[j];
+    grip_now = commanded_[4];
+  }
+  constexpr double kPi = 3.14159265358979323846;
+  const auto solve = [&](double dz, double pitch_deg, std::array<double, 4>& solution) {
+    const srf::msgs::Vector3 goal{tx, ty, tz + dz};
+    for (const double pitch : {pitch_deg, pitch_deg + 10.0, pitch_deg - 10.0, pitch_deg + 20.0}) {
+      std::string ik_error;
+      if (chain_->ik(goal, pitch * kPi / 180.0, q4, solution, ik_error, false)) return true;
+    }
+    return false;
+  };
+  std::array<double, 4> pregrasp{}, descend{}, lift{};
+  if (!solve(0.07, 35.0, pregrasp) || !solve(0.015, 45.0, descend) || !solve(0.12, 20.0, lift)) {
+    error = "scripted grasp: IK 실패 (목표가 팔 범위 밖)";
+    return false;
+  }
+  const auto move = [&](const std::array<double, 4>& goal, double grip, int max_steps) {
+    for (int n = 0; n < max_steps; ++n) {
+      std::array<double, 4> now{};
+      double grip_cmd = 0.0;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (std::size_t j = 0; j < 4; ++j) now[j] = commanded_[j];
+        grip_cmd = commanded_[4];
+      }
+      double delta = 0.0;
+      for (std::size_t j = 0; j < 4; ++j) delta = std::max(delta, std::abs(now[j] - goal[j]));
+      if (delta < 0.015 && std::abs(grip_cmd - grip) < 0.001) return true;
+      Action a{};
+      a[0] = a[1] = 0.0;
+      for (std::size_t j = 0; j < 4; ++j) a[2 + j] = goal[j];
+      a[6] = grip;
+      a[7] = 0.0;
+      a[8] = 0.6;  // rad/s
+      std::string clipped;
+      apply(a, period, buzzer_on, clipped);
+    }
+    return false;
+  };
+  if (!move(pregrasp, 0.019, 30)) { error = "scripted grasp: pregrasp 시간 초과"; return false; }
+  if (!move(descend, 0.019, 30)) { error = "scripted grasp: descend 시간 초과"; return false; }
+  if (!move(descend, -0.005, 35)) { error = "scripted grasp: close 시간 초과"; return false; }
+  if (!move(lift, -0.005, 30)) { error = "scripted grasp: lift 시간 초과"; return false; }
+  (void)move({0.0, -1.0, 0.3, 0.7}, -0.005, 40);  // carry ready
+  (void)grip_now;
+  return true;
+}
+
+bool Vla::scripted_place(const srf::Json& state, double period, bool& buzzer_on, std::string& error) {
+  if (!chain_) {
+    error = "scripted place: 팔 체인 없음";
+    return false;
+  }
+  const auto& bin = state["bin_xyz"].as_array();
+  if (bin.size() != 3) {
+    error = "scripted place: bin_xyz 없음";
+    return false;
+  }
+  const double bx = bin[0].as_double();
+  const double by = bin[1].as_double();
+  const double bz = bin[2].as_double();
+  std::array<double, 4> q4{};
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (std::size_t j = 0; j < 4; ++j) q4[j] = commanded_[j];
+  }
+  constexpr double kPi = 3.14159265358979323846;
+  const auto solve = [&](double x, double y, double z, double pitch_deg, std::array<double, 4>& solution) {
+    const srf::msgs::Vector3 goal{x, y, z};
+    for (const double pitch : {pitch_deg, pitch_deg + 10.0, pitch_deg - 10.0, pitch_deg + 20.0}) {
+      std::string ik_error;
+      if (chain_->ik(goal, pitch * kPi / 180.0, q4, solution, ik_error, false)) return true;
+    }
+    return false;
+  };
+  std::array<double, 4> over{}, ready{0.0, -1.0, 0.3, 0.7};
+  if (!solve(bx - 0.06, by, bz + 0.08, 45.0, over)) {
+    error = "scripted place: over_bin IK 실패";
+    return false;
+  }
+  const auto move = [&](const std::array<double, 4>& goal, double grip, int max_steps) {
+    for (int n = 0; n < max_steps; ++n) {
+      std::array<double, 4> now{};
+      double grip_cmd = 0.0;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (std::size_t j = 0; j < 4; ++j) now[j] = commanded_[j];
+        grip_cmd = commanded_[4];
+      }
+      double delta = 0.0;
+      for (std::size_t j = 0; j < 4; ++j) delta = std::max(delta, std::abs(now[j] - goal[j]));
+      if (delta < 0.015 && std::abs(grip_cmd - grip) < 0.001) return true;
+      Action a{};
+      a[0] = a[1] = 0.0;
+      for (std::size_t j = 0; j < 4; ++j) a[2 + j] = goal[j];
+      a[6] = grip;
+      a[8] = 0.6;
+      std::string clipped;
+      apply(a, period, buzzer_on, clipped);
+    }
+    return false;
+  };
+  if (!move(over, -0.005, 35)) { error = "scripted place: over_bin 시간 초과"; return false; }
+  if (!move(over, 0.019, 35)) { error = "scripted place: open 시간 초과"; return false; }
+  (void)move(ready, 0.019, 40);
+  return true;
+}
 
 srf::msgs::String Vla::execute(Handle& handle) {
   stop_.store(false);
@@ -333,6 +495,23 @@ srf::msgs::String Vla::execute(Handle& handle) {
   std::string clipped_log;
   while (true) {
     if (handle.is_cancel_requested() || stop_.load()) return failure("취소");
+    if (kind == "pick" && truth_held_.load()) {
+      std::string held_category;
+      {
+        std::lock_guard<std::mutex> lock(truth_mutex_);
+        held_category = truth_held_category_;
+      }
+      const std::string target_category = goal["bin"].as_string().rfind("bin_", 0) == 0
+                                              ? goal["bin"].as_string().substr(4) : std::string{};
+      if (target_category.empty() || held_category.empty() || held_category == target_category) {
+        srf::Json extra = srf::Json::object();
+        extra["held"] = true;
+        extra["held_category"] = held_category;
+        extra["target_category"] = target_category;
+        extra["steps"] = step;
+        return result(true, std::move(extra));
+      }
+    }
     if (std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() > options_.timeout_s) {
       srf::Json extra = srf::Json::object();
       extra["error"] = "시간 초과";
@@ -359,6 +538,37 @@ srf::msgs::String Vla::execute(Handle& handle) {
     const auto chunk = request(instruction, *state, error);
     if (!chunk) return failure(error);
     ++requests;
+    // pick: 목표 0.30 m 안이면 정렬 회전, 0.24 m 안이면 base 정지 후 팔만.
+    // place/press: Nav2가 이미 위치를 잡았으므로 base는 항상 정지.
+    const auto& target_state = (*state)["target_xyz"].as_array();
+    const double target_x = target_state.size() == 3 ? target_state[0].as_double() : 1.0;
+    const double target_y = target_state.size() == 3 ? target_state[1].as_double() : 0.0;
+    if (kind == "place") {
+      stop_motion();
+      std::string place_error;
+      if (scripted_place(*state, period.count(), buzzer_on, place_error)) {
+        srf::Json extra = srf::Json::object();
+        extra["scripted_place"] = true;
+        extra["bin_xyz"] = (*state)["bin_xyz"];
+        extra["steps"] = step;
+        return result(true, std::move(extra));
+      }
+      if (!place_error.empty()) logger().warn("Vla: %s", place_error.c_str());
+    }
+    // B: 카메라가 물체를 못 볼 만큼 가까워지면, 마지막 grasp는 IK로 보장한다.
+    if (kind == "pick" && target_x < 0.25 && target_x > 0.10 && std::abs(target_y) < 0.05) {
+      stop_motion();
+      std::string grasp_error;
+      if (scripted_grasp(*state, period.count(), buzzer_on, grasp_error)) {
+        srf::Json extra = srf::Json::object();
+        extra["scripted_grasp"] = true;
+        extra["target_xyz"] = (*state)["target_xyz"];
+        extra["steps"] = step;
+        return result(true, std::move(extra));
+      }
+      if (!grasp_error.empty()) logger().warn("Vla: %s", grasp_error.c_str());
+    }
+    const bool hold_base = kind != "pick" || target_x < kPickStop;
     // 청크가 "멈춤"(바퀴 0, 관절·그리퍼 변화 없음)이면 할 일이 끝난 것
     bool static_chunk = true;
     for (const auto& a : *chunk) {
@@ -379,7 +589,20 @@ srf::msgs::String Vla::execute(Handle& handle) {
     for (std::size_t k = 0; k < run; ++k) {
       if (handle.is_cancel_requested() || stop_.load()) return failure("취소");
       std::string clipped;
-      const Action& a = (*chunk)[k];
+      Action a = (*chunk)[k];
+      if (kind == "pick" && target_state.size() == 3) {
+        // teacher와 같은 결정론적 접근: 목표 방위로 회전, 정렬되면 standoff까지 전진.
+        // 정책 v/w를 그대로 쓰면 목표 앞에서 앞뒤로 진동한다.
+        const double bearing = std::atan2(target_y, target_x + 0.08);
+        if (target_x < 0.26 && std::abs(target_y) < 0.06) {
+          a[0] = a[1] = 0.0;
+        } else {
+          a[1] = std::clamp(1.2 * bearing, -0.35, 0.35);
+          a[0] = std::abs(bearing) < 0.35 ? std::clamp(0.9 * (target_x - 0.24), -0.04, 0.06) : 0.0;
+        }
+      } else if (kind != "pick") {
+        a[0] = a[1] = 0.0;
+      }
       apply(a, period.count(), buzzer_on, clipped);
       if (!clipped.empty()) clipped_log = clipped;  // 마지막으로 범위 밖이었던 것
       srf::Json feedback = srf::Json::object();
@@ -387,6 +610,8 @@ srf::msgs::String Vla::execute(Handle& handle) {
       feedback["step"] = step;
       feedback["v"] = a[0];
       feedback["w"] = a[1];
+      feedback["base_hold"] = hold_base;
+      feedback["target_xyz"] = (*state)["target_xyz"];
       srf::Json joints = srf::Json::array();
       for (std::size_t j = 0; j < 4; ++j) joints.push(a[2 + j]);
       feedback["joints"] = joints;  // 모델 원출력 (어댑터 전)
@@ -420,6 +645,21 @@ bool Vla::switch_arm(bool manual, std::string& error) {
     error = exception.what();
     return false;
   }
+}
+
+srf::msgs::String Vla::handle_models(const srf::msgs::String&) {
+  const auto response = srf::http::get(sidecar_base(options_.url) + "/models", options_.request_timeout_s);
+  if (!response.ok) return http_error(response);
+  return srf::msgs::String{response.body};
+}
+
+srf::msgs::String Vla::handle_model(const srf::msgs::String& request) {
+  srf::Json body = srf::Json::parse(request.data).value_or(srf::Json::object());
+  if (!body.contains("name")) body["name"] = request.data;
+  const auto response = srf::http::post_json(sidecar_base(options_.url) + "/model", body.dump(),
+                                             options_.request_timeout_s);
+  if (!response.ok) return http_error(response);
+  return srf::msgs::String{response.body};
 }
 
 }  // namespace srf_recycling_ws

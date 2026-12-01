@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """VLM 평가 (발제 지표: 유형별 최초 판단 정답률) + 위치(bbox) 정확도. torch 또는 ONNX 로 돌린다.
 
-  ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data test.jsonl --model RUN/merged --records test.jsonl
-  ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data test.jsonl --onnx artifacts/models/vlm/onnx/v1
+  ml/.venv/bin/python ml/vlm/evaluate.py --data test.jsonl --model RUN/merged --records test.jsonl
+  ml/.venv/bin/python ml/vlm/evaluate.py --data test.jsonl --onnx artifacts/ml/vlm/onnx/v1
   (최종 점수는 test — 학습·결정에 안 쓴 것. 고치는 동안 들여다보는 건 val)
 
 - select: 정상(select)·모호(hold/ambiguous)·부재(hold/absent) 판단이 맞은 회차 / 그 유형 회차.
@@ -107,6 +107,7 @@ def main():
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--model", help="torch 모델 (RUN/merged 또는 HF 이름)")
     parser.add_argument("--onnx", help="export_onnx.py 결과 폴더")
+    parser.add_argument("--device", default="auto", help="auto | cpu | cuda | mps")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--records", type=Path)
     args = parser.parse_args()
@@ -114,14 +115,27 @@ def main():
         parser.error("--model 또는 --onnx 하나")
     if args.onnx:
         from export_onnx import OnnxVlm
-        vlm = OnnxVlm(args.onnx)
+        vlm = OnnxVlm(args.onnx, device=args.device)
         answer = vlm.generate
     else:
-        processor, net = smol.load(args.model)
+        device = smol.resolve_device(args.device)
+        print(f"[evaluate] device={smol.describe_device(device)}", flush=True)
+        processor, net = smol.load(args.model, device)
         answer = lambda image, question: smol.generate(processor, net, image, question)  # noqa: E731
     rows = [json.loads(line) for line in args.data.open()]
     if args.limit:
         rows = rows[: args.limit]
+    status_path = args.records.parent / f"{args.records.stem}_status.json" if args.records else None
+
+    def write_status(state, done, total, metrics=None):
+        if status_path is None:
+            return
+        data = {"state": state, "done": done, "total": total, "time": round(time.time())}
+        if metrics is not None:
+            data["metrics"] = metrics
+        status_path.write_text(json.dumps(data, ensure_ascii=False))
+
+    write_status("running", 0, len(rows))
     results, started = [], time.time()
     records = args.records.open("w") if args.records else None
     for i, row in enumerate(rows, 1):
@@ -134,7 +148,9 @@ def main():
                                       "verdict": verdict}, ensure_ascii=False) + "\n")
         if i % 20 == 0:
             print(f"[eval] {i}/{len(rows)} ({(time.time() - started) / i:.2f}s/회)", flush=True)
+            write_status("running", i, len(rows))
     text, summary = summarize(results)
+    write_status("done", len(rows), len(rows), summary)
     print(text)
     print(json.dumps(summary))
 

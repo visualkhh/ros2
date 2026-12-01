@@ -14,7 +14,7 @@ Endpoints:
     POST /rag/query      (future; returns 501 for now)
 
 Run on the PC:
-    srf-recycling-ws/ml/vlm/.venv/bin/python srf-recycling-ws/tools/llm_server.py \
+    srf-recycling-ws/ml/.venv/bin/python srf-recycling-ws/tools/llm_server.py \
         --host 0.0.0.0 --port 8767
 
 Then on the robot:

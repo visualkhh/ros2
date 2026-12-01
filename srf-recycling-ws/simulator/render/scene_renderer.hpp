@@ -159,6 +159,7 @@ struct RenderOptions {
   float vignette = 0.12F;
   std::uint32_t seed = 1;
   bool ids = false;      // 물체 번호 버퍼 (학습 데이터: 보이는 상자·가림 비율)
+  bool opaque = false;   // true면 알파 텍스처도 불투명(truth 디버그 뷰: 뒤가 비치지 않게)
 };
 
 // instances를 camera로 그린다. 같은 Frame을 다시 쓰면 할당을 재사용한다.

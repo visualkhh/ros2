@@ -176,7 +176,7 @@ class RecyclingWorld final : public srf::simulator::World {
   [[nodiscard]] const BinSpec* bin_containing(const RecyclableItem& item) const;
   [[nodiscard]] std::string truth_json(double time) const;
   // 렌더링용: 시설·움직이는 장비·물품·그림자 (로봇 제외).
-  void add_render_instances(std::vector<render::Instance>& out) const;
+  void add_render_instances(std::vector<render::Instance>& out, bool opaque = false) const;
 
   // 시뮬레이터 진실 지도 (벽·설비를 resolution 칸으로) — SLAM 대신 연습용. 실물은 SLAM으로 만든다.
   [[nodiscard]] srf::msgs::OccupancyGrid truth_map(double resolution = 0.05) const;

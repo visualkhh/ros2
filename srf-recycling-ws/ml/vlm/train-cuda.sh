@@ -7,38 +7,38 @@
 #
 #   # Ubuntu:
 #   cd ~/ros2/srf-recycling-ws
-#   python3 -m venv ml/vlm/.venv && source ml/vlm/.venv/bin/activate
-#   pip install --upgrade pip
-#   pip install torch==2.15.0 torchvision --index-url https://download.pytorch.org/whl/cu128
-#   pip install -r ml/vlm/requirements.txt
+#   ./ml/setting-venv.sh --cuda       # ml/.venv + torch cu128 + ml/requirements.txt
+#   source ml/.venv/bin/activate
 #   ./ml/vlm/train-cuda.sh
 #
 # 환경변수:
 #   VLM_DATA=artifacts/datasets/v3       데이터 폴더
-#   VLM_OUT=artifacts/models/vlm/runs/v3-cuda
+#   VLM_OUT=artifacts/ml/vlm/runs/v3-cuda
 #   VLM_EPOCHS=4  VLM_ACCUM=8  VLM_RANK=16
+# sh(dash)로 실행하면 bash로 다시 실행한다 (pipefail 등 bash 문법).
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 ws="$(cd "$here/../.." && pwd)"
 cd "$ws"
-P="${PYTHON:-ml/vlm/.venv/bin/python}"
+P="${PYTHON:-ml/.venv/bin/python}"
 D="${VLM_DATA:-artifacts/datasets/v3}"
-R="${VLM_OUT:-artifacts/models/vlm/runs/v3-cuda}"
+R="${VLM_OUT:-artifacts/ml/vlm/runs/v3-cuda}"
 EPOCHS="${VLM_EPOCHS:-4}"
 ACCUM="${VLM_ACCUM:-8}"
 RANK="${VLM_RANK:-16}"
 
-[ -x "$P" ] || { echo "venv 없음: $P — CUDA.md 참고" >&2; exit 1; }
+[ -x "$P" ] || { echo "venv 없음: $P — ./ml/setting-venv.sh 참고" >&2; exit 1; }
 [ -f "$D/train.jsonl" ] || { echo "데이터 없음: $D/train.jsonl — Mac에서 artifacts/datasets/v3 를 복사해라" >&2; exit 1; }
 
 "$P" - <<'PY'
 import torch, sys
 if not torch.cuda.is_available():
-    print("CUDA를 못 쓴다. NVIDIA 드라이버 + CUDA PyTorch(cu128) 확인:", flush=True)
-    print("  python -c 'import torch; print(torch.__version__, torch.version.cuda)'", flush=True)
-    sys.exit(1)
-print("CUDA", torch.cuda.get_device_name(0),
-      f"{torch.cuda.get_device_properties(0).total_memory / 1e9:.1f} GB", flush=True)
+    print("CUDA를 못 쓴다 → train.py --device auto 가 CPU로 fallback한다.", flush=True)
+    print("  GPU를 쓰려면 NVIDIA 드라이버 + torch cu128 (./ml/setting-venv.sh --cuda)", flush=True)
+else:
+    print("CUDA", torch.cuda.get_device_name(0),
+          f"{torch.cuda.get_device_properties(0).total_memory / 1e9:.1f} GB", flush=True)
 PY
 
 # Mac 에서 만든 절대 경로(/Users/...)를 이 머신의 데이터 경로로 바꾼다.
@@ -64,7 +64,7 @@ PY
 
 mkdir -p "$R"
 "$P" ml/vlm/train.py --data "$D/train.jsonl" --val "$D/val.jsonl" --out "$R" \
-    --epochs "$EPOCHS" --device cuda --accum "$ACCUM" --rank "$RANK"
+    --epochs "$EPOCHS" --device "${VLM_DEVICE:-auto}" --accum "$ACCUM" --rank "$RANK"
 "$P" ml/vlm/evaluate.py --data "$D/test.jsonl" --model "$R/merged" --records "$R/test.jsonl" | tee "$R/test.txt"
 
 echo

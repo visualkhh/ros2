@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <filesystem>
 #include <QApplication>
+#include <QLabel>
+#include <QPixmap>
 #include <QTimer>
 
 #include <array>
@@ -426,8 +428,14 @@ int main(int argc, char** argv) {
     }
     shared_scene.next_wall = wall + 1.0 / 60.0;
     std::vector<srf_recycling_ws::sim::render::Instance> instances;
-    static_cast<srf_recycling_ws::sim::RecyclingWorld&>(current).add_render_instances(instances);
+    static_cast<srf_recycling_ws::sim::RecyclingWorld&>(current).add_render_instances(instances, true);
+    const std::size_t robot_begin = instances.size();
     camera.robot_mesh().add_instances(robot_model->pose, robot_model->joint_positions(), instances);
+    // truth 3D 뷰에서는 로봇 메시도 불투명하게 (아크릴/바퀴 투시 방지).
+    for (std::size_t i = robot_begin; i < instances.size(); ++i) {
+      instances[i].material.blend = srf_recycling_ws::sim::render::Blend::Opaque;
+      instances[i].material.opacity = 1.0F;
+    }
     std::lock_guard<std::mutex> lock(shared_scene.mutex);
     shared_scene.instances = std::move(instances);
   });
@@ -438,9 +446,28 @@ int main(int argc, char** argv) {
         });
       },
       shared_cell);
+  auto* camera_view = new QLabel;
+  camera_view->setMinimumSize(800, 600);
+  camera_view->setAlignment(Qt::AlignCenter);
+  camera_view->setStyleSheet("background:#000;color:#ddd;");
+  auto* camera_timer = new QTimer(camera_view);
+  camera_timer->setInterval(50);
+  QObject::connect(camera_timer, &QTimer::timeout, camera_view, [&camera, camera_view] {
+    if (const auto frame = camera.snapshot_color()) {
+      if (frame->encoding == "rgb8" && frame->width > 0 && frame->height > 0) {
+        const QImage source(reinterpret_cast<const uchar*>(frame->data.data()),
+                            static_cast<int>(frame->width), static_cast<int>(frame->height),
+                            static_cast<int>(frame->step), QImage::Format_RGB888);
+        camera_view->setPixmap(QPixmap::fromImage(source.copy()).scaled(
+            camera_view->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+      }
+    }
+  });
+  camera_timer->start();
+
   std::atomic<double> target_speed{sim_speed};
   srf_recycling_ws::sim::RecyclingWindow window(shared_scene, simulator.snapshots(), ui_node, "cmd_vel_teleop",
-                                                {cell_panel, camera_panel, arm_panel},
+                                                {cell_panel, camera_panel, arm_panel}, camera_view,
                                                 [&simulator, &target_speed](double speed) {
                                                   target_speed.store(speed);
                                                   simulator.runner().set_speed(speed);

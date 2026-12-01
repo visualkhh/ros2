@@ -19,32 +19,30 @@ JSONL 안의 이미지 경로는 Mac 절대 경로라서, 학습 스크립트가
 ```bash
 cd ~/ros2/srf-recycling-ws
 git pull
-python3 -m venv ml/vlm/.venv
-source ml/vlm/.venv/bin/activate
-pip install --upgrade pip
-# RTX 50 시리즈(Blackwell, sm_120)는 CUDA 12.8 빌드가 필요하다.
-pip install torch==2.15.0 torchvision --index-url https://download.pytorch.org/whl/cu128
-pip install -r ml/vlm/requirements.txt
+./ml/setting-venv.sh --cuda     # ml/.venv + torch cu128 + ml/requirements.txt
+source ml/.venv/bin/activate
 
 python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
 ```
 `torch.cuda.is_available()`가 False거나 커널 이미지 오류가 나면:
 ```bash
-pip install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cu128
+./ml/setting-venv.sh --cuda     # TORCH_INDEX_URL 로 nightly/cu128 지정 가능
+# 또는: TORCH_INDEX_URL=https://download.pytorch.org/whl/nightly/cu128 ./ml/setting-venv.sh --cuda
 ```
+GPU가 없으면 `./ml/setting-venv.sh --cpu` 또는 그냥 `./ml/setting-venv.sh`(auto)로 CPU fallback.
 
 ## 3. 학습
 ```bash
 cd ~/ros2/srf-recycling-ws
 ./ml/vlm/train-cuda.sh
 ```
-- 결과: `artifacts/models/vlm/runs/v3-cuda/{adapter,merged,report.html,metrics.csv,test.txt}`
+- 결과: `artifacts/ml/vlm/runs/v3-cuda/{adapter,merged,report.html,metrics.csv,test.txt}`
 - 진행 로그: `s/샘플`, epoch 마다 `판단 정답률 (select/hold)`.
 - 8,000장 × 4 epoch, RTX 5060이면 보통 **20~40분** (CPU 이미지 전처리가 일부 병목).
 
 ## 4. 서버로 띄우기
 ```bash
-SRF_RECYCLING_WS_VLM_MODEL=$PWD/artifacts/models/vlm/runs/v3-cuda/merged ./run-vlm-server.sh
+SRF_RECYCLING_WS_VLM_MODEL=$PWD/artifacts/ml/vlm/runs/v3-cuda/merged ./run-vlm-server.sh
 # 상태: curl http://127.0.0.1:8766/health
 ```
 로봇/Mac이 이 PC의 VLM을 쓰게 하려면:
@@ -55,12 +53,12 @@ export SRF_RECYCLING_WS_VLM_URL=http://<이-PC-IP>:8766/query
 ## 5. 모델을 Mac으로 가져오기
 ```bash
 # Ubuntu → Mac
-rsync -av artifacts/models/vlm/runs/v3-cuda/merged \
-    mac:~/ros2/srf-recycling-ws/artifacts/models/vlm/runs/v3-cuda/
+rsync -av artifacts/ml/vlm/runs/v3-cuda/merged \
+    mac:~/ros2/srf-recycling-ws/artifacts/ml/vlm/runs/v3-cuda/
 ```
 Mac에서:
 ```bash
-SRF_RECYCLING_WS_VLM_MODEL=$PWD/artifacts/models/vlm/runs/v3-cuda/merged ./run-vlm-server.sh
+SRF_RECYCLING_WS_VLM_MODEL=$PWD/artifacts/ml/vlm/runs/v3-cuda/merged ./run-vlm-server.sh
 ```
 
 ## 참고

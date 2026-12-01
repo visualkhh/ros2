@@ -27,13 +27,6 @@ std::string fixed(double value, int digits) {
   return text;
 }
 
-render::Material shadow_material(float strength) {
-  render::Material m;
-  m.texture = textures::get("shadow_blob");
-  m.blend = render::Blend::Multiply;
-  m.opacity = strength;
-  return m;
-}
 
 }  // namespace
 
@@ -143,8 +136,6 @@ RecyclingWorld::RecyclingWorld(RecyclingLayout layout) : layout_(std::move(layou
     }
     const render::Color dark{bin.color[0] * 0.55F, bin.color[1] * 0.55F, bin.color[2] * 0.55F};
     add_box(bin.x, bin.y, 0.003, bin.inner_x, bin.inner_y, 0.006, render::solid(dark));
-    add_static({render::make_quad(bin.inner_x * 1.9, bin.inner_y * 1.9), Pose::translation(bin.x, bin.y, 0.0035),
-                shadow_material(0.35F)});
   }
   // 호출 버튼 받침대 (충돌·라이다에 보인다)
   const auto& panel = layout_.call_panel;
@@ -637,7 +628,7 @@ srf::msgs::MapMarkers RecyclingWorld::default_markers() const {
   return m;
 }
 
-void RecyclingWorld::add_render_instances(std::vector<render::Instance>& out) const {
+void RecyclingWorld::add_render_instances(std::vector<render::Instance>& out, bool opaque) const {
   out.insert(out.end(), static_instances_.begin(), static_instances_.end());
   add_conveyor_render(out);
   // 바구니 상태 램프 (칸막이): 초록 여유 · 주황 하나 남음 · 빨강 꽉 참 · 파랑 깜빡임 = 작업자가 비우러 옴
@@ -668,13 +659,12 @@ void RecyclingWorld::add_render_instances(std::vector<render::Instance>& out) co
     if (const auto* visual = dynamic_cast<const VisualObject*>(object.get())) {
       visual->add_render(out, time());
     }
-    // 접지 그림자 (바닥에 있는 것만). 로봇 자신의 그림자는 바퀴/상판과 겹쳐 z-fighting이
-    // 생기므로 그리지 않는다 (CPU·GPU 진실 화면 모두).
-    if (object->kind() != "waffle_pi_arm" && object->radius > 0.0 && object->z < 0.3 && !object->held) {
-      const double s = object->radius * (object->kind() == "worker" ? 2.6 : 2.2);
-      const Pose pose = Pose::translation(object->pose.x, object->pose.y, 0.0045) * Pose::yaw(object->pose.theta);
-      out.push_back({render::make_quad(s, s * (object->kind() == "forklift" ? 0.6 : 1.0)), pose,
-                     shadow_material(object->kind() == "recyclable" ? 0.45F : 0.55F)});
+  }
+  if (opaque) {
+    // 3D truth 뷰: 유리·비닐 같은 투명 재질도 불투명하게 그려 뒤가 비쳐 보이지 않게 한다.
+    for (auto& instance : out) {
+      instance.material.blend = render::Blend::Opaque;
+      instance.material.opacity = 1.0F;
     }
   }
 }

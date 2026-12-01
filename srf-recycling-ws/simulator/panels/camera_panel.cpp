@@ -1,9 +1,11 @@
 #include "panels/camera_panel.hpp"
 
+#include <QDialog>
 #include <QFont>
 #include <QImage>
 #include <QLabel>
 #include <QPixmap>
+#include <QPushButton>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -68,6 +70,36 @@ CameraPanel::CameraPanel(SimulatorRealSense& camera, QWidget* parent)
   color_->setAlignment(Qt::AlignCenter);
   color_->setScaledContents(true);
   layout->addWidget(color_);
+
+  auto* big = new QPushButton("D435 크게 보기", this);
+  layout->addWidget(big);
+  connect(big, &QPushButton::clicked, this, [this] {
+    auto* dialog = new QDialog(this, Qt::Window);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle("D435 camera (sim)");
+    dialog->resize(1024, 768);
+    auto* dialog_layout = new QVBoxLayout(dialog);
+    auto* image = new QLabel(dialog);
+    image->setAlignment(Qt::AlignCenter);
+    image->setMinimumSize(640, 480);
+    image->setStyleSheet("background:#000;");
+    dialog_layout->addWidget(image);
+    auto* timer = new QTimer(dialog);
+    timer->setInterval(50);
+    connect(timer, &QTimer::timeout, dialog, [this, image] {
+      if (const auto frame = camera_.snapshot_color()) {
+        if (frame->encoding == "rgb8" && frame->width > 0 && frame->height > 0) {
+          const QImage source(reinterpret_cast<const uchar*>(frame->data.data()),
+                              static_cast<int>(frame->width), static_cast<int>(frame->height),
+                              static_cast<int>(frame->step), QImage::Format_RGB888);
+          image->setPixmap(QPixmap::fromImage(source.copy()).scaled(
+              image->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        }
+      }
+    });
+    timer->start();
+    dialog->show();
+  });
 
   auto* depth_title = new QLabel("depth  0.2m(파랑) → 3.0m(빨강)", this);
   depth_title->setStyleSheet("color: #8e9bb0; font-size: 11px;");

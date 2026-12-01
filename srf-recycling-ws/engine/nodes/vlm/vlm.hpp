@@ -66,6 +66,8 @@ class Vlm final : public srf::Node {
   srf::msgs::String handle_query(const srf::msgs::String& request);
   srf::msgs::String handle_select(const srf::msgs::String& request);
   srf::msgs::String handle_detect(const srf::msgs::String& request);
+  srf::msgs::String handle_models(const srf::msgs::String& request);
+  srf::msgs::String handle_model(const srf::msgs::String& request);
   void observe_loop();
   // sidecar 에 묻는다. 실패면 nullopt + error
   std::optional<std::string> ask(const std::string& question, srf::msgs::Image& image, std::string& error);

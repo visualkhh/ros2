@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """VLA 헤드 오프라인 평가: test 회차(학습·선택에 안 쓴 것)에서 조교 행동과 얼마나 같은가 (물리 단위).
 
-  ml/vlm/.venv/bin/python ml/vla/evaluate.py DEMOS --head artifacts/models/vla/runs/v1/head.pt [--split test|val|all]
+  ml/.venv/bin/python ml/vla/evaluate.py DEMOS --head artifacts/ml/vla/runs/v1/head.pt [--split test|val|all]
 
 - 연속값: 첫 스텝 평균 절대 오차 (v m/s, w rad/s, 관절 rad, 그리퍼 mm, arm_speed rad/s)
 - 그리퍼 열림/닫힘, 부저 켬/끔 일치율, 단계별(접근·집기 …) 관절 오차
@@ -12,6 +12,7 @@ import collections
 
 import data
 import numpy as np
+import smol
 import torch
 import train
 
@@ -22,26 +23,35 @@ def main():
     parser.add_argument("--head", required=True)
     parser.add_argument("--split", choices=("test", "val", "all"), default="test",
                         help="test = 최종 점수 (기본), val = head 고를 때 본 것 (낙관적), all = 전부")
+    parser.add_argument("--device", default="auto", help="auto | cpu | cuda | mps")
     args = parser.parse_args()
+    args.device = smol.resolve_device(args.device)
+    print(f"[vla-eval] device={smol.describe_device(args.device)}", flush=True)
     saved = torch.load(args.head, map_location="cpu", weights_only=False)
     head = train.Head(vlm_dim=saved["vlm_dim"], depth_dim=saved["depth_dim"], n_act=len(saved.get("config",{}).get("action_names",data.ACTION_NAMES)))
     head.load_state_dict(saved["state_dict"])
+    head.to(args.device)
     head.eval()
     val_ratio = float(saved["config"].get("val_ratio", 0.1))
     test_ratio = float(saved["config"].get("test_ratio", 0.1))
+    all_episodes = [meta["episode"] for _, meta, _ in data.episodes(args.demos)]
+    _, val_mask, test_mask = train.split(all_episodes, val_ratio, test_ratio)
+    want = {"val": set(np.array(all_episodes)[val_mask.numpy()]),
+            "test": set(np.array(all_episodes)[test_mask.numpy()]),
+            "all": set(all_episodes)}[args.split]
     errors, grip, buzz, speed_errors, by_phase = [], [], [], [], collections.defaultdict(list)
     for d, meta, steps in data.episodes(args.demos):
+        if meta["episode"] not in want:
+            continue
         f = d / "features.npz"
         if not f.exists():
             continue
-        _, in_val, in_test = train.split([meta["episode"]], val_ratio, test_ratio)
-        if (args.split == "val" and not in_val[0]) or (args.split == "test" and not in_test[0]):
-            continue
         z = np.load(f)
-        state = torch.from_numpy(np.stack([data.state_vector(s["state"]) for s in steps]))
+        state = torch.from_numpy(np.stack([data.state_vector(s["state"]) for s in steps])).to(args.device)
         targets, _ = data.chunks(steps)
         with torch.no_grad():
-            pred = head(torch.from_numpy(z["vlm"]), state, torch.from_numpy(z["depth"]))[:, 0].numpy()
+            pred = head(torch.from_numpy(z["vlm"]).to(args.device), state,
+                        torch.from_numpy(z["depth"]).to(args.device))[:, 0].cpu().numpy()
         for i, (s, p) in enumerate(zip(steps, pred)):
             truth = data.physical_action(targets[i, 0])
             got = data.physical_action(p)

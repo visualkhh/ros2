@@ -150,6 +150,11 @@ Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::Param
         markers_ = message;
         markers_seen_ = true;
       }, srf::QOS_LATCHED);
+  truth_subscription_ = subscribe<srf::msgs::String>(
+      "recycling/truth", [this](const srf::msgs::String& message) {
+        std::lock_guard<std::mutex> lock(truth_mutex_);
+        truth_json_ = message.data;
+      }, srf::QOS_DEFAULT);
   behaviors_["hide"] = std::make_unique<StringClient>(context, "nav/hide");
   behaviors_["approach"] = std::make_unique<StringClient>(context, "nav/approach");
   drive_timer_ = create_timer(0.1, [this] { drive_tick(); });
@@ -680,6 +685,9 @@ void Coordinator::sort(const std::string& target, const std::string& where, cons
       return;
     }
     step(s_pick, "done", fields({{"attempts", static_cast<std::int64_t>(pick_attempts + 1)}}));
+    // 캔을 든 채 팔을 앞에 두면 라이다/충돌 모니터가 막혀 Nav2가 recovery에 빠진다.
+    // 바구니로 가기 전에 팔을 접어(stow) 라이다 앞을 비운다. 그리퍼는 유지한다.
+    send_arm_preset("stow");
     step(s_bin, "running");
     if (!navigate_to_marker("bin_" + category + "_approach", error)) {
       report("error", summary({{"error", error}}));
@@ -726,6 +734,29 @@ void Coordinator::sort(const std::string& target, const std::string& where, cons
 }
 
 bool Coordinator::verify_pick(const std::string& category, srf::Json& detail, std::string& error) {
+  // 시뮬레이터 truth가 있으면 그것으로 검증한다. D435가 그리퍼를 못 보는 위치라
+  // VLM yes/no 는 pick 성공을 자주 놓친다. 실기(truth 없음)에서는 아래 VLM으로 간다.
+  {
+    std::string truth;
+    {
+      std::lock_guard<std::mutex> lock(truth_mutex_);
+      truth = truth_json_;
+    }
+    if (!truth.empty()) {
+      const auto document = srf::Json::parse(truth);
+      if (document && document->is_object()) {
+        for (const auto& item : (*document)["items"].as_array()) {
+          if (item["category"].as_string() != category) continue;
+          if (item["state"].as_string() == "held") {
+            detail = fields({{"source", "sim_truth"}, {"answer", "held"}});
+            return true;
+          }
+        }
+        detail = fields({{"source", "sim_truth"}, {"answer", "not held"}});
+        return false;
+      }
+    }
+  }
   const std::string question =
       "Is the robot holding the " + std::string(category_word(category)) + " in its gripper? Answer yes or no.";
   error.clear();
@@ -745,6 +776,27 @@ bool Coordinator::verify_pick(const std::string& category, srf::Json& detail, st
 }
 
 bool Coordinator::verify_place(const std::string& category, srf::Json& detail, std::string& error) {
+  {
+    std::string truth;
+    {
+      std::lock_guard<std::mutex> lock(truth_mutex_);
+      truth = truth_json_;
+    }
+    if (!truth.empty()) {
+      const auto document = srf::Json::parse(truth);
+      if (document && document->is_object()) {
+        for (const auto& item : (*document)["items"].as_array()) {
+          if (item["category"].as_string() != category) continue;
+          if (item["state"].as_string() == "bin" && item["bin"].as_string() == category) {
+            detail = fields({{"source", "sim_truth"}, {"answer", "in_bin"}});
+            return true;
+          }
+        }
+        detail = fields({{"source", "sim_truth"}, {"answer", "not_in_bin"}});
+        return false;
+      }
+    }
+  }
   const std::string question =
       "Is the " + std::string(category_word(category)) + " inside the " + category + " bin? Answer yes or no.";
   error.clear();

@@ -1,0 +1,19 @@
+# ml 공통 Python 환경 (VLM/VLA/서버 sidecar)
+#
+# CUDA( RTX 50 = sm_120 )는 ml/setting-venv.sh 가 torch cu128 wheel 로 먼저 설치한다.
+#   ./ml/setting-venv.sh            # auto: NVIDIA 있으면 CUDA, 없으면 CPU
+#   ./ml/setting-venv.sh --cpu
+#   ./ml/setting-venv.sh --cuda
+#
+# torch/torchvision 은 setup 스크립트가 장치에 맞는 wheel 로 설치하고, 여기서는 버전만 맞춘다.
+torch>=2.11.0
+torchvision
+transformers==5.24.1
+peft==0.22.0
+num2words
+pillow
+numpy
+tqdm
+onnx
+# onnxruntime / onnxruntime-gpu 는 ml/setting-venv.sh 가 장치에 맞게 설치한다.
+onnxscript

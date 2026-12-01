@@ -1,0 +1,18 @@
+# tools AI sidecar 서버 전용 환경 (ml 학습 환경과 별도)
+#
+# tools/.venv 를 만든다. ml/.venv 는 학습(train-vlm/vla)이 따로 쓴다.
+#   ./tools/setting-venv.sh            # auto: NVIDIA(CUDA) 있으면 cu128, 없으면 CPU
+#   ./tools/setting-venv.sh --cuda
+#   ./tools/setting-venv.sh --cpu
+#
+# 서버가 ml/ 의 파이썬 모듈(smol, data, features)을 import 하므로 의존성은 ml/requirements.txt 와
+# 같은 조합을 의도적으로 중복해 둔다. (venv만 분리)
+torch>=2.11.0
+torchvision
+transformers==5.24.1
+peft==0.22.0
+num2words
+pillow
+numpy
+onnx
+onnxscript

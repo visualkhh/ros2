@@ -8,6 +8,7 @@
 #include <QImage>
 #include <QMainWindow>
 #include <QSet>
+#include <QStackedWidget>
 #include <QWidget>
 
 #include <functional>
@@ -82,7 +83,7 @@ class RecyclingView final : public QWidget {
 class RecyclingWindow final : public QMainWindow {
  public:
   RecyclingWindow(SharedScene& scene, srf::simulator::SnapshotStore& snapshots, srf::Node& node,
-                  std::string teleop_topic, std::vector<QWidget*> side_panels,
+                  std::string teleop_topic, std::vector<QWidget*> side_panels, QWidget* camera_view = nullptr,
                   std::function<void(double)> set_speed = {}, double initial_speed = 1.0);
   [[nodiscard]] QWidget& view() { return *canvas_; }
 
@@ -93,6 +94,8 @@ class RecyclingWindow final : public QMainWindow {
   [[nodiscard]] QString speed_text() const;
 
   QWidget* canvas_ = nullptr;
+  QWidget* camera_view_ = nullptr;
+  QStackedWidget* stack_ = nullptr;
   std::function<void(double)> set_speed_;
   double speed_ = 1.0;
   double last_speed_ = 1.0;

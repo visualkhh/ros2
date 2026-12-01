@@ -1,6 +1,6 @@
 # ml/vlm — 물품 선택 (영상 + 지시 → 대상 또는 보류)
 
-SmolVLM2(기본 256M)를 **시뮬레이터가 자동으로 만든 라벨 데이터**로 LoRA 미세조정하고 ONNX로 내보낸다. CPU만 쓴다.
+SmolVLM2(기본 256M)를 **시뮬레이터가 자동으로 만든 라벨 데이터**로 LoRA 미세조정하고 ONNX로 내보낸다. 장치는 auto(CUDA→MPS→CPU)로 고르고, 없으면 CPU로 fallback한다.
 
 ```
 srf_recycling_ws_dataset ──▶ images/*.png + labels.jsonl   (헤드리스 렌더, 물체 ID 버퍼로 정답 자동)
@@ -28,12 +28,17 @@ srf_recycling_ws_dataset ──▶ images/*.png + labels.jsonl   (헤드리스 �
 - 지시 문장은 영어 템플릿이다 (작은 모델은 한국어가 약하다). 사람의 한국어 지시는 `ml/llm`이 intent로 바꾸고, 그 intent를 이 문장으로 만든다.
 - 지도 마커(`map_marker`의 바구니·매트)를 카메라로 투영해 "어디 있나" 정답을 만든다.
 
-## 실행 (CPU)
+## 실행 (auto: CUDA→MPS→CPU)
+
+가장 간단한 순서:
 
 ```bash
-cd srf-recycling-ws
-uv venv ml/vlm/.venv --python 3.12 && uv pip install --python ml/vlm/.venv/bin/python -r ml/vlm/requirements.txt
-./build.sh simulator && source paths.sh
+./ml/setting-venv.sh          # ml/.venv + torch(CUDA/CPU) + requirements
+./ml/make-vlm-data.sh            # 데이터 (없을 때만)
+./ml/train-vlm.sh                # 학습 → test → ONNX
+```
+
+아래는 수동으로 한 단계씩 돌리는 명령이다.
 D=artifacts/datasets   # git 에 안 올린다
 
 # 1) 데이터: train · val · test 를 시드를 다르게 (장면·화소 잡음이 겹치지 않는다)
@@ -41,25 +46,25 @@ D=artifacts/datasets   # git 에 안 올린다
 $SRF_RECYCLING_WS_BUILD_DIR/srf_recycling_ws_dataset --out $D/train --count 800 --seed 11
 $SRF_RECYCLING_WS_BUILD_DIR/srf_recycling_ws_dataset --out $D/val   --count 100 --seed 99
 $SRF_RECYCLING_WS_BUILD_DIR/srf_recycling_ws_dataset --out $D/test  --count 100 --seed 123
-ml/vlm/.venv/bin/python ml/vlm/vqa.py $D/train --out $D/train.jsonl --seed 1
-ml/vlm/.venv/bin/python ml/vlm/vqa.py $D/val   --out $D/val.jsonl   --seed 2
-ml/vlm/.venv/bin/python ml/vlm/vqa.py $D/test  --out $D/test.jsonl  --seed 3
+ml/.venv/bin/python ml/vlm/vqa.py $D/train --out $D/train.jsonl --seed 1
+ml/.venv/bin/python ml/vlm/vqa.py $D/val   --out $D/val.jsonl   --seed 2
+ml/.venv/bin/python ml/vlm/vqa.py $D/test  --out $D/test.jsonl  --seed 3
 
 # 2) 학습 → 3) 평가 → 4) ONNX (+ torch 와 같은 답인지 확인) → 5) ONNX 로 다시 평가
-R=artifacts/models/vlm/runs/v1
-ml/vlm/.venv/bin/python ml/vlm/train.py --data $D/train.jsonl --val $D/val.jsonl --out $R --epochs 2
+R=artifacts/ml/vlm/runs/v1
+ml/.venv/bin/python ml/vlm/train.py --data $D/train.jsonl --val $D/val.jsonl --out $R --epochs 2
 open $R/report.html   # 학습 보고서 (YOLO results 처럼, 30초마다 새로 고침)
-ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data $D/val.jsonl --model $R/merged                    # 고치는 동안은 val 로
-ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data $D/test.jsonl --model $R/merged --records $R/test.jsonl  # 최종 점수 = test
-ml/vlm/.venv/bin/python ml/vlm/export_onnx.py --model $R/merged --out artifacts/models/vlm/onnx/v1 --check $D/test/images/000001.png
-ml/vlm/.venv/bin/python ml/vlm/evaluate.py --data $D/test.jsonl --onnx artifacts/models/vlm/onnx/v1
+ml/.venv/bin/python ml/vlm/evaluate.py --data $D/val.jsonl --model $R/merged                    # 고치는 동안은 val 로
+ml/.venv/bin/python ml/vlm/evaluate.py --data $D/test.jsonl --model $R/merged --records $R/test.jsonl  # 최종 점수 = test
+ml/.venv/bin/python ml/vlm/export_onnx.py --model $R/merged --out artifacts/ml/vlm/onnx/v1 --check $D/test/images/000001.png
+ml/.venv/bin/python ml/vlm/evaluate.py --data $D/test.jsonl --onnx artifacts/ml/vlm/onnx/v1
 ```
 
 - **왜 test 가 따로 있나**: val 점수를 보고 에폭·데이터 비율(모호 장면 30% 등)을 바꾸면 그 결정이 val 에 맞춰진다.
   그래서 val 점수는 낙관적이다. test 는 그런 결정에 한 번도 안 쓴 데이터라 "처음 보는 장면" 점수에 가깝다.
   셋 다 같은 선별장 배치에서 장면만 다르다 → 다른 공간·실물 점수는 따로 재야 한다.
-- 모델 캐시는 `artifacts/models/vlm/hf-cache` (`HF_HOME`, `smol.py`가 정한다). 처음 한 번만 받는다.
-- 버전은 `srf-default-ws/tools/vla-venv`·`vlm_server.py`와 같은 torch 2.15 / transformers 5.10.4.
+- 모델 캐시는 `artifacts/ml/vlm/hf-cache` (`HF_HOME`, `smol.py`가 정한다). 처음 한 번만 받는다.
+- 버전은 `ml/requirements.txt`(torch 2.11+ / transformers 5.24 / peft 0.22)와 같고, CUDA wheel 설치는 `ml/setting-venv.sh --cuda`가 담당한다. `train.py --device auto`가 기본이다.
 
 ### 데이터 생성기 `srf_recycling_ws_dataset` (`simulator/tools/dataset.cpp`)
 

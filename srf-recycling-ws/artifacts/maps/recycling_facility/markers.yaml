@@ -97,6 +97,12 @@ markers:
     orientation: [0, 0, 0, 1]
     scale: [0.04, 0.04, 0.012]
     properties: {action: empty, for: call_panel}
+  - name: start
+    kind: home
+    frame_id: map
+    position: [4.012525425, 3.807314127, 0]
+    orientation: [0, 0, 0.2631123749, 0.9647651933]
+    properties: {source: user}
 zones:
   - name: robot_cell
     kind: info
@@ -115,7 +121,7 @@ zones:
     frame_id: map
     shape: polygon
     polygon: [[6.9, 2.4], [7.9, 2.4], [7.9, 5.4], [6.9, 5.4]]
-    properties: {speed_limit: 0.10}
+    properties: {speed_limit: 0.1}
   - name: walkway
     kind: keepout
     frame_id: map

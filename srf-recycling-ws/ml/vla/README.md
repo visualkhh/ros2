@@ -5,7 +5,7 @@
 
 ## 목표에서 정한 것
 
-목표: 실기 로봇이 지시대로 물체에 **다가가 집어서, 맞는 바구니 앞에서 다가가 놓는다**. CPU만 쓴다.
+목표: 실기 로봇이 지시대로 물체에 **다가가 집어서, 맞는 바구니 앞에서 다가가 놓는다**. 장치는 auto(CUDA→MPS→CPU)로 고르고, 없으면 CPU로 fallback한다.
 
 - 팔 작업 범위가 좁다 (로봇 앞 약 15~30 cm). Nav2 는 근처(오차 5~10 cm)까지만 → 마지막 접근은 **영상을 보며** 바퀴로.
   그래서 VLA 가 바퀴와 팔을 **같이** 낸다.
@@ -76,7 +76,7 @@ DIR/episodes/000001_pick/rgb/000.jpg ...   관측 영상
 
 현재 확인: 깨끗한 회차 16/16, 잡음 회차 24/24 성공 (pick·place 모두, 낙하 없음). 약 6 MB/회.
 
-## 학습 (Python, CPU — venv 는 `ml/vlm/.venv` 를 같이 쓴다)
+## 학습 (Python, auto — venv 는 `ml/.venv` 를 같이 쓴다)
 
 ```
 data.py         상태 29개·행동 9개 벡터, 물리 범위 정규화, 행동 청크(8 스텝)
@@ -87,16 +87,16 @@ export_onnx.py  vla_head.onnx (물리 단위 출력) + vla_head.json (순서·�
 ```
 
 ```bash
-P=ml/vlm/.venv/bin/python; D=artifacts/datasets/vla; R=artifacts/models/vla/runs/v3
-$P ml/vla/features.py $D --vlm artifacts/models/vlm/runs/v1/merged
+P=ml/.venv/bin/python; D=artifacts/datasets/vla; R=artifacts/ml/vla/runs/v3
+$P ml/vla/features.py $D --vlm artifacts/ml/vlm/runs/v1/merged
 $P ml/vla/train.py $D --out $R && open $R/report.html
 $P ml/vla/evaluate.py $D --head $R/head.pt              # 최종 = test (학습·head 선택에 안 쓴 회차)
-$P ml/vla/export_onnx.py --head $R/head.pt --out artifacts/models/vla/onnx/v1
+$P ml/vla/export_onnx.py --head $R/head.pt --out artifacts/ml/vla/onnx/v1
 ```
 
 ## 다음
 
-1. VLM v1 이 끝나면 얼려서 특징 캐시 → 행동 헤드 학습 (CPU), 보고서는 ml/vlm 과 같은 metrics.csv/report.html.
+1. VLM v1 이 끝나면 얼려서 특징 캐시 → 행동 헤드 학습 (auto: GPU/CPU), 보고서는 ml/vlm 과 같은 metrics.csv/report.html.
 2. 시뮬에서 정책을 닫힌 루프로 돌려 채점 (집기 성공률·놓기 성공률·충돌·낙하) — 조교 대신 정책을 넣는다.
 3. 엔진 `vla 노드` 를 이 입출력(9개 출력, 위 입력)으로 바꾸고 ONNX 로 내보낸다.
 4. 실물 시연 소량(텔레옵)으로 미세조정·평가.

@@ -188,6 +188,10 @@ class Coordinator final : public srf::Node {
   srf::Subscription<srf::msgs::String> context_subscription_;
   srf::Subscription<srf::msgs::Odometry> odom_subscription_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
+  // 시뮬레이터 truth(있을 때만): 카메라가 그리퍼를 못 보는 문제를 피해 pick/place를 검증한다.
+  std::mutex truth_mutex_;
+  std::string truth_json_;
+  srf::Subscription<srf::msgs::String> truth_subscription_;
 };
 
 }  // namespace srf_recycling_ws

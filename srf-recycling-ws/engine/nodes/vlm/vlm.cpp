@@ -41,6 +41,18 @@ srf::Json hold(const std::string& reason) {
   return out;
 }
 
+std::string sidecar_base(const std::string& url) {
+  const auto slash = url.rfind('/');
+  return slash == std::string::npos ? url : url.substr(0, slash);
+}
+
+srf::msgs::String http_error(const srf::http::Response& response) {
+  srf::Json out = srf::Json::object();
+  out["ok"] = false;
+  out["error"] = response.error.empty() ? "http " + std::to_string(response.status) : response.error;
+  return srf::msgs::String{out.dump()};
+}
+
 }  // namespace
 
 int norm_coord(double value, double size) { return static_cast<int>(std::floor(value * 1000.0 / size + 0.5)); }
@@ -155,6 +167,10 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic,
   serve("vlm/query", &Vlm::handle_query);
   serve("vlm/select", &Vlm::handle_select);
   serve("vlm/detect", &Vlm::handle_detect);
+  create_service<srf::msgs::String, srf::msgs::String>(
+      "vlm/models", [this](const srf::msgs::String& request) { return handle_models(request); });
+  create_service<srf::msgs::String, srf::msgs::String>(
+      "vlm/model", [this](const srf::msgs::String& request) { return handle_model(request); });
   observe_thread_ = std::thread([this] { observe_loop(); });
   logger().info("Vlm: ready action=vlm/query|select|detect topic=vlm/objects observe=%.1fs sidecar=%s",
                 observe_period_.value(), url_.c_str());
@@ -403,6 +419,20 @@ srf::msgs::String Vlm::handle_detect(const srf::msgs::String&) {
   seen["dropped"] = dropped;
   publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
   return srf::msgs::String{out.dump()};
+}
+
+srf::msgs::String Vlm::handle_models(const srf::msgs::String&) {
+  const auto response = srf::http::get(sidecar_base(url_) + "/models", timeout_s_);
+  if (!response.ok) return http_error(response);
+  return srf::msgs::String{response.body};
+}
+
+srf::msgs::String Vlm::handle_model(const srf::msgs::String& request) {
+  srf::Json body = srf::Json::parse(request.data).value_or(srf::Json::object());
+  if (!body.contains("name")) body["name"] = request.data;
+  const auto response = srf::http::post_json(sidecar_base(url_) + "/model", body.dump(), timeout_s_);
+  if (!response.ok) return http_error(response);
+  return srf::msgs::String{response.body};
 }
 
 }  // namespace srf_recycling_ws

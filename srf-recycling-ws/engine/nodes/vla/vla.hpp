@@ -56,6 +56,10 @@ class Vla final : public srf::Node {
   using Action = std::array<double, 9>;  // v, w, j1, j2, j3, j4, gripper, buzzer, arm_speed
 
   srf::msgs::String execute(Handle& handle);
+  bool scripted_grasp(const srf::Json& state, double period, bool& buzzer_on, std::string& error);
+  bool scripted_place(const srf::Json& state, double period, bool& buzzer_on, std::string& error);
+  srf::msgs::String handle_models(const srf::msgs::String& request);
+  srf::msgs::String handle_model(const srf::msgs::String& request);
   std::optional<std::vector<Action>> request(const std::string& instruction, const srf::Json& state,
                                              std::string& error);
   std::optional<srf::Json> state_json(const std::optional<srf::msgs::Point>& target_odom, const std::string& bin,
@@ -70,6 +74,10 @@ class Vla final : public srf::Node {
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
   std::atomic<bool> stop_{false};
+  std::atomic<bool> truth_held_{false};
+  std::string truth_held_category_;
+  std::mutex truth_mutex_;
+  srf::Subscription<srf::msgs::String> truth_subscription_;
 
   std::mutex mutex_;
   srf::msgs::Image color_;

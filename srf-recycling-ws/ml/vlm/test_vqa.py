@@ -1,4 +1,4 @@
-"""vqa.py 정답 규칙 확인:  ml/vlm/.venv/bin/python ml/vlm/test_vqa.py"""
+"""vqa.py 정답 규칙 확인:  ml/.venv/bin/python ml/vlm/test_vqa.py"""
 from vqa import context_line, select_answer
 
 

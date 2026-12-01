@@ -1,4 +1,4 @@
-import { button, buttonRow, element, row, setLevel } from './util.js';
+import { button, buttonRow, element, row, select, setLevel } from './util.js';
 
 // AI 패널: 사람 명령 → prompt_input → coordinator (LLM 해석 → 계획 단계 → 실행).
 //   보는 것: 지금 작업(문장·상태·진행) · 계획 단계(coordinator/plan) · 미리 보기 · 알림 · 기록 · AI 서버 · 스킬 · 로봇 상태
@@ -184,6 +184,51 @@ export function init(host) {
   vlmRow.classList.add('nowrap');
   const servers = { llm: row(body, 'LLM'), vlm: row(body, 'VLM'), vla: row(body, 'VLA') };
   for (const node of Object.values(servers)) node.classList.add('nowrap');
+  const vlmPick = element('a', 'muted', 'VLM 모델 선택');
+  vlmPick.href = `http://${location.hostname}:8766/`;
+  vlmPick.target = '_blank';
+  vlmPick.rel = 'noopener';
+  vlmPick.style.fontSize = '12px';
+  body.append(vlmPick);
+  const vlaPick = element('a', 'muted', 'VLA 모델 선택');
+  vlaPick.href = `http://${location.hostname}:8765/`;
+  vlaPick.target = '_blank';
+  vlaPick.rel = 'noopener';
+  vlaPick.style.fontSize = '12px';
+  vlaPick.style.marginLeft = '12px';
+  body.append(vlaPick);
+
+  const bindModelPicker = async (picker, listRpc, setRpc, label) => {
+    const refresh = async () => {
+      try {
+        const data = await host.rpc(listRpc, {});
+        const names = data.models || [];
+        picker.replaceChildren(...names.map((name) => {
+          const option = document.createElement('option');
+          option.value = name;
+          option.textContent = name;
+          return option;
+        }));
+        if (data.name) picker.value = data.name;
+        picker.title = `${label} 모델: ${data.name || '-'}`;
+      } catch (error) {
+        picker.title = `${label} 모델 목록 실패: ${error.message}`;
+      }
+    };
+    picker.addEventListener('focus', refresh);
+    picker.addEventListener('change', async () => {
+      try {
+        const result = await host.rpc(setRpc, { name: picker.value });
+        host.toast?.(result.ok ? `${label} 모델 → ${result.name || picker.value}` : `${label} 모델 실패: ${result.error || '?'}`);
+        await refresh();
+      } catch (error) {
+        host.toast?.(`${label} 모델 실패: ${error.message}`);
+      }
+    });
+    await refresh();
+  };
+  bindModelPicker(select(row(body, 'VLM model')), 'vlm/models', 'vlm/model', 'VLM');
+  bindModelPicker(select(row(body, 'VLA model')), 'vla/models', 'vla/model', 'VLA');
 
   // ---- 스킬 (접기) ----
   const skillsBox = element('details');
@@ -357,6 +402,18 @@ export function init(host) {
     for (const [key, node] of Object.entries(servers)) {
       const info = aiInfo[key] || {};
       const health = aiHealth[key];
+      if (key === 'vlm' && info.url) {
+        try {
+          const url = new URL(info.url);
+          vlmPick.href = `${url.protocol}//${url.host}/`;
+        } catch { /* 기본 8766 링크 유지 */ }
+      }
+      if (key === 'vla' && info.url) {
+        try {
+          const url = new URL(info.url);
+          vlaPick.href = `${url.protocol}//${url.host}/`;
+        } catch { /* 기본 8765 링크 유지 */ }
+      }
       const where = `${info.model || '-'} @ ${String(info.url || '-').replace(/^https?:\/\//, '')}`;
       if (!health) { setLevel(node, where); continue; }
       if (health.enabled === false) { setLevel(node, `${where} · 꺼짐`); continue; }
