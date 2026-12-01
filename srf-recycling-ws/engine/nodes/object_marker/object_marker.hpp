@@ -2,6 +2,7 @@
 
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,9 @@ namespace srf_recycling_ws {
 //     · 새 자리면 새 마커 seen_<종류>_<번호>
 //     · 마커 자리를 깊이 카메라로 직접 본다 (2 Hz, 화면 안 · 0.3~1.6 m): 거기 바닥 위로 솟은 덩어리가 있으면 위치를 그 덩어리로 갱신,
 //       max_depth_missed 번 연속 없으면 마커를 지운다 (치워졌다). 깊이가 아직 안 들어오면 VLM 이 max_missed 번 못 잡을 때 지운다.
+//   vlm/objects 의 fixtures (바구니 bin_can·bin_pet·bin_paper, 매트 work_mat) 도 같은 이름의 마커 + <이름>_approach 접근 자세로 유지한다
+//     (kind drop/pick, owner=object_marker, dynamic=true). 자리가 바뀌면 따라가고 (깊이로 4번 못 보면 삭제), 지도에 원래 있던 같은 이름 마커는 건드리지 않는다.
+//     매트는 평평해서 깊이로 못 확인한다 → 삭제하지 않는다.
 //   지도를 불러오면 그 안의 내 (owner=object_marker) dynamic 마커를 이어받는다 (다시 봤을 때 없으면 지울 수 있게). 사람이 지운 마커는 추적도 그만둔다.
 // topic:   vlm/objects (구독), map_markers (구독) · service map_marker/upsert · map_marker/remove (호출)
 // param:   merge_radius (m, 0.15), max_missed (3), max_depth_missed (4)
@@ -46,6 +50,8 @@ class ObjectMarkers final : public srf::Node {
     int missed = 0;        // VLM 이 시야 안에서 못 잡은 연속 횟수 (깊이가 없을 때만 쓴다)
     int depth_missed = 0;  // 깊이로 그 자리를 봤는데 솟은 덩어리가 없던 연속 횟수
     double created = 0.0;
+    std::string fixture;  // 바구니·매트 (이름이 정해진 고정 시설)면 "bin"/"mat", 물체면 빈 문자열
+    double ax = 0.0, ay = 0.0, ayaw = 0.0;  // 시설 앞 접근 자세 (map)
   };
 
   void on_objects(const srf::Json& message);
@@ -53,6 +59,9 @@ class ObjectMarkers final : public srf::Node {
   void on_depth(const srf::msgs::Image& depth);
   static std::string top_category(const Track& track);
   [[nodiscard]] srf::msgs::MapMarker marker_of(const Track& track) const;
+  [[nodiscard]] static srf::msgs::MapMarker approach_of(const Track& track);
+  void add_markers(srf::msgs::MapMarkers& out, const Track& track) const;  // 마커 + (시설이면) 접근 자세
+  static void add_removed(std::vector<std::string>& out, const Track& track);
 
   srf::Parameter<double> merge_radius_;
   Camera camera_;
@@ -62,6 +71,7 @@ class ObjectMarkers final : public srf::Node {
   std::mutex mutex_;
   std::vector<Track> tracks_;
   int next_ = 1;
+  std::set<std::string> foreign_;  // 내가 안 만든 같은 이름의 시설 마커 (지도에 원래 있던 것) — 건드리지 않는다
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
   srf::Subscription<srf::msgs::String> objects_subscription_;

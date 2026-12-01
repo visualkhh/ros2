@@ -814,6 +814,51 @@ SRF_TEST(object_marker_merges_same_spot_across_categories) {
   }
 }
 
+// 바구니·매트: 이름 마커 + 접근 자세, 자리가 바뀌면 따라가고, 지도에 원래 있던 같은 이름 마커는 건드리지 않는다
+SRF_TEST(object_marker_tracks_moved_bin_and_leaves_foreign_marker) {
+  srf::Context context;
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::ObjectMarkers object_markers(context);
+  srf::Node vlm(context, "vlm");
+  srf::msgs::MapMarkers own;
+  own.header = srf::msgs::Header{vlm.now(), "map"};
+  srf::msgs::MapMarker mat;  // 사람이 만든 매트 (owner 없음)
+  mat.name = "work_mat";
+  mat.kind = "pick";
+  mat.frame_id = "map";
+  mat.pose.position = {9.0, 9.0, 0.0};
+  own.markers.push_back(mat);
+  markers.upsert(own);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const auto see = [&](double x, double y) {
+    srf::Json seen = srf::Json::object();
+    seen["stamp"] = vlm.now();
+    seen["objects"] = srf::Json::array();
+    seen["fixtures"] = srf::Json::array();
+    seen["fixtures"].push(J(R"({"name":"bin_can","map_xyz":[)" + std::to_string(x) + "," + std::to_string(y) + R"(,0.1],"robot_xy":[0,0]})"));
+    seen["fixtures"].push(J(R"({"name":"work_mat","map_xyz":[1,1,0],"robot_xy":[0,0]})"));
+    vlm.publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  };
+  see(2.0, 0.0);
+  auto all = markers.markers();
+  const auto* bin = srf::nodes::find_marker(all, "bin_can");
+  const auto* approach = srf::nodes::find_marker(all, "bin_can_approach");
+  CHECK(bin != nullptr && approach != nullptr);
+  if (bin != nullptr && approach != nullptr) {
+    CHECK_EQ(std::string("drop"), bin->kind);
+    CHECK_NEAR(2.0, bin->pose.position.x, 1e-6);
+    CHECK_NEAR(1.58, approach->pose.position.x, 1e-6);  // 로봇(원점) 쪽으로 0.42 m
+  }
+  const auto* foreign = srf::nodes::find_marker(all, "work_mat");
+  if (foreign != nullptr) CHECK_NEAR(9.0, foreign->pose.position.x, 1e-9);
+  see(2.0, 3.0);  // 0.3 m 넘게 옮겨졌다
+  all = markers.markers();
+  bin = srf::nodes::find_marker(all, "bin_can");
+  CHECK(bin != nullptr);
+  if (bin != nullptr) CHECK_NEAR(3.0, bin->pose.position.y, 1e-6);
+}
+
 SRF_TEST(coordinator_remember_place_then_go_to) {
   srf::Context context;
   srf::Node world(context, "world");

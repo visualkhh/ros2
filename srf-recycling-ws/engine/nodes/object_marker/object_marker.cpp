@@ -48,8 +48,48 @@ std::string ObjectMarkers::top_category(const Track& track) {
   return best;
 }
 
+namespace {
+constexpr double kBinStandoff = 0.42, kMatStandoff = 0.70;  // 시설 앞 접근 거리 (m) — recycling_facility 지도의 *_approach 와 같다
+}
+
+srf::msgs::MapMarker ObjectMarkers::approach_of(const Track& track) {
+  srf::msgs::MapMarker marker;
+  marker.name = track.name + "_approach";
+  marker.kind = "waypoint";
+  marker.frame_id = "map";
+  marker.pose.position = {track.ax, track.ay, 0.0};
+  marker.pose.orientation = {0.0, 0.0, std::sin(track.ayaw / 2), std::cos(track.ayaw / 2)};
+  marker.properties = {{"for", track.name}, {"owner", "object_marker"}, {"dynamic", "true"}};
+  return marker;
+}
+
+void ObjectMarkers::add_markers(srf::msgs::MapMarkers& out, const Track& track) const {
+  out.markers.push_back(marker_of(track));
+  if (!track.fixture.empty()) out.markers.push_back(approach_of(track));
+}
+
+void ObjectMarkers::add_removed(std::vector<std::string>& out, const Track& track) {
+  out.push_back(track.name);
+  if (!track.fixture.empty()) out.push_back(track.name + "_approach");
+}
+
 srf::msgs::MapMarker ObjectMarkers::marker_of(const Track& track) const {
   srf::msgs::MapMarker marker;
+  if (!track.fixture.empty()) {
+    const bool mat = track.fixture == "mat";
+    marker.name = track.name;
+    marker.kind = mat ? "pick" : "drop";
+    marker.frame_id = "map";
+    marker.pose.position = {track.x, track.y, track.z};
+    marker.pose.orientation.w = 1.0;
+    marker.scale = mat ? srf::msgs::Vector3{0.8, 0.8, 0.0} : srf::msgs::Vector3{0.24, 0.24, 0.10};
+    marker.properties = {{"owner", "object_marker"}, {"dynamic", "true"}, {"seen", std::to_string(track.count)},
+                         {"approach_x", std::to_string(track.ax)}, {"approach_y", std::to_string(track.ay)},
+                         {"approach_yaw", std::to_string(track.ayaw)}};
+    if (!mat) marker.properties.push_back({"category", track.name.substr(4)});
+    marker.persistent = true;
+    return marker;
+  }
   marker.name = track.name;
   marker.kind = "dynamic";
   marker.frame_id = "map";
@@ -85,6 +125,7 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
       std::size_t best = tracks_.size();
       double best_distance = merge_radius_.value();
       for (std::size_t i = 0; i < tracks_.size(); ++i) {
+        if (!tracks_[i].fixture.empty()) continue;  // 물체는 시설과 합치지 않는다
         const double d = std::hypot(tracks_[i].x - x, tracks_[i].y - y);
         if (d < best_distance) {
           best_distance = d;
@@ -117,10 +158,53 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
       t.missed = 0;
       changed.markers.push_back(marker_of(t));
     }
+    for (const auto& f : message["fixtures"].as_array()) {  // 바구니·매트: 이름이 정해져 있어 이름으로 맞춘다
+      const std::string name = f["name"].as_string();
+      const auto& p = f["map_xyz"].as_array();
+      const auto& r = f["robot_xy"].as_array();
+      if (p.size() != 3 || r.size() != 2 || foreign_.count(name) > 0) continue;
+      const double x = p[0].as_double(), y = p[1].as_double(), z = p[2].as_double();
+      auto it = std::find_if(tracks_.begin(), tracks_.end(), [&](const Track& t) { return t.name == name; });
+      const bool fresh = it == tracks_.end() || std::hypot(it->x - x, it->y - y) > 0.30;  // 새로 봤거나 자리가 바뀌었다
+      if (it == tracks_.end()) {
+        Track t;
+        t.name = name;
+        t.fixture = name == "work_mat" ? "mat" : "bin";
+        t.created = now();
+        tracks_.push_back(std::move(t));
+        matched.push_back(true);
+        it = tracks_.end() - 1;
+      }
+      Track& t = *it;
+      if (fresh) {
+        t.x = x;
+        t.y = y;
+        t.z = z;
+        t.count = 0;
+        // 접근 자세: 시설에서 지금 로봇 쪽으로 standoff 만큼, 시설을 바라보게 (처음 본 때와 자리가 바뀔 때만 다시 정한다)
+        const double dx = r[0].as_double() - x, dy = r[1].as_double() - y, n = std::hypot(dx, dy);
+        const double standoff = t.fixture == "mat" ? kMatStandoff : kBinStandoff;
+        t.ax = n > 0.05 ? x + dx / n * standoff : x - standoff;
+        t.ay = n > 0.05 ? y + dy / n * standoff : y;
+        t.ayaw = std::atan2(y - t.ay, x - t.ax);
+      } else {
+        const double w = 1.0 / std::min(t.count + 1, 8);
+        t.x += (x - t.x) * w;
+        t.y += (y - t.y) * w;
+        t.z += (z - t.z) * w;
+      }
+      ++t.count;
+      t.depth_missed = 0;
+      add_markers(changed, t);
+    }
     // 보여야 하는 자리를 봤는데 없으면 센다
     if (optical_from_map && !depth_seen_) {
       for (std::size_t i = 0; i < matched.size() && i < tracks_.size();) {
         Track& t = tracks_[i];
+        if (!t.fixture.empty()) {  // 시설은 깊이로만 지운다
+          ++i;
+          continue;
+        }
         const auto p = srf::tfmath::apply(*optical_from_map, srf::msgs::Point{t.x, t.y, t.z});
         const bool in_view = p.z > 0.3 && p.z < 1.6 && std::abs(p.x / p.z) < 0.55 && std::abs(p.y / p.z) < 0.27;
         if (!matched[i] && in_view) {
@@ -191,6 +275,10 @@ void ObjectMarkers::on_depth(const srf::msgs::Image& depth) {
     depth_seen_ = true;
     for (std::size_t i = 0; i < tracks_.size();) {
       Track& t = tracks_[i];
+      if (t.fixture == "mat") {  // 평평한 매트는 솟은 덩어리가 없어 깊이로 확인할 수 없다
+        ++i;
+        continue;
+      }
       const auto p = srf::tfmath::apply(optical_from_map, srf::msgs::Point{t.x, t.y, t.z});
       const double u = dc.cx + dc.fx * p.x / std::max(p.z, 1e-6), v = dc.cy + dc.fy * p.y / std::max(p.z, 1e-6);
       const bool in_view = p.z > 0.3 && p.z < 1.6 && u > 8 && u < w - 8 && v > 8 && v < h - 8;
@@ -221,7 +309,7 @@ void ObjectMarkers::on_depth(const srf::msgs::Image& depth) {
         }
       }
       if (!confirmed && ++t.depth_missed >= static_cast<int>(max_depth_missed_.value())) {
-        removed.push_back(t.name);
+        add_removed(removed, t);
         tracks_.erase(tracks_.begin() + static_cast<std::ptrdiff_t>(i));
         continue;
       }
@@ -247,8 +335,12 @@ void ObjectMarkers::on_depth(const srf::msgs::Image& depth) {
 // 지도가 바뀌었다: 내가 만든 (owner=object_marker) dynamic 마커만 이어받고, 남이 만든 것은 건드리지 않는다. 불러온 것은 이어받고, 사람이 지운 (더는 없는) 마커는 추적을 그만둔다
 void ObjectMarkers::on_markers(const srf::msgs::MapMarkers& markers) {
   std::lock_guard<std::mutex> lock(mutex_);
+  foreign_.clear();
   for (const auto& m : markers.markers) {
-    if (m.kind != "dynamic" || srf::nodes::marker_property(m.properties, "owner").value_or("") != "object_marker") continue;
+    const bool is_fixture = m.name == "bin_can" || m.name == "bin_pet" || m.name == "bin_paper" || m.name == "work_mat";
+    const bool mine = srf::nodes::marker_property(m.properties, "owner").value_or("") == "object_marker";
+    if (is_fixture && !mine) foreign_.insert(m.name);
+    if ((m.kind != "dynamic" && !is_fixture) || !mine) continue;
     const bool tracked = std::any_of(tracks_.begin(), tracks_.end(), [&](const Track& t) { return t.name == m.name; });
     if (tracked) continue;
     Track track;
@@ -261,6 +353,14 @@ void ObjectMarkers::on_markers(const srf::msgs::MapMarkers& markers) {
     track.z = m.pose.position.z;
     track.count = std::max(1, static_cast<int>(marker_number(m.properties, "seen", 1.0)));
     track.created = now();
+    if (is_fixture) {
+      track.fixture = m.name == "work_mat" ? "mat" : "bin";
+      track.ax = marker_number(m.properties, "approach_x", m.pose.position.x);
+      track.ay = marker_number(m.properties, "approach_y", m.pose.position.y);
+      track.ayaw = marker_number(m.properties, "approach_yaw", 0.0);
+      tracks_.push_back(std::move(track));
+      continue;
+    }
     tracks_.push_back(std::move(track));
     // 이어받은 이름과 새 번호가 겹치지 않게
     const auto pos = m.name.rfind('_');

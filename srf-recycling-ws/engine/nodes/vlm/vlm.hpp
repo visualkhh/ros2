@@ -91,17 +91,22 @@ class Vlm final : public srf::Node {
  private:
   srf::msgs::String handle_step(const srf::msgs::String& request);
   srf::msgs::String handle_detect(const srf::msgs::String& request);
-  srf::Json detect(const srf::msgs::Image& image);
+  // with_fixtures: 바구니·매트도 찾는다 (두 번째 질문 — 지도 없이 탐사할 때 회수통 위치를 알게). 규칙 정책의 물체 고르기는 끈다
+  srf::Json detect(const srf::msgs::Image& image, bool with_fixtures = true);
+  srf::Json fixtures(const srf::msgs::Image& image);
   srf::Json observation(const srf::msgs::Image& image);
   void observe_loop();
   std::optional<srf::msgs::Image> latest_image();
   // sidecar 에 이 영상으로 묻는다 (앞에 마커 맥락 한 줄). 실패면 nullopt + error
-  std::optional<std::string> ask(const srf::msgs::Image& image, const std::string& question, std::string& error);
+  // context: 질문 앞 맥락 한 줄. 비우면 지도 마커로 만든다 (context_for)
+  std::optional<std::string> ask(const srf::msgs::Image& image, const std::string& question, std::string& error,
+                                 const std::string& context = {});
   // 이 프레임에서 본 지도 마커 맥락 한 줄 (map TF 가 없으면 none)
   std::string context_for(const srf::msgs::Image& image);
   // bbox(0~1000) → base_link 3D. 깊이·TF 가 없으면 nullopt
   bool depth_mm_ok(const srf::msgs::Image& depth) const;
-  std::optional<srf::msgs::Vector3> locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox);
+  std::optional<srf::msgs::Vector3> locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox, bool blob = true,
+                                                bool half_width = true);
   void status(const std::string& stage, srf::Json fields);
 
   using Server = srf::ActionServer<srf::msgs::String, srf::msgs::String, srf::msgs::String>;

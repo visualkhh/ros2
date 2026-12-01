@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -332,14 +333,15 @@ void Vlm::observe_loop() {
   }
 }
 
-std::optional<std::string> Vlm::ask(const srf::msgs::Image& image, const std::string& question, std::string& error) {
+std::optional<std::string> Vlm::ask(const srf::msgs::Image& image, const std::string& question, std::string& error,
+                                    const std::string& context) {
   ++busy_;
   struct Done {
     std::atomic<int>& n;
     ~Done() { --n; }
   } done{busy_};
   const srf::http::Response response =
-      srf::http::post_json(url_, query_body(image, context_for(image) + "\n" + question), timeout_s_);
+      srf::http::post_json(url_, query_body(image, (context.empty() ? context_for(image) : context) + "\n" + question), timeout_s_);
   if (!response.ok) {
     error = response.error.empty() ? "http " + std::to_string(response.status) : response.error;
     return std::nullopt;
@@ -354,7 +356,9 @@ std::optional<std::string> Vlm::ask(const srf::msgs::Image& image, const std::st
 
 bool Vlm::depth_mm_ok(const srf::msgs::Image& depth) const { return depth.encoding == "16UC1" && depth.width > 0 && depth.height > 0; }
 
-std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox) {
+// blob=false: 솟은 덩어리 찾기를 건너뛰고 bbox 가운데 깊이만 쓴다 (매트처럼 평평한 것). half_width=false: 앞면 → 중심 보정을 뺀다 (매트)
+std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox, bool blob,
+                                              bool half_width) {
   constexpr double kPi = 3.14159265358979323846;
   srf::msgs::Image depth;
   {
@@ -370,7 +374,7 @@ std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, con
   const double d_fx = (dw * 0.5) / std::tan(camera_.depth_hfov_deg * kPi / 360.0);
   const double d_fy = (dh * 0.5) / std::tan(camera_.depth_vfov_deg * kPi / 360.0);
   // 1) 깊이에서 bbox 가 가리키는 덩어리를 잡는다 (VLM bbox 는 위치가 부정확하다). 못 잡으면 2) 아래 bbox 안 깊이로.
-  if (depth_mm_ok(depth)) {
+  if (blob && depth_mm_ok(depth)) {
     std::array<int, 4> box{};  // bbox(0~1000, color) → 깊이 화소: color 광선을 깊이 화소로
     const double bx[2] = {bbox[0] / 1000.0 * cw, bbox[2] / 1000.0 * cw}, by[2] = {bbox[1] / 1000.0 * ch, bbox[3] / 1000.0 * ch};
     for (int k = 0; k < 2; ++k) {
@@ -427,7 +431,7 @@ std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, con
   std::sort(depths.begin(), depths.end());
   const double surface = depths[depths.size() / 5];
   const double width = (x1 - x0) * surface / c_fx;
-  const double z = surface + width * 0.5;  // 앞면 → 중심 (원기둥·상자 반 두께)
+  const double z = surface + (half_width ? width * 0.5 : 0.0);  // 앞면 → 중심 (원기둥·상자 반 두께)
   const double u = (x0 + x1) * 0.5, v = (y0 + y1) * 0.5;
   srf::msgs::Vector3 point{(u - cw * 0.5) * z / c_fx, (v - ch * 0.5) * z / c_fx, z};
   try {
@@ -518,7 +522,7 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
   }
   if (steps.is_null()) {
     // 규칙: 물체 고르기는 detect 로 (같은 영상 → 같은 bbox 로 3D)
-    srf::Json seen = detect(*image);
+    srf::Json seen = detect(*image, false);
     if (seen.contains("error")) {  // 못 본 것을 "없다"로 바꾸지 않는다
       out["ok"] = false;
       out["error"] = "vlm/detect: " + seen["error"].as_string();
@@ -556,7 +560,7 @@ srf::msgs::String Vlm::handle_detect(const srf::msgs::String&) {
   return srf::msgs::String{detect(*image).dump()};
 }
 
-srf::Json Vlm::detect(const srf::msgs::Image& image) {
+srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
   // ml/vlm/vqa.py 의 detect 문장과 같게
   const std::string question = "List every object you can see on the work mat in JSON.";
   std::string error;
@@ -609,8 +613,49 @@ srf::Json Vlm::detect(const srf::msgs::Image& image) {
   seen["stamp"] = now();
   seen["objects"] = out["objects"];
   seen["dropped"] = dropped;
+  if (with_fixtures) {
+    out["fixtures"] = fixtures(image);
+    seen["fixtures"] = out["fixtures"];
+  }
   publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
   return out;
+}
+
+// 바구니·매트 (ml/vlm/vqa.py 의 fixtures 과제와 같은 질문, 맥락은 항상 "none" — 지도 없이도 찾게 학습했다)
+srf::Json Vlm::fixtures(const srf::msgs::Image& image) {
+  srf::Json found = srf::Json::array();
+  std::string error;
+  const auto answer = ask(image, "List every bin and the work mat you can see in JSON.", error, "Map markers in view: none.");
+  if (!answer) return found;
+  const srf::Json reply = srf::Json::parse(*answer).value_or(srf::Json());
+  if (!reply.is_array()) return found;
+  std::set<std::string> seen_names;
+  for (const auto& item : reply.as_array()) {
+    const std::string name = item["name"].as_string();
+    const auto& box = item["bbox"].as_array();
+    if ((name != "bin_can" && name != "bin_pet" && name != "bin_paper" && name != "work_mat") || !seen_names.insert(name).second) continue;
+    if (box.size() != 4 || !(box[2].as_double() > box[0].as_double()) || !(box[3].as_double() > box[1].as_double())) continue;
+    const std::array<double, 4> bbox{box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()};
+    const bool mat = name == "work_mat";
+    const auto base = locate(image, bbox, !mat, !mat);  // 바구니(낮은 상자)는 솟은 덩어리 → 없으면 앞면 깊이, 매트는 바닥 깊이
+    if (!base) continue;
+    srf::Json fixture = srf::Json::object();
+    fixture["name"] = name;
+    fixture["bbox"] = item["bbox"];
+    try {
+      const auto t = tf_buffer_.lookup_transform("map", "base_link", image.header.stamp > 0.0 ? image.header.stamp - 0.05 : now());
+      const auto map = srf::tfmath::apply(t.transform, *base);
+      fixture["map_xyz"].push(map.x);
+      fixture["map_xyz"].push(map.y);
+      fixture["map_xyz"].push(map.z);
+      fixture["robot_xy"].push(t.transform.translation.x);
+      fixture["robot_xy"].push(t.transform.translation.y);
+    } catch (const std::exception&) {
+      continue;  // map TF 가 아직 없다
+    }
+    found.push(std::move(fixture));
+  }
+  return found;
 }
 
 }  // namespace srf_recycling_ws
