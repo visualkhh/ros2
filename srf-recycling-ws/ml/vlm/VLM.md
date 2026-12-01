@@ -15,16 +15,18 @@ SmolVLM2-256M(`HuggingFaceTB/SmolVLM2-256M-Video-Instruct`)을 시뮬레이터�
 - **step 어휘**: navigate(marker) · pick(category,bbox) · place(bin) · press(button) · turn(degrees) · wait(seconds) · done(reason) · fail(reason).
   정본은 `engine/nodes/ai/vocabulary.cpp` (LLM 어휘·VLA 지시문과 같은 표). 검증 step 은 따로 없다 — 끝나면 새 영상 + 결과 이력으로 다시 묻는다.
 - **물체 3D 위치** (`vlm.cpp find_object`): VLM bbox 는 믿지 못하므로(§6) bbox 로 "어느 덩어리인지"만 고르고, 바닥 위 1.5~25 cm 로 솟은 깊이 덩어리의 중심을 쓴다.
+- **fixtures**: `vlm/detect`(탐사·주기 관찰)는 물체 질문 뒤에 fixtures 질문을 한 번 더 한다 (규칙 정책의 물체 고르기는 건너뜀). 바구니는 솟은 덩어리 → 없으면 앞면 깊이, 매트는 바닥 깊이로 3D 위치를 구해 `vlm/objects` 의 `fixtures` 로 낸다.
 - **주기 관찰**: vlm 노드가 5 초마다(`observe_period`, 0=끔, 작업 중엔 건너뜀) 스스로 detect 해서 래치 토픽 `vlm/objects` 를 낸다. 탐사는 3 초마다 `vlm/detect` 를 부른다.
   이 토픽을 `ObjectMarkers` 노드가 받아 지도 마커로 유지한다 (§5).
 - 서버: `tools/vlm_server.py`(:8766) — `/query` 로 이미지+질문을 받아 글을 돌려준다. ONNX 를 쓰고 `artifacts/models/vlm/<이름>` 폴더를 `/model`·`vlm/model`·viz 패널로 바꾼다. 로그 `artifacts/logs/vlm_server.log`.
 
-## 2. 과제 3가지
+## 2. 과제 4가지 (v7 부터 fixtures 추가)
 
 | 과제 | 질문 | 답 |
 |---|---|---|
 | **step** | `ai::step_prompt` 가 만든 글: `Task: sort target=can` · `Steps: navigate(marker) pick(category,bbox) …` · `Robot: near=work_mat_approach holding=none` · `Bins: …` · `History: …` · `What are the next steps? Reply in JSON.` | `{"steps":[{"step":"pick","category":"can","bbox":[x0,y0,x1,y1]},{"step":"navigate","marker":"bin_can_approach"},{"step":"place","bin":"bin_can"}]}` |
 | **detect** | `List every object you can see on the work mat in JSON.` | `[{"category":"pet","label":"small_tea","bbox":[..]}, ...]` (왼쪽부터) |
+| **fixtures** (v7) | `List every bin and the work mat you can see in JSON.` (맥락은 항상 `none`) | `[{"name":"bin_can","bbox":[..]},{"name":"work_mat","bbox":[..]}]` — 지도 없이 탐사해도 회수통·매트 위치를 알게 |
 | **where** | `Where is the can bin? Reply in JSON.` | `{"name":"bin_can","visible":true,"bbox":[..]}` |
 
 - bbox 는 글자다: 이미지 크기에 대한 0~1000 정수 `[x0,y0,x1,y1]`.
@@ -91,6 +93,10 @@ train·val·test 는 시드를 달리해 장면이 안 겹친다. 위치: `artif
 - 시뮬 영상만으로 학습했다. 실물 평가 세트 없음. 시뮬 성공은 실물 성공에 합산하지 않는다.
 
 ## 7. ObjectMarkers — VLM 이 본 물체를 지도 마커로
+
+**바구니·매트** (`fixtures`): 같은 노드가 `bin_can`·`bin_pet`·`bin_paper`·`work_mat` 마커(kind drop/pick, `owner=object_marker`, `dynamic=true`)와 `<이름>_approach` 접근 자세(바구니 0.42 m · 매트 0.70 m 앞, 처음 본 로봇 쪽에서 시설을 바라봄)를 만든다. 자리가 0.3 m 넘게 바뀌면 따라가고, 바구니는 깊이로 4번 못 보면 지운다(매트는 평평해서 깊이로 확인할 수 없어 지우지 않는다). 지도에 원래 있던(owner 없는) 같은 이름 마커는 건드리지 않는다. 그래서 지도 없이 탐사한 뒤에도 "분리수거해"가 갈 곳을 안다.
+
+물체:
 
 `engine/nodes/object_marker` 는 탐사(SLAM)든 지도에서 위치 추정이든 **항상** 돈다. `vlm/objects` 를 받아 `map_marker/upsert` · `map_marker/remove` 서비스만 부른다 (`markers.yaml` 을 쓰는 건 `map_marker` 하나).
 
