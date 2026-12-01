@@ -98,6 +98,7 @@ Coordinator::Outcome Coordinator::explore() {
     std::string name, category, label;
     double x = 0.0, y = 0.0, z = 0.0;
     int count = 0;
+    int missed = 0;  // 보여야 하는 자리를 봤는데 없었던 연속 횟수
   };
   std::vector<Seen> seen;
   int rounds = 0, vlm_errors = 0;
@@ -136,6 +137,36 @@ Coordinator::Outcome Coordinator::explore() {
     }
     srf::msgs::MapMarkers changed;
     changed.header = srf::msgs::Header{now(), "map"};
+    // 이미 찍은 마커 자리를 지금 카메라가 보고 있는데 (화면 안·0.3~1.6 m) 같은 자리에 아무것도 안 잡히면 없어진 것 → 3번 연속이면 마커를 지운다.
+    //   shortcut: 분류가 달라도 가까우면 "있다"로 본다 (merge_radius + 0.1 m), 가려져서 안 보인 것도 없다고 셀 수 있다. 3번 연속 조건으로 완화.
+    std::optional<srf::msgs::Transform> optical_from_map;
+    try {
+      optical_from_map = tf_buffer_.lookup_transform("camera_color_optical_frame", "map", std::nullopt, 0.1).transform;
+    } catch (const std::exception&) {
+    }
+    srf::msgs::MapMarkers removed_check;
+    if (optical_from_map) {
+      for (auto it = seen.begin(); it != seen.end();) {
+        const auto p = srf::tfmath::apply(*optical_from_map, srf::msgs::Point{it->x, it->y, it->z});
+        const bool in_view = p.z > 0.3 && p.z < 1.6 && std::abs(p.x / p.z) < 0.55 && std::abs(p.y / p.z) < 0.27;
+        bool found = false;
+        for (const auto& object : (*detected)["objects"].as_array()) {
+          const auto& q = object["map_xyz"].as_array();
+          found = found || (q.size() == 3 && std::hypot(q[0].as_double() - it->x, q[1].as_double() - it->y) < merge_radius + 0.1);
+        }
+        it->missed = !in_view || found ? 0 : it->missed + 1;
+        if (it->missed >= 3) {
+          try {
+            (void)context().services().call<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{it->name});
+          } catch (const std::exception&) {
+          }
+          event("marker", "마커 " + it->name + " 삭제: 그 자리를 3번 다시 봤는데 없다");
+          it = seen.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
     for (const auto& object : (*detected)["objects"].as_array()) {
       const auto& p = object["map_xyz"].as_array();
       if (p.size() != 3) continue;  // map 좌표가 아직 없다 (SLAM 이 막 시작)

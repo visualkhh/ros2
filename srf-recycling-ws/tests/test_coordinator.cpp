@@ -259,6 +259,20 @@ struct FakeVlmDetect : srf::Node {
   }
 };
 
+// vlm 대역: 처음 N 번만 캔 하나를 보고 그 뒤로는 아무것도 못 본다 (치워졌다)
+struct FakeVlmVanish : srf::Node {
+  std::atomic<int> calls{0};
+  std::unique_ptr<StringServer> server;
+  FakeVlmVanish(srf::Context& c, int seen_for) : Node(c, "vlm") {
+    server = std::make_unique<StringServer>(c, "vlm/detect", [this, seen_for](auto&) {
+      srf::Json out = srf::Json::object();
+      out["objects"] = srf::Json::array();
+      if (calls++ < seen_for) out["objects"].push(J(R"({"category":"can","label":"cola","map_xyz":[2.0,1.0,0.05]})"));
+      return srf::msgs::String{out.dump()};
+    });
+  }
+};
+
 // nav_behavior 대역: 노드 하나에 action 두 개 (nav/hide, nav/approach)
 struct FakeNavBehavior : srf::Node {
   std::unique_ptr<StringServer> hide, approach;
@@ -737,6 +751,35 @@ SRF_TEST(coordinator_explore_maps_and_marks_what_vlm_sees) {
     CHECK(can->pose.position.x > 1.99 && can->pose.position.x < 2.11);  // 본 위치들의 평균
   }
   CHECK(buzzer.played("success"));
+}
+
+SRF_TEST(coordinator_explore_removes_marker_when_object_is_gone) {
+  srf::Context context;
+  srf::Node world(context, "world");
+  srf::msgs::TFMessage tf;  // 카메라가 (2,1,0.05) 를 1 m 앞에서 정면으로 본다 (축은 map 과 같게)
+  srf::msgs::TransformStamped t;
+  t.header = srf::msgs::Header{0.0, "map"};
+  t.child_frame_id = "camera_color_optical_frame";
+  t.transform.translation = {2.0, 1.0, -0.95};
+  t.transform.rotation.w = 1.0;
+  tf.transforms.push_back(t);
+  world.publish("tf_static", tf, srf::QOS_LATCHED);
+  FakeBuzzer buzzer(context);
+  FakeLlm llm(context, R"([{"task":"explore"}])");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context, 60);  // 6초
+  FakeVlmVanish vlm(context, 4);       // 처음 4번만 보인다
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.3}});
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const srf::Json status = run_prompt(context, "주변을 둘러보며 환경을 조사해");
+  CHECK_EQ(std::string("done"), status["stage"].as_string());
+  CHECK(vlm.calls.load() >= 8);  // 4번 보고 3번 이상 "없다"
+  CHECK(srf::nodes::find_marker(markers.markers(), "seen_can_1") == nullptr);  // 찍었다가 지웠다
+  bool removed_event = false;
+  for (const auto& e : status["job"]["events"].as_array()) removed_event = removed_event || e["kind"].as_string() == "marker";
+  CHECK(removed_event);
 }
 
 SRF_TEST(coordinator_remember_place_then_go_to) {
