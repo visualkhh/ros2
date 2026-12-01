@@ -17,13 +17,14 @@ srf_recycling_ws_dataset ──▶ images/*.png + labels.jsonl   (헤드리스 �
 
 | 과제 | 질문 예 | 답 |
 |---|---|---|
-| select (선택·보류) | `Instruction: sort the can. Choose one object to grab, or hold. Reply in JSON.` | `{"decision":"select","reason":"ok","count":2,"target":{"category":"can","label":"cola","bbox":[..]}}` · `{"decision":"hold","reason":"ambiguous","bbox":[..]}` · `{"decision":"hold","reason":"absent"}` |
+| step (다음 동작) | 데이터 공장이 `ai::step_prompt` 로 만든 글: `Task: sort target=can` · `Steps: navigate(marker) pick(category,bbox) …` · `Robot: near=work_mat_approach holding=none` · `Bins: …` · `History: …` · `What are the next steps? Reply in JSON.` | `{"steps":[{"step":"pick","category":"can","bbox":[..]},{"step":"navigate","marker":"bin_can_approach"},{"step":"place","bin":"bin_can"}]}` (정답 = `ai::rule_steps`, 엔진과 같은 함수) |
 | detect (검출) | `List every object you can see on the work mat in JSON.` | `[{"category":"pet","label":"small_tea","bbox":[..]}, ...]` (왼쪽부터) |
 | where (지도 마커) | `Where is the can bin? Reply in JSON.` | `{"name":"bin_can","visible":true,"bbox":[..]}` |
 
 정답 규칙 (`vqa.py`, 결정적 코드 → 재현·검증 쉬움):
 - **보이는 것**만 센다: ID 버퍼 픽셀 ≥ `--min-pixels`, 가려지지 않은 비율 ≥ 0.3. 장면 설정이 아니라 그 이미지 기준이라 가려짐·화면 밖이 반영된다.
-- 대상 종류가 보이면 `select` — 여럿이면 미션 규칙 "접근·집기 가능한 것부터": 가깝고 · 덜 가려지고 · 화면에 다 들어온 것.
+- step 정답은 규칙 정책이 정한다: 매트 앞이면 보이는 대상 중 화면 아래(가까운) 것을 pick, 쥐었으면 그 바구니로, 바구니가 차면 비우기 버튼 또는 fail, 안 보이면 두 번 더 보고 done absent. 로봇 자세의 30% 는 매트 접근 자세, 10% 는 바구니 접근 자세(Nav 가 데려다 놓은 자리).
+- 예전 select(선택·보류) 과제는 엔진에서 vlm/step 으로 합쳐져 없어졌다.
 - 대상은 없고 분류 불확실 물품(`unknown`: 뚜껑 컵, 테트라팩)이 보이면 `hold/ambiguous`, 둘 다 없으면 `hold/absent`.
 - 지시 문장은 영어 템플릿이다 (작은 모델은 한국어가 약하다). 사람의 한국어 지시는 `ml/llm`이 intent로 바꾸고, 그 intent를 이 문장으로 만든다.
 - 지도 마커(`map_marker`의 바구니·매트)를 카메라로 투영해 "어디 있나" 정답을 만든다.

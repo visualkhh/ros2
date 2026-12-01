@@ -93,6 +93,33 @@ std::string plan_user_message(const srf::Json& goal) {
     }
     out << "\n";
   }
+  if (goal["progress"].is_object()) {  // 다시 계획 (task 가 실패했다)
+    const auto& p = goal["progress"];
+    out << "This job is being re-planned because a task failed.\n";
+    out << "Done:";
+    if (p["done"].as_array().empty()) out << " nothing";
+    for (const auto& d : p["done"].as_array()) out << " [" << d.as_string() << "]";
+    const std::string why = p["failed"]["error"].as_string();
+    out << "\nFAILED: " << p["failed"]["task"].dump() << " because: " << why << "\n";
+    // 실패 이유별로 할 일을 분명히 (작은 모델은 같은 task 를 되풀이하기 쉽다)
+    if (why.find("bin_full") != std::string::npos) {
+      out << "The bin is FULL. Sorting again will fail again. First press the empty button (task press button=empty), "
+             "then sort again.\n";
+    } else if (why.find("absent") != std::string::npos) {
+      out << "Nothing to pick is left. Sorting again is useless. Ask for a refill (press button=supply) or reply.\n";
+    }
+    if (!p["failed"]["steps"].as_array().empty()) {
+      out << "Steps tried:";
+      for (const auto& s : p["failed"]["steps"].as_array()) out << " [" << s.as_string() << "]";
+      out << "\n";
+    }
+    out << "Not started: " << p["remaining"].dump() << "\n";
+    out << "Give the tasks to run from now on: retry differently, do something else first, skip what is impossible, "
+           "or only reply to tell the user what is wrong. Examples:\n"
+           "  bin_full → {\"tasks\":[{\"task\":\"press\",\"button\":\"empty\"},{\"task\":\"sort\",\"target\":\"can\"}]}\n"
+           "  absent (nothing to pick) → {\"tasks\":[{\"task\":\"press\",\"button\":\"supply\"}]} or a reply\n"
+           "  navigate_failed / unreachable / ambiguous → {\"tasks\":[{\"task\":\"reply\",\"text\":\"<what is wrong, in Korean>\"}]}\n\n";
+  }
   if (goal.contains("rejected")) {
     out << "Your previous answer " << goal["rejected"]["tasks"].dump() << " was rejected: "
         << goal["rejected"]["reason"].as_string() << ". Answer again.\n\n";
@@ -101,9 +128,16 @@ std::string plan_user_message(const srf::Json& goal) {
   return out.str();
 }
 
-srf::Json plan_schema() {
+bool replan_allowed(const std::string& name) {
+  // 다시 계획할 때는 지금 일을 마치거나 알리는 것만 — 스케줄·지도·장소 기억·탐사·춤은 실패를 고치는 일이 아니다
+  return name.rfind("schedule_", 0) != 0 && name != "save_map" && name != "remember_place" && name != "explore" &&
+         name != "dance";
+}
+
+srf::Json plan_schema(bool replan) {
   srf::Json any = srf::Json::array();
   for (const auto& task : ai::task_vocabulary().as_array()) {
+    if (replan && !replan_allowed(task["name"].as_string())) continue;
     // 키 순서 = 생성 순서: task 이름을 먼저 고르고, 그 task 의 인자
     srf::Json properties = srf::Json::object();
     srf::Json required = srf::Json::array();
@@ -195,8 +229,9 @@ std::string Llm::plan(const srf::Json& goal) {
     context = robot_context_;
     if (include_image_ && image_seen_) image_b64 = encode_image(image_);
   }
+  const bool replan = goal["progress"].is_object();
   const OllamaReply reply = client_->chat(plan_system_prompt(srf::Json::parse(context).value_or(srf::Json())),
-                                          plan_user_message(goal), plan_schema().dump(), image_b64);
+                                          plan_user_message(goal), plan_schema(replan).dump(), image_b64);
   if (!reply.ok) return failure("LLM: " + reply.error);
   srf::Json out = plan_result(reply.content);
   out["model"] = reply.model;

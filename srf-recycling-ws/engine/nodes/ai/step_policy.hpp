@@ -12,8 +12,8 @@
 //   {"near": 가장 가까운 지도 마커 (0.35 m 안, 없으면 ""),
 //    "holding": "can"|"pet"|"paper"|"" (모르면 키 없음 → 이력으로 추정),
 //    "objects": [{"category","label","bbox":[0~1000]}]  (규칙 정책만 쓴다: vlm/detect 결과),
-//    "bins": {"bin_can": {"capacity": 5, "count"?: 진실값}},
-//    "markers_in_view": "Map markers in view: ..."}
+//    "bins": {"bin_can": {"capacity": 5, "count"?: 진실값}}}
+// 화면 안 지도 마커 맥락 한 줄은 여기 넣지 않는다: vlm 노드(ask)와 학습(vqa.py)이 모든 질문 앞에 똑같이 붙인다.
 // history: [{"step": {...}, "ok": bool, "error"?: "..."}]  (지금 task 에서 실행한 step, 오래된 것부터)
 namespace srf_recycling_ws::ai {
 
@@ -22,7 +22,7 @@ std::string holding_of(const srf::Json& history, const srf::Json& observation);
 // 바구니 채움 {"bin_can": {"count","capacity"}} — 진실 count 가 없으면 이력 (마지막 성공 press empty 이후 성공 place 수)
 srf::Json bins_of(const srf::Json& history, const srf::Json& observation);
 
-// VLM 에 묻는 글 (이미지와 함께). 마지막 history 4개만 넣는다.
+// VLM 에 묻는 글 (이미지와 함께, 앞에 마커 맥락 한 줄이 붙는다). 마지막 history 4개만 넣는다.
 std::string step_prompt(const srf::Json& task, const srf::Json& history, const srf::Json& observation);
 // VLM 답 → step 목록 (검사까지). {"steps":[...]} 또는 [...] 를 받는다. 틀리면 nullopt + error
 std::optional<srf::Json> parse_steps(const std::string& answer, std::string& error);

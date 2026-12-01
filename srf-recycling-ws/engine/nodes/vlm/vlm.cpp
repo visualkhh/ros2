@@ -317,7 +317,7 @@ srf::Json Vlm::observation(const srf::msgs::Image& image) {
     }
   }
   out["bins"] = bins;
-  out["markers_in_view"] = context_for(image);
+  (void)image;  // 화면 마커 맥락은 ask() 가 질문 앞에 붙인다
   return out;
 }
 

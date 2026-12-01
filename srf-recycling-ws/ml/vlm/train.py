@@ -7,7 +7,7 @@
 - 에폭마다 <out>/adapter 저장 (+ adapter/epoch.txt). 멈췄다 다시 돌리면 끝난 에폭 다음부터 이어 학습한다
   (옵티마이저 모멘텀은 새로 시작, lr 스케줄·셔플 순서는 이어짐). 끝나면 <out>/merged (LoRA 합친 전체 모델 + 프로세서) → evaluate / export_onnx 입력.
 - 보고서 (YOLO 처럼): <out>/metrics.csv 에 쌓고 <out>/report.html 을 계속 다시 쓴다 (브라우저로 열어 두면 된다).
-  --val 을 주면 에폭마다 검증 손실 + 판단(select/hold) 정답률도 적는다.
+  --val 을 주면 에폭마다 검증 손실 + 판단(다음 step 첫 것) 정답률도 적는다.
 """
 import argparse
 import atexit
@@ -117,7 +117,7 @@ def main():
                         help="auto=최신 step → epoch, none=처음부터")
     parser.add_argument("--val", type=Path, help="검증 jsonl (vqa.py). 에폭마다 손실·판단 정답률")
     parser.add_argument("--val-limit", type=int, default=64, help="검증 손실에 쓸 문항 수")
-    parser.add_argument("--val-generate", type=int, default=24, help="답을 생성해 판단을 채점할 select 문항 수")
+    parser.add_argument("--val-generate", type=int, default=24, help="답을 생성해 판단을 채점할 step 문항 수")
     args = parser.parse_args()
     args.batch = max(1, args.batch)
     args.accum = max(1, args.accum)
@@ -231,7 +231,7 @@ def main():
         with torch.no_grad():
             losses = [net(**smol.encode(processor, smol.open_image(r["image"]), r["question"], r["answer"])
                           .to(args.device)).loss.item() for r in val_rows[: args.val_limit]]
-        chosen = [r for r in val_rows if r["task"] == "select"][: args.val_generate]
+        chosen = [r for r in val_rows if r["task"] == "step"][: args.val_generate]
         verdicts = [evaluate.judge(r, evaluate.parse(smol.generate(processor, net, smol.open_image(r["image"]),
                                                                    r["question"]))) for r in chosen]
         net.train()

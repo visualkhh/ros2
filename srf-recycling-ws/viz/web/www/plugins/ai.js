@@ -6,12 +6,12 @@ import { button, buttonRow, element, row, select, setLevel } from './util.js';
 // 브라우저는 srf 서비스를 직접 못 부르므로 viz-web RPC(prompt/submit|preview|cancel|stop)를 거친다.
 
 const STAGES = {
-  queued: '대기', planning: 'LLM 계획 중', planned: '계획 완료', task: 'task 시작', step: 'step 실행',
-  progress: '진행', notice: '알림', done: '완료', failed: '실패', cancelled: '취소됨',
+  queued: '대기', planning: 'LLM 계획 중', planned: '계획 완료', running: '실행 중', task: 'task 시작', step: 'step 실행',
+  progress: '진행', event: '이벤트', notice: '알림', done: '완료', failed: '실패', cancelled: '취소됨',
 };
 const FINAL = new Set(['done', 'failed', 'cancelled']);
 const LEVEL = { done: 'ok', failed: 'bad', cancelled: 'warn' };
-const ICON = { pending: '○', running: '▶', done: '✓', failed: '✗', skipped: '–', cancelled: '■' };
+const ICON = { pending: '○', running: '▶', done: '✓', failed: '✗', skipped: '–', cancelled: '■', replaced: '↻' };
 const COLOR = { running: 'var(--warn)', done: 'var(--accent)', failed: 'var(--bad)', skipped: 'var(--muted)', cancelled: 'var(--muted)' };
 const EXAMPLES = [
   '전부 분리수거해', '캔 분리수거하고 다 끝나면 리필 요청해', '분리수거하다가 통이 꽉 차면 치워 달라고 요청해', '앞에 뭐가 보여?',
@@ -45,7 +45,24 @@ function line(text, state, indent = 0) {
   return node;
 }
 
-// job: {text, state, tasks:[{text, state, error?, detail?, steps:[{text, state, source, result?}]}]}
+const JOB_ICON = { queued: '⏳', planning: '…', running: '▶', done: '✓', failed: '✗', cancelled: '■' };
+const EVENT_COLOR = { retry: 'var(--warn)', fallback: 'var(--warn)', guard: 'var(--bad)', error: 'var(--bad)',
+                      replan: 'var(--accent)', notice: 'var(--text)', plan: 'var(--muted)' };
+const EVENT_NAME = { retry: '재시도', fallback: '대체', guard: '중단', error: '오류', replan: '재계획', notice: '알림', plan: '계획' };
+
+function seconds(from, to) {
+  if (!from) return '';
+  const s = ((to || Date.now() / 1000) - from);
+  return s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m${Math.round(s % 60)}s`;
+}
+
+function tag(text, color) {
+  const node = element('span', '', text);
+  node.style.cssText = `font-size:10px; padding:0 4px; border-radius:3px; border:1px solid ${color || 'var(--line)'}; color:${color || 'var(--muted)'};`;
+  return node;
+}
+
+// task · step 트리: [{text, state, origin, error?, detail?, steps:[{text, state, node, source, attempt, started, finished, progress?, result?}]}]
 function renderJob(list, tasks) {
   list.replaceChildren();
   if (!tasks || tasks.length === 0) {
@@ -53,18 +70,70 @@ function renderJob(list, tasks) {
     return;
   }
   tasks.forEach((task, index) => {
-    const text = task.text || describe(task.task || task);
-    const head = line(`${index + 1}. ${text}`, task.state || 'pending');
+    const head = line(`${index + 1}. ${task.text || describe(task.task || task)}`, task.state || 'pending');
+    if (task.origin && task.origin !== 'plan') head.append(tag(task.origin, 'var(--accent)'));
+    if (task.state === 'replaced') head.append(tag('대체됨'));
+    if (task.started) head.append(element('span', 'muted', seconds(task.started, task.finished)));
     if (task.error) head.append(element('span', 'muted', `· ${task.error}`));
     if (task.detail?.answer) head.append(element('span', 'muted', `· ${task.detail.answer}`));
     list.append(head);
     for (const step of task.steps || []) {
       const node = line(step.text || describe(step.step), step.state, 18);
-      if (step.source && step.source !== 'model') node.append(element('span', 'muted', `(${step.source})`));
+      if (step.node) node.append(tag(step.node));
+      if (step.attempt > 1) node.append(tag(`${step.attempt}번째`, 'var(--warn)'));
+      if (step.source && step.source !== 'model' && step.source !== 'direct') {
+        node.append(tag(step.source, step.source === 'rule_fallback' ? 'var(--warn)' : undefined));
+      }
+      if (step.started) node.append(element('span', 'muted', seconds(step.started, step.finished)));
+      if (step.state === 'running' && step.progress) node.append(element('span', 'muted', progressText(step.progress)));
       if (step.result?.error) node.append(element('span', 'muted', `· ${step.result.error}`));
       list.append(node);
     }
   });
+}
+
+function renderEvents(list, events) {
+  list.replaceChildren();
+  const recent = (events || []).slice(-15).reverse();
+  if (recent.length === 0) {
+    list.append(element('div', 'muted', '-'));
+    return;
+  }
+  for (const e of recent) {
+    const node = element('div');
+    node.style.cssText = 'display:flex; gap:6px; padding:1px 0;';
+    const kind = element('span', '', EVENT_NAME[e.kind] || e.kind);
+    kind.style.cssText = `color:${EVENT_COLOR[e.kind] || 'var(--muted)'}; min-width:3.5em;`;
+    const time = element('span', 'muted', new Date(e.t * 1000).toLocaleTimeString());
+    node.append(time, kind, element('span', '', e.message || ''));
+    list.append(node);
+  }
+}
+
+// 작업 목록 (prompt/jobs): 새 것부터
+function renderJobs(list, data) {
+  list.replaceChildren();
+  const jobs = data?.jobs || [];
+  if (jobs.length === 0) {
+    list.append(element('div', 'muted', '-'));
+    return;
+  }
+  for (const job of jobs.slice(0, 12)) {
+    const node = element('div');
+    node.style.cssText = 'display:flex; gap:6px; padding:1px 0; align-items:baseline;';
+    const icon = element('span', '', JOB_ICON[job.state] || '○');
+    icon.style.color = COLOR[job.state === 'planning' ? 'running' : job.state] || 'var(--muted)';
+    node.append(icon, element('span', '', job.text));
+    if (job.source !== 'prompt') node.append(tag('스케줄/기타'));
+    const tasks = job.tasks || [];
+    if (tasks.length) node.append(tag(`task ${tasks.filter((t) => t.state === 'done').length}/${tasks.length}`));
+    if (job.replans) node.append(tag(`재계획 ${job.replans}`, 'var(--accent)'));
+    node.append(element('span', 'muted', job.started ? seconds(job.started, job.finished) : '대기'));
+    const said = job.error || job.answer;
+    if (said) node.append(element('span', 'muted', `· ${String(said).slice(0, 60)}`));
+    node.title = tasks.map((t) => `${t.state} ${t.text}`).join('\n');
+    list.append(node);
+  }
 }
 
 // 진행 한 줄: 사람이 읽을 정보
@@ -78,6 +147,7 @@ function progressText(event) {
   if (event.explore) parts.push(typeof event.explore === 'object' ? `탐사 ${JSON.stringify(event.explore)}` : `탐사 ${event.explore}`);
   if (event.moveit) parts.push(`팔 ${event.moveit}`);
   if (event.behavior) parts.push(event.behavior);
+  if (event.stage === 'event') parts.push(EVENT_NAME[event.kind] || event.kind);
   if (event.rejected) parts.push(`거부됨: ${event.rejected}`);
   if (event.message) parts.push(event.message);
   if (event.answer) parts.push(event.answer);
@@ -119,7 +189,14 @@ export function init(host) {
   body.append(examples);
   const reply = row(body, '응답');
 
-  // ---- 지금 job ----
+  // ---- 작업 목록 (prompt_input) ----
+  title(body, '작업 목록 (대기 · 진행 · 끝)');
+  const jobsList = element('div');
+  jobsList.style.fontSize = '12px';
+  body.append(jobsList);
+  renderJobs(jobsList, null);
+
+  // ---- 지금 job (coordinator) ----
   title(body, '지금 작업');
   const jobHead = element('div');
   jobHead.style.cssText =
@@ -130,11 +207,18 @@ export function init(host) {
   const stateRow = row(body, '상태');
   const progressRow = row(body, '진행');
   progressRow.classList.add('nowrap');
+  const activeRow = row(body, '일하는 노드');
+  activeRow.classList.add('nowrap');
   title(body, 'task · step (LLM 이 task 를, VLM 이 step 을 만든다)');
   const jobList = element('div');
   jobList.style.fontSize = '12px';
   body.append(jobList);
   renderJob(jobList, []);
+  title(body, '재시도 · 대체 · 재계획 · 오류');
+  const eventList = element('div');
+  eventList.style.fontSize = '11px';
+  body.append(eventList);
+  renderEvents(eventList, []);
 
   // ---- 미리 보기 ----
   const previewBox = element('div');
@@ -252,7 +336,7 @@ export function init(host) {
         setLevel(reply, `거부: ${(result && result.error) || '알 수 없음'}`, 'bad');
         return;
       }
-      setLevel(reply, `${result.tool === 'stop' ? '정지' : `접수: ${text}`}${result.goal_id ? ` (${result.goal_id})` : ''}`, 'ok');
+      setLevel(reply, `접수: ${text}${result.goal_id ? ` (${result.goal_id})` : ''}`, 'ok');
       previewBox.style.display = 'none';
     } catch (error) {
       setLevel(reply, `RPC 실패: ${error.message}`, 'bad');
@@ -311,6 +395,16 @@ export function init(host) {
     jobHead.textContent = job.text || '-';
     setLevel(stateRow, STAGES[job.state] || job.state || '-', LEVEL[job.state] || (FINAL.has(job.state) ? '' : 'warn'));
     renderJob(jobList, job.tasks);
+    renderEvents(eventList, job.events);
+    const active = job.active;
+    setLevel(activeRow, active ? [active.node, active.step, seconds(active.since), active.progress ? progressText(active.progress) : '']
+      .filter(Boolean).join(' · ') : '-', active ? 'warn' : '');
+  }, { kind: 2, qos: 'latched' });
+
+  host.onTopic('prompt/jobs', (message) => {
+    let data;
+    try { data = JSON.parse(message.data); } catch { return; }
+    renderJobs(jobsList, data);
   }, { kind: 2, qos: 'latched' });
 
   // 진행·결과는 coordinator/status (사람이 보낸 것·스케줄이 보낸 것 모두)

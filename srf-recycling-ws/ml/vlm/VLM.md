@@ -1,3 +1,6 @@
+> **2026-12-01**: 엔진이 `vlm/select` 대신 `vlm/step` 을 쓴다. 학습 과제도 select → **step** (다음 동작 목록) 으로 바뀌었다 —
+> [README.md](README.md) 와 [documents/ai-redesign.md](../../documents/ai-redesign.md). 아래 select 기록은 그 전 v1~v4 이야기다.
+
 # VLM 정리 노트 — 우리가 무엇을, 왜, 어떻게 하고 있나
 
 > 2026-11-29 대화를 정리한 노트다. 학습하면서 계속 덧붙인다.

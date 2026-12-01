@@ -29,6 +29,12 @@ namespace srf_recycling_ws {
 //                                  └─ vision task (sort, press): 반복 { vlm/step → step 목록 → 첫 step 실행 → 결과를 이력에 }
 //                                       step 실행: navigate(Nav2) · pick/place/press(vla/execute) · turn · wait · done/fail
 //   어휘(task·step 이름과 인자)는 ai/vocabulary.hpp 하나. LLM·VLM 출력은 그 어휘로 검사하고 틀리면 다시 묻거나 거부한다.
+//   상황에 따라 계획을 바꾼다 (모두 job 의 events 에 쌓여 화면에 보인다):
+//     retry    — llm/plan·vlm/step 이 응답이 없거나 실패하면 잠깐 쉬고 다시 (각 2번), LLM 답이 어휘 밖이면 이유를 붙여 다시
+//     fallback — vlm 노드가 모델 답 대신 규칙 정책을 썼다 (source = rule_fallback)
+//     guard    — 같은 step 이 3번 연달아 실패하면 VLM 이 또 골라도 그 task 를 멈춘다
+//     replan   — task 가 실패하면 (취소 아님) 지금까지 한 것·실패 이유·남은 것을 붙여 llm/plan 에 다시 묻고
+//                남은 계획을 새 task 목록으로 바꾼다 (param max_replans, 기본 2)
 //
 // action:  coordinator/task    (goal String 문장 → feedback String JSON {"stage",...} → result String JSON)
 //            stage: planning · planned · task · step · progress · notice · 끝(done | failed | cancelled)
@@ -46,7 +52,7 @@ class Coordinator final : public srf::Node {
   Coordinator(const Coordinator&) = delete;
   Coordinator& operator=(const Coordinator&) = delete;
 
-  // 하던 일을 모두 멈춘다 (하위 action goal 취소 + 바퀴 0 + vla/nav/pick stop)
+  // 하던 job 을 취소하고 모든 동작을 멈춘다 (하위 action goal 취소 + halt)
   void emergency_stop();
 
  private:
@@ -66,24 +72,35 @@ class Coordinator final : public srf::Node {
   };
   struct StepRecord {
     srf::Json step;
-    std::string source;          // model | rule | rule_fallback
+    std::string source;             // model | rule | rule_fallback | direct
+    std::string node;               // 실행하는 노드: nav2 · vla · base · moveit · explore · scheduler · coordinator · vlm
     std::string state = "running";  // running · done · failed · cancelled
+    int attempt = 1;                // 같은 step 을 연달아 몇 번째 하는가
+    srf::Json progress;             // 그 노드의 마지막 진행 (feedback)
     srf::Json result;
+    double started = 0.0, finished = 0.0;
   };
   struct TaskRecord {
     srf::Json task;
-    std::string state = "pending";  // pending · running · done · failed · cancelled · skipped
+    std::string origin = "plan";       // plan | replan#N
+    std::string state = "pending";     // pending · running · done · failed · cancelled · skipped · replaced
     std::vector<StepRecord> steps;
     std::string error;
     srf::Json detail;
+    double started = 0.0, finished = 0.0;
   };
 
   // ---- job ----
   srf::msgs::String execute(TaskHandle& handle);
   srf::msgs::String preview(TaskHandle& handle);
   // llm/plan → 검사된 task 목록 (틀리면 한 번 다시 묻는다). 실패면 nullopt + error
+  // progress (재계획): {"done","failed","remaining"} — 있으면 LLM 이 "여기서부터" 계획한다
   std::optional<srf::Json> plan(const std::string& text, std::string& model, std::string& error,
-                                const std::function<bool()>& stop);
+                                const std::function<bool()>& stop, const srf::Json& progress = srf::Json());
+  srf::Json progress_for(std::size_t failed_index, const std::string& error) const;  // job_mutex_
+  void event(const std::string& kind, const std::string& message, srf::Json extra = srf::Json::object());
+  std::size_t begin_step(std::size_t task, srf::Json step, const std::string& source, const std::string& node);
+  void end_step(std::size_t task, std::size_t index, const Outcome& outcome);
   std::optional<std::string> check(const srf::Json& task);
   Outcome run_task(std::size_t index);
   Outcome run_vision(std::size_t index);
@@ -108,6 +125,7 @@ class Coordinator final : public srf::Node {
   Outcome move_base(double meters, double degrees);  // 직진(m) 또는 제자리 회전(도, + = 왼쪽)
   Outcome wait(double seconds);
   bool switch_arm(bool manual);
+  void halt();  // 바퀴 0 + vla/nav/pick stop (job 은 그대로)
   std::string safety_stop_reason(bool moving) const;
   void notify(const std::string& message, const std::string& melody);
 
@@ -139,6 +157,7 @@ class Coordinator final : public srf::Node {
   std::unique_ptr<TaskServer> preview_server_;
 
   srf::Parameter<double> max_steps_;           // vision task 하나의 step 상한
+  srf::Parameter<double> max_replans_;         // job 하나에서 다시 계획하는 횟수 상한
   srf::Parameter<double> explore_max_seconds_;
   srf::Parameter<double> explore_observe_period_;
   srf::Parameter<double> explore_merge_radius_;
@@ -155,7 +174,12 @@ class Coordinator final : public srf::Node {
   std::string job_state_ = "idle";
   std::string model_;
   std::string job_error_;
+  std::string answer_;
+  int replans_ = 0;
+  double job_started_ = 0.0, job_finished_ = 0.0;
   std::vector<TaskRecord> tasks_;
+  std::optional<std::size_t> current_task_;   // 지금 실행 중인 task 칸
+  std::vector<srf::Json> events_;             // retry · fallback · guard · replan · error · notice
   std::string last_stage_;
   std::chrono::steady_clock::time_point last_report_{};
   // 지난 job 들 (LLM 의 작업 내역) — 오래된 것부터, 최대 kJobMemory

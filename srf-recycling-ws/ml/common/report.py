@@ -77,7 +77,7 @@ def svg_chart(title, points, color, y_label, height=220, width=640):
 
 
 def write_report(run, title=None, labels=None):
-    labels = {"decision": "검증 판단 정답률 (select/hold)", "speed": "속도 (초/샘플)"} | (labels or {})
+    labels = {"decision": "검증 판단 정답률 (다음 step)", "speed": "속도 (초/샘플)"} | (labels or {})
     run = Path(run)
     rows = read(run)
     num = lambda r, k: float(r[k]) if r.get(k) not in (None, "") else None  # noqa: E731
@@ -152,8 +152,8 @@ def write_report(run, title=None, labels=None):
         def _p(key):
             value = test_metrics.get(key)
             return f"{float(value):.1%}" if value is not None else "-"
-        test_html = (f"<div class='muted'>test · select {_p('decision_select')} · "
-                     f"ambiguous {_p('decision_ambiguous')} · absent {_p('decision_absent')} · "
+        test_html = (f"<div class='muted'>test · step {_p('decision_step')} · "
+                     f"pick {_p('decision_pick')} · navigate {_p('decision_navigate')} · place {_p('decision_place')} · "
                      f"detect P {_p('detect_precision')} / R {_p('detect_recall')}</div>")
     refresh_meta = '<meta http-equiv="refresh" content="30">' if refresh else ""
     page = f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">

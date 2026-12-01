@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -54,45 +55,55 @@ struct FakeLlm : srf::Node {
   }
 };
 
-// vlm 대역: vlm/step = 진짜 규칙 정책 + 작은 세계 (매트 위 물품 목록, 마지막으로 간 마커, 바구니 크기).
-//   scripted 가 있으면 그 결과를 먼저 그대로 돌려준다 (모델이 이상한 답을 낸 경우).
-struct FakeVlm : srf::Node {
+// 작은 세계 (시뮬레이터 진실값 흉내): 매트 위 물품, 바구니 채움, 쥔 것. vla 대역이 바꾸고 vlm 대역이 본다.
+struct World {
   std::mutex mutex;
   std::vector<std::string> items;
+  std::map<std::string, int> bins;
+  std::string held;
   int capacity = 5;
+};
+
+// vlm 대역: vlm/step = 진짜 규칙 정책(ai::rule_steps) + 세계 관측 (가까운 마커는 마지막으로 성공한 이동).
+//   scripted 가 있으면 그 결과를 먼저 그대로 돌려준다 (모델이 이상한 답·오류를 낸 경우).
+struct FakeVlm : srf::Node {
+  std::mutex mutex;
+  World& world;
   std::deque<std::string> scripted;
   std::vector<srf::Json> goals;
   std::unique_ptr<StringServer> server;
-  FakeVlm(srf::Context& c, std::vector<std::string> on_mat) : Node(c, "vlm"), items(std::move(on_mat)) {
+  FakeVlm(srf::Context& c, World& w) : Node(c, "vlm"), world(w) {
     server = std::make_unique<StringServer>(c, "vlm/step", [this](auto& handle) {
-      std::lock_guard<std::mutex> lock(mutex);
       const srf::Json goal = J(handle.goal().data);
-      goals.push_back(goal);
-      if (!scripted.empty()) {
-        const std::string out = scripted.front();
-        scripted.pop_front();
-        return srf::msgs::String{out};
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        goals.push_back(goal);
+        if (!scripted.empty()) {
+          const std::string out = scripted.front();
+          scripted.pop_front();
+          return srf::msgs::String{out};
+        }
       }
       srf::Json obs = srf::Json::object();
       obs["near"] = "";
-      std::vector<std::string> left = items;
       for (const auto& h : goal["history"].as_array()) {
-        if (!h["ok"].as_bool()) continue;
-        const auto& s = h["step"];
-        if (s["step"].as_string() == "navigate") obs["near"] = s["marker"];
-        if (s["step"].as_string() == "pick") {
-          const auto it = std::find(left.begin(), left.end(), s["category"].as_string());
-          if (it != left.end()) left.erase(it);
-        }
+        if (h["ok"].as_bool() && h["step"]["step"].as_string() == "navigate") obs["near"] = h["step"]["marker"];
       }
       obs["objects"] = srf::Json::array();
-      for (std::size_t i = 0; i < left.size(); ++i) {
-        srf::Json o = srf::Json::object();
-        o["category"] = left[i];
-        o["bbox"] = J("[0,0,10," + std::to_string(500 + i) + "]");
-        obs["objects"].push(o);
+      {
+        std::lock_guard<std::mutex> lock(world.mutex);
+        for (std::size_t i = 0; i < world.items.size(); ++i) {
+          srf::Json o = srf::Json::object();
+          o["category"] = world.items[i];
+          o["bbox"] = J("[0,0,10," + std::to_string(500 + i) + "]");
+          obs["objects"].push(o);
+        }
+        for (const char* bin : {"can", "pet", "paper"}) {
+          obs["bins"][std::string("bin_") + bin]["capacity"] = world.capacity;
+          obs["bins"][std::string("bin_") + bin]["count"] = world.bins[bin];
+        }
+        obs["holding"] = world.held;
       }
-      for (const char* bin : {"bin_can", "bin_pet", "bin_paper"}) obs["bins"][bin]["capacity"] = capacity;
       srf::Json steps = srf_recycling_ws::ai::rule_steps(goal["task"], goal["history"], obs);
       srf::Json fixed = srf::Json::array();
       for (std::size_t i = 0; i < steps.as_array().size(); ++i) {
@@ -109,25 +120,38 @@ struct FakeVlm : srf::Node {
   }
 };
 
-// vla 대역: vla/execute goal 을 기록하고 성공 (fail_next 만큼 실패)
+// vla 대역: vla/execute goal 을 기록하고 세계를 바꾼다 (fail_next 만큼 실패)
 struct FakeVla : srf::Node {
   std::mutex mutex;
+  World& world;
   std::vector<srf::Json> goals;
   int fail_next = 0;
   std::unique_ptr<StringServer> server;
-  explicit FakeVla(srf::Context& c) : Node(c, "vla") {
+  FakeVla(srf::Context& c, World& w) : Node(c, "vla"), world(w) {
     server = std::make_unique<StringServer>(c, "vla/execute", [this](auto& handle) {
-      bool fail = false;
+      const srf::Json goal = J(handle.goal().data);
       {
         std::lock_guard<std::mutex> lock(mutex);
-        goals.push_back(J(handle.goal().data));
+        goals.push_back(goal);
         if (fail_next > 0) {
           --fail_next;
-          fail = true;
+          return srf::msgs::String{R"({"ok":false,"error":"injected"})"};
         }
       }
       handle.publish_feedback(srf::msgs::String{R"({"step":0})"});
-      return srf::msgs::String{fail ? R"({"ok":false,"error":"injected"})" : R"({"ok":true})"};
+      const auto& s = goal["step"];
+      std::lock_guard<std::mutex> lock(world.mutex);
+      if (s["step"].as_string() == "pick") {
+        const auto it = std::find(world.items.begin(), world.items.end(), s["category"].as_string());
+        if (it != world.items.end()) world.items.erase(it);
+        world.held = s["category"].as_string();
+      } else if (s["step"].as_string() == "place") {
+        ++world.bins[s["bin"].as_string().substr(4)];
+        world.held.clear();
+      } else if (s["button"].as_string() == "empty") {
+        world.bins.clear();
+      }
+      return srf::msgs::String{R"({"ok":true})"};
     });
   }
   std::vector<std::string> kinds() {
@@ -315,19 +339,31 @@ srf::Json preview(srf::Context& context, const std::string& text) {
 
 struct Cell {
   srf::Context context;
+  World world;
   srf::Node map{context, "map_marker"};
   FakeNav nav{context};
-  FakeVla vla{context};
+  FakeVla vla{context, world};
   FakeBuzzer buzzer{context};
-  Cell() { map.publish<srf::msgs::MapMarkers>("map_markers", cell_markers(), srf::QOS_LATCHED); }
+  explicit Cell(std::vector<std::string> items = {}, int capacity = 5) {
+    world.items = std::move(items);
+    world.capacity = capacity;
+    map.publish<srf::msgs::MapMarkers>("map_markers", cell_markers(), srf::QOS_LATCHED);
+  }
 };
+
+bool has_event(const srf::Json& job, const std::string& kind) {
+  for (const auto& e : job["events"].as_array()) {
+    if (e["kind"].as_string() == kind) return true;
+  }
+  return false;
+}
 
 }  // namespace
 
 SRF_TEST(coordinator_sort_runs_vlm_steps_until_absent) {
-  Cell cell;
+  Cell cell({"can", "pet", "can"});
   FakeLlm llm(cell.context, R"([{"task":"sort","target":"can"}])");
-  FakeVlm vlm(cell.context, {"can", "pet", "can"});
+  FakeVlm vlm(cell.context, cell.world);
   srf_recycling_ws::Coordinator coordinator(cell.context);
   srf_recycling_ws::PromptInput prompt(cell.context);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -353,12 +389,15 @@ SRF_TEST(coordinator_sort_runs_vlm_steps_until_absent) {
   for (const auto& s : task["steps"].as_array()) all_done = all_done && s["state"].as_string() == "done";
   CHECK(all_done);
   CHECK_EQ(std::string("done"), task["steps"].as_array().back()["step"]["step"].as_string());
+  CHECK_EQ(std::string("nav2"), task["steps"].as_array().at(0)["node"].as_string());
+  CHECK_EQ(std::string("vla"), task["steps"].as_array().at(1)["node"].as_string());
+  CHECK(task["steps"].as_array().at(1)["finished"].as_double() >= task["steps"].as_array().at(1)["started"].as_double());
 }
 
 SRF_TEST(coordinator_runs_tasks_in_order) {
-  Cell cell;
+  Cell cell({"can", "can"});
   FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","where":"here"},{"task":"press","button":"supply"}])");
-  FakeVlm vlm(cell.context, {"can", "can"});
+  FakeVlm vlm(cell.context, cell.world);
   srf_recycling_ws::Coordinator coordinator(cell.context);
   srf_recycling_ws::PromptInput prompt(cell.context);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -372,10 +411,9 @@ SRF_TEST(coordinator_runs_tasks_in_order) {
 }
 
 SRF_TEST(coordinator_sort_presses_empty_when_bin_full) {
-  Cell cell;
+  Cell cell({"can", "can"}, 1);
   FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","when_bin_full":"request_empty"}])");
-  FakeVlm vlm(cell.context, {"can", "can"});
-  vlm.capacity = 1;
+  FakeVlm vlm(cell.context, cell.world);
   srf_recycling_ws::Coordinator coordinator(cell.context);
   srf_recycling_ws::PromptInput prompt(cell.context);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -384,28 +422,54 @@ SRF_TEST(coordinator_sort_presses_empty_when_bin_full) {
   CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "place", "press:empty", "pick", "place"}));
 }
 
-SRF_TEST(coordinator_sort_fails_and_alarms_when_bin_full_by_default) {
-  Cell cell;
+SRF_TEST(coordinator_replans_after_failure_and_reply_only_is_still_failure) {
+  Cell cell({"can", "can"}, 1);
   FakeLlm llm(cell.context, R"([{"task":"sort","target":"can"},{"task":"buzzer","melody":"success"}])");
-  FakeVlm vlm(cell.context, {"can", "can"});
-  vlm.capacity = 1;
+  llm.answers.push_back(R"([{"task":"reply","text":"캔 바구니가 꽉 찼어요. 비워 주세요."}])");  // 다시 계획 → 말로만
+  FakeVlm vlm(cell.context, cell.world);
   srf_recycling_ws::Coordinator coordinator(cell.context);
   srf_recycling_ws::PromptInput prompt(cell.context);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
 
   const srf::Json status = run_prompt(cell.context, "캔 넣고 노래해");
-  CHECK_EQ(std::string("failed"), status["stage"].as_string());
-  CHECK(status["error"].as_string().find("bin_full") != std::string::npos);
-  CHECK_EQ(std::string("skipped"), status["job"]["tasks"].as_array().at(1)["state"].as_string());  // 뒤 task 는 안 한다
+  CHECK_EQ(std::string("failed"), status["stage"].as_string());  // 말로만 답했으니 해낸 게 아니다
+  CHECK(status["answer"].as_string().find("꽉 찼어요") != std::string::npos);
+  const auto& job = status["job"];
+  CHECK(has_event(job, "replan"));
+  const auto& tasks = job["tasks"].as_array();
+  CHECK_EQ(std::size_t{3}, tasks.size());
+  CHECK_EQ(std::string("failed"), tasks.at(0)["state"].as_string());
+  CHECK(tasks.at(0)["error"].as_string().find("bin_full") != std::string::npos);
+  CHECK_EQ(std::string("replaced"), tasks.at(1)["state"].as_string());  // 새 계획이 대신했다
+  CHECK_EQ(std::string("replan#1"), tasks.at(2)["origin"].as_string());
   CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "place"}));
-  CHECK(cell.buzzer.played("alarm"));      // 사람을 부른다
+  CHECK(cell.buzzer.played("alarm"));
   CHECK(!cell.buzzer.played("success"));
+  // LLM 은 실패 이유와 진행을 받았다
+  std::lock_guard<std::mutex> lock(llm.mutex);
+  CHECK(llm.goals.at(1)["progress"]["failed"]["error"].as_string().find("bin_full") != std::string::npos);
+  CHECK_EQ(std::string("buzzer"), llm.goals.at(1)["progress"]["remaining"].as_array().at(0)["task"].as_string());
+}
+
+SRF_TEST(coordinator_replan_recovers_full_bin) {
+  Cell cell({"can", "can"}, 1);
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can"}])");
+  llm.answers.push_back(R"([{"task":"press","button":"empty"},{"task":"sort","target":"can"}])");
+  FakeVlm vlm(cell.context, cell.world);
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  const srf::Json status = run_prompt(cell.context, "캔 넣어");
+  CHECK_EQ(std::string("done"), status["stage"].as_string());
+  CHECK(status["recovered"].as_bool());
+  CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "place", "press:empty", "pick", "place"}));
 }
 
 SRF_TEST(coordinator_failed_pick_is_retried_from_fresh_observation) {
-  Cell cell;
+  Cell cell({"can"});
   FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","where":"here"}])");
-  FakeVlm vlm(cell.context, {"can"});
+  FakeVlm vlm(cell.context, cell.world);
   cell.vla.fail_next = 1;
   srf_recycling_ws::Coordinator coordinator(cell.context);
   srf_recycling_ws::PromptInput prompt(cell.context);
@@ -414,17 +478,19 @@ SRF_TEST(coordinator_failed_pick_is_retried_from_fresh_observation) {
   const srf::Json status = run_prompt(cell.context, "앞에 있는 캔 넣어");
   CHECK_EQ(std::string("done"), status["stage"].as_string());
   CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "pick", "place"}));
+  CHECK(has_event(status["job"], "retry"));
+  CHECK_EQ(2, status["job"]["tasks"].as_array().at(0)["steps"].as_array().at(1)["attempt"].as_int());  // 같은 pick 두 번째
   // 두 번째 vlm/step 은 실패한 pick 을 이력으로 받았다
   std::lock_guard<std::mutex> lock(vlm.mutex);
   CHECK(!vlm.goals.at(1)["history"].as_array().at(0)["ok"].as_bool(true));
 }
 
 SRF_TEST(coordinator_rejects_step_outside_vocabulary) {
-  Cell cell;
+  Cell cell({"can"});
   FakeLlm llm(cell.context, R"([{"task":"sort","target":"can"}])");
-  FakeVlm vlm(cell.context, {"can"});
+  FakeVlm vlm(cell.context, cell.world);
   vlm.scripted.push_back(R"({"ok":true,"source":"model","steps":[{"step":"jump","height":2}]})");
-  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::Coordinator coordinator(cell.context, {{"max_replans", 0.0}});
   srf_recycling_ws::PromptInput prompt(cell.context);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
 
@@ -486,9 +552,9 @@ SRF_TEST(coordinator_passes_recent_jobs_to_llm_and_answers_reply) {
 }
 
 SRF_TEST(coordinator_preview_plans_without_running) {
-  Cell cell;
+  Cell cell({"can"});
   FakeLlm llm(cell.context, R"([{"task":"sort","target":"all"},{"task":"press","button":"supply"}])");
-  FakeVlm vlm(cell.context, {"can"});
+  FakeVlm vlm(cell.context, cell.world);
   srf_recycling_ws::Coordinator coordinator(cell.context);
   srf_recycling_ws::PromptInput prompt(cell.context);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -497,6 +563,78 @@ SRF_TEST(coordinator_preview_plans_without_running) {
   CHECK_EQ(std::size_t{2}, shown["tasks"].as_array().size());
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   CHECK(cell.vla.kinds().empty());
+}
+
+SRF_TEST(coordinator_retries_vlm_step_and_records_fallback) {
+  Cell cell({"can"});
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","where":"here"}])");
+  FakeVlm vlm(cell.context, cell.world);
+  vlm.scripted.push_back(R"({"ok":false,"error":"sidecar busy"})");  // 한 번 실패 → 다시
+  vlm.scripted.push_back(R"({"ok":true,"source":"rule_fallback","model_error":"답이 JSON 이 아니다",
+                             "steps":[{"step":"pick","category":"can","bbox":[0,0,10,500],"target_xyz":[0.2,0,0.03]}]})");
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  const srf::Json status = run_prompt(cell.context, "앞에 있는 캔 넣어");
+  CHECK_EQ(std::string("done"), status["stage"].as_string());
+  CHECK(has_event(status["job"], "retry"));
+  CHECK(has_event(status["job"], "fallback"));
+  CHECK_EQ(std::string("rule_fallback"), status["job"]["tasks"].as_array().at(0)["steps"].as_array().at(0)["source"].as_string());
+}
+
+SRF_TEST(coordinator_guard_stops_same_failing_step) {
+  Cell cell({"can"});
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","where":"here"}])");
+  FakeVlm vlm(cell.context, cell.world);
+  cell.vla.fail_next = 100;
+  srf_recycling_ws::Coordinator coordinator(cell.context, {{"max_replans", 0.0}});
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  const srf::Json status = run_prompt(cell.context, "앞에 있는 캔 넣어");
+  CHECK_EQ(std::string("failed"), status["stage"].as_string());
+  CHECK(has_event(status["job"], "guard"));
+  CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "pick", "pick"}));
+}
+
+SRF_TEST(coordinator_stop_sentence_is_a_task) {
+  Cell cell;
+  FakeLlm llm(cell.context, R"([{"task":"stop"}])");
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const srf::Json status = run_prompt(cell.context, "멈춰");
+  CHECK_EQ(std::string("done"), status["stage"].as_string());
+  CHECK_EQ(std::string("멈췄어요"), status["answer"].as_string());
+  std::lock_guard<std::mutex> lock(llm.mutex);
+  CHECK_EQ(std::size_t{1}, llm.goals.size());  // 단어 지름길 없이 LLM 이 계획했다
+}
+
+SRF_TEST(prompt_input_keeps_job_history) {
+  Cell cell;
+  FakeLlm llm(cell.context, R"([{"task":"buzzer","melody":"beep"}])");
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  CHECK_EQ(std::string("done"), run_prompt(cell.context, "삐 해")["stage"].as_string());
+  llm.set(R"([{"task":"go_to","place":"없는곳"}])");
+  CHECK_EQ(std::string("failed"), run_prompt(cell.context, "없는 곳으로 가")["stage"].as_string());
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const srf::Json history =
+      J(cell.context.services().call<srf::msgs::String, srf::msgs::String>("prompt/history", srf::msgs::String{}).data);
+  const auto& jobs = history["jobs"].as_array();
+  CHECK_EQ(std::size_t{2}, jobs.size());
+  if (jobs.size() == 2) {
+    CHECK_EQ(std::string("없는 곳으로 가"), jobs[0]["text"].as_string());  // 새 것부터
+    CHECK_EQ(std::string("failed"), jobs[0]["state"].as_string());
+    CHECK(!jobs[0]["error"].as_string().empty());
+    CHECK_EQ(std::string("done"), jobs[1]["state"].as_string());
+    CHECK_EQ(std::string("prompt"), jobs[1]["source"].as_string());
+    CHECK_EQ(std::string("buzzer melody=beep"), jobs[1]["tasks"].as_array().at(0)["text"].as_string());
+    CHECK(jobs[1]["finished"].as_double() >= jobs[1]["submitted"].as_double());
+  }
+  CHECK_EQ(std::string(""), history["running"].as_string());
 }
 
 SRF_TEST(coordinator_explore_maps_and_marks_what_vlm_sees) {
@@ -617,6 +755,7 @@ SRF_TEST(coordinator_new_job_preempts_running_job) {
     saved = std::find(catalog.saved.begin(), catalog.saved.end(), "half") != catalog.saved.end();
   }
   CHECK(saved);
+  for (int i = 0; i < 40 && !explorer.cancelled.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(25));
   CHECK(explorer.cancelled.load());  // 하던 탐사는 취소됐다
 }
 

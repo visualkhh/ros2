@@ -16,8 +16,11 @@ namespace srf_recycling_ws {
 namespace {
 
 constexpr std::size_t kJobMemory = 5;   // LLM 에 주는 지난 job 수
+constexpr std::size_t kEvents = 100;    // job 하나의 events 상한
 constexpr double kPlanTimeout = 90.0;   // llm/plan 한 번
 constexpr double kStepTimeout = 90.0;   // vlm/step 한 번
+constexpr int kCallTries = 3;           // llm/plan · vlm/step 이 응답 없을 때 (처음 + 다시 2번)
+constexpr int kSameStepFailures = 3;    // 같은 step 이 이만큼 연달아 실패하면 task 를 멈춘다
 
 srf::Json make(std::initializer_list<std::pair<const char*, srf::Json>> items) {
   srf::Json out = srf::Json::object();
@@ -28,6 +31,30 @@ srf::Json make(std::initializer_list<std::pair<const char*, srf::Json>> items) {
 srf::Json parsed(const std::string& text) { return srf::Json::parse(text).value_or(srf::Json(text)); }
 
 bool final_stage(const std::string& stage) { return stage == "done" || stage == "failed" || stage == "cancelled"; }
+
+double wall_time() {
+  return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+// 같은 step 인가 (bbox·3D 는 매번 다르다 → 이름과 대상만)
+std::string signature(const srf::Json& step) {
+  return step["step"].as_string() + "|" + step["marker"].as_string() + step["category"].as_string() + step["bin"].as_string() +
+         step["button"].as_string();
+}
+
+// step 을 실행하는 노드
+std::string node_of(const std::string& name) {
+  if (name == "navigate" || name == "go_to") return "nav2";
+  if (name == "pick" || name == "place" || name == "press") return "vla";
+  if (name == "turn" || name == "drive" || name == "dance") return "base";
+  if (name == "arm_preset") return "moveit";
+  if (name == "explore") return "explore";
+  if (name == "hide" || name == "approach") return "nav_behavior";
+  if (name.rfind("schedule_", 0) == 0) return "scheduler";
+  if (name == "remember_place" || name == "save_map") return "map";
+  if (name == "done" || name == "fail") return "vlm";
+  return "coordinator";
+}
 
 }  // namespace
 
@@ -41,6 +68,7 @@ Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::Param
       move_(std::make_unique<MoveClient>(context, srf::msgs::moveit::MOVE_ACTION)),
       nav_(std::make_unique<NavClient>(context, srf::msgs::nav2::NAVIGATE_TO_POSE_ACTION)),
       max_steps_(declare_parameter<double>("max_steps", 60.0, [](double v) { return v >= 1.0; })),
+      max_replans_(declare_parameter<double>("max_replans", 2.0, [](double v) { return v >= 0.0; })),
       explore_max_seconds_(declare_parameter<double>("explore.max_seconds", 600.0, [](double v) { return v > 0.0; })),
       explore_observe_period_(declare_parameter<double>("explore.observe_period", 3.0, [](double v) { return v > 0.0; })),
       explore_merge_radius_(declare_parameter<double>("explore.merge_radius", 0.5, [](double v) { return v > 0.0; })) {
@@ -70,7 +98,7 @@ Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::Param
   publish<srf::msgs::String>("coordinator/vocabulary", srf::msgs::String{vocabulary.dump()}, srf::QOS_LATCHED);
   publish_job();
 
-  // 새 job 이 오면 하던 job 을 취소한다 (선점). 서버 큐가 끝나는 대로 새 것을 실행한다.
+  // 새 job 이 오면 하던 job 을 바로 취소한다 (선점 — 로봇이 즉시 멈춘다). 서버 큐가 끝나는 대로 새 것을 실행한다.
   server_ = std::make_unique<TaskServer>(
       context, "coordinator/task", [this](TaskHandle& handle) { return execute(handle); },
       [this](const srf::msgs::String&) {
@@ -113,6 +141,10 @@ void Coordinator::emergency_stop() {
     (void)id;
     cancel();
   }
+  halt();
+}
+
+void Coordinator::halt() {
   publish<srf::msgs::Twist>("cmd_vel_nav", srf::msgs::Twist{});
   for (const char* service : {"vla/stop", "pick/stop", "nav/stop"}) {
     try {
@@ -134,7 +166,13 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
     job_state_ = "planning";
     model_.clear();
     job_error_.clear();
+    answer_.clear();
+    replans_ = 0;
+    job_started_ = wall_time();
+    job_finished_ = 0.0;
     tasks_.clear();
+    events_.clear();
+    current_task_.reset();
     last_stage_.clear();
   }
   cancel_.store(false);
@@ -152,12 +190,13 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
   });
   publish_job();
   report("planning", make({{"text", text}}));
+  const auto stop = [&handle] { return handle.is_cancel_requested(); };
 
   std::string model, error;
-  const auto tasks = text.empty() ? std::nullopt
-                                  : plan(text, model, error, [&handle] { return handle.is_cancel_requested(); });
+  const auto tasks = text.empty() ? std::nullopt : plan(text, model, error, stop);
   if (text.empty()) error = "빈 명령";
   bool failed = !tasks.has_value();
+  bool recovered = false;  // 실패한 task 가 있었지만 다시 세운 계획이 끝까지 됐다
   if (tasks) {
     {
       std::lock_guard<std::mutex> lock(job_mutex_);
@@ -169,15 +208,76 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
         tasks_.push_back(std::move(record));
       }
     }
-    publish_job();
+    event("plan", "task " + std::to_string(tasks->as_array().size()) + "개", make({{"tasks", *tasks}}));
     report("planned", make({{"tasks", *tasks}, {"model", model}}));
-    for (std::size_t i = 0; i < tasks->as_array().size(); ++i) {
+    std::size_t index = 0;
+    std::optional<std::size_t> recovery_from;  // 마지막 재계획의 첫 task
+    while (!cancelled() && !handle.is_cancel_requested()) {
+      std::size_t count = 0;
+      {
+        std::lock_guard<std::mutex> lock(job_mutex_);
+        count = tasks_.size();
+      }
+      if (index >= count) break;
+      const Outcome outcome = run_task(index);
+      if (outcome.ok) {
+        ++index;
+        continue;
+      }
       if (cancelled() || handle.is_cancel_requested()) break;
-      const Outcome outcome = run_task(i);
-      if (!outcome.ok) {
-        failed = true;
-        error = outcome.error;
+      failed = true;
+      error = outcome.error;
+      if (replans_ >= static_cast<int>(max_replans_.value())) {
+        event("error", "다시 계획할 수 있는 횟수(" + std::to_string(replans_) + ")를 다 썼다: " + error);
         break;
+      }
+      // 다시 계획: 지금까지 한 것 · 실패 이유 · 남은 것 → LLM 이 여기서부터
+      srf::Json progress;
+      {
+        std::lock_guard<std::mutex> lock(job_mutex_);
+        ++replans_;
+        progress = progress_for(index, error);
+      }
+      event("replan", "#" + std::to_string(replans_) + " " + error, make({{"progress", progress}}));
+      std::string replan_error;
+      const auto next = plan(text, model, replan_error, stop, progress);
+      if (!next) {
+        event("error", "다시 계획 실패: " + replan_error);
+        break;
+      }
+      {
+        std::lock_guard<std::mutex> lock(job_mutex_);
+        for (std::size_t i = index + 1; i < tasks_.size(); ++i) {
+          if (tasks_[i].state == "pending") tasks_[i].state = "replaced";
+        }
+        index = tasks_.size();
+        for (const auto& t : next->as_array()) {
+          TaskRecord record;
+          record.task = t;
+          record.origin = "replan#" + std::to_string(replans_);
+          tasks_.push_back(std::move(record));
+        }
+      }
+      recovery_from = index;
+      failed = false;
+      error.clear();
+      publish_job();
+      report("planned", make({{"tasks", *next}, {"replan", replans_}}));
+    }
+    // 다시 세운 계획이 다 됐고, 말로만 답한 게 아니면 회복
+    if (!failed && recovery_from) {
+      std::lock_guard<std::mutex> lock(job_mutex_);
+      bool acted = false, all_done = true;
+      for (std::size_t i = *recovery_from; i < tasks_.size(); ++i) {
+        acted = acted || tasks_[i].task["task"].as_string() != "reply";
+        all_done = all_done && tasks_[i].state == "done";
+      }
+      recovered = acted && all_done;
+      if (!recovered) {
+        failed = true;
+        for (const auto& t : tasks_) {
+          if (t.state == "failed" && error.empty()) error = t.error;
+        }
       }
     }
   }
@@ -186,12 +286,14 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
 
   const bool was_cancelled = handle.is_cancel_requested() || (cancelled() && error == "취소");
   const std::string state = was_cancelled ? "cancelled" : failed ? "failed" : "done";
-  std::string answer;
   srf::Json summary = make({{"text", text}, {"state", state}});
+  std::string answer;
   {
     std::lock_guard<std::mutex> lock(job_mutex_);
     job_state_ = state;
-    job_error_ = state == "done" ? std::string{} : error;
+    job_finished_ = wall_time();
+    job_error_ = state == "done" ? std::string{} : error.empty() ? std::string(was_cancelled ? "취소" : "실패") : error;
+    current_task_.reset();
     srf::Json done = srf::Json::array();
     for (auto& t : tasks_) {
       if (t.state == "pending") t.state = "skipped";
@@ -200,14 +302,16 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
       if (!said.empty()) answer += (answer.empty() ? "" : "\n") + said;
       done.push(make({{"task", ai::describe(t.task)}, {"state", t.state}, {"error", t.error}}));
     }
+    answer_ = answer;
     summary["tasks"] = done;
+    if (recovered) summary["recovered"] = true;
     if (!job_error_.empty()) summary["error"] = job_error_;
     past_jobs_.push_back(summary);
     while (past_jobs_.size() > kJobMemory) past_jobs_.pop_front();
   }
   publish_job();
-  srf::Json final = make({{"ok", state == "done"}, {"answer", answer}, {"job", job_json()}});
-  if (state != "done") final["error"] = error;
+  srf::Json final = make({{"ok", state == "done"}, {"answer", answer}, {"recovered", recovered}, {"job", job_json()}});
+  if (state != "done") final["error"] = job_error_;
   report(state, final, true);
   {
     std::lock_guard<std::mutex> lock(job_mutex_);
@@ -227,27 +331,36 @@ srf::msgs::String Coordinator::preview(TaskHandle& handle) {
   return srf::msgs::String{make({{"ok", true}, {"tasks", *tasks}, {"model", model}}).dump()};
 }
 
+// llm/plan: 응답이 없으면 다시 (kCallTries), 답이 어휘 밖이면 이유를 붙여 다시
 std::optional<srf::Json> Coordinator::plan(const std::string& text, std::string& model, std::string& error,
-                                           const std::function<bool()>& stop) {
+                                           const std::function<bool()>& stop, const srf::Json& progress) {
   srf::Json goal = make({{"text", text}});
   {
     std::lock_guard<std::mutex> lock(job_mutex_);
     goal["history"] = srf::Json::array();
     for (const auto& job : past_jobs_) goal["history"].push(job);
   }
+  if (progress.is_object()) goal["progress"] = progress;
   std::string problem;
-  for (int attempt = 0; attempt < 2; ++attempt) {
+  int failures = 0, rejections = 0;
+  while (true) {
     if (stop && stop()) {
       error = "취소";
       return std::nullopt;
     }
-    const auto answer = call(*llm_plan_, goal, kPlanTimeout, error, [this](const srf::Json& feedback) {
+    std::string call_error;
+    const auto answer = call(*llm_plan_, goal, kPlanTimeout, call_error, [this](const srf::Json& feedback) {
       report("planning", feedback.is_object() ? feedback : srf::Json::object());
     });
-    if (!answer) return std::nullopt;
-    if (!(*answer)["ok"].as_bool()) {
-      error = (*answer)["error"].as_string("llm 실패");
-      return std::nullopt;
+    if (!answer || !(*answer)["ok"].as_bool()) {
+      const std::string why = !answer ? call_error : "llm: " + (*answer)["error"].as_string("실패");
+      if (call_error == "취소" || ++failures >= kCallTries) {
+        error = why;
+        return std::nullopt;
+      }
+      event("retry", "llm/plan 다시 (" + std::to_string(failures) + "): " + why);
+      std::this_thread::sleep_for(std::chrono::milliseconds(500 * failures));
+      continue;
     }
     model = (*answer)["model"].as_string();
     const srf::Json& tasks = (*answer)["tasks"];
@@ -257,14 +370,38 @@ std::optional<srf::Json> Coordinator::plan(const std::string& text, std::string&
       if (problem.empty()) {
         if (auto bad = check(t)) problem = *bad;
       }
+      const std::string name = t["task"].as_string();
+      if (problem.empty() && progress.is_object() &&
+          (name.rfind("schedule_", 0) == 0 || name == "save_map" || name == "remember_place" || name == "explore" ||
+           name == "dance")) {
+        problem = "다시 계획에서는 " + name + " 을 하지 않는다 (실패를 고치거나 알리는 task 만)";
+      }
     }
     if (problem.empty()) return tasks;
-    // 틀린 답은 이유를 붙여 한 번 더 묻는다
+    if (++rejections >= 2) break;
     goal["rejected"] = make({{"tasks", tasks}, {"reason", problem}});
+    event("retry", "LLM 답 거부, 이유를 붙여 다시: " + problem);
     report("planning", make({{"rejected", problem}}));
   }
   error = "LLM 계획을 받을 수 없다: " + problem;
   return std::nullopt;
+}
+
+// 재계획 입력: 끝낸 task · 실패한 task(이유·마지막 step 들) · 아직 안 한 task
+srf::Json Coordinator::progress_for(std::size_t failed_index, const std::string& error) const {
+  srf::Json done = srf::Json::array(), remaining = srf::Json::array();
+  for (std::size_t i = 0; i < tasks_.size(); ++i) {
+    if (tasks_[i].state == "done") done.push(ai::describe(tasks_[i].task));
+    if (i > failed_index && tasks_[i].state == "pending") remaining.push(tasks_[i].task);
+  }
+  srf::Json failed = make({{"task", tasks_[failed_index].task}, {"error", error}});
+  srf::Json steps = srf::Json::array();
+  const auto& list = tasks_[failed_index].steps;
+  for (std::size_t i = list.size() > 6 ? list.size() - 6 : 0; i < list.size(); ++i) {
+    steps.push(ai::describe(list[i].step) + ": " + list[i].state);
+  }
+  failed["steps"] = steps;
+  return make({{"done", done}, {"failed", failed}, {"remaining", remaining}});
 }
 
 std::optional<std::string> Coordinator::check(const srf::Json& task) {
@@ -295,15 +432,39 @@ Coordinator::Outcome Coordinator::run_task(std::size_t index) {
   {
     std::lock_guard<std::mutex> lock(job_mutex_);
     task = tasks_[index].task;
+    tasks_[index].state = "running";
+    tasks_[index].started = wall_time();
+    current_task_ = index;
   }
-  set_task_state(index, "running");
+  publish_job();
   report("task", make({{"index", static_cast<std::int64_t>(index)}, {"task", task}}));
   const srf::Json* spec = ai::find_task(task["task"].as_string());
   const bool vision = spec != nullptr && (*spec)["kind"].as_string() == "vision";
-  Outcome outcome = vision ? run_vision(index) : run_direct(task);
+  Outcome outcome;
+  if (vision) {
+    outcome = run_vision(index);
+  } else {
+    // direct task 도 step 한 칸으로 기록한다 (어느 노드가 일하는지·진행이 화면에 보이게)
+    const std::string name = task["task"].as_string();
+    const std::size_t step = begin_step(index, task, "direct", node_of(name));
+    outcome = run_direct(task);
+    end_step(index, step, outcome);
+  }
   if (!outcome.ok && cancelled()) outcome.error = "취소";
-  set_task_state(index, outcome.ok ? "done" : cancelled() ? "cancelled" : "failed", outcome.error, outcome.detail);
-  if (!outcome.ok && !cancelled() && vision) notify(ai::describe(task) + " 실패: " + outcome.error + " — 확인해 주세요", "alarm");
+  {
+    std::lock_guard<std::mutex> lock(job_mutex_);
+    auto& record = tasks_[index];
+    record.state = outcome.ok ? "done" : cancelled() ? "cancelled" : "failed";
+    record.error = outcome.error;
+    if (!outcome.detail.is_null()) record.detail = outcome.detail;
+    record.finished = wall_time();
+    current_task_.reset();
+  }
+  publish_job();
+  if (!outcome.ok && !cancelled()) {
+    event("error", ai::describe(task) + " 실패: " + outcome.error, make({{"task_index", static_cast<std::int64_t>(index)}}));
+    if (vision) notify(ai::describe(task) + " 실패: " + outcome.error, "alarm");
+  }
   return outcome;
 }
 
@@ -325,31 +486,41 @@ Coordinator::Outcome Coordinator::run_vision(std::size_t index) {
     }
     return make({{"placed", counts}, {"steps", static_cast<std::int64_t>(history.as_array().size())}});
   };
+  std::string last_signature;
+  int same_failures = 0;
   const int limit = static_cast<int>(max_steps_.value());
   for (int n = 0; n < limit; ++n) {
     if (cancelled()) return {false, "취소", placed()};
+    // 다음 step 묻기 — 응답이 없으면 다시
+    std::optional<srf::Json> answer;
     std::string error;
-    const auto answer = call(*vlm_step_, make({{"task", task}, {"history", history}}), kStepTimeout, error);
+    for (int attempt = 1; attempt <= kCallTries && !cancelled(); ++attempt) {
+      error.clear();
+      answer = call(*vlm_step_, make({{"task", task}, {"history", history}}), kStepTimeout, error);
+      if (answer && !(*answer)["ok"].as_bool()) {
+        error = "vlm/step: " + (*answer)["error"].as_string("실패");
+        answer.reset();
+      }
+      if (answer || error == "취소") break;
+      if (attempt < kCallTries) {
+        event("retry", "vlm/step 다시 (" + std::to_string(attempt) + "): " + error, make({{"task_index", static_cast<std::int64_t>(index)}}));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500 * attempt));
+      }
+    }
     if (!answer) return {false, error, placed()};
-    if (!(*answer)["ok"].as_bool()) return {false, "vlm/step: " + (*answer)["error"].as_string("실패"), placed()};
     const auto& steps = (*answer)["steps"].as_array();
     if (steps.empty()) return {false, "vlm/step 이 step 을 주지 않았다", placed()};
     srf::Json step = steps.front();
     if (auto bad = ai::check_step(step)) return {false, "vlm/step: " + *bad, placed()};
     const std::string source = (*answer)["source"].as_string();
-    std::size_t step_index = 0;
-    {
-      std::lock_guard<std::mutex> lock(job_mutex_);
-      StepRecord record;
-      record.step = step;
-      record.source = source;
-      tasks_[index].steps.push_back(std::move(record));
-      step_index = tasks_[index].steps.size() - 1;
+    if (source == "rule_fallback") {
+      event("fallback", "VLM 모델 답을 못 써서 규칙 정책으로: " + (*answer)["model_error"].as_string(),
+            make({{"task_index", static_cast<std::int64_t>(index)}}));
     }
-    publish_job();
+    const std::string name = step["step"].as_string();
+    const std::size_t step_index = begin_step(index, step, source, node_of(name));
     report("step", make({{"task_index", static_cast<std::int64_t>(index)}, {"step_index", static_cast<std::int64_t>(step_index)},
                          {"step", step}, {"next", (*answer)["steps"]}, {"source", source}}));
-    const std::string name = step["step"].as_string();
     Outcome outcome;
     if (name == "done") {
       outcome = {true, {}, step};
@@ -358,13 +529,7 @@ Coordinator::Outcome Coordinator::run_vision(std::size_t index) {
     } else {
       outcome = run_step(step);
     }
-    {
-      std::lock_guard<std::mutex> lock(job_mutex_);
-      auto& record = tasks_[index].steps[step_index];
-      record.state = outcome.ok ? "done" : cancelled() ? "cancelled" : "failed";
-      record.result = outcome.ok ? outcome.detail : make({{"error", outcome.error}});
-    }
-    publish_job();
+    end_step(index, step_index, outcome);
     if (name == "done") {
       srf::Json detail = placed();
       detail["reason"] = step["reason"];
@@ -375,12 +540,30 @@ Coordinator::Outcome Coordinator::run_vision(std::size_t index) {
     srf::Json entry = make({{"step", step}, {"ok", outcome.ok}});
     if (!outcome.ok) entry["error"] = outcome.error;
     history.push(std::move(entry));
+    // 같은 step 이 연달아 실패하면 VLM 이 또 골라도 멈춘다
+    const std::string sig = signature(step);
+    same_failures = outcome.ok ? 0 : sig == last_signature ? same_failures + 1 : 1;
+    last_signature = sig;
+    if (!outcome.ok && same_failures < kSameStepFailures) {
+      event("retry", ai::describe(step) + " 실패 (" + std::to_string(same_failures) + "/" + std::to_string(kSameStepFailures) +
+                         "): " + outcome.error + " → 새 관측으로 다음 step",
+            make({{"task_index", static_cast<std::int64_t>(index)}}));
+    }
+    if (same_failures >= kSameStepFailures) {
+      event("guard", ai::describe(step) + " 이 " + std::to_string(kSameStepFailures) + "번 연달아 실패 → task 중단",
+            make({{"task_index", static_cast<std::int64_t>(index)}}));
+      return {false, name + " 이 " + std::to_string(kSameStepFailures) + "번 연달아 실패: " + outcome.error, placed()};
+    }
   }
   return {false, "step 상한 (" + std::to_string(limit) + ") 에 닿았다", placed()};
 }
 
 Coordinator::Outcome Coordinator::run_direct(const srf::Json& task) {
   const std::string name = task["task"].as_string();
+  if (name == "stop") {
+    halt();  // 하던 job 은 이 문장이 들어올 때 이미 취소됐다
+    return {true, {}, make({{"answer", "멈췄어요"}})};
+  }
   if (name == "reply") return {true, {}, make({{"answer", task["text"]}})};
   if (name == "go_to") return go_to(task["place"].as_string());
   if (name == "remember_place") return remember_place(task["name"].as_string(), task["role"].as_string("place"));
@@ -404,23 +587,83 @@ Coordinator::Outcome Coordinator::run_step(const srf::Json& step) {
   return {false, "실행할 수 없는 step: " + name, {}};
 }
 
-// ---------------------------------------------------------------- 보고
+// ---------------------------------------------------------------- 기록 · 보고
+
+std::size_t Coordinator::begin_step(std::size_t task, srf::Json step, const std::string& source, const std::string& node) {
+  std::size_t index = 0;
+  {
+    std::lock_guard<std::mutex> lock(job_mutex_);
+    auto& steps = tasks_[task].steps;
+    StepRecord record;
+    record.step = std::move(step);
+    record.source = source;
+    record.node = node;
+    record.started = wall_time();
+    if (!steps.empty() && signature(steps.back().step) == signature(record.step)) record.attempt = steps.back().attempt + 1;
+    steps.push_back(std::move(record));
+    index = steps.size() - 1;
+  }
+  publish_job();
+  return index;
+}
+
+void Coordinator::end_step(std::size_t task, std::size_t index, const Outcome& outcome) {
+  {
+    std::lock_guard<std::mutex> lock(job_mutex_);
+    auto& record = tasks_[task].steps[index];
+    record.state = outcome.ok ? "done" : cancelled() ? "cancelled" : "failed";
+    record.result = outcome.ok ? outcome.detail : make({{"error", outcome.error}});
+    record.finished = wall_time();
+  }
+  publish_job();
+}
+
+void Coordinator::event(const std::string& kind, const std::string& message, srf::Json extra) {
+  srf::Json item = extra.is_object() ? std::move(extra) : srf::Json::object();
+  item["t"] = wall_time();
+  item["kind"] = kind;
+  item["message"] = message;
+  {
+    std::lock_guard<std::mutex> lock(job_mutex_);
+    if (current_task_ && !item.contains("task_index")) item["task_index"] = static_cast<std::int64_t>(*current_task_);
+    events_.push_back(item);
+    if (events_.size() > kEvents) events_.erase(events_.begin());
+  }
+  publish_job();
+  report("event", item);
+}
 
 srf::Json Coordinator::job_json() const {
   srf::Json tasks = srf::Json::array();
-  for (const auto& t : tasks_) {
+  srf::Json active;
+  for (std::size_t ti = 0; ti < tasks_.size(); ++ti) {
+    const auto& t = tasks_[ti];
     srf::Json steps = srf::Json::array();
     for (const auto& s : t.steps) {
-      srf::Json item = make({{"step", s.step}, {"text", ai::describe(s.step)}, {"state", s.state}, {"source", s.source}});
+      srf::Json item = make({{"step", s.step}, {"text", ai::describe(s.step)}, {"state", s.state}, {"source", s.source},
+                             {"node", s.node}, {"attempt", s.attempt}, {"started", s.started}});
+      if (s.finished > 0.0) item["finished"] = s.finished;
+      if (!s.progress.is_null()) item["progress"] = s.progress;
       if (!s.result.is_null()) item["result"] = s.result;
+      if (s.state == "running") active = make({{"task_index", static_cast<std::int64_t>(ti)}, {"node", s.node},
+                                                {"step", ai::describe(s.step)}, {"since", s.started}, {"progress", s.progress}});
       steps.push(std::move(item));
     }
-    srf::Json item = make({{"task", t.task}, {"text", ai::describe(t.task)}, {"state", t.state}, {"steps", steps}});
+    srf::Json item = make({{"task", t.task}, {"text", ai::describe(t.task)}, {"state", t.state}, {"origin", t.origin},
+                           {"steps", steps}});
+    if (t.started > 0.0) item["started"] = t.started;
+    if (t.finished > 0.0) item["finished"] = t.finished;
     if (!t.error.empty()) item["error"] = t.error;
     if (!t.detail.is_null()) item["detail"] = t.detail;
     tasks.push(std::move(item));
   }
-  srf::Json out = make({{"goal_id", goal_id_}, {"text", text_}, {"state", job_state_}, {"model", model_}, {"tasks", tasks}});
+  srf::Json events = srf::Json::array();
+  for (const auto& e : events_) events.push(e);
+  srf::Json out = make({{"goal_id", goal_id_}, {"text", text_}, {"state", job_state_}, {"model", model_}, {"tasks", tasks},
+                        {"replans", replans_}, {"events", events}, {"started", job_started_}});
+  if (job_finished_ > 0.0) out["finished"] = job_finished_;
+  if (!active.is_null()) out["active"] = active;
+  if (!answer_.empty()) out["answer"] = answer_;
   if (!job_error_.empty()) out["error"] = job_error_;
   return out;
 }
@@ -432,17 +675,6 @@ void Coordinator::publish_job() {
     json = job_json().dump();
   }
   publish<srf::msgs::String>("coordinator/job", srf::msgs::String{json}, srf::QOS_LATCHED);
-}
-
-void Coordinator::set_task_state(std::size_t index, const std::string& state, const std::string& error, srf::Json detail) {
-  {
-    std::lock_guard<std::mutex> lock(job_mutex_);
-    if (index >= tasks_.size()) return;
-    tasks_[index].state = state;
-    tasks_[index].error = error;
-    if (!detail.is_null()) tasks_[index].detail = std::move(detail);
-  }
-  publish_job();
 }
 
 void Coordinator::report(const std::string& stage, srf::Json fields, bool always) {
@@ -463,7 +695,15 @@ void Coordinator::report(const std::string& stage, srf::Json fields, bool always
     handle = current_;
     goal_id = goal_id_;
     text = text_;
+    // 지금 일하는 step 의 진행으로도 남긴다 (job 화면)
+    if (stage == "progress" && current_task_ && !tasks_[*current_task_].steps.empty() &&
+        tasks_[*current_task_].steps.back().state == "running") {
+      srf::Json progress = out;
+      progress["t"] = wall_time();
+      tasks_[*current_task_].steps.back().progress = std::move(progress);
+    }
   }
+  if (stage == "progress") publish_job();
   if (handle != nullptr) handle->publish_feedback(srf::msgs::String{out.dump()});
   out["goal_id"] = goal_id;
   out["text"] = text;
@@ -471,6 +711,10 @@ void Coordinator::report(const std::string& stage, srf::Json fields, bool always
 }
 
 void Coordinator::notify(const std::string& message, const std::string& melody) {
+  {
+    std::lock_guard<std::mutex> lock(job_mutex_);
+    events_.push_back(make({{"t", wall_time()}, {"kind", "notice"}, {"message", message}}));
+  }
   report("notice", make({{"message", message}}));
   if (melody.empty()) return;
   try {

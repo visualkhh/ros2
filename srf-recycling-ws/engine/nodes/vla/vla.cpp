@@ -36,6 +36,9 @@ constexpr double kBaseLinkZ = 0.010;
 constexpr const char* kVlaCmdTopic = "cmd_vel_vla";  // Nav2(cmd_vel_nav)와 분리, twist_mux가 우선순위로 고른다
 constexpr double kPickAlign = 0.30;  // 이 거리부터 제자리 정렬
 constexpr double kPickStop = 0.24;   // teacher standoff_pick 과 같게
+constexpr std::array<double, 3> kReach{0.22, 0.16, 30.0};  // teacher reach_x, reach_z, reach_pitch (ml/vla/teacher.json)
+constexpr double kShakeAmp = 0.15;                         // teacher shake_amp
+constexpr double kGripClose = -0.005;                      // teacher grip_close
 
 srf::Json numbers(const double* v, std::size_t n) {
   srf::Json out = srf::Json::array();
@@ -127,6 +130,7 @@ Vla::Vla(srf::Context& context, Options options) : Node(context, "vla"), options
           }
         }
         std::lock_guard<std::mutex> lock(truth_mutex_);
+        truth_seen_.store(true);
         truth_held_.store(held);
         truth_held_category_ = std::move(category);
       }, srf::QOS_DEFAULT);
@@ -335,40 +339,26 @@ bool Vla::scripted_grasp(const srf::Json& state, double period, bool& buzzer_on,
     }
     return false;
   };
-  std::array<double, 4> pregrasp{}, descend{}, lift{};
+  std::array<double, 4> reach{}, pregrasp{}, descend{}, lift{};
+  {
+    // 먼저 팔을 앞으로 뻗는다 (teacher reach_x/z/pitch 와 같다 — 어깨가 카메라 뒤라 접은 채로는 닿지 않는다)
+    std::string ik_error;
+    if (!chain_->ik({kReach[0], 0.0, kReach[1]}, kReach[2] * kPi / 180.0, q4, reach, ik_error, false)) reach = q4;
+  }
   if (!solve(0.07, 35.0, pregrasp) || !solve(0.015, 45.0, descend) || !solve(0.12, 20.0, lift)) {
     error = "scripted grasp: IK 실패 (목표가 팔 범위 밖)";
     return false;
   }
   const auto move = [&](const std::array<double, 4>& goal, double grip, int max_steps) {
-    for (int n = 0; n < max_steps; ++n) {
-      std::array<double, 4> now{};
-      double grip_cmd = 0.0;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (std::size_t j = 0; j < 4; ++j) now[j] = commanded_[j];
-        grip_cmd = commanded_[4];
-      }
-      double delta = 0.0;
-      for (std::size_t j = 0; j < 4; ++j) delta = std::max(delta, std::abs(now[j] - goal[j]));
-      if (delta < 0.015 && std::abs(grip_cmd - grip) < 0.001) return true;
-      Action a{};
-      a[0] = a[1] = 0.0;
-      for (std::size_t j = 0; j < 4; ++j) a[2 + j] = goal[j];
-      a[6] = grip;
-      a[7] = 0.0;
-      a[8] = 0.6;  // rad/s
-      std::string clipped;
-      apply(a, period, buzzer_on, clipped);
-    }
-    return false;
+    return move_arm(goal, grip, max_steps, period, buzzer_on);
   };
+  if (!move(reach, grip_now > 0.0 ? grip_now : 0.019, 30)) { error = "scripted grasp: reach 시간 초과"; return false; }
   if (!move(pregrasp, 0.019, 30)) { error = "scripted grasp: pregrasp 시간 초과"; return false; }
   if (!move(descend, 0.019, 30)) { error = "scripted grasp: descend 시간 초과"; return false; }
   if (!move(descend, -0.005, 35)) { error = "scripted grasp: close 시간 초과"; return false; }
   if (!move(lift, -0.005, 30)) { error = "scripted grasp: lift 시간 초과"; return false; }
-  (void)move({0.0, -1.0, 0.3, 0.7}, -0.005, 40);  // carry ready
-  (void)grip_now;
+  (void)shake(period, buzzer_on);   // 흔들어 본다 (쥐었는지는 execute 가 held() 로)
+  (void)move(reach, -0.005, 40);    // 앞으로 뻗은 채 끝낸다 (접는 것은 coordinator 가 MoveIt 으로)
   return true;
 }
 
@@ -405,31 +395,65 @@ bool Vla::scripted_place(const srf::Json& state, double period, bool& buzzer_on,
     return false;
   }
   const auto move = [&](const std::array<double, 4>& goal, double grip, int max_steps) {
-    for (int n = 0; n < max_steps; ++n) {
-      std::array<double, 4> now{};
-      double grip_cmd = 0.0;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (std::size_t j = 0; j < 4; ++j) now[j] = commanded_[j];
-        grip_cmd = commanded_[4];
-      }
-      double delta = 0.0;
-      for (std::size_t j = 0; j < 4; ++j) delta = std::max(delta, std::abs(now[j] - goal[j]));
-      if (delta < 0.015 && std::abs(grip_cmd - grip) < 0.001) return true;
-      Action a{};
-      a[0] = a[1] = 0.0;
-      for (std::size_t j = 0; j < 4; ++j) a[2 + j] = goal[j];
-      a[6] = grip;
-      a[8] = 0.6;
-      std::string clipped;
-      apply(a, period, buzzer_on, clipped);
-    }
-    return false;
+    return move_arm(goal, grip, max_steps, period, buzzer_on);
   };
   if (!move(over, -0.005, 35)) { error = "scripted place: over_bin 시간 초과"; return false; }
   if (!move(over, 0.019, 35)) { error = "scripted place: open 시간 초과"; return false; }
   (void)move(ready, 0.019, 40);
   return true;
+}
+
+bool Vla::move_arm(const std::array<double, 4>& goal, double grip, int max_steps, double period, bool& buzzer_on) {
+  for (int n = 0; n < max_steps; ++n) {
+    if (stop_.load()) return false;
+    std::array<double, 4> now{};
+    double grip_cmd = 0.0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      for (std::size_t j = 0; j < 4; ++j) now[j] = commanded_[j];
+      grip_cmd = commanded_[4];
+    }
+    double delta = 0.0;
+    for (std::size_t j = 0; j < 4; ++j) delta = std::max(delta, std::abs(now[j] - goal[j]));
+    if (delta < 0.015 && std::abs(grip_cmd - grip) < 0.001) return true;
+    Action a{};
+    for (std::size_t j = 0; j < 4; ++j) a[2 + j] = goal[j];
+    a[6] = grip;
+    a[8] = 0.6;  // rad/s
+    std::string clipped;
+    apply(a, period, buzzer_on, clipped);
+  }
+  return false;
+}
+
+// 든 자리에서 joint1 을 좌우로 한 번씩 (teacher shake_amp · shake_count 와 같다) → 놓쳤으면 여기서 떨어진다
+bool Vla::shake(double period, bool& buzzer_on) {
+  std::array<double, 4> center{};
+  double grip = 0.0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (std::size_t j = 0; j < 4; ++j) center[j] = commanded_[j];
+    grip = commanded_[4];
+  }
+  bool ok = true;
+  for (const double side : {1.0, -1.0}) {
+    std::array<double, 4> goal = center;
+    goal[0] += side * kShakeAmp;
+    ok = move_arm(goal, grip, 20, period, buzzer_on) && ok;
+  }
+  return move_arm(center, grip, 20, period, buzzer_on) && ok;
+}
+
+// 쥐고 있나: 시뮬레이터는 진실값, 실기는 그리퍼가 다 닫히지 않았다 (물체가 손가락을 막는다)
+std::optional<bool> Vla::held() {
+  if (truth_seen_.load()) return truth_held_.load();
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!joints_seen_) return std::nullopt;
+  for (std::size_t i = 0; i < joints_.name.size() && i < joints_.position.size(); ++i) {
+    // shortcut: 위치 문턱 하나 (닫기 명령 -0.005 보다 4 mm 이상 열려 있으면 쥔 것). 실기 시험에서 전류도 같이 보게 고친다.
+    if (joints_.name[i] == "gripper_left_joint") return joints_.position[i] > kGripClose + 0.004;
+  }
+  return std::nullopt;
 }
 
 srf::msgs::String Vla::execute(Handle& handle) {
@@ -464,6 +488,16 @@ srf::msgs::String Vla::execute(Handle& handle) {
     srf::Json extra = srf::Json::object();
     extra["error"] = error;
     return result(false, std::move(extra));
+  };
+  // pick 끝: 흔들어 보고 그래도 쥐고 있어야 성공 (놓쳤으면 실패 → VLM 이 새 관측으로 다시 고른다)
+  bool shake_buzzer = false;
+  const auto finish_pick = [&](srf::Json extra) {
+    (void)shake(options_.period_s, shake_buzzer);
+    const auto holding = held();
+    if (holding && !*holding) return failure("not_held: 흔들어 본 뒤 손에 없다");
+    extra["held"] = holding ? srf::Json(true) : srf::Json("unknown");
+    extra["shaken"] = true;
+    return result(true, std::move(extra));
   };
   // 대상(base_link) → odom 에 고정: 로봇이 다가가도 같은 물체를 가리킨다
   std::optional<srf::msgs::Point> target_odom;
@@ -520,11 +554,10 @@ srf::msgs::String Vla::execute(Handle& handle) {
                                               ? goal["bin"].as_string().substr(4) : std::string{};
       if (target_category.empty() || held_category.empty() || held_category == target_category) {
         srf::Json extra = srf::Json::object();
-        extra["held"] = true;
         extra["held_category"] = held_category;
         extra["target_category"] = target_category;
         extra["steps"] = step;
-        return result(true, std::move(extra));
+        return finish_pick(std::move(extra));
       }
     }
     if (std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() > options_.timeout_s) {
@@ -579,6 +612,9 @@ srf::msgs::String Vla::execute(Handle& handle) {
         extra["scripted_grasp"] = true;
         extra["target_xyz"] = (*state)["target_xyz"];
         extra["steps"] = step;
+        const auto holding = held();  // scripted_grasp 가 이미 흔들었다
+        if (holding && !*holding) return failure("not_held: 흔들어 본 뒤 손에 없다");
+        extra["held"] = holding ? srf::Json(true) : srf::Json("unknown");
         return result(true, std::move(extra));
       }
       if (!grasp_error.empty()) logger().warn("Vla: %s", grasp_error.c_str());
@@ -598,6 +634,7 @@ srf::msgs::String Vla::execute(Handle& handle) {
       extra["steps"] = step;
       extra["requests"] = requests;
       if (!clipped_log.empty()) extra["clipped"] = clipped_log;
+      if (kind == "pick") return finish_pick(std::move(extra));
       return result(true, std::move(extra));
     }
     const std::size_t run = std::min(options_.replan_steps == 0 ? chunk->size() : options_.replan_steps, chunk->size());

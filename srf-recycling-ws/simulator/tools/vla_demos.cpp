@@ -151,6 +151,13 @@ struct TeacherConfig {
   double press_dz = -0.003;
   double press_release_dz = 0.06;
   double press_pitch = 45.0;
+  // pick 은 먼저 팔을 앞으로 뻗는다: 팔 어깨가 카메라보다 뒤에 있어 접은 채로는 화면 속 물체에 손이 닿지 않는다
+  double reach_x = 0.22;      // 뻗은 손끝 (base_link, m)
+  double reach_z = 0.16;
+  double reach_pitch = 30.0;
+  // 들어 올린 뒤 흔들어 본다 (joint1 ±shake_amp 를 shake_count 번) → 그래도 쥐고 있으면 집기 성공
+  double shake_amp = 0.18;
+  int shake_count = 1;
 };
 
 TeacherConfig load_teacher(const std::string& path) {
@@ -199,6 +206,11 @@ TeacherConfig load_teacher(const std::string& path) {
   t.press_dz = num("press_dz", t.press_dz);
   t.press_release_dz = num("press_release_dz", t.press_release_dz);
   t.press_pitch = num("press_pitch", t.press_pitch);
+  t.reach_x = num("reach_x", t.reach_x);
+  t.reach_z = num("reach_z", t.reach_z);
+  t.reach_pitch = num("reach_pitch", t.reach_pitch);
+  t.shake_amp = num("shake_amp", t.shake_amp);
+  t.shake_count = static_cast<int>(num("shake_count", t.shake_count));
   if (const auto& pose = j["ready_pose"]; pose.is_array() && pose.as_array().size() == 4) {
     for (int i = 0; i < 4; ++i) t.ready[i] = pose.as_array()[i].as_double(t.ready[i]);
   }
@@ -359,11 +371,17 @@ int main(int argc, char** argv) {
       return nullptr;
     }();
 
-    enum class Phase { Approach, Pregrasp, Descend, Close, Lift, Carry, OverBin, Open, Retreat, AbovePress, Press, Release, Done };
-    Phase phase = Phase::Approach;
-    const char* phase_names[] = {"approach", "pregrasp", "descend", "close", "lift", "carry", "over_bin", "open", "retreat",
-                                 "above_press", "press", "release", "done"};
+    enum class Phase { Reach, Approach, Pregrasp, Descend, Close, Lift, Shake, Carry, OverBin, Open, Retreat, AbovePress, Press,
+                       Release, Done };
+    // pick: 팔 뻗기 → (뻗은 채) 다가가기 → 위 → 내리기 → 쥐기 → 들기 → 흔들기 → 들고 다니는 자세
+    Phase phase = kind == "pick" ? Phase::Reach : Phase::Approach;
+    const char* phase_names[] = {"reach", "approach", "pregrasp", "descend", "close", "lift", "shake", "carry", "over_bin",
+                                 "open", "retreat", "above_press", "press", "release", "done"};
     std::array<double, 4> goal = teacher.ready;
+    std::array<double, 4> reach = teacher.ready;  // 앞으로 뻗은 자세 (첫 관측에서 IK)
+    bool reach_ready = false;
+    std::array<double, 4> lifted{};  // 들어 올린 자세 (흔들기의 가운데)
+    int shake = 0;                   // 흔든 횟수 (한쪽 끝에 닿을 때마다 1)
     // 회차마다 관절 최대 변화량을 다르게 → arm_speed 라벨이 다양해진다.
     const double joint_step = teacher.joint_step_min + u(rng) * (teacher.joint_step_max - teacher.joint_step_min);
     double grip_goal = kind == "pick" ? teacher.grip_open : teacher.grip_close;  // press 도 닫고 (손가락 끝을 모아) 누른다
@@ -444,16 +462,26 @@ int main(int argc, char** argv) {
       const double standoff = kind == "pick" ? teacher.standoff_pick : press ? teacher.standoff_press : teacher.standoff_place;
       const double tx = kind == "pick" ? item_local[0] : bin_local[0];
       const double ty = kind == "pick" ? item_local[1] : bin_local[1];
+      if (kind == "pick" && !reach_ready) {
+        if (const auto q = expert.ik(teacher.reach_x, 0.0, teacher.reach_z, teacher.reach_pitch, q4)) reach = *q;
+        reach_ready = true;
+      }
+      const std::array<double, 4>& carry_pose = kind == "pick" ? reach : teacher.ready;
       switch (phase) {
+        case Phase::Reach:
+          goal = reach;
+          a.v = a.w = 0.0;
+          if (reached(status.position, reach, grip_goal, teacher.ready_tol)) phase = Phase::Approach;
+          break;
         case Phase::Approach: {
-          goal = teacher.ready;
+          goal = carry_pose;
           const double bearing = std::atan2(ty, tx + teacher.shoulder_offset);  // 팔 어깨 기준
           a.w = clampd(teacher.base_w_gain * bearing, -teacher.base_max_w, teacher.base_max_w);
           a.v = std::abs(bearing) < teacher.base_align_angle
                     ? clampd(teacher.base_v_gain * (tx - standoff), teacher.base_min_v, teacher.base_max_v)
                     : 0.0;
           if (std::abs(tx - standoff) < teacher.approach_tol_x && std::abs(ty) < teacher.approach_tol_y &&
-              reached(status.position, teacher.ready, grip_goal, teacher.ready_tol)) {
+              reached(status.position, carry_pose, grip_goal, teacher.ready_tol)) {
             a.v = a.w = 0.0;
             phase = kind == "pick" ? Phase::Pregrasp : press ? Phase::AbovePress : Phase::OverBin;
           }
@@ -475,7 +503,28 @@ int main(int argc, char** argv) {
           }
           goal = *q;
           if (reached(status.position, goal, grip_goal)) {
-            phase = phase == Phase::Pregrasp ? Phase::Descend : phase == Phase::Descend ? Phase::Close : Phase::Carry;
+            if (phase == Phase::Lift) lifted = goal;
+            phase = phase == Phase::Pregrasp ? Phase::Descend : phase == Phase::Descend ? Phase::Close : Phase::Shake;
+          }
+          break;
+        }
+        case Phase::Shake: {
+          // 들어 올린 자리에서 joint1 을 좌우로 → 놓쳤으면 여기서 떨어진다
+          goal = lifted;
+          goal[0] += (shake % 2 == 0 ? 1.0 : -1.0) * teacher.shake_amp;
+          if (reached(status.position, goal, grip_goal)) {
+            ++shake;
+            last_progress = 1e9;  // 목표가 반대쪽으로 바뀐다 → 진행을 다시 잰다
+            stuck = 0;
+          }
+          if (shake >= 2 * teacher.shake_count) {
+            goal = lifted;
+            if (!robot->holding()) {
+              reason = "lost_on_shake";
+              phase = Phase::Done;
+            } else {
+              phase = Phase::Carry;
+            }
           }
           break;
         }
@@ -489,8 +538,9 @@ int main(int argc, char** argv) {
           }
           break;
         case Phase::Carry:
-          goal = teacher.ready;
-          if (reached(status.position, teacher.ready, grip_goal)) {
+          // pick 은 앞으로 뻗은 자세로 끝낸다 (접는 길에 팔이 카메라에 걸린다. 이동 전에 접는 것은 coordinator 가 MoveIt 으로)
+          goal = carry_pose;
+          if (reached(status.position, carry_pose, grip_goal)) {
             success = robot->holding();
             reason = success ? "ok" : "lost";
             phase = Phase::Done;
@@ -727,6 +777,8 @@ int main(int argc, char** argv) {
     const double d = 0.5 + u(rng) * 0.3, heading = (u(rng) - 0.5) * 2 * 0.5;
     robot->pose = {bin->x - d * std::cos(heading) - 0.0, bin->y - d * std::sin(heading) + (u(rng) - 0.5) * 0.2,
                    wrap(heading + (u(rng) - 0.5) * 0.6)};
+    // 실제 흐름처럼: pick 뒤 coordinator 가 MoveIt 으로 팔을 접고(stow, 그리퍼는 쥔 채) Nav 로 바구니 앞에 온다
+    set_arm_now({WafflePiArm::kStow[0], WafflePiArm::kStow[1], WafflePiArm::kStow[2], WafflePiArm::kStow[3], teacher.grip_close});
     for (int t = 0; t < 30; ++t) world.step(kDt);
     run_episode("place", *target, std::string("put the ") + word + " in the " +
                                       srf_recycling_ws::sim::category_name(target->category) + " bin",

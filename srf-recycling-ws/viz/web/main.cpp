@@ -292,6 +292,7 @@ int main(int argc, char** argv) {
       {"rl_nav_status", srf::net::Kind::String, srf::QOS_LATCHED},
       {"rl_nav_model_list", srf::net::Kind::String, srf::QOS_LATCHED},
       {"prompt/status", srf::net::Kind::String, srf::QOS_DEFAULT},  // prompt_input: coordinator 진행·결과
+      {"prompt/jobs", srf::net::Kind::String, srf::QOS_LATCHED},     // prompt_input: 작업 목록 (대기·진행·끝)
       {"coordinator/job", srf::net::Kind::String, srf::QOS_LATCHED},     // 지금 job: task · step 기록과 상태
       {"coordinator/status", srf::net::Kind::String, srf::QOS_DEFAULT},  // 진행·결과 (사람·스케줄 누가 맡겼든)
       {"coordinator/vocabulary", srf::net::Kind::String, srf::QOS_LATCHED},  // task · step 어휘

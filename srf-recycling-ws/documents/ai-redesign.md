@@ -13,6 +13,8 @@
 ```
 
 - 노드 사이는 **action** — goal = 요청, feedback = 주기 상태, result = 끝, cancel = 취소. payload 는 `srf::msgs::String` JSON.
+- **단어 매칭 지름길은 없다.** "멈춰" 도 LLM 이 `stop` task 로 만든다. 새 문장이 들어오는 순간 coordinator 가 하던 job 을
+  취소하므로 (선점) LLM 이 생각하는 동안에도 로봇은 바로 멈춘다. 화면의 "비상 정지" 는 버튼(prompt/stop)이다.
 - 모델 서버 `tools/{llm,vlm,vla}_server.py` 는 **도메인 로직 없는 프록시**: 모델을 돌리고, 모델 목록·교체만 한다.
   프롬프트 조립 · 검증 · 재시도는 전부 엔진 노드.
 - **coordinator 는 모델이 아니다**: 출력 검증 · 이력 · 층 사이 전달 · 재시도 상한 · 취소 · 정지. "분리수거는 이 순서" 같은 순서는 없다.
@@ -38,6 +40,7 @@ LLM 프롬프트(설명·예시) · LLM 출력 스키마 · coordinator 검사�
 | sort | target: can·pet·paper·all, where?: work_mat·here, when_bin_full?: stop·request_empty | **vision** |
 | press | button: supply·empty | **vision** |
 | reply | text — 질문·인사·할 수 없는 일에 말로만 답 (LLM 이 영상을 보고 답한다) | direct |
+| stop | — 바퀴·팔·VLA·Nav 정지 | direct |
 | go_to | place (아는 지도 마커만) | direct |
 | remember_place · save_map · explore | name, role | direct |
 | drive · arm_preset · buzzer · dance · hide · approach | | direct |
@@ -88,6 +91,30 @@ for task in tasks:                          # 하나가 실패하면 나머지�
                                      done/fail 이면 끝; 결과 = run_step(s); 이력에 추가 }
 ```
 
+## 4-1. 동적 제어 — 재시도 · 대체 · 중단 · 재계획 (coordinator)
+
+| 상황 | 처리 | job.events |
+|---|---|---|
+| llm/plan · vlm/step 응답 없음·오류 | 0.5 s·1 s 쉬고 다시 (최대 3번) | retry |
+| LLM 답이 어휘 밖·필수 인자 빠짐·모르는 장소 | 이유를 붙여 다시 묻기 (1번) | retry |
+| VLM 모델 답이 어휘 밖 | vlm 노드가 규칙 정책으로 대신 (source=rule_fallback) | fallback |
+| step 실패 (이동·집기·넣기) | 이력에 넣고 새 영상으로 vlm/step 다시 → VLM(규칙)이 다시 고른다 | retry |
+| 같은 step 3번 연달아 실패 | VLM 이 또 골라도 그 task 중단 | guard |
+| task 실패 (취소 아님) | **재계획**: 끝낸 task · 실패 이유·시도한 step · 남은 task 를 붙여 llm/plan 에 다시 → 남은 계획을 바꾼다 (max_replans=2). 재계획에서는 스케줄·지도·장소 기억·탐사·춤 금지 (스키마에서 빼고 coordinator 도 거부) | replan |
+| 재계획이 말로만 답 (reply) | job 은 실패, 답은 사람에게 보인다 | |
+| 재계획한 task 가 다 됨 | job 성공 (recovered=true), 실패한 task 는 failed, 밀려난 task 는 replaced 로 남는다 | |
+
+실모델(gemma3:4b) 재계획: 실패 이유별 안내문(bin_full → 먼저 비우기 버튼)이 있어야 `[press empty, sort can]` 을 낸다.
+안내문 없이는 `schedule_remove` 같은 엉뚱한 답이 나왔다 → 재계획 스키마 제한 + 안내문.
+
+## 4-2. 화면에 보이는 것
+
+| 어디 | 무엇 |
+|---|---|
+| prompt_input → `prompt/jobs` (래치) · `prompt/history` | 작업 목록 30개: 대기·계획 중·실행 중·완료·실패·취소, 문장, 출처(prompt/스케줄), task 요약(n/m), 재계획 수, 답·오류, 시각 |
+| coordinator → `coordinator/job` (래치) | 지금 job: task(출처 plan/replan#n, 상태, 시각, 오류, 결과) → step(실행 노드 nav2·vla·base·moveit·…, 상태, n번째 시도, 출처 model/rule/rule_fallback, 시각, 노드의 마지막 진행, 결과) · 지금 일하는 노드(active) · events |
+| viz AI 패널 | 작업 목록 · 지금 작업 상태/진행/일하는 노드 · task·step 트리 · 재시도·대체·재계획·오류 기록 |
+
 ## 5. 각 층의 입력 (사용자 설계 → 구현)
 
 | 층 | 입력 | 구현에서 |
@@ -118,10 +145,21 @@ for task in tasks:                          # 하나가 실패하면 나머지�
   실패 알람·뒤 task 건너뜀, pick 재시도, 어휘 밖 step 거부, LLM 재질문, 지난 job 전달·reply, 미리 보기, 탐사, 장소, 선점, 취소, 정지, 숨기, 스케줄
 - `tests/test_llm.cpp` — 스키마·프롬프트, 그리고 `SRF_RECYCLING_WS_LLM_LIVE=<게이트웨이>` 면 실제 모델로 8 문장
 
+## 8-1. 학습
+
+- **VLM**: 데이터 공장(`simulator/tools/dataset.cpp`)이 이미지마다 step 샘플을 `labels.jsonl` 의 `steps` 에 넣는다 —
+  엔진 vlm 노드와 같은 관측 규칙(0.35 m 안 마커 = near, 보이는 물품, 바구니 채움, 쥔 것) + `ai::step_prompt` / `ai::rule_steps`.
+  로봇 자세의 30 % 는 매트 접근 자세, 10 % 는 바구니 접근 자세 (Nav 가 데려다 놓은 자리 ± 오차). 이력은 처음·집기 실패·다시 보기·
+  한 개 넣고 돌아옴 등. `vqa.py` 는 맥락 한 줄만 붙이고, select 과제는 없어졌다 (step · detect · where).
+  `evaluate.py` 는 첫 step 이 맞았나(이름 + 대상)와 pick bbox IoU, `train.py` 검증도 step.
+- **VLA**: 모방학습(행동 복제) 그대로. 조교(`vla_demos.cpp`) pick = 팔 앞으로 뻗기 → 다가가기 → 집기 → 들기 → **흔들기** →
+  뻗은 자세로 끝, place 는 MoveIt 으로 접은 자세에서 시작 ([ml/vla/teacher.md](../ml/vla/teacher.md)). 엔진 vla 노드도 pick 끝에
+  흔든 뒤 held 확인 (시뮬레이터 진실값 / 실기 그리퍼 열림) → 놓쳤으면 실패 → VLM 이 다시 고른다.
+
 ## 9. 남은 것
 
-1. **VLM step 학습 데이터**: 시뮬레이터 데이터 공장(`simulator/tools/dataset.cpp`)이 `ai::step_prompt` + `ai::rule_steps` 로
-   step 샘플을 내고, `ml/vlm` 이 그것으로 미세조정 → `step_policy=model`. 실패 상황(놓침·가림·꽉 참)을 일부러 넣는다.
-2. 실기에서 "쥐었나"는 지금 이력으로만 추정한다 (시뮬레이터는 진실값). 그리퍼 위치·전류로 재는 것은 실기 시험 때.
+1. 새 데이터로 VLM·VLA 다시 학습하기 (코드는 준비됨, 학습은 안 돌렸다) → `step_policy=model`.
+2. 실기 "쥐었나" 판정은 그리퍼 위치 문턱 하나 (shortcut) — 실기 시험에서 전류도 같이 보게.
+3. VLA 조교 place 의 약 절반이 `over_bin` 에서 막힌다 (전부터 있던 문제).
 3. LLM 회귀 문장을 예시 밖 말투로 늘리기 (ml/llm/README.md).
 4. `documents/software-architecture/` 를 이 구조로 다시 쓰기.

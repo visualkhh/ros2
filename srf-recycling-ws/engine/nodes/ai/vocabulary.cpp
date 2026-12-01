@@ -67,6 +67,10 @@ srf::Json build_tasks() {
                   {"바구니 비워 달라고 요청해", R"([{"task":"press","button":"empty"}])"},
                   {"분리수거하고 다 끝나면 리필 요청해", R"([{"task":"sort","target":"all"},{"task":"press","button":"supply"}])"}}));
   // ---- direct: coordinator 가 바로 실행한다 ----
+  list.push(task("stop", "direct",
+                 "stop moving right now (wheels, arm, VLA, navigation). The previous job is already cancelled when "
+                 "this command arrives",
+                 srf::Json::object(), {{"멈춰", R"([{"task":"stop"}])"}, {"그만해", R"([{"task":"stop"}])"}}));
   list.push(task("reply", "direct",
                  "only answer in words (questions about what the camera sees, greetings, things no task can do). "
                  "text = the answer in the user's language",

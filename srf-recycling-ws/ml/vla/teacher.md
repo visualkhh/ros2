@@ -20,8 +20,13 @@ VLA는 **RL이 아니라 모방학습(behavior cloning)** 이다. 학습에 쓰�
   episodes/*/steps.jsonl   ← VLA의 정답(label)
 ```
 
-- `pick`: `approach` → `pregrasp` → `descend` → `close` → `lift` → `carry`
-- `place`: `over_bin` → `open` → `retreat`
+- `pick`: `reach`(팔을 앞으로 뻗기) → `approach`(뻗은 채 다가가기) → `pregrasp` → `descend` → `close` → `lift` → `shake`(흔들어 확인) → `carry`(뻗은 자세로 끝)
+  - 팔 어깨가 카메라보다 뒤에 있어 접은 자세로는 화면 속 물체에 손이 닿지 않는다 → 먼저 joint2·joint3 를 앞으로.
+  - 들어 올린 뒤 joint1 을 좌우로 흔들어 보고, 그래도 쥐고 있어야 성공 (놓치면 `lost_on_shake`).
+    엔진 vla 노드도 pick 끝에 같은 흔들기 후 `held` 를 확인한다 (시뮬레이터 진실값 / 실기 그리퍼 열림).
+  - 끝 자세는 앞으로 뻗은 자세다. 이동 전에 접는 것은 coordinator 가 MoveIt(충돌 회피)으로 한다.
+    (예전처럼 ready 로 접으면 팔이 카메라에 걸려 멈추는 회차가 있었다.)
+- `place`: (MoveIt 으로 접은 stow 자세, 쥔 채로 시작) `approach` → `over_bin` → `open` → `retreat`
 - `press`: `above_press` → `press` → `release` → `retreat`
 
 `approach`는 바퀴로 대상 앞 `standoff_pick` m까지 가는 단계다. 실제 런타임에서는
@@ -51,6 +56,11 @@ Nav2가 대략 접근한 뒤 VLA가 마지막 바퀴 정렬을 한다.
 | `place_over_pitch` | deg | 놓을 때 손목 각도 |
 | `press_above_dz` / `press_dz` / `press_release_dz` | m | 버튼 위/누름/뗌 높이 |
 | `press_pitch` | deg | 버튼 누를 때 손목 각도 |
+| `reach_x` / `reach_z` / `reach_pitch` | m, m, deg | pick 처음에 뻗는 손끝 위치(base_link)·손목 각도 |
+| `shake_amp` / `shake_count` | rad, 회 | 들어 올린 뒤 joint1 을 좌우로 흔드는 폭·횟수 |
+
+측정 (2026-12-01, seed 3, 40회): 바꾸기 전 pick 16/22 성공(막힘 6) → 뒤 17/18 (IK 범위 밖 1).
+place 는 전후 모두 약 절반이 `over_bin` 에서 막힌다 (`stuck`) — 따로 고칠 것.
 
 ## 티쳐를 눈으로 보기
 
@@ -99,7 +109,7 @@ VLA_TEACHER=ml/vla/teacher.json VLA_EPISODES=5 FORCE=1 ./ml/make-vla-data.sh
 VLM은 행동을 배우는 게 아니라 **이미지+질문 → 정답 JSON**을 배운다.
 
 - 정답 라벨 생성: `simulator/tools/dataset.cpp` + `ml/vlm/vqa.py`
-- 정답 종류: `select/hold`, `normal/ambiguous/absent`, category, bbox
+- 정답 종류: **다음 step** (`ai::rule_steps`, 엔진과 같은 함수), detect(보이는 물체), where(마커 위치)
 - 손실: 답 토큰 cross-entropy
 - 보상/환경 루프 없음
 

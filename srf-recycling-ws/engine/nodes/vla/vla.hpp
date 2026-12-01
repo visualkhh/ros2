@@ -24,6 +24,8 @@ namespace srf_recycling_ws {
 //   대상 3D 는 goal 시작 때 odom 에 고정해 로봇이 움직여도 같은 물체를 가리키고, 바구니는 map_marker + TF.
 //   어댑터(모델 밖): 속도·관절 한계로 자르고(잘린 값은 기록), 팔은 arm_command_controller 로 직접.
 //   끝: 행동 청크가 멈춘 상태(바퀴 0, 관절 변화 없음)가 연속 2번 → 성공으로 보고. 시간 초과·취소는 실패.
+//   pick 은 끝에 흔들어 보고(joint1 ±0.15) 그래도 쥐고 있어야 성공 (held: 시뮬레이터 진실값 / 실기 그리퍼 열림).
+//   대체 동작(scripted grasp)도 teacher 와 같은 순서: 팔 앞으로 뻗기 → 위 → 내리기 → 쥐기 → 들기 → 흔들기.
 //
 // action:  vla/execute (goal String JSON {"step": VLM step (pick·place·press, ai/vocabulary.hpp),
 //                                           "instruction"?: 없으면 ai::vla_instruction(step)}
@@ -59,6 +61,10 @@ class Vla final : public srf::Node {
   srf::msgs::String execute(Handle& handle);
   bool scripted_grasp(const srf::Json& state, double period, bool& buzzer_on, std::string& error);
   bool scripted_place(const srf::Json& state, double period, bool& buzzer_on, std::string& error);
+  // 팔을 목표 관절로 (4 Hz 스텝, 속도 제한 보간). 닿으면 true
+  bool move_arm(const std::array<double, 4>& goal, double grip, int max_steps, double period, bool& buzzer_on);
+  bool shake(double period, bool& buzzer_on);
+  std::optional<bool> held();
   srf::msgs::String handle_models(const srf::msgs::String& request);
   srf::msgs::String handle_model(const srf::msgs::String& request);
   std::optional<std::vector<Action>> request(const std::string& instruction, const srf::Json& state,
@@ -76,6 +82,7 @@ class Vla final : public srf::Node {
   std::unique_ptr<srf::TransformListener> tf_listener_;
   std::atomic<bool> stop_{false};
   std::atomic<bool> truth_held_{false};
+  std::atomic<bool> truth_seen_{false};  // 시뮬레이터 진실값이 있다 (실기는 없다)
   std::string truth_held_category_;
   std::mutex truth_mutex_;
   srf::Subscription<srf::msgs::String> truth_subscription_;

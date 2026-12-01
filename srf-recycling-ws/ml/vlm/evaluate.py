@@ -5,8 +5,8 @@
   ml/.venv/bin/python ml/vlm/evaluate.py --data test.jsonl --onnx artifacts/ml/vlm/onnx/v1
   (최종 점수는 test — 학습·결정에 안 쓴 것. 고치는 동안 들여다보는 건 val)
 
-- select: 정상(select)·모호(hold/ambiguous)·부재(hold/absent) 판단이 맞은 회차 / 그 유형 회차.
-  select 가 맞으면 종류 일치·bbox IoU≥0.5 도 센다.
+- step: 첫 step 이 맞은 회차 / 그 유형(정답 첫 step 이름) 회차. "맞다" = 이름과 대상(marker·bin·button·category·reason)이 같다.
+  pick 이 맞으면 bbox IoU≥0.5 도 센다. 엔진은 첫 step 만 실행하므로 첫 step 이 판단이다.
 - detect: 종류 같고 IoU≥0.5 인 짝으로 정밀도·재현율.  where: 보임/안 보임 + IoU≥0.5.
 - --records: 회차마다 이미지·질문·정답·원출력·판정 (발제의 기록 요구).
 """
@@ -36,15 +36,16 @@ def judge(row, pred):
     if pred is None:
         return {"parsed": False}
     task = row["task"]
-    if task == "select":
-        if not isinstance(pred, dict):
+    if task == "step":
+        steps = pred.get("steps") if isinstance(pred, dict) else pred
+        if not isinstance(steps, list) or not steps or not isinstance(steps[0], dict):
             return {"parsed": True, "decision": False}
-        decided = (pred.get("decision"), pred.get("reason")) == (truth["decision"], truth["reason"])
+        first, want = steps[0], truth["steps"][0]
+        keys = ("step", "marker", "bin", "button", "category", "reason")
+        decided = all(first.get(k) == want.get(k) for k in keys if k in want)
         result = {"parsed": True, "decision": decided}
-        if decided and truth["decision"] == "select":
-            target = pred.get("target") or {}
-            result["category"] = target.get("category") == truth["target"]["category"]
-            result["box"] = box_ok(target.get("bbox"), truth["target"]["bbox"])
+        if decided and want["step"] == "pick":
+            result["box"] = box_ok(first.get("bbox"), want["bbox"])
         return result
     if task == "detect":
         pred = [p for p in pred if isinstance(p, dict)] if isinstance(pred, list) else []
@@ -81,14 +82,17 @@ def summarize(results):
     lines, summary = [], {}
     parsed = sum(j["parsed"] for _, j in results)
     lines.append(f"JSON 파싱       {rate(parsed, len(results))}")
-    for expect in ("select", "ambiguous", "absent"):
-        group = [j for r, j in results if r["task"] == "select" and r["expect"] == expect]
+    steps = [j for r, j in results if r["task"] == "step"]
+    ok = sum(bool(j.get("decision")) for j in steps)
+    summary["decision_step"] = ok / len(steps) if steps else None
+    lines.append(f"다음 step 전체   {rate(ok, len(steps))}")
+    for expect in ("navigate", "pick", "place", "press", "wait", "done", "fail"):
+        group = [j for r, j in results if r["task"] == "step" and r["expect"] == expect]
         ok = sum(bool(j.get("decision")) for j in group)
         summary[f"decision_{expect}"] = ok / len(group) if group else None
-        lines.append(f"판단 {expect:<10} {rate(ok, len(group))}")
-    chosen = [j for r, j in results if r["task"] == "select" and "category" in j]
-    lines.append(f"  선택 종류 일치 {rate(sum(j['category'] for j in chosen), len(chosen))}")
-    lines.append(f"  선택 IoU≥0.5  {rate(sum(j['box'] for j in chosen), len(chosen))}")
+        lines.append(f"  {expect:<9}      {rate(ok, len(group))}")
+    picked = [j for r, j in results if r["task"] == "step" and "box" in j]
+    lines.append(f"  pick IoU≥0.5   {rate(sum(j['box'] for j in picked), len(picked))}")
     det = [j for r, j in results if r["task"] == "detect" and j["parsed"]]
     hit, npred, ntruth = (sum(j.get(k, 0) for j in det) for k in ("hit", "pred", "truth"))
     summary["detect_precision"] = hit / npred if npred else None

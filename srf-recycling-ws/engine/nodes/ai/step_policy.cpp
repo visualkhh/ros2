@@ -185,8 +185,7 @@ std::string step_prompt(const srf::Json& task, const srf::Json& history, const s
   for (const auto& [bin, fill] : bins.as_object()) {
     out << " " << bin << " " << fill["count"].as_int() << "/" << fill["capacity"].as_int();
   }
-  out << "\n" << observation["markers_in_view"].as_string("Map markers in view: none.") << "\n";
-  out << "History:";
+  out << "\nHistory:";
   const auto& list = history.as_array();
   if (list.empty()) out << " none";
   const std::size_t from = list.size() > kPromptHistory ? list.size() - kPromptHistory : 0;

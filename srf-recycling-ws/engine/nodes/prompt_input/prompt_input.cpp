@@ -1,16 +1,15 @@
 #include "prompt_input.hpp"
 
-#include "srf/util/json.hpp"
+#include <chrono>
+#include <ctime>
+
 #include "srf/util/strings.hpp"
 
 namespace srf_recycling_ws {
 
 namespace {
 
-bool is_stop(const std::string& text) {
-  const std::string lowered = srf::strings::lower(text);
-  return lowered == "stop" || text == "정지" || text == "멈춰" || text == "그만";
-}
+constexpr std::size_t kHistory = 30;
 
 std::string reply(bool accepted, const std::string& key, const std::string& value) {
   srf::Json out = srf::Json::object();
@@ -18,6 +17,12 @@ std::string reply(bool accepted, const std::string& key, const std::string& valu
   out[key] = value;
   return out.dump();
 }
+
+double wall_time() {
+  return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+bool finished(const std::string& state) { return state == "done" || state == "failed" || state == "cancelled"; }
 
 }  // namespace
 
@@ -27,14 +32,10 @@ PromptInput::PromptInput(srf::Context& context)
       preview_(std::make_unique<TaskClient>(context, "coordinator/preview")) {
   create_service<srf::msgs::String, srf::msgs::String>(
       "prompt/submit", [this](const srf::msgs::String& request) { return submit(request); });
-  // 지금 coordinator 가 하는 job (작업 취소에 goal id 가 필요하다 — 스케줄러 등 다른 곳이 맡긴 job 도)
+  // coordinator 의 지금 job (누가 맡겼든) → 작업 목록 갱신 · 취소할 goal id
   job_subscription_ = subscribe<srf::msgs::String>("coordinator/job", [this](const srf::msgs::String& m) {
-    const srf::Json job = srf::Json::parse(m.data).value_or(srf::Json());
-    const std::string state = job["state"].as_string();
-    std::lock_guard<std::mutex> lock(mutex_);
-    running_goal_ = state == "planning" || state == "running" ? job["goal_id"].as_string() : std::string{};
+    on_job(srf::Json::parse(m.data).value_or(srf::Json()));
   }, srf::QOS_LATCHED);
-  // 미리 보기 (action coordinator/preview, 실행하지 않음)
   create_service<srf::msgs::String, srf::msgs::String>("prompt/preview", [this](const srf::msgs::String& request) {
     try {
       const auto handle = preview_->send_goal(request);
@@ -49,7 +50,6 @@ PromptInput::PromptInput(srf::Context& context)
       return srf::msgs::String{reply(false, "error", std::string("coordinator 없음: ") + error.what())};
     }
   });
-  // 작업 취소 = 지금 작업의 coordinator/task goal 을 action 취소
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
       "prompt/cancel", [this](const srf::msgs::TriggerRequest&) {
         std::string goal;
@@ -65,7 +65,7 @@ PromptInput::PromptInput(srf::Context& context)
           return srf::msgs::TriggerResponse{false, std::string("coordinator 없음: ") + error.what()};
         }
       });
-  // 비상 정지 = 작업이 없어도 모든 움직임을 멈춘다 → coordinator/stop (Trigger)
+  // 비상 정지 버튼 = 작업이 없어도 모든 움직임을 멈춘다 → coordinator/stop
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
       "prompt/stop", [this](const srf::msgs::TriggerRequest& request) {
         try {
@@ -74,11 +74,80 @@ PromptInput::PromptInput(srf::Context& context)
           return srf::msgs::TriggerResponse{false, std::string("coordinator 없음: ") + error.what()};
         }
       });
-  logger().info("PromptInput: ready (service=prompt/submit|preview|cancel|stop → coordinator, topic=prompt/status)");
+  create_service<srf::msgs::String, srf::msgs::String>("prompt/history", [this](const srf::msgs::String&) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return srf::msgs::String{jobs_json().dump()};
+  });
+  publish_jobs();
+  logger().info("PromptInput: ready (service=prompt/submit|preview|cancel|stop|history, topic=prompt/status|prompt/jobs)");
 }
 
 PromptInput::~PromptInput() { shutdown(); }
 
+srf::Json& PromptInput::entry(const std::string& goal_id, const std::string& text, const std::string& source) {
+  for (auto& job : jobs_) {
+    if (job["goal_id"].as_string() == goal_id) return job;
+  }
+  srf::Json job = srf::Json::object();
+  job["goal_id"] = goal_id;
+  job["text"] = text;
+  job["source"] = source;
+  job["state"] = "queued";
+  job["submitted"] = wall_time();
+  job["tasks"] = srf::Json::array();
+  jobs_.push_back(std::move(job));
+  while (jobs_.size() > kHistory) jobs_.pop_front();
+  return jobs_.back();
+}
+
+srf::Json PromptInput::jobs_json() const {
+  srf::Json out = srf::Json::object();
+  out["jobs"] = srf::Json::array();
+  std::int64_t queued = 0;
+  for (auto it = jobs_.rbegin(); it != jobs_.rend(); ++it) {  // 새 것부터
+    out["jobs"].push(*it);
+    queued += (*it)["state"].as_string() == "queued";
+  }
+  out["running"] = running_goal_;
+  out["queued"] = queued;
+  return out;
+}
+
+void PromptInput::publish_jobs() {
+  std::string json;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    json = jobs_json().dump();
+  }
+  publish<srf::msgs::String>("prompt/jobs", srf::msgs::String{json}, srf::QOS_LATCHED);
+}
+
+void PromptInput::on_job(const srf::Json& job) {
+  const std::string goal_id = job["goal_id"].as_string();
+  if (goal_id.empty()) return;
+  const std::string state = job["state"].as_string();
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    running_goal_ = finished(state) ? (running_goal_ == goal_id ? std::string{} : running_goal_) : goal_id;
+    srf::Json& e = entry(goal_id, job["text"].as_string(), "other");  // 내가 보낸 게 아니면 스케줄러 등
+    const std::string before = e["state"].as_string();
+    e["state"] = state;
+    if (!e.contains("started") && !finished(before)) e["started"] = wall_time();
+    if (finished(state) && !e.contains("finished")) e["finished"] = wall_time();
+    srf::Json tasks = srf::Json::array();
+    for (const auto& t : job["tasks"].as_array()) {
+      srf::Json item = srf::Json::object();
+      item["text"] = t["text"];
+      item["state"] = t["state"];
+      tasks.push(std::move(item));
+    }
+    e["tasks"] = std::move(tasks);
+    if (!job["answer"].as_string().empty()) e["answer"] = job["answer"];
+    if (!job["error"].as_string().empty()) e["error"] = job["error"];
+    if (job.contains("replans")) e["replans"] = job["replans"];
+  }
+  publish_jobs();
+}
 
 void PromptInput::status(const std::string& goal_id, const std::string& text, const std::string& json) {
   // coordinator 의 feedback/result JSON 에 goal_id·text 를 붙여 화면으로
@@ -96,23 +165,19 @@ void PromptInput::status(const std::string& goal_id, const std::string& text, co
 srf::msgs::String PromptInput::submit(const srf::msgs::String& request) {
   const std::string text = srf::strings::trim(request.data);
   if (text.empty()) return srf::msgs::String{reply(false, "error", "빈 명령")};
-  if (is_stop(text)) {
-    try {
-      (void)context().services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
-          "coordinator/stop", srf::msgs::TriggerRequest{});
-    } catch (const std::exception& error) {
-      return srf::msgs::String{reply(false, "error", error.what())};
-    }
-    return srf::msgs::String{reply(true, "tool", "stop")};
-  }
   try {
     auto holder = std::make_shared<std::string>();
     auto handle = task_->send_goal(srf::msgs::String{text}, [this, text, holder](const srf::msgs::String& feedback) {
       status(*holder, text, feedback.data);
     });
     *holder = handle->goal_id();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      srf::Json& e = entry(handle->goal_id(), text, "prompt");
+      e["source"] = "prompt";  // coordinator/job 이 먼저 와서 other 로 만들었을 수 있다
+    }
+    publish_jobs();
     status(handle->goal_id(), text, R"({"stage":"queued"})");
-    // 끝(done/failed/cancelled)도 coordinator 가 feedback 으로 보낸다 → 그대로 prompt/status 로 간다
     return srf::msgs::String{reply(true, "goal_id", handle->goal_id())};
   } catch (const std::exception& error) {
     return srf::msgs::String{reply(false, "error", std::string("coordinator 없음: ") + error.what())};

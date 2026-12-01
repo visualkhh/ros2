@@ -3,7 +3,12 @@
 
   ml/.venv/bin/python ml/vlm/vqa.py DATASET_DIR [DATASET_DIR ...] --out vqa.jsonl
 
-한 줄: {"image": 절대경로, "task": select|detect|where, "question", "answer"(JSON 문자열), "expect", "context"}
+한 줄: {"image": 절대경로, "task": step|detect|where, "question", "answer"(JSON 문자열), "expect", "context"}
+- step: 엔진 vlm/step 과 같은 과제 (task + 로봇 상태 + 이력 → 다음 step 목록). 질문·답은 데이터 공장(dataset.cpp)이
+  엔진과 같은 C++ 함수(ai::step_prompt · ai::rule_steps)로 이미 만들어 labels.jsonl 의 "steps" 에 넣었다 — 여기서는
+  맥락 한 줄만 앞에 붙인다. expect = 첫 step 이름 (navigate·pick·place·press·wait·done·fail).
+- detect: 보이는 물체 전부 (엔진 vlm/detect, 탐사·주기 관찰·규칙 정책의 물체 고르기).
+- where: 바구니·매트 위치 (보조 과제).
 - 질문 앞에 맥락 한 줄 (context_line): 지금 화면 안의 지도 마커(매트·바구니·호출 패널·버튼) 상자.
   엔진 vlm 노드(engine/nodes/vlm/vlm.cpp marker_context)가 지도 마커 + TF + 카메라 화각으로 똑같이 만든다
   (꼭짓점 8 + 중심 2 투영, 화면 안 점들의 상자, 가림 무시) — 형식이 하나라도 다르면 학습한 것을 못 쓴다.
@@ -17,13 +22,6 @@ import random
 from pathlib import Path
 
 RECYCLABLE = ("can", "pet", "paper")
-WORDS = {
-    "can": ["can", "aluminum can", "drink can"],
-    "pet": ["PET bottle", "plastic bottle"],
-    "paper": ["paper", "paper box", "cardboard"],
-}
-SELECT_TEMPLATES = ["put the {w} in its bin", "sort the {w}", "pick up a {w}", "grab the {w}"]
-ALL_TEMPLATES = ["sort all recyclables", "clean up the work mat", "put everything in the right bins"]
 BIN_WORDS = {"bin_can": "can bin", "bin_pet": "PET bin", "bin_paper": "paper bin", "work_mat": "work mat"}
 MIN_RATIO = 0.3  # 이보다 많이 가려진 물체는 "보인다"고 치지 않는다
 CONTEXT_KINDS = ("pick", "drop", "panel", "button")  # 맥락에 넣는 마커 종류 (점 마커: 접근 자세·사람·집은 뺀다)
@@ -39,35 +37,8 @@ def visible_objects(label):
     return [o for o in label["objects"] if o["visible"] and o["bbox"] and o["visible_ratio"] >= MIN_RATIO]
 
 
-def access_cost(o):
-    # 미션 규칙 "접근·집기 가능한 것부터": 가깝고, 덜 가려지고, 화면에 다 들어온 것
-    return o["distance"] + 0.5 * (1.0 - o["visible_ratio"]) + (0.3 if o["truncated"] else 0.0)
-
-
 def short(o):
     return o["variant"].split("/", 1)[-1]
-
-
-def select_answer(label, target):
-    """target: can|pet|paper|None(전부). → (answer dict, expect)"""
-    w, h = label["width"], label["height"]
-    seen = visible_objects(label)
-    wanted = [o for o in seen if (o["category"] == target if target else o["category"] in RECYCLABLE)]
-    if wanted:
-        best = min(wanted, key=access_cost)
-        return ({"decision": "select", "reason": "ok", "count": len(wanted),
-                 "target": {"category": best["category"], "label": short(best),
-                            "bbox": norm_box(best["bbox"], w, h)}}, "select")
-    unknown = [o for o in seen if o["category"] == "unknown"]
-    if unknown:
-        u = min(unknown, key=access_cost)
-        return {"decision": "hold", "reason": "ambiguous", "bbox": norm_box(u["bbox"], w, h)}, "ambiguous"
-    return {"decision": "hold", "reason": "absent"}, "absent"
-
-
-def select_question(target, rng):
-    instruction = rng.choice(SELECT_TEMPLATES).format(w=rng.choice(WORDS[target])) if target else rng.choice(ALL_TEMPLATES)
-    return f"Instruction: {instruction}. Choose one object to grab, or hold. Reply in JSON."
 
 
 def context_line(label):
@@ -92,18 +63,10 @@ def samples(label, image, rng):
 
 def plain_samples(label, image, rng):
     w, h = label["width"], label["height"]
-    # 1) 선택/보류: 장면이 의도한 대상 하나 + 무작위 대상 하나
-    scene_target = label["scene"]["target"]
-    second = rng.choice((None,) + RECYCLABLE)
-    seen = {o["category"] for o in visible_objects(label)}
-    missing = [c for c in RECYCLABLE if c not in seen]
-    if "unknown" in seen and missing and rng.random() < 0.7:
-        second = rng.choice(missing)  # 모호(hold/ambiguous) 사례가 드물어서 일부러 늘린다
-    for target in (scene_target, second):
-        answer, expect = select_answer(label, target)
-        yield {"image": image, "task": "select", "question": select_question(target, rng),
-               "answer": json.dumps(answer, separators=(",", ":")), "expect": expect,
-               "scene": label["scene"]["type"], "target": target}
+    # 1) 다음 step (엔진 vlm/step) — 데이터 공장이 만든 질문·답 그대로
+    for s in label.get("steps", []):
+        yield {"image": image, "task": "step", "question": s["question"], "answer": s["answer"],
+               "expect": s["expect"], "scene": label["scene"]["type"]}
     # 2) 검출: 보이는 물체 전부 (왼쪽부터)
     objects = sorted(visible_objects(label), key=lambda o: o["bbox"][0])
     detect = [{"category": o["category"], "label": short(o), "bbox": norm_box(o["bbox"], w, h)} for o in objects]
@@ -138,6 +101,8 @@ def main():
                     counts[s["expect"]] = counts.get(s["expect"], 0) + 1
                     out.write(json.dumps(s, ensure_ascii=False) + "\n")
     print(f"[vqa] {sum(counts.values())}개 → {args.out}  {counts}")
+    if not any(k in counts for k in ("navigate", "pick", "place", "press", "wait", "done", "fail")):
+        print("[vqa] 경고: step 샘플이 없다 — 예전 데이터셋이면 srf_recycling_ws_dataset 로 다시 만든다")
 
 
 if __name__ == "__main__":

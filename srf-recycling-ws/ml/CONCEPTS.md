@@ -15,7 +15,7 @@
 |---|---|---|---|
 | LLM (`ml/llm`) | 긴 자연어 → intent/slot | 사용자 문장 | `pick`, `place`, `press`, `status` ... |
 | Coordinator (`engine/nodes/coordinator`) | intent → 작업 순서 | LLM 결과, VLM 결과 | `kind`, `target_xyz`, `bin` ... |
-| VLM (`ml/vlm`) | 이미지 + 질문 → 선택/보류 | RGB, 질문 | `select/hold`, reason, category, bbox |
+| VLM (`ml/vlm`) | 이미지 + task·상태·이력 → 다음 step 목록 | RGB, step 질문 (`ai::step_prompt`) | `{"steps":[{"step":"pick","category","bbox"}, …]}` (예전 select/hold 는 step 으로 합쳐졌다) |
 | VLA (`ml/vla`) | 짧은 지시 + 관측 → 행동 | RGB, depth, state 29, instruction | action chunk 8×9 |
 | Teacher (시뮬레이터 조교) | 진실값 + kind → 정답 행동 | 시뮬레이터 truth, kind | `action` 라벨 |
 | Simulator | 데이터 공장 · 평가 환경 | - | RGB, depth, state, truth |

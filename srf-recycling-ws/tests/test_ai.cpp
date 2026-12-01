@@ -50,7 +50,7 @@ SRF_TEST(ai_parse_steps_accepts_object_or_array_and_rejects_bad_steps) {
 SRF_TEST(ai_step_prompt_is_stable_text) {
   const srf::Json task = J(R"({"task":"sort","target":"can"})");
   const srf::Json history = J(R"([{"step":{"step":"navigate","marker":"work_mat_approach"},"ok":true}])");
-  const srf::Json obs = J(R"({"near":"work_mat_approach","bins":{"bin_can":{"capacity":5}},"markers_in_view":"Map markers in view: none."})");
+  const srf::Json obs = J(R"({"near":"work_mat_approach","bins":{"bin_can":{"capacity":5}}})");
   const std::string text = srf_recycling_ws::ai::step_prompt(task, history, obs);
   // 학습 데이터와 글자가 같아야 하므로 모양을 고정한다
   CHECK_EQ(std::string("Task: sort target=can\n"
@@ -58,7 +58,6 @@ SRF_TEST(ai_step_prompt_is_stable_text) {
                        "wait(seconds,reason) done(reason) fail(reason)\n"
                        "Robot: near=work_mat_approach holding=none\n"
                        "Bins: bin_can 0/5\n"
-                       "Map markers in view: none.\n"
                        "History:\n- navigate marker=work_mat_approach: ok\n"
                        "What are the next steps? Reply in JSON."),
            text);
