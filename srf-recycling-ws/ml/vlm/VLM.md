@@ -1,5 +1,12 @@
 > **2026-12-01**: 엔진이 `vlm/select` 대신 `vlm/step` 을 쓴다. 학습 과제도 select → **step** (다음 동작 목록) 으로 바뀌었다 —
 > [README.md](README.md) 와 [documents/ai-redesign.md](../../documents/ai-redesign.md). 아래 select 기록은 그 전 v1~v4 이야기다.
+>
+> **v5 (step 과제, 2026-12-01)** — 학습 4000장 → 12421 문항 · 4에폭 (약 35분, RTX 5060). test 934 문항:
+> JSON 파싱 86.1 % · **다음 step 첫 것 89.2 %** (navigate 98.4 · place 100 · pick 81.5 · wait 64.7 · fail 0/3) ·
+> 위치 보임 91.7 % / IoU 100 %. **하지만 bbox 는 여전히 안 맞는다: pick IoU≥0.5 5.7 %, detect 정밀·재현 3.2 %.**
+> step "종류"는 맞춰도 물체 위치를 못 짚어 `step_policy=model` 로 pick 을 시키면 엉뚱한 곳을 집는다. 규칙 정책(`rule`)은
+> 물체 고르기를 vlm/detect 에 의존하므로 같은 한계를 받는다. → bbox 정밀도(해상도·학습량·좌표 토큰)가 다음 과제.
+> 판단이 낮은 것: wait(다시 보기) 와 fail 은 샘플이 적고 규칙의 경계(몇 번째 look_again 인지)라 이력 이해가 필요하다.
 
 # VLM 정리 노트 — 우리가 무엇을, 왜, 어떻게 하고 있나
 
