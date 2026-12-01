@@ -24,7 +24,10 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/coordinator/coordinator.cpp
   engine/nodes/prompt_input/prompt_input.cpp
   engine/nodes/llm/llm_client.cpp
-  engine/nodes/llm/llm_plan.cpp
+  engine/nodes/coordinator/coordinator_tasks.cpp
+  engine/nodes/coordinator/coordinator_steps.cpp
+  engine/nodes/ai/vocabulary.cpp
+  engine/nodes/ai/step_policy.cpp
   engine/nodes/vla/vla.cpp
   engine/nodes/vlm/vlm.cpp
   engine/nodes/pick_place/pick_place_node.cpp
@@ -270,7 +273,10 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   engine/nodes/coordinator/coordinator.cpp
   engine/nodes/prompt_input/prompt_input.cpp
     engine/nodes/llm/llm_client.cpp
-    engine/nodes/llm/llm_plan.cpp
+    engine/nodes/coordinator/coordinator_tasks.cpp
+    engine/nodes/coordinator/coordinator_steps.cpp
+    engine/nodes/ai/vocabulary.cpp
+    engine/nodes/ai/step_policy.cpp
     engine/nodes/vla/vla.cpp
     engine/nodes/vlm/vlm.cpp
     engine/nodes/pick_place/pick_place_node.cpp
@@ -350,11 +356,15 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_llm.cpp
     tests/test_coordinator.cpp
     tests/test_vlm_context.cpp
+    tests/test_ai.cpp
     engine/nodes/llm/llm.cpp
     engine/nodes/llm/llm_client.cpp
     engine/nodes/coordinator/coordinator.cpp
     engine/nodes/prompt_input/prompt_input.cpp
-    engine/nodes/llm/llm_plan.cpp
+    engine/nodes/coordinator/coordinator_tasks.cpp
+    engine/nodes/coordinator/coordinator_steps.cpp
+    engine/nodes/ai/vocabulary.cpp
+    engine/nodes/ai/step_policy.cpp
     engine/nodes/ai_context/ai_context_node.cpp
     engine/nodes/ai_context/ai_prompt.cpp
     engine/nodes/vlm/vlm.cpp

@@ -124,7 +124,7 @@ struct EngineOptions {
   std::string camera_depth_topic = "camera/depth/image_rect_raw";
   std::string camera_color_frame = "camera_color_optical_frame";
   std::string camera_depth_frame = "camera_depth_optical_frame";
-  // 픽셀 → 3D (vlm/select). 실기 D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
+  // 픽셀 → 3D (vlm/step 의 pick · vlm/detect). 실기 D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
   double camera_color_hfov_deg = 69.0;
   double camera_depth_hfov_deg = 87.0;
   double camera_depth_vfov_deg = 58.0;

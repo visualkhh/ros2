@@ -1,27 +1,21 @@
 import { button, buttonRow, element, row, select, setLevel } from './util.js';
 
-// AI 패널: 사람 명령 → prompt_input → coordinator (LLM 해석 → 계획 단계 → 실행).
-//   보는 것: 지금 작업(문장·상태·진행) · 계획 단계(coordinator/plan) · 미리 보기 · 알림 · 기록 · AI 서버 · 스킬 · 로봇 상태
+// AI 패널: 사람 명령 → prompt_input → coordinator (LLM → task 목록, VLM → step, VLA → 행동).
+//   보는 것: 지금 job(문장·상태·진행) · task/step 트리(coordinator/job) · 미리 보기 · 알림 · 기록 · AI 서버 · 어휘 · 로봇 상태
 //   하는 것: 미리 보기(실행 없이 계획만) · 실행 · 작업 취소(지금 작업만) · 비상 정지(작업 취소 + 모든 동작 정지)
 // 브라우저는 srf 서비스를 직접 못 부르므로 viz-web RPC(prompt/submit|preview|cancel|stop)를 거친다.
 
 const STAGES = {
-  queued: '대기', thinking: 'LLM 해석 중', plan: '해석 완료', executing: '실행 중', dancing: '춤',
-  moveit: '팔 이동', navigating: '이동 중', selecting: 'VLM 고르는 중', picking: 'VLA 집기',
-  placing: 'VLA 넣기', placed: '넣음', vla: 'VLA', mapping: 'SLAM 지도 시작', exploring: '탐사 주행',
-  observing: 'VLM 관찰', notice: '알림', done: '완료', error: '실패', cancelled: '취소됨', hold: '보류',
-  sequence: '여러 단계', step_done: '단계 완료', pressing: '호출 버튼 누르기',
+  queued: '대기', planning: 'LLM 계획 중', planned: '계획 완료', task: 'task 시작', step: 'step 실행',
+  progress: '진행', notice: '알림', done: '완료', failed: '실패', cancelled: '취소됨',
 };
-const FINAL = new Set(['done', 'error', 'cancelled', 'hold']);
-const LEVEL = { done: 'ok', error: 'bad', hold: 'bad', cancelled: 'warn' };
-const STEP_ICON = { pending: '○', running: '▶', done: '✓', failed: '✗', skipped: '–', cancelled: '■', hold: '‖' };
-const STEP_COLOR = {
-  running: 'var(--warn)', done: 'var(--accent)', failed: 'var(--bad)', hold: 'var(--bad)',
-  skipped: 'var(--muted)', cancelled: 'var(--muted)',
-};
+const FINAL = new Set(['done', 'failed', 'cancelled']);
+const LEVEL = { done: 'ok', failed: 'bad', cancelled: 'warn' };
+const ICON = { pending: '○', running: '▶', done: '✓', failed: '✗', skipped: '–', cancelled: '■' };
+const COLOR = { running: 'var(--warn)', done: 'var(--accent)', failed: 'var(--bad)', skipped: 'var(--muted)', cancelled: 'var(--muted)' };
 const EXAMPLES = [
-  '주변을 둘러보며 환경을 조사해', '지금까지 한 거 저장해', '여기를 충전소로 기억해', '지금 위치를 초기 위치로 기억해',
-  '충전소로 이동해', '처음 위치로 돌아가', '전부 분리수거해', '앞으로 50센티 가', '앞에 뭐가 보여?', '춤춰',
+  '전부 분리수거해', '캔 분리수거하고 다 끝나면 리필 요청해', '분리수거하다가 통이 꽉 차면 치워 달라고 요청해', '앞에 뭐가 보여?',
+  '주변을 둘러보며 환경을 조사해', '지금까지 한 거 저장해', '여기를 충전소로 기억해', '작업 매트로 가', '앞으로 50센티 가', '춤춰',
 ];
 
 function title(parent, text) {
@@ -31,58 +25,62 @@ function title(parent, text) {
   return node;
 }
 
-function detailText(detail) {
-  if (detail === undefined || detail === null || detail === '') return '';
-  if (typeof detail !== 'object') return String(detail);
-  return Object.entries(detail).map(([k, v]) => `${k}=${typeof v === 'number' ? Number(v.toFixed(2)) : v}`).join(' ');
+function describe(item) {
+  if (!item || typeof item !== 'object') return String(item ?? '');
+  const name = item.task || item.step || '?';
+  const args = Object.entries(item).filter(([k]) => k !== 'task' && k !== 'step' && k !== 'target_xyz')
+    .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`);
+  return [name, ...args].join(' ');
 }
 
-// 단계 목록: [{name, state, detail?}] (미리 보기는 이름만)
-function renderSteps(list, steps) {
+function line(text, state, indent = 0) {
+  const node = element('div');
+  node.style.cssText = `display:flex; gap:6px; padding:1px 0 1px ${indent}px;`;
+  const icon = element('span', '', ICON[state] || '○');
+  icon.style.color = COLOR[state] || 'var(--muted)';
+  icon.style.width = '1em';
+  const label = element('span', '', text);
+  if (state === 'running') label.style.color = 'var(--warn)';
+  node.append(icon, label);
+  return node;
+}
+
+// job: {text, state, tasks:[{text, state, error?, detail?, steps:[{text, state, source, result?}]}]}
+function renderJob(list, tasks) {
   list.replaceChildren();
-  if (!steps || steps.length === 0) {
+  if (!tasks || tasks.length === 0) {
     list.append(element('div', 'muted', '-'));
     return;
   }
-  steps.forEach((step, index) => {
-    const item = typeof step === 'string' ? { name: step, state: 'pending' } : step;
-    const line = element('div');
-    line.style.display = 'flex';
-    line.style.gap = '6px';
-    line.style.padding = '1px 0';
-    const icon = element('span', '', STEP_ICON[item.state] || '○');
-    icon.style.color = STEP_COLOR[item.state] || 'var(--muted)';
-    icon.style.width = '1em';
-    const text = element('span', '', `${index + 1}. ${item.name}`);
-    if (item.state === 'running') text.style.color = 'var(--warn)';
-    line.append(icon, text);
-    const detail = detailText(item.detail);
-    if (detail) {
-      const small = element('span', 'muted', detail);
-      small.style.fontSize = '11px';
-      line.append(small);
+  tasks.forEach((task, index) => {
+    const text = task.text || describe(task.task || task);
+    const head = line(`${index + 1}. ${text}`, task.state || 'pending');
+    if (task.error) head.append(element('span', 'muted', `· ${task.error}`));
+    if (task.detail?.answer) head.append(element('span', 'muted', `· ${task.detail.answer}`));
+    list.append(head);
+    for (const step of task.steps || []) {
+      const node = line(step.text || describe(step.step), step.state, 18);
+      if (step.source && step.source !== 'model') node.append(element('span', 'muted', `(${step.source})`));
+      if (step.result?.error) node.append(element('span', 'muted', `· ${step.result.error}`));
+      list.append(node);
     }
-    list.append(line);
   });
 }
 
-// 진행 중 한 줄: 단계별로 사람이 읽을 정보
+// 진행 한 줄: 사람이 읽을 정보
 function progressText(event) {
   const parts = [STAGES[event.stage] || event.stage];
-  if (event.tool) parts.push(event.tool);
-  if (event.marker) parts.push(event.marker);
+  if (event.stage === 'task' && event.task) parts.push(describe(event.task));
+  if (event.stage === 'step' && event.step) parts.push(describe(event.step), event.source ? `(${event.source})` : '');
+  if (event.navigate) parts.push(`이동 ${event.navigate}`);
   if (event.remaining !== undefined) parts.push(`남은 ${Number(event.remaining).toFixed(1)} m`);
-  if (event.stage === 'sequence') parts.push(`${event.index}/${event.of} ${event.step?.intent || ''}`);
-  if (event.button) parts.push(event.button);
-  if (event.stage === 'observing') {
-    parts.push(`#${event.round ?? '-'}`);
-    if (event.added !== undefined) parts.push(`새 ${event.added} · 갱신 ${event.updated} · 마커 ${event.markers}`);
-  }
-  if (event.distance !== undefined) parts.push(`${Number(event.distance).toFixed(2)} m`);
-  if (event.degrees !== undefined && event.stage === 'done') parts.push(`${Number(event.degrees).toFixed(0)}°`);
-  if (event.name && event.tool !== event.name) parts.push(event.name);
-  if (event.answer) parts.push(event.answer);
+  if (event.vla) parts.push(`VLA ${event.vla.kind || ''} #${event.vla.step ?? '-'}`);
+  if (event.explore) parts.push(typeof event.explore === 'object' ? `탐사 ${JSON.stringify(event.explore)}` : `탐사 ${event.explore}`);
+  if (event.moveit) parts.push(`팔 ${event.moveit}`);
+  if (event.behavior) parts.push(event.behavior);
+  if (event.rejected) parts.push(`거부됨: ${event.rejected}`);
   if (event.message) parts.push(event.message);
+  if (event.answer) parts.push(event.answer);
   if (event.error) parts.push(event.error);
   return parts.filter(Boolean).join(' · ');
 }
@@ -121,31 +119,22 @@ export function init(host) {
   body.append(examples);
   const reply = row(body, '응답');
 
-  // ---- 지금 작업 ----
+  // ---- 지금 job ----
   title(body, '지금 작업');
-  // 상태·진행·해석이 어느 명령에 대한 것인지 한눈에 보이게 명령을 헤더로 둔다.
-  const taskHead = element('div');
-  taskHead.style.cssText =
+  const jobHead = element('div');
+  jobHead.style.cssText =
     'font-weight:600; padding:2px 0 4px; border-bottom:1px solid var(--line); margin-bottom:4px; color:var(--text);';
-  taskHead.textContent = '아직 작업 없음';
-  body.append(taskHead);
-  let activeTaskId = null;
-  let activeTaskText = '';
-  const setTask = (id, text) => {
-    if (id !== undefined && id !== null) activeTaskId = id;
-    if (text) activeTaskText = text;
-    taskHead.textContent = activeTaskId === null ? '아직 작업 없음' : `#${activeTaskId} ${activeTaskText}`.trim();
-  };
+  jobHead.textContent = '아직 작업 없음';
+  body.append(jobHead);
+  let activeGoal = null;
   const stateRow = row(body, '상태');
   const progressRow = row(body, '진행');
   progressRow.classList.add('nowrap');
-  const planRow = row(body, '해석');
-  planRow.classList.add('nowrap');
-  title(body, '계획 단계');
-  const stepList = element('div');
-  stepList.style.fontSize = '12px';
-  body.append(stepList);
-  renderSteps(stepList, []);
+  title(body, 'task · step (LLM 이 task 를, VLM 이 step 을 만든다)');
+  const jobList = element('div');
+  jobList.style.fontSize = '12px';
+  body.append(jobList);
+  renderJob(jobList, []);
 
   // ---- 미리 보기 ----
   const previewBox = element('div');
@@ -227,12 +216,13 @@ export function init(host) {
     });
     await refresh();
   };
+  bindModelPicker(select(row(body, 'LLM model')), 'llm/models', 'llm/model', 'LLM');
   bindModelPicker(select(row(body, 'VLM model')), 'vlm/models', 'vlm/model', 'VLM');
   bindModelPicker(select(row(body, 'VLA model')), 'vla/models', 'vla/model', 'VLA');
 
   // ---- 스킬 (접기) ----
   const skillsBox = element('details');
-  skillsBox.append(element('summary', 'muted', '스킬 (LLM 이 고를 수 있는 것)'));
+  skillsBox.append(element('summary', 'muted', '어휘 (LLM 이 고르는 task · VLM 이 고르는 step)'));
   const skillList = element('div');
   skillList.style.fontSize = '11px';
   skillsBox.append(skillList);
@@ -272,8 +262,8 @@ export function init(host) {
     if (!text) return;
     previewText = text;
     previewBox.style.display = '';
-    setLevel(previewPlan, `"${text}" 해석 중…`, 'warn');
-    renderSteps(previewSteps, []);
+    setLevel(previewPlan, `"${text}" 계획 중…`, 'warn');
+    renderJob(previewSteps, []);
     try {
       await host.rpc('prompt/preview', { text });  // 결과는 이벤트 prompt/preview
     } catch (error) {
@@ -304,76 +294,68 @@ export function init(host) {
     if (event.text !== previewText) return;  // 이전 요청의 늦은 답
     const result = event.raw ? JSON.parse(event.raw) : event;
     if (!result.ok) {
-      setLevel(previewPlan, `해석 실패: ${result.error || '알 수 없음'}`, 'bad');
+      setLevel(previewPlan, `계획 실패: ${result.error || '알 수 없음'}`, 'bad');
+      renderJob(previewSteps, []);
       return;
     }
-    const unsupported = result.plan && result.plan.intent === 'unsupported';
-    setLevel(previewPlan, JSON.stringify(result.plan), unsupported ? 'bad' : 'ok');
-    renderSteps(previewSteps, result.steps);
+    setLevel(previewPlan, `task ${result.tasks.length}개 · ${result.model || ''}`, 'ok');
+    renderJob(previewSteps, result.tasks.map((task) => ({ task, state: 'pending' })));
   });
 
   // ---- 토픽 ----
-  host.onTopic('coordinator/plan', (message) => {
-    let plan;
-    try { plan = JSON.parse(message.data); } catch { return; }
-    if (plan.task_id !== undefined && plan.task_id !== null) {
-      const same = activeTaskId !== null && String(plan.task_id) === String(activeTaskId);
-      // 래치된 지난 작업의 계획(끝난 상태)은 현재 작업 화면에 섞지 않는다.
-      if (!same && plan.state !== 'running') return;
-      setTask(plan.task_id, plan.text);
-    }
-    setTask(plan.task_id, plan.text);
-    renderSteps(stepList, plan.steps);
-    setLevel(planRow, plan.args ? JSON.stringify(plan.args) : '-', plan.intent === 'unsupported' ? 'bad' : '');
+  host.onTopic('coordinator/job', (message) => {
+    let job;
+    try { job = JSON.parse(message.data); } catch { return; }
+    if (!job.goal_id) return;
+    activeGoal = job.goal_id;
+    jobHead.textContent = job.text || '-';
+    setLevel(stateRow, STAGES[job.state] || job.state || '-', LEVEL[job.state] || (FINAL.has(job.state) ? '' : 'warn'));
+    renderJob(jobList, job.tasks);
   }, { kind: 2, qos: 'latched' });
 
   // 진행·결과는 coordinator/status (사람이 보낸 것·스케줄이 보낸 것 모두)
   host.onTopic('coordinator/status', (message) => {
     let event;
     try { event = JSON.parse(message.data); } catch { return; }
-    if (event.stage === 'steps') return;  // 단계는 coordinator/plan 으로 그린다
-    const sameTask = event.task_id === undefined || activeTaskId === null || String(event.task_id) === String(activeTaskId);
-    if (!sameTask) {
-      // 새 작업: 지난 작업의 해석·계획·진행이 새 명령 밑에 남지 않게 지운다.
-      setLevel(planRow, '-');
-      renderSteps(stepList, []);
-      setLevel(stateRow, '-');
-      setLevel(progressRow, '-');
+    if (event.goal_id && activeGoal && event.goal_id !== activeGoal && event.stage === 'planning') {
+      renderJob(jobList, []);  // 새 job: 지난 것이 남지 않게
     }
-    setTask(event.task_id, event.text);
-    const id = event.task_id ? `#${event.task_id} ` : '';
+    if (event.goal_id) activeGoal = event.goal_id;
+    if (event.text) jobHead.textContent = event.text;
     if (event.stage === 'notice') {
       host.toast?.(event.message || '알림');
-      addLog(`${id}알림 · ${event.message || ''}`);
+      addLog(`알림 · ${event.message || ''}`);
       return;
     }
-    if (event.stage === 'plan' && event.plan) {
-      setLevel(planRow, JSON.stringify(event.plan), event.plan.intent === 'unsupported' ? 'bad' : '');
-    }
-    setLevel(stateRow, STAGES[event.stage] || event.stage || '-', LEVEL[event.stage] || (FINAL.has(event.stage) ? '' : 'warn'));
-    setLevel(progressRow, progressText(event), event.error && !FINAL.has(event.stage) ? 'warn' : LEVEL[event.stage] || '');
+    setLevel(progressRow, progressText(event), FINAL.has(event.stage) ? LEVEL[event.stage] || '' : event.rejected ? 'warn' : '');
     if (FINAL.has(event.stage)) {
-      // 최종 답은 '응답' 줄에 남긴다. 어느 명령에 대한 답인지 같이 적는다.
-      const head = [event.task_id ? `#${event.task_id}` : '', event.text || ''].filter(Boolean).join(' ');
-      const prefix = head ? `${head} → ` : '';
+      setLevel(stateRow, STAGES[event.stage], LEVEL[event.stage] || '');
+      const prefix = event.text ? `${event.text} → ` : '';
       if (event.answer) setLevel(reply, `${prefix}답: ${event.answer}`, 'ok');
       else if (event.error) setLevel(reply, `${prefix}오류: ${event.error}`, 'bad');
-      else setLevel(reply, `${prefix}${STAGES[event.stage] || event.stage}`, LEVEL[event.stage] || '');
-      addLog(`${id}${event.text || ''} → ${progressText(event)}`);
+      else setLevel(reply, `${prefix}${STAGES[event.stage]}`, LEVEL[event.stage] || '');
+      addLog(`${event.text || ''} → ${STAGES[event.stage]}${event.error ? ` · ${event.error}` : ''}`);
     }
   });
 
-  host.onTopic('coordinator/skills', (message) => {
-    let skills;
-    try { skills = JSON.parse(message.data); } catch { return; }
-    skillList.replaceChildren(...skills.map((skill) => {
-      const line = element('div');
-      line.style.padding = '1px 0';
-      const name = element('b', '', skill.name);
-      const args = Object.keys(skill.args || {});
-      line.append(name, document.createTextNode(`${args.length ? `(${args.join(', ')})` : ''} — ${skill.description}`));
-      return line;
-    }));
+  host.onTopic('coordinator/vocabulary', (message) => {
+    let vocabulary;
+    try { vocabulary = JSON.parse(message.data); } catch { return; }
+    const lines = [];
+    const add = (head, list) => {
+      lines.push(element('div', 'muted', head));
+      for (const item of list || []) {
+        const node = element('div');
+        node.style.padding = '1px 0';
+        const args = Object.keys(item.args || {});
+        node.append(element('b', '', item.name),
+                    document.createTextNode(`${item.kind ? ` [${item.kind}]` : ''}${args.length ? `(${args.join(', ')})` : ''} — ${item.description}`));
+        lines.push(node);
+      }
+    };
+    add('task (LLM)', vocabulary.tasks);
+    add('step (VLM)', vocabulary.steps);
+    skillList.replaceChildren(...lines);
   }, { kind: 2, qos: 'latched' });
 
   // 하위 노드 진행 (coordinator 가 부르는 nav·vla·pick·vlm)
@@ -389,7 +371,8 @@ export function init(host) {
   host.onTopic('vlm/status', (message) => {
     let event;
     try { event = JSON.parse(message.data); } catch { return; }
-    const detail = event.answer || event.error || '';
+    const first = event.steps && event.steps[0];
+    const detail = first ? `${event.source}: ${describe(first)}` : event.answer || event.error || '';
     setLevel(vlmRow, [event.stage, detail.slice(0, 90)].filter(Boolean).join(' · '),
              event.stage === 'error' ? 'bad' : event.stage === 'done' ? 'ok' : 'warn');
     vlmRow.title = detail;

@@ -1,18 +1,17 @@
-// coordinator 흐름 시험: prompt_input → coordinator → llm / vlm / vla / Nav.
-// 대역은 진짜 노드와 1:1 (같은 노드 이름·서비스·액션 이름, 각자 따로 교체 가능).
+// coordinator 흐름 시험: prompt_input → coordinator → llm/plan → vlm/step → vla/execute · Nav · 그 밖의 노드.
+// 대역은 진짜 노드와 1:1 (같은 노드·서비스·액션 이름). vlm 대역은 진짜 규칙 정책(ai::rule_steps)으로 작은 세계를 흉내 낸다.
 #include <algorithm>
 #include <atomic>
-#include <cstdio>
 #include <chrono>
+#include <cstdio>
 #include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
-#include "nodes/ai_context/ai_context_node.hpp"
+#include "nodes/ai/step_policy.hpp"
 #include "nodes/coordinator/coordinator.hpp"
-#include "nodes/llm/llm.hpp"
 #include "nodes/prompt_input/prompt_input.hpp"
 #include "srf/action.hpp"
 #include "srf/context.hpp"
@@ -30,54 +29,90 @@ using StringServer = srf::ActionServer<srf::msgs::String, srf::msgs::String, srf
 using NavServer = srf::ActionServer<srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback,
                                     srf::msgs::nav2::NavigateToPoseResult>;
 
-// llm 노드 대역: llm/parse (action) 가 정해진 plan 을 돌려준다
+srf::Json J(const std::string& text) { return srf::Json::parse(text).value_or(srf::Json()); }
+
+// llm 대역: llm/plan 이 준비된 task 목록을 차례로 (마지막 것은 계속) 돌려주고 goal 을 기록한다
 struct FakeLlm : srf::Node {
   std::mutex mutex;
-  std::string plan;
+  std::deque<std::string> answers;
+  std::vector<srf::Json> goals;
   std::unique_ptr<StringServer> server;
-  explicit FakeLlm(srf::Context& c, std::string p) : Node(c, "llm"), plan(std::move(p)) {
-    server = std::make_unique<StringServer>(c, "llm/parse", [this](auto& handle) {
+  explicit FakeLlm(srf::Context& c, std::string tasks) : Node(c, "llm") {
+    answers.push_back(std::move(tasks));
+    server = std::make_unique<StringServer>(c, "llm/plan", [this](auto& handle) {
       handle.publish_feedback(srf::msgs::String{R"({"stage":"thinking"})"});
       std::lock_guard<std::mutex> lock(mutex);
-      return srf::msgs::String{"{\"ok\":true,\"source\":\"llm\",\"model\":\"fake\",\"plan\":" + plan + "}"};
+      goals.push_back(J(handle.goal().data));
+      const std::string tasks = answers.front();
+      if (answers.size() > 1) answers.pop_front();
+      return srf::msgs::String{R"({"ok":true,"model":"fake","tasks":)" + tasks + "}"};
     });
   }
-  void set(std::string p) {
+  void set(std::string tasks) {
     std::lock_guard<std::mutex> lock(mutex);
-    plan = std::move(p);
+    answers = {std::move(tasks)};
   }
 };
 
-// vlm 노드 대역: vlm/select (action) 가 준비된 답을 차례로 돌려준다
+// vlm 대역: vlm/step = 진짜 규칙 정책 + 작은 세계 (매트 위 물품 목록, 마지막으로 간 마커, 바구니 크기).
+//   scripted 가 있으면 그 결과를 먼저 그대로 돌려준다 (모델이 이상한 답을 낸 경우).
 struct FakeVlm : srf::Node {
   std::mutex mutex;
-  std::deque<std::string> answers;
+  std::vector<std::string> items;
+  int capacity = 5;
+  std::deque<std::string> scripted;
+  std::vector<srf::Json> goals;
   std::unique_ptr<StringServer> server;
-  std::unique_ptr<StringServer> query;
-  std::string query_answer = "yes";
-  std::string pick_answer = "yes";
-  std::string place_answer = "yes";
-  explicit FakeVlm(srf::Context& c, std::deque<std::string> a) : Node(c, "vlm"), answers(std::move(a)) {
-    server = std::make_unique<StringServer>(c, "vlm/select", [this](auto&) {
+  FakeVlm(srf::Context& c, std::vector<std::string> on_mat) : Node(c, "vlm"), items(std::move(on_mat)) {
+    server = std::make_unique<StringServer>(c, "vlm/step", [this](auto& handle) {
       std::lock_guard<std::mutex> lock(mutex);
-      std::string answer = answers.empty() ? R"({"decision":"hold","reason":"absent"})" : answers.front();
-      if (!answers.empty()) answers.pop_front();
-      return srf::msgs::String{answer};
-    });
-    query = std::make_unique<StringServer>(c, "vlm/query", [this](auto& handle) {
-      std::lock_guard<std::mutex> lock(mutex);
-      const std::string question = handle.goal().data;
-      if (question.find("holding") != std::string::npos) return srf::msgs::String{pick_answer};
-      if (question.find("inside") != std::string::npos) return srf::msgs::String{place_answer};
-      return srf::msgs::String{query_answer};
+      const srf::Json goal = J(handle.goal().data);
+      goals.push_back(goal);
+      if (!scripted.empty()) {
+        const std::string out = scripted.front();
+        scripted.pop_front();
+        return srf::msgs::String{out};
+      }
+      srf::Json obs = srf::Json::object();
+      obs["near"] = "";
+      std::vector<std::string> left = items;
+      for (const auto& h : goal["history"].as_array()) {
+        if (!h["ok"].as_bool()) continue;
+        const auto& s = h["step"];
+        if (s["step"].as_string() == "navigate") obs["near"] = s["marker"];
+        if (s["step"].as_string() == "pick") {
+          const auto it = std::find(left.begin(), left.end(), s["category"].as_string());
+          if (it != left.end()) left.erase(it);
+        }
+      }
+      obs["objects"] = srf::Json::array();
+      for (std::size_t i = 0; i < left.size(); ++i) {
+        srf::Json o = srf::Json::object();
+        o["category"] = left[i];
+        o["bbox"] = J("[0,0,10," + std::to_string(500 + i) + "]");
+        obs["objects"].push(o);
+      }
+      for (const char* bin : {"bin_can", "bin_pet", "bin_paper"}) obs["bins"][bin]["capacity"] = capacity;
+      srf::Json steps = srf_recycling_ws::ai::rule_steps(goal["task"], goal["history"], obs);
+      srf::Json fixed = srf::Json::array();
+      for (std::size_t i = 0; i < steps.as_array().size(); ++i) {
+        srf::Json s = steps.as_array()[i];
+        if (i == 0 && s["step"].as_string() == "pick") s["target_xyz"] = J("[0.2,0.0,0.03]");
+        fixed.push(std::move(s));
+      }
+      srf::Json out = srf::Json::object();
+      out["ok"] = true;
+      out["source"] = "rule";
+      out["steps"] = fixed;
+      return srf::msgs::String{out.dump()};
     });
   }
 };
 
-// vla 노드 대역: vla/execute goal 을 기록하고 성공
+// vla 대역: vla/execute goal 을 기록하고 성공 (fail_next 만큼 실패)
 struct FakeVla : srf::Node {
   std::mutex mutex;
-  std::vector<std::string> goals;
+  std::vector<srf::Json> goals;
   int fail_next = 0;
   std::unique_ptr<StringServer> server;
   explicit FakeVla(srf::Context& c) : Node(c, "vla") {
@@ -85,7 +120,7 @@ struct FakeVla : srf::Node {
       bool fail = false;
       {
         std::lock_guard<std::mutex> lock(mutex);
-        goals.push_back(handle.goal().data);
+        goals.push_back(J(handle.goal().data));
         if (fail_next > 0) {
           --fail_next;
           fail = true;
@@ -95,9 +130,18 @@ struct FakeVla : srf::Node {
       return srf::msgs::String{fail ? R"({"ok":false,"error":"injected"})" : R"({"ok":true})"};
     });
   }
+  std::vector<std::string> kinds() {
+    std::lock_guard<std::mutex> lock(mutex);
+    std::vector<std::string> out;
+    for (const auto& g : goals) {
+      const auto& s = g["step"];
+      out.push_back(s["step"].as_string() + (s["step"].as_string() == "press" ? ":" + s["button"].as_string() : ""));
+    }
+    return out;
+  }
 };
 
-// bt_navigator 대역: navigate_to_pose 를 기록하고 성공
+// bt_navigator 대역: navigate_to_pose 의 x 를 기록하고 성공
 struct FakeNav : srf::Node {
   std::mutex mutex;
   std::vector<double> xs;
@@ -111,103 +155,24 @@ struct FakeNav : srf::Node {
   }
 };
 
-srf::msgs::MapMarkers markers() {
-  srf::msgs::MapMarkers m;
-  m.header.frame_id = "map";
-  for (const auto& [name, x] : std::vector<std::pair<std::string, double>>{
-           {"work_mat_approach", 1.0}, {"bin_can_approach", 2.0}, {"bin_pet_approach", 3.0}}) {
-    srf::msgs::MapMarker marker;
-    marker.name = name;
-    marker.kind = "waypoint";
-    marker.pose.position.x = x;
-    marker.pose.orientation.w = 1.0;
-    m.markers.push_back(marker);
-  }
-  return m;
-}
-
-// prompt/status 에서 끝(done/error/hold) 이 올 때까지
-std::string run_prompt(srf::Context& context, const std::string& text) {
-  static std::atomic<int> calls{0};
-  srf::Node client(context, "test_client_" + std::to_string(calls++));
+// robot_status 대역: buzzer/melody 를 기록
+struct FakeBuzzer : srf::Node {
   std::mutex mutex;
-  std::string final_status;
-  auto sub = client.subscribe<srf::msgs::String>("prompt/status", [&](const srf::msgs::String& m) {
-    if (m.data.find("\"stage\":\"done\"") != std::string::npos || m.data.find("\"stage\":\"error\"") != std::string::npos ||
-        m.data.find("\"stage\":\"hold\"") != std::string::npos ||
-        m.data.find("\"stage\":\"unverified\"") != std::string::npos) {
+  std::vector<std::string> melodies;
+  explicit FakeBuzzer(srf::Context& c) : Node(c, "robot_status") {
+    create_service<srf::msgs::String, srf::msgs::TriggerResponse>("buzzer/melody", [this](const srf::msgs::String& m) {
       std::lock_guard<std::mutex> lock(mutex);
-      final_status = m.data;
-    }
-  });
-  const auto accepted = context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{text});
-  CHECK((accepted.data.find("\"accepted\":true") != std::string::npos));
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (std::chrono::steady_clock::now() < deadline) {
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      if (!final_status.empty()) return final_status;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      melodies.push_back(m.data);
+      return srf::msgs::TriggerResponse{true, "ok"};
+    });
   }
-  return {};
-}
+  bool played(const std::string& melody) {
+    std::lock_guard<std::mutex> lock(mutex);
+    return std::find(melodies.begin(), melodies.end(), melody) != melodies.end();
+  }
+};
 
-}  // namespace
-
-SRF_TEST(coordinator_sort_until_absent) {
-  srf::Context context;
-  srf::Node map(context, "map_marker");
-  map.publish<srf::msgs::MapMarkers>("map_markers", markers(), srf::QOS_LATCHED);
-  FakeLlm llm(context, R"({"intent":"sort","target":"can"})");
-  FakeVlm vlm(context, {R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})",
-                        R"({"decision":"select","reason":"ok","target":{"category":"can","label":"tuna","bbox":[1,2,3,4]},"target_xyz":[0.25,0.05,0.02]})",
-                        R"({"decision":"hold","reason":"absent"})"});
-  FakeVla vla(context);
-  FakeNav nav(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-  const std::string status = run_prompt(context, "캔 넣어");
-  CHECK((status.find("\"stage\":\"done\"") != std::string::npos));
-  const auto result = srf::Json::parse(status).value_or(srf::Json());
-  CHECK_NEAR(2.0, result["placed"]["can"].as_double(), 1e-9);
-  CHECK_EQ(std::string("absent"), result["finished"].as_string());
-  // 순서: 매트 → 집기 → 바구니 → 넣기 (×2) → 매트 (없음)
-  CHECK_EQ(std::size_t{4}, vla.goals.size());
-  const auto pick = srf::Json::parse(vla.goals[0]).value_or(srf::Json());
-  const auto place = srf::Json::parse(vla.goals[1]).value_or(srf::Json());
-  CHECK_EQ(std::string("pick"), pick["kind"].as_string());
-  CHECK_NEAR(0.2, pick["target_xyz"].as_array().at(0).as_double(), 1e-9);
-  CHECK_NEAR(0.03, pick["target_xyz"].as_array().at(2).as_double(), 1e-9);
-  CHECK_EQ(std::string("place"), place["kind"].as_string());
-  CHECK_EQ(std::string("bin_can"), place["bin"].as_string());
-  const std::vector<double> expected{1.0, 2.0, 1.0, 2.0, 1.0};
-  CHECK((nav.xs == expected));
-}
-
-SRF_TEST(coordinator_hold_blocks_vla) {
-  srf::Context context;
-  srf::Node map(context, "map_marker");
-  map.publish<srf::msgs::MapMarkers>("map_markers", markers(), srf::QOS_LATCHED);
-  FakeLlm llm(context, R"({"intent":"sort","target":"pet"})");
-  FakeVlm vlm(context, {R"({"decision":"hold","reason":"ambiguous","answer":"..."})"});
-  FakeVla vla(context);
-  FakeNav nav(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-  const std::string status = run_prompt(context, "페트병 치워");
-  CHECK((status.find("\"stage\":\"hold\"") != std::string::npos));
-  CHECK((status.find("\"reason\":\"ambiguous\"") != std::string::npos));
-  CHECK(vla.goals.empty());  // 보류면 뒤 동작(집기)을 하지 않는다
-}
-
-namespace {
-
-// map_catalog 대역: set_slam_mode·save_map 을 기록
+// map_catalog 대역: set_slam_mode · save_map 을 기록
 struct FakeMapCatalog : srf::Node {
   std::mutex mutex;
   std::vector<std::string> modes;
@@ -229,7 +194,7 @@ struct FakeMapCatalog : srf::Node {
   }
 };
 
-// explore(FrontierExplorer) 대역: ticks × 0.1초 돌다가 끝 (프론티어가 없어짐 = 닫힌 공간)
+// explore 대역: ticks × 0.1초 돌다가 끝 (프론티어가 없어짐 = 닫힌 공간)
 struct FakeExplorer : srf::Node {
   std::unique_ptr<StringServer> server;
   std::atomic<bool> cancelled{false};
@@ -248,7 +213,7 @@ struct FakeExplorer : srf::Node {
   }
 };
 
-// vlm 대역: vlm/detect 가 캔(조금씩 다른 위치로 여러 번)과 페트를 본다
+// vlm 대역 (탐사용): vlm/detect 가 캔(조금씩 다른 위치로 여러 번)과 페트를 본다
 struct FakeVlmDetect : srf::Node {
   std::atomic<int> calls{0};
   std::unique_ptr<StringServer> server;
@@ -257,394 +222,15 @@ struct FakeVlmDetect : srf::Node {
       const int n = calls++;
       const double jitter = 0.05 * (n % 3);
       srf::Json out = srf::Json::object();
-      srf::Json can = srf::Json::object();
-      can["category"] = "can";
-      can["label"] = "cola";
-      can["map_xyz"].push(2.0 + jitter);
-      can["map_xyz"].push(1.0);
-      can["map_xyz"].push(0.05);
-      out["objects"].push(can);
-      if (n > 0) {
-        srf::Json pet = srf::Json::object();
-        pet["category"] = "pet";
-        pet["label"] = "water";
-        pet["map_xyz"].push(4.0);
-        pet["map_xyz"].push(3.0);
-        pet["map_xyz"].push(0.1);
-        out["objects"].push(pet);
-      }
+      out["objects"] = srf::Json::array();
+      out["objects"].push(J(R"({"category":"can","label":"cola","map_xyz":[)" + std::to_string(2.0 + jitter) + R"(,1.0,0.05]})"));
+      if (n > 0) out["objects"].push(J(R"({"category":"pet","label":"water","map_xyz":[4.0,3.0,0.1]})"));
       return srf::msgs::String{out.dump()};
     });
   }
 };
 
-}  // namespace
-
-namespace {
-
-// robot_status 대역: buzzer/melody 를 기록
-struct FakeBuzzer : srf::Node {
-  std::mutex mutex;
-  std::vector<std::string> melodies;
-  explicit FakeBuzzer(srf::Context& c) : Node(c, "robot_status") {
-    create_service<srf::msgs::String, srf::msgs::TriggerResponse>("buzzer/melody", [this](const srf::msgs::String& m) {
-      std::lock_guard<std::mutex> lock(mutex);
-      melodies.push_back(m.data);
-      return srf::msgs::TriggerResponse{true, "ok"};
-    });
-  }
-};
-
-}  // namespace
-
-SRF_TEST(coordinator_explore_maps_and_marks_what_vlm_sees) {
-  srf::Context context;
-  FakeBuzzer buzzer(context);
-  FakeLlm llm(context, R"({"intent":"explore"})");
-  FakeMapCatalog catalog(context);
-  FakeExplorer explorer(context);
-  FakeVlmDetect vlm(context);
-  srf::nodes::MapMarker markers(context, "map_marker");  // 진짜 지도 마커 노드
-  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.3}});
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-  const std::string status = run_prompt(context, "주변을 둘러보며 환경을 조사해");
-  const auto result = srf::Json::parse(status).value_or(srf::Json());
-  CHECK_EQ(std::string("done"), result["stage"].as_string());
-  CHECK_EQ(std::string("complete"), result["explore"]["reason"].as_string());
-  {
-    std::lock_guard<std::mutex> lock(catalog.mutex);
-    CHECK((catalog.modes == std::vector<std::string>{"mapping"}));  // SLAM 지도 만들기로
-  }
-  // 캔은 여러 번 봤어도 마커 하나 (가까운 같은 종류는 합친다), 페트는 따로
-  const auto all = markers.markers();
-  CHECK_EQ(std::size_t{2}, all.markers.size());
-  const auto* can = srf::nodes::find_marker(all, "seen_can_1");
-  const auto* pet = srf::nodes::find_marker(all, "seen_pet_2");
-  CHECK(can != nullptr);
-  CHECK(pet != nullptr);
-  if (can != nullptr) {
-    CHECK(srf::nodes::marker_property_number(can->properties, "seen").value_or(0) >= 2);
-    CHECK_NEAR(1.0, can->pose.position.y, 1e-9);
-    CHECK(can->pose.position.x > 1.99 && can->pose.position.x < 2.11);  // 본 위치들의 평균
-    CHECK_EQ(std::string("observed"), can->kind);
-  }
-  CHECK(vlm.calls.load() >= 2);
-  {
-    std::lock_guard<std::mutex> lock(catalog.mutex);
-    CHECK_EQ(std::size_t{1}, catalog.saved.size());  // 닫힌 공간(complete) → 자동 저장
-  }
-  CHECK(!result["saved"].as_string().empty());
-  std::lock_guard<std::mutex> lock(buzzer.mutex);
-  CHECK((std::find(buzzer.melodies.begin(), buzzer.melodies.end(), "success") != buzzer.melodies.end()));  // 알림
-}
-
-namespace {
-
-void publish_robot_at(srf::Node& node, double x, double y) {
-  srf::msgs::TFMessage tf;
-  srf::msgs::TransformStamped t;
-  t.header = srf::msgs::Header{0.0, "map"};
-  t.child_frame_id = "base_footprint";
-  t.transform.translation = {x, y, 0.0};
-  t.transform.rotation.w = 1.0;
-  tf.transforms.push_back(t);
-  node.publish("tf_static", tf, srf::QOS_LATCHED);
-}
-
-}  // namespace
-
-SRF_TEST(coordinator_remember_place_then_go_to_with_plan_steps) {
-  srf::Context context;
-  srf::Node world(context, "world");
-  publish_robot_at(world, 1.5, -2.0);
-  FakeLlm llm(context, R"({"intent":"remember_place","name":"start"})");
-  FakeNav nav(context);
-  srf::nodes::MapMarker markers(context, "map_marker");
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::mutex mutex;
-  srf::Json last_plan;
-  srf::Node viewer(context, "viewer");
-  auto sub = viewer.subscribe<srf::msgs::String>("coordinator/plan", [&](const srf::msgs::String& m) {
-    std::lock_guard<std::mutex> lock(mutex);
-    last_plan = srf::Json::parse(m.data).value_or(srf::Json());
-  }, srf::QOS_LATCHED);
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
-
-  // "지금 위치를 기억해" → 지금 TF 위치에 마커
-  CHECK_EQ(std::string("done"), srf::Json::parse(run_prompt(context, "지금 위치를 start로 기억해")).value_or(srf::Json())["stage"].as_string());
-  const auto remembered = markers.markers();  // 값으로 받아 둔다 (임시 객체 안을 가리키지 않게)
-  const auto* start = srf::nodes::find_marker(remembered, "start");
-  CHECK(start != nullptr);
-  if (start != nullptr) {
-    CHECK_NEAR(1.5, start->pose.position.x, 1e-9);
-    CHECK_NEAR(-2.0, start->pose.position.y, 1e-9);
-  }
-  // "start 로 가" → 그 마커로 Nav
-  publish_robot_at(world, 5.0, 5.0);
-  llm.set(R"({"intent":"go_to","name":"start"})");
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));  // coordinator 가 map_markers 를 받게
-  CHECK_EQ(std::string("done"), srf::Json::parse(run_prompt(context, "start 로 가")).value_or(srf::Json())["stage"].as_string());
-  {
-    std::lock_guard<std::mutex> lock(nav.mutex);
-    CHECK_EQ(std::size_t{1}, nav.xs.size());
-    if (!nav.xs.empty()) CHECK_NEAR(1.5, nav.xs.back(), 1e-9);
-  }
-  // 계획 목록: 단계 두 개가 다 끝남
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  std::lock_guard<std::mutex> lock(mutex);
-  CHECK_EQ(std::string("go_to"), last_plan["intent"].as_string());
-  CHECK_EQ(std::string("done"), last_plan["state"].as_string());
-  CHECK_EQ(std::size_t{2}, last_plan["steps"].as_array().size());
-  for (const auto& item : last_plan["steps"].as_array()) CHECK_EQ(std::string("done"), item["state"].as_string());
-}
-
-SRF_TEST(coordinator_new_command_preempts_running_task) {
-  srf::Context context;
-  FakeLlm llm(context, R"({"intent":"explore"})");
-  FakeMapCatalog catalog(context);
-  FakeExplorer explorer(context, 100);  // 10초 탐사
-  FakeVlmDetect vlm(context);
-  srf::nodes::MapMarker markers(context, "map_marker");
-  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.2}});
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(150));
-  CHECK((context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"탐사해"})
-             .data.find("\"accepted\":true") != std::string::npos));
-  std::this_thread::sleep_for(std::chrono::milliseconds(800));
-  // 탐사 중 "지금까지 한 거 저장해" → 탐사를 멈추고 저장
-  llm.set(R"({"intent":"save_map","name":"half"})");
-  (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit",
-                                                                       srf::msgs::String{"지금까지 한 거 저장해"});
-  bool saved = false;
-  for (int i = 0; i < 100 && !saved; ++i) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    std::lock_guard<std::mutex> lock(catalog.mutex);
-    saved = !catalog.saved.empty();  // 규칙 저장은 이름을 비우면 자동 이름
-  }
-  CHECK(saved);
-  // 저장이 먼저 끝나고 탐사 취소 콜백이 조금 늦게 도착할 수 있다 → 취소도 잠깐 기다린다.
-  bool cancelled = explorer.cancelled.load();
-  for (int i = 0; i < 40 && !cancelled; ++i) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(25));
-    cancelled = explorer.cancelled.load();
-  }
-  CHECK(cancelled);  // 하던 탐사는 취소됐다
-}
-
-SRF_TEST(llm_system_prompt_has_skills_places_and_graph) {
-  srf::Context context;
-  srf::nodes::MapMarker markers(context, "map_marker");
-  srf_recycling_ws::AiContextNode ai_context(context, "scan", "camera/color/image_raw", "camera/depth/image_rect_raw");
-  srf_recycling_ws::Coordinator coordinator(context);  // coordinator/skills 를 낸다
-  srf_recycling_ws::Llm llm(context, "http://127.0.0.1:1", "gemma3:4b", 1.0, "camera/color/image_raw", false);
-  srf::msgs::MapMarkers place;
-  srf::msgs::MapMarker kitchen;
-  kitchen.name = "kitchen";
-  kitchen.kind = "place";
-  kitchen.pose.position = {3.0, 4.0, 0.0};
-  kitchen.pose.orientation.w = 1.0;
-  place.markers.push_back(kitchen);
-  markers.upsert(place);
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  srf::Node tf_source(context, "tf_source");
-  srf::msgs::TFMessage tf;
-  srf::msgs::TransformStamped t;
-  t.header = srf::msgs::Header{0.0, "map"};
-  t.child_frame_id = "base_footprint";
-  t.transform.translation = {2.5, 1.0, 0.0};
-  t.transform.rotation.w = 1.0;
-  tf.transforms.push_back(t);
-  tf_source.publish("tf_static", tf, srf::QOS_LATCHED);
-  // VLM 이 본 물체·지금 작업·지도도 같이 들어가야 한다
-  tf_source.publish("vlm/objects",
-                    srf::msgs::String{R"({"objects":[{"category":"can","label":"cola","bbox":[100,200,150,260],"base_xyz":[0.4,0.1,0.02],"map_xyz":[2.9,1.1,0.02]}]})"},
-                    srf::QOS_LATCHED);
-  tf_source.publish("coordinator/plan",
-                    srf::msgs::String{R"({"text":"캔 넣어","intent":"sort","state":"running","steps":[{"name":"작업 매트로 이동","state":"running"}]})"},
-                    srf::QOS_LATCHED);
-  srf::msgs::OccupancyGrid grid;
-  grid.info.resolution = 0.05;
-  grid.info.width = 200;
-  grid.info.height = 100;
-  tf_source.publish("map", grid, srf::QOS_LATCHED);
-  tf_source.publish("map_name", srf::msgs::String{"recycling_facility"}, srf::QOS_LATCHED);
-  std::this_thread::sleep_for(std::chrono::milliseconds(600));  // ai_context 5Hz
-  const std::string prompt = llm.system_prompt();
-  for (const char* expected : {"remember_place", "go_to", "explore", "save_map", "sort", "kitchen (place) at [3.00, 4.00]",
-                               "pose (map): x=2.50 y=1.00", "base_footprint<-map",
-                               "can cola bbox [100, 200, 150, 260] base_link [0.40, 0.10, 0.02] map [2.90, 1.10, 0.02]",
-                               "\"캔 넣어\" → sort · running", "[running] 작업 매트로 이동",
-                               "name: recycling_facility", "10.0 x 5.0 m",
-                               "actions:", "coordinator/task", "services:", "topics:", "nodes:"}) {
-    if (prompt.find(expected) == std::string::npos) std::fprintf(stderr, "프롬프트에 없음: %s\n", expected);
-    CHECK(prompt.find(expected) != std::string::npos);
-  }
-  const auto schema = llm.schema();
-  bool has_go_to = false, has_unsupported = false;
-  for (const auto& option : schema["anyOf"].as_array()) {
-    const std::string name = option["properties"]["intent"]["enum"].as_array().front().as_string();
-    has_go_to = has_go_to || name == "go_to";
-    has_unsupported = has_unsupported || name == "unsupported";
-    // intent 가 첫 키·첫 필수 → 모델이 무엇을 할지 먼저 고른다
-    CHECK_EQ(std::string("intent"), option["properties"].as_object().front().first);
-    CHECK_EQ(std::string("intent"), option["required"].as_array().front().as_string());
-    if (name == "drive") CHECK_EQ(std::string("direction"), option["required"].as_array().back().as_string());
-  }
-  CHECK(has_go_to && has_unsupported);
-  // LLM 서버가 없으면 규칙으로 넘어가지 않고 실패를 알린다
-  CHECK(!srf::Json::parse(llm.parse("앞으로 가")).value_or(srf::Json())["ok"].as_bool(true));
-}
-
-SRF_TEST(coordinator_preview_shows_steps_without_running) {
-  srf::Context context;
-  FakeLlm llm(context, R"({"intent":"explore"})");
-  FakeMapCatalog catalog(context);
-  FakeExplorer explorer(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto preview = srf::Json::parse(context.services()
-                                            .call<srf::msgs::String, srf::msgs::String>(
-                                                "prompt/preview", srf::msgs::String{"주변을 조사해"})
-                                            .data)
-                           .value_or(srf::Json());
-  CHECK(preview["ok"].as_bool());
-  CHECK_EQ(std::string("explore"), preview["plan"]["intent"].as_string());
-  CHECK_EQ(std::size_t{4}, preview["steps"].as_array().size());
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  std::lock_guard<std::mutex> lock(catalog.mutex);
-  CHECK(catalog.modes.empty());  // 실행하지 않았다 (SLAM 모드를 바꾸지 않음)
-}
-
-SRF_TEST(coordinator_rule_plan_overrides_llm_misroute) {
-  srf::Context context;
-  // LLM 은 일부러 전부 sort 로 오라우팅한다. 규칙이 먼저 잡아야 한다.
-  FakeLlm llm(context, R"({"intent":"sort","target":"can"})");
-  FakeMapCatalog catalog(context);
-  FakeExplorer explorer(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto preview = [&context](const std::string& text) {
-    return srf::Json::parse(context.services()
-                                .call<srf::msgs::String, srf::msgs::String>(
-                                    "prompt/preview", srf::msgs::String{text})
-                                .data)
-        .value_or(srf::Json());
-  };
-  const auto empty = preview("바구니 비워 달라고 해");
-  CHECK_EQ(std::string("request_empty"), empty["plan"]["intent"].as_string());
-  const auto save = preview("지금까지 한 거 저장해");
-  CHECK_EQ(std::string("save_map"), save["plan"]["intent"].as_string());
-  const auto dance = preview("춤춰");
-  CHECK_EQ(std::string("dance"), dance["plan"]["intent"].as_string());
-
-}
-
-SRF_TEST(coordinator_cancel_stops_current_task_only) {
-  srf::Context context;
-  FakeLlm llm(context, R"({"intent":"explore"})");
-  FakeMapCatalog catalog(context);
-  FakeExplorer explorer(context, 100);
-  FakeVlmDetect vlm(context);
-  srf::nodes::MapMarker markers(context, "map_marker");
-  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.2}});
-  srf_recycling_ws::PromptInput prompt(context);
-  std::atomic<bool> saw_cancelled{false}, saw_error{false};
-  srf::Node viewer(context, "cancel_viewer");
-  auto sub = viewer.subscribe<srf::msgs::String>("prompt/status", [&](const srf::msgs::String& m) {
-    const std::string stage = srf::Json::parse(m.data).value_or(srf::Json())["stage"].as_string();
-    if (stage == "cancelled") saw_cancelled.store(true);
-    if (stage == "error") saw_error.store(true);
-  });
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"탐사해"});
-  std::this_thread::sleep_for(std::chrono::milliseconds(600));
-  CHECK((context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/cancel", {}).success));
-  for (int i = 0; i < 60 && !explorer.cancelled.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  CHECK(explorer.cancelled.load());
-  std::this_thread::sleep_for(std::chrono::milliseconds(300));
-  CHECK(saw_cancelled.load() && !saw_error.load());  // 취소는 실패(error)가 아니다
-  // 하던 작업이 없으면 취소할 것도 없다
-  CHECK((!context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/cancel", {}).success));
-}
-
-SRF_TEST(coordinator_remember_start_position_keeps_one_start) {
-  srf::Context context;
-  srf::Node world(context, "world");
-  publish_robot_at(world, 0.5, 0.7);
-  FakeLlm llm(context, R"({"intent":"remember_place","role":"start"})");
-  srf::nodes::MapMarker markers(context, "map_marker");
-  srf::msgs::MapMarkers existing;
-  srf::msgs::MapMarker home;
-  home.name = "robot_home";
-  home.kind = "home";
-  home.pose.orientation.w = 1.0;
-  home.properties = {{"role", "start"}};
-  existing.markers.push_back(home);
-  markers.upsert(existing);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  CHECK_EQ(std::string("done"),
-           srf::Json::parse(run_prompt(context, "지금 위치를 초기 위치로 기억해")).value_or(srf::Json())["stage"].as_string());
-  const auto all = markers.markers();
-  const auto* start = srf::nodes::find_marker(all, "start");
-  const auto* old = srf::nodes::find_marker(all, "robot_home");
-  CHECK(start != nullptr && old != nullptr);
-  if (start != nullptr && old != nullptr) {
-    CHECK_EQ(std::string("start"), srf::nodes::marker_property(start->properties, "role").value_or(""));
-    CHECK(!srf::nodes::marker_property(old->properties, "role").has_value());  // 출발 위치는 하나
-    CHECK_NEAR(0.5, start->pose.position.x, 1e-9);
-  }
-}
-
-SRF_TEST(coordinator_rejects_plan_missing_required_argument) {
-  srf::Context context;
-  FakeLlm llm(context, R"({"intent":"drive","meters":20})");  // 뒤로? 앞으로? direction 이 없다
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto preview = srf::Json::parse(context.services()
-                                            .call<srf::msgs::String, srf::msgs::String>(
-                                                "prompt/preview", srf::msgs::String{"뒤로 20센티"})
-                                            .data)
-                           .value_or(srf::Json());
-  CHECK_EQ(std::string("unsupported"), preview["plan"]["intent"].as_string());
-  CHECK(preview["plan"]["reason"].as_string().find("direction") != std::string::npos);
-}
-
-SRF_TEST(coordinator_stop_during_drive_reports_cancelled) {
-  srf::Context context;
-  srf::Node world(context, "world");
-  FakeLlm llm(context, R"({"intent":"drive","direction":"forward","meters":2})");
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::atomic<bool> saw_cancelled{false};
-  srf::Node viewer(context, "drive_viewer");
-  auto sub = viewer.subscribe<srf::msgs::String>("prompt/status", [&](const srf::msgs::String& m) {
-    if (srf::Json::parse(m.data).value_or(srf::Json())["stage"].as_string() == "cancelled") saw_cancelled.store(true);
-  });
-  // odom 이 있어야 주행을 시작한다 (움직이지 않는 로봇)
-  auto odom_timer = world.create_timer(0.05, [&] {
-    srf::msgs::Odometry odom;
-    odom.pose.pose.orientation.w = 1.0;
-    world.publish("odom", odom);
-  });
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"앞으로 2미터 가"});
-  std::this_thread::sleep_for(std::chrono::milliseconds(500));
-  CHECK((context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/stop", {}).success));
-  for (int i = 0; i < 40 && !saw_cancelled.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  CHECK(saw_cancelled.load());  // 주행은 끝 보고 없이 돌아오지만 화면에는 '취소됨'
-}
-
-namespace {
-
-// nav_behavior 대역: 진짜와 같은 노드 하나에 action 두 개 (nav/hide, nav/approach)
+// nav_behavior 대역: 노드 하나에 action 두 개 (nav/hide, nav/approach)
 struct FakeNavBehavior : srf::Node {
   std::unique_ptr<StringServer> hide, approach;
   std::atomic<bool> cancelled{false};
@@ -668,20 +254,441 @@ struct FakeNavBehavior : srf::Node {
   }
 };
 
+// 분리수거 셀 마커: 매트 접근(x=1) · 바구니 접근(캔 2, 페트 3) · 호출 패널 접근(4) · 버튼 · 캔 바구니(capacity)
+srf::msgs::MapMarkers cell_markers() {
+  srf::msgs::MapMarkers m;
+  m.header.frame_id = "map";
+  for (const auto& [name, x] : std::vector<std::pair<std::string, double>>{
+           {"work_mat_approach", 1.0}, {"bin_can_approach", 2.0}, {"bin_pet_approach", 3.0}, {"call_panel_approach", 4.0},
+           {"button_supply", 4.3}, {"button_empty", 4.3}}) {
+    srf::msgs::MapMarker marker;
+    marker.name = name;
+    marker.kind = "waypoint";
+    marker.pose.position.x = x;
+    marker.pose.orientation.w = 1.0;
+    m.markers.push_back(marker);
+  }
+  return m;
+}
+
+void publish_robot_at(srf::Node& node, double x, double y) {
+  srf::msgs::TFMessage tf;
+  srf::msgs::TransformStamped t;
+  t.header = srf::msgs::Header{0.0, "map"};
+  t.child_frame_id = "base_footprint";
+  t.transform.translation = {x, y, 0.0};
+  t.transform.rotation.w = 1.0;
+  tf.transforms.push_back(t);
+  node.publish("tf_static", tf, srf::QOS_LATCHED);
+}
+
+bool is_final(const std::string& stage) { return stage == "done" || stage == "failed" || stage == "cancelled"; }
+
+// prompt/submit 후 prompt/status 에서 끝(done/failed/cancelled)이 올 때까지
+srf::Json run_prompt(srf::Context& context, const std::string& text) {
+  static std::atomic<int> calls{0};
+  srf::Node client(context, "test_client_" + std::to_string(calls++));
+  std::mutex mutex;
+  srf::Json final_status;
+  auto sub = client.subscribe<srf::msgs::String>("prompt/status", [&](const srf::msgs::String& m) {
+    const srf::Json status = J(m.data);
+    if (!is_final(status["stage"].as_string())) return;
+    std::lock_guard<std::mutex> lock(mutex);
+    final_status = status;
+  });
+  const auto accepted = context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{text});
+  CHECK((accepted.data.find("\"accepted\":true") != std::string::npos));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+  while (std::chrono::steady_clock::now() < deadline) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (!final_status.is_null()) return final_status;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return {};
+}
+
+srf::Json preview(srf::Context& context, const std::string& text) {
+  return J(context.services().call<srf::msgs::String, srf::msgs::String>("prompt/preview", srf::msgs::String{text}).data);
+}
+
+struct Cell {
+  srf::Context context;
+  srf::Node map{context, "map_marker"};
+  FakeNav nav{context};
+  FakeVla vla{context};
+  FakeBuzzer buzzer{context};
+  Cell() { map.publish<srf::msgs::MapMarkers>("map_markers", cell_markers(), srf::QOS_LATCHED); }
+};
+
 }  // namespace
+
+SRF_TEST(coordinator_sort_runs_vlm_steps_until_absent) {
+  Cell cell;
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can"}])");
+  FakeVlm vlm(cell.context, {"can", "pet", "can"});
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  const srf::Json status = run_prompt(cell.context, "캔 분리수거해");
+  CHECK_EQ(std::string("done"), status["stage"].as_string());
+  const auto& task = status["job"]["tasks"].as_array().at(0);
+  CHECK_EQ(std::string("done"), task["state"].as_string());
+  CHECK_EQ(std::int64_t{2}, task["detail"]["placed"]["bin_can"].as_int());
+  CHECK_EQ(std::string("absent"), task["detail"]["reason"].as_string());
+  // 매트 → 집기 → 캔 바구니 → 넣기 (×2) → 매트 (다시 두 번 봐도 없음)
+  CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "place", "pick", "place"}));
+  {
+    std::lock_guard<std::mutex> lock(cell.nav.mutex);
+    CHECK((cell.nav.xs == std::vector<double>{1.0, 2.0, 1.0, 2.0, 1.0}));
+  }
+  // VLA 에는 step 과 학습 데이터와 같은 지시문, pick 에는 3D 위치
+  const srf::Json first = cell.vla.goals.front();
+  CHECK_EQ(std::string("pick up the can"), first["instruction"].as_string());
+  CHECK_EQ(std::size_t{3}, first["step"]["target_xyz"].as_array().size());
+  // job 기록: step 마다 상태
+  bool all_done = true;
+  for (const auto& s : task["steps"].as_array()) all_done = all_done && s["state"].as_string() == "done";
+  CHECK(all_done);
+  CHECK_EQ(std::string("done"), task["steps"].as_array().back()["step"]["step"].as_string());
+}
+
+SRF_TEST(coordinator_runs_tasks_in_order) {
+  Cell cell;
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","where":"here"},{"task":"press","button":"supply"}])");
+  FakeVlm vlm(cell.context, {"can", "can"});
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  const srf::Json status = run_prompt(cell.context, "앞에 있는 캔 넣고 리필 요청해");
+  CHECK_EQ(std::string("done"), status["stage"].as_string());
+  // where=here: 매트로 가지 않고 하나만 → 그다음 호출 패널에서 리필 버튼
+  CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "place", "press:supply"}));
+  std::lock_guard<std::mutex> lock(cell.nav.mutex);
+  CHECK((cell.nav.xs == std::vector<double>{2.0, 4.0}));
+}
+
+SRF_TEST(coordinator_sort_presses_empty_when_bin_full) {
+  Cell cell;
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","when_bin_full":"request_empty"}])");
+  FakeVlm vlm(cell.context, {"can", "can"});
+  vlm.capacity = 1;
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  CHECK_EQ(std::string("done"), run_prompt(cell.context, "분리수거하다 통이 차면 치워 달라고 해")["stage"].as_string());
+  CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "place", "press:empty", "pick", "place"}));
+}
+
+SRF_TEST(coordinator_sort_fails_and_alarms_when_bin_full_by_default) {
+  Cell cell;
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can"},{"task":"buzzer","melody":"success"}])");
+  FakeVlm vlm(cell.context, {"can", "can"});
+  vlm.capacity = 1;
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  const srf::Json status = run_prompt(cell.context, "캔 넣고 노래해");
+  CHECK_EQ(std::string("failed"), status["stage"].as_string());
+  CHECK(status["error"].as_string().find("bin_full") != std::string::npos);
+  CHECK_EQ(std::string("skipped"), status["job"]["tasks"].as_array().at(1)["state"].as_string());  // 뒤 task 는 안 한다
+  CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "place"}));
+  CHECK(cell.buzzer.played("alarm"));      // 사람을 부른다
+  CHECK(!cell.buzzer.played("success"));
+}
+
+SRF_TEST(coordinator_failed_pick_is_retried_from_fresh_observation) {
+  Cell cell;
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","where":"here"}])");
+  FakeVlm vlm(cell.context, {"can"});
+  cell.vla.fail_next = 1;
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  const srf::Json status = run_prompt(cell.context, "앞에 있는 캔 넣어");
+  CHECK_EQ(std::string("done"), status["stage"].as_string());
+  CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "pick", "place"}));
+  // 두 번째 vlm/step 은 실패한 pick 을 이력으로 받았다
+  std::lock_guard<std::mutex> lock(vlm.mutex);
+  CHECK(!vlm.goals.at(1)["history"].as_array().at(0)["ok"].as_bool(true));
+}
+
+SRF_TEST(coordinator_rejects_step_outside_vocabulary) {
+  Cell cell;
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can"}])");
+  FakeVlm vlm(cell.context, {"can"});
+  vlm.scripted.push_back(R"({"ok":true,"source":"model","steps":[{"step":"jump","height":2}]})");
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  const srf::Json status = run_prompt(cell.context, "캔 넣어");
+  CHECK_EQ(std::string("failed"), status["stage"].as_string());
+  CHECK(status["error"].as_string().find("jump") != std::string::npos);
+  CHECK(cell.vla.kinds().empty());
+}
+
+SRF_TEST(coordinator_asks_llm_again_with_reason_then_runs) {
+  Cell cell;
+  FakeLlm llm(cell.context, R"([{"task":"go_to","place":"주방"}])");  // 지도에 없는 장소 (지어냄)
+  llm.answers.push_back(R"([{"task":"go_to","place":"work_mat_approach"}])");
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  CHECK_EQ(std::string("done"), run_prompt(cell.context, "주방으로 가")["stage"].as_string());
+  {
+    std::lock_guard<std::mutex> lock(llm.mutex);
+    CHECK_EQ(std::size_t{2}, llm.goals.size());
+    CHECK(llm.goals[1]["rejected"]["reason"].as_string().find("모르는 장소: 주방") != std::string::npos);
+    CHECK(llm.goals[1]["rejected"]["reason"].as_string().find("work_mat_approach") != std::string::npos);  // 아는 장소를 알려 준다
+  }
+  std::lock_guard<std::mutex> lock(cell.nav.mutex);
+  CHECK((cell.nav.xs == std::vector<double>{1.0}));
+}
+
+SRF_TEST(coordinator_gives_up_after_second_bad_plan) {
+  Cell cell;
+  FakeLlm llm(cell.context, R"([{"task":"drive","meters":2}])");  // direction 이 없다 (두 번 다)
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  const srf::Json status = run_prompt(cell.context, "2미터");
+  CHECK_EQ(std::string("failed"), status["stage"].as_string());
+  CHECK(status["error"].as_string().find("direction") != std::string::npos);
+  const srf::Json shown = preview(cell.context, "2미터");
+  CHECK(!shown["ok"].as_bool(true));
+}
+
+SRF_TEST(coordinator_passes_recent_jobs_to_llm_and_answers_reply) {
+  Cell cell;
+  FakeLlm llm(cell.context, R"([{"task":"buzzer","melody":"beep"}])");
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  CHECK_EQ(std::string("done"), run_prompt(cell.context, "삐 해")["stage"].as_string());
+  llm.set(R"([{"task":"reply","text":"방금 삐 소리를 냈어요."}])");
+  const srf::Json status = run_prompt(cell.context, "방금 뭐 했어?");
+  CHECK_EQ(std::string("방금 삐 소리를 냈어요."), status["answer"].as_string());
+  std::lock_guard<std::mutex> lock(llm.mutex);
+  const auto& history = llm.goals.back()["history"].as_array();
+  CHECK_EQ(std::size_t{1}, history.size());
+  CHECK_EQ(std::string("삐 해"), history.at(0)["text"].as_string());
+  CHECK_EQ(std::string("buzzer melody=beep"), history.at(0)["tasks"].as_array().at(0)["task"].as_string());
+}
+
+SRF_TEST(coordinator_preview_plans_without_running) {
+  Cell cell;
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"all"},{"task":"press","button":"supply"}])");
+  FakeVlm vlm(cell.context, {"can"});
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const srf::Json shown = preview(cell.context, "분리수거하고 리필 요청해");
+  CHECK(shown["ok"].as_bool());
+  CHECK_EQ(std::size_t{2}, shown["tasks"].as_array().size());
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  CHECK(cell.vla.kinds().empty());
+}
+
+SRF_TEST(coordinator_explore_maps_and_marks_what_vlm_sees) {
+  srf::Context context;
+  FakeBuzzer buzzer(context);
+  FakeLlm llm(context, R"([{"task":"explore"}])");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context);
+  FakeVlmDetect vlm(context);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.3}});
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  const srf::Json status = run_prompt(context, "주변을 둘러보며 환경을 조사해");
+  CHECK_EQ(std::string("done"), status["stage"].as_string());
+  const auto& detail = status["job"]["tasks"].as_array().at(0)["detail"];
+  CHECK_EQ(std::string("complete"), detail["explore"]["reason"].as_string());
+  {
+    std::lock_guard<std::mutex> lock(catalog.mutex);
+    CHECK((catalog.modes == std::vector<std::string>{"mapping"}));
+    CHECK_EQ(std::size_t{1}, catalog.saved.size());  // 닫힌 공간 → 자동 저장
+  }
+  // 캔은 여러 번 봤어도 마커 하나 (가까운 같은 종류는 합친다), 페트는 따로
+  const auto all = markers.markers();
+  CHECK_EQ(std::size_t{2}, all.markers.size());
+  const auto* can = srf::nodes::find_marker(all, "seen_can_1");
+  CHECK(can != nullptr && srf::nodes::find_marker(all, "seen_pet_2") != nullptr);
+  if (can != nullptr) {
+    CHECK(srf::nodes::marker_property_number(can->properties, "seen").value_or(0) >= 2);
+    CHECK(can->pose.position.x > 1.99 && can->pose.position.x < 2.11);  // 본 위치들의 평균
+  }
+  CHECK(buzzer.played("success"));
+}
+
+SRF_TEST(coordinator_remember_place_then_go_to) {
+  srf::Context context;
+  srf::Node world(context, "world");
+  publish_robot_at(world, 1.5, -2.0);
+  FakeLlm llm(context, R"([{"task":"remember_place","name":"dock"}])");
+  FakeNav nav(context);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::mutex mutex;
+  srf::Json job;
+  srf::Node viewer(context, "viewer");
+  auto sub = viewer.subscribe<srf::msgs::String>("coordinator/job", [&](const srf::msgs::String& m) {
+    std::lock_guard<std::mutex> lock(mutex);
+    job = J(m.data);
+  }, srf::QOS_LATCHED);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+  CHECK_EQ(std::string("done"), run_prompt(context, "여기를 dock 으로 기억해")["stage"].as_string());
+  const auto remembered = markers.markers();
+  const auto* dock = srf::nodes::find_marker(remembered, "dock");
+  CHECK(dock != nullptr);
+  if (dock != nullptr) CHECK_NEAR(1.5, dock->pose.position.x, 1e-9);
+  llm.set(R"([{"task":"go_to","place":"dock"}])");
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));  // coordinator 가 map_markers 를 받게
+  CHECK_EQ(std::string("done"), run_prompt(context, "dock 으로 가")["stage"].as_string());
+  {
+    std::lock_guard<std::mutex> lock(nav.mutex);
+    CHECK((nav.xs == std::vector<double>{1.5}));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  std::lock_guard<std::mutex> lock(mutex);
+  CHECK_EQ(std::string("done"), job["state"].as_string());
+  CHECK_EQ(std::string("go_to place=dock"), job["tasks"].as_array().at(0)["text"].as_string());
+}
+
+SRF_TEST(coordinator_remember_start_position_keeps_one_start) {
+  srf::Context context;
+  srf::Node world(context, "world");
+  publish_robot_at(world, 0.5, 0.7);
+  FakeLlm llm(context, R"([{"task":"remember_place","name":"","role":"start"}])");
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf::msgs::MapMarkers existing;
+  srf::msgs::MapMarker home;
+  home.name = "robot_home";
+  home.kind = "home";
+  home.pose.orientation.w = 1.0;
+  home.properties = {{"role", "start"}};
+  existing.markers.push_back(home);
+  markers.upsert(existing);
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  CHECK_EQ(std::string("done"), run_prompt(context, "지금 위치를 초기 위치로 기억해")["stage"].as_string());
+  const auto all = markers.markers();
+  const auto* start = srf::nodes::find_marker(all, "start");
+  const auto* old = srf::nodes::find_marker(all, "robot_home");
+  CHECK(start != nullptr && old != nullptr);
+  if (start != nullptr && old != nullptr) {
+    CHECK_EQ(std::string("start"), srf::nodes::marker_property(start->properties, "role").value_or(""));
+    CHECK(!srf::nodes::marker_property(old->properties, "role").has_value());  // 출발 위치는 하나
+  }
+}
+
+SRF_TEST(coordinator_new_job_preempts_running_job) {
+  srf::Context context;
+  FakeLlm llm(context, R"([{"task":"explore"}])");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context, 100);  // 10초 탐사
+  FakeVlmDetect vlm(context);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.2}});
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"탐사해"});
+  std::this_thread::sleep_for(std::chrono::milliseconds(800));
+  llm.set(R"([{"task":"save_map","name":"half"}])");
+  (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"지금까지 한 거 저장해"});
+  bool saved = false;
+  for (int i = 0; i < 100 && !saved; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    std::lock_guard<std::mutex> lock(catalog.mutex);
+    saved = std::find(catalog.saved.begin(), catalog.saved.end(), "half") != catalog.saved.end();
+  }
+  CHECK(saved);
+  CHECK(explorer.cancelled.load());  // 하던 탐사는 취소됐다
+}
+
+SRF_TEST(coordinator_cancel_stops_current_job_only) {
+  srf::Context context;
+  FakeLlm llm(context, R"([{"task":"explore"}])");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context, 100);
+  FakeVlmDetect vlm(context);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.2}});
+  srf_recycling_ws::PromptInput prompt(context);
+  std::atomic<bool> saw_cancelled{false}, saw_failed{false};
+  srf::Node viewer(context, "cancel_viewer");
+  auto sub = viewer.subscribe<srf::msgs::String>("prompt/status", [&](const srf::msgs::String& m) {
+    const std::string stage = J(m.data)["stage"].as_string();
+    if (stage == "cancelled") saw_cancelled.store(true);
+    if (stage == "failed") saw_failed.store(true);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"탐사해"});
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  CHECK((context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/cancel", {}).success));
+  for (int i = 0; i < 60 && !explorer.cancelled.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(explorer.cancelled.load());
+  for (int i = 0; i < 40 && !saw_cancelled.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(saw_cancelled.load() && !saw_failed.load());  // 취소는 실패가 아니다
+  CHECK((!context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/cancel", {}).success));
+  // 취소·비상 정지 뒤에도 다음 계획은 된다
+  CHECK((context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/stop", {}).success));
+  CHECK(preview(context, "탐사해")["ok"].as_bool());
+}
+
+SRF_TEST(coordinator_stop_during_drive_reports_cancelled) {
+  srf::Context context;
+  srf::Node world(context, "world");
+  FakeLlm llm(context, R"([{"task":"drive","direction":"forward","meters":2}])");
+  srf_recycling_ws::Coordinator coordinator(context);
+  srf_recycling_ws::PromptInput prompt(context);
+  std::atomic<bool> saw_cancelled{false};
+  srf::Node viewer(context, "drive_viewer");
+  auto sub = viewer.subscribe<srf::msgs::String>("prompt/status", [&](const srf::msgs::String& m) {
+    if (J(m.data)["stage"].as_string() == "cancelled") saw_cancelled.store(true);
+  });
+  // odom 이 있어야 주행을 시작한다. 조금씩 움직이는 로봇 (막힘 판정에 걸리지 않게)
+  std::atomic<double> x{0.0};
+  auto odom_timer = world.create_timer(0.05, [&] {
+    srf::msgs::Odometry odom;
+    odom.pose.pose.orientation.w = 1.0;
+    x.store(x.load() + 0.01);
+    odom.pose.pose.position.x = x.load();
+    world.publish("odom", odom);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"앞으로 2미터 가"});
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  CHECK((context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/stop", {}).success));
+  for (int i = 0; i < 40 && !saw_cancelled.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(saw_cancelled.load());
+}
 
 SRF_TEST(coordinator_hide_is_action_with_feedback_and_cancel) {
   srf::Context context;
-  FakeLlm llm(context, R"({"intent":"hide"})");
+  FakeLlm llm(context, R"([{"task":"hide"}])");
   FakeNavBehavior behavior(context, 5);
   srf_recycling_ws::Coordinator coordinator(context);
   srf_recycling_ws::PromptInput prompt(context);
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  CHECK_EQ(std::string("done"), srf::Json::parse(run_prompt(context, "숨어")).value_or(srf::Json())["stage"].as_string());
-  CHECK(behavior.feedbacks.load() >= 3);  // 진행이 coordinator 까지 왔다
-  // 오래 걸리는 접근을 취소 → nav_behavior goal 도 취소된다
+  CHECK_EQ(std::string("done"), run_prompt(context, "숨어")["stage"].as_string());
+  CHECK(behavior.feedbacks.load() >= 3);
   behavior.ticks = 100;
-  llm.set(R"({"intent":"approach"})");
+  llm.set(R"([{"task":"approach"}])");
   (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"앞에 붙어"});
   std::this_thread::sleep_for(std::chrono::milliseconds(400));
   CHECK((context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/cancel", {}).success));
@@ -689,62 +696,31 @@ SRF_TEST(coordinator_hide_is_action_with_feedback_and_cancel) {
   CHECK(behavior.cancelled.load());
 }
 
-SRF_TEST(coordinator_rejects_unknown_place) {
+SRF_TEST(coordinator_schedule_tasks_register_list_and_run) {
   srf::Context context;
-  FakeLlm llm(context, R"({"intent":"go_to","name":"주방"})");  // 지도에 없는 장소 (LLM 이 지어냄)
-  FakeNav nav(context);
-  srf::nodes::MapMarker markers(context, "map_marker");
-  srf::msgs::MapMarkers existing;
-  srf::msgs::MapMarker dock;
-  dock.name = "충전소";
-  dock.kind = "place";
-  dock.pose.orientation.w = 1.0;
-  existing.markers.push_back(dock);
-  markers.upsert(existing);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  const auto preview = srf::Json::parse(context.services()
-                                            .call<srf::msgs::String, srf::msgs::String>(
-                                                "prompt/preview", srf::msgs::String{"주방으로 가"})
-                                            .data)
-                           .value_or(srf::Json());
-  CHECK_EQ(std::string("unsupported"), preview["plan"]["intent"].as_string());
-  CHECK(preview["plan"]["reason"].as_string().find("충전소") != std::string::npos);  // 아는 장소를 알려 준다
-  (void)run_prompt(context, "주방으로 가");
-  std::lock_guard<std::mutex> lock(nav.mutex);
-  CHECK(nav.xs.empty());  // 움직이지 않았다
-}
-
-SRF_TEST(coordinator_schedule_skills_register_list_and_run) {
-  srf::Context context;
-  FakeLlm llm(context, R"({"intent":"schedule_add","name":"daily_sort","when":"0 9 * * *","task":"삐 소리 내"})");
+  FakeLlm llm(context, R"([{"task":"schedule_add","name":"daily_beep","when":"0 9 * * *","command":"삐 소리 내"}])");
   FakeBuzzer buzzer(context);
   srf::nodes::Scheduler scheduler(context, "scheduler", {{"tick_period", 0.0}});
   srf_recycling_ws::Coordinator coordinator(context);
   srf_recycling_ws::PromptInput prompt(context);
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  // "매일 아침 9시에 삐 소리 내" → 스케줄 등록
-  auto done = srf::Json::parse(run_prompt(context, "매일 아침 9시에 삐 소리 내")).value_or(srf::Json());
+  srf::Json done = run_prompt(context, "매일 아침 9시에 삐 소리 내");
   CHECK_EQ(std::string("done"), done["stage"].as_string());
-  CHECK(done["answer"].as_string().find("daily_sort: 0 9 * * *") != std::string::npos);
+  CHECK(done["answer"].as_string().find("daily_beep: 0 9 * * *") != std::string::npos);
   // "10분 뒤에 ..." → @in 10m 을 coordinator 가 @at 시각으로
-  llm.set(R"({"intent":"schedule_add","name":"later","when":"@in 10m","task":"삐 소리 내"})");
+  llm.set(R"([{"task":"schedule_add","name":"later","when":"@in 10m","command":"삐 소리 내"}])");
   (void)run_prompt(context, "10분 뒤에 삐 소리 내");
   const auto jobs = scheduler.call("list", srf::Json::object())["jobs"].as_array();
   CHECK_EQ(std::size_t{2}, jobs.size());
   CHECK(jobs.size() == 2 && jobs[1]["cron"].as_string().rfind("@at 20", 0) == 0);
-  // 목록을 말로
-  llm.set(R"({"intent":"schedule_list"})");
-  done = srf::Json::parse(run_prompt(context, "스케줄 뭐 있어?")).value_or(srf::Json());
-  CHECK(done["answer"].as_string().find("later: @at") != std::string::npos);
-  // 없는 이름은 실패로
-  llm.set(R"({"intent":"schedule_remove","name":"nope"})");
-  CHECK_EQ(std::string("error"), srf::Json::parse(run_prompt(context, "nope 지워")).value_or(srf::Json())["stage"].as_string());
-  // 강제 실행: scheduler → coordinator/task (action) → 그 문장을 해석·실행 → 결과가 기록에
-  llm.set(R"({"intent":"buzzer","melody":"beep"})");
+  llm.set(R"([{"task":"schedule_list"}])");
+  CHECK(run_prompt(context, "스케줄 뭐 있어?")["answer"].as_string().find("later: @at") != std::string::npos);
+  llm.set(R"([{"task":"schedule_remove","name":"nope"}])");
+  CHECK_EQ(std::string("failed"), run_prompt(context, "nope 지워")["stage"].as_string());
+  // 강제 실행: scheduler → coordinator/task (action) → 그 문장을 계획·실행 → 결과가 기록에
+  llm.set(R"([{"task":"buzzer","melody":"beep"}])");
   srf::Json run = srf::Json::object();
-  run["name"] = "daily_sort";
+  run["name"] = "daily_beep";
   CHECK(scheduler.call("run", run)["ok"].as_bool());
   std::string state;
   for (int i = 0; i < 100; ++i) {
@@ -755,236 +731,5 @@ SRF_TEST(coordinator_schedule_skills_register_list_and_run) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
   CHECK_EQ(std::string("done"), state);
-  std::lock_guard<std::mutex> lock(buzzer.mutex);
-  CHECK((std::find(buzzer.melodies.begin(), buzzer.melodies.end(), "beep") != buzzer.melodies.end()));
-}
-
-namespace {
-
-// 분리수거 마커 + 호출 패널(접근 x=4) · 버튼 · 바구니(capacity) 마커
-srf::msgs::MapMarkers markers_with_panel(int can_capacity) {
-  auto m = markers();
-  const auto add = [&](const std::string& name, const std::string& kind, double x, srf::msgs::KeyValue property) {
-    srf::msgs::MapMarker marker;
-    marker.name = name;
-    marker.kind = kind;
-    marker.pose.position.x = x;
-    marker.pose.orientation.w = 1.0;
-    if (!property.key.empty()) marker.properties.push_back(property);
-    m.markers.push_back(marker);
-  };
-  add("call_panel_approach", "waypoint", 4.0, {});
-  add("button_supply", "button", 4.3, {"action", "supply"});
-  add("button_empty", "button", 4.3, {"action", "empty"});
-  add("bin_can", "drop", 2.3, {"capacity", std::to_string(can_capacity)});
-  return m;
-}
-
-}  // namespace
-
-SRF_TEST(coordinator_sequence_runs_steps_in_order_and_stops_on_failure) {
-  srf::Context context;
-  FakeLlm llm(context, R"({"intent":"sequence","steps":[{"intent":"buzzer","melody":"beep"},{"intent":"buzzer","melody":"success"}]})");
-  FakeBuzzer buzzer(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::atomic<int> step_done{0};
-  srf::Node viewer(context, "sequence_viewer");
-  auto sub = viewer.subscribe<srf::msgs::String>("coordinator/status", [&](const srf::msgs::String& m) {
-    if (srf::Json::parse(m.data).value_or(srf::Json())["stage"].as_string() == "step_done") ++step_done;
-  });
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto done = srf::Json::parse(run_prompt(context, "삐 하고 성공음 내")).value_or(srf::Json());
-  CHECK_EQ(std::string("done"), done["stage"].as_string());
-  CHECK_EQ(std::string("sequence"), done["tool"].as_string());
-  CHECK_EQ(2, step_done.load());  // 단계 끝은 전체 끝이 아니다
-  {
-    std::lock_guard<std::mutex> lock(buzzer.mutex);
-    CHECK((buzzer.melodies == std::vector<std::string>{"beep", "success"}));
-  }
-  // 첫 단계가 실패하면 다음 단계는 안 한다 (TF 가 없어 remember_place 실패)
-  llm.set(R"({"intent":"sequence","steps":[{"intent":"remember_place","name":"x"},{"intent":"buzzer","melody":"alarm"}]})");
-  CHECK_EQ(std::string("error"), srf::Json::parse(run_prompt(context, "기억하고 알람")).value_or(srf::Json())["stage"].as_string());
-  std::lock_guard<std::mutex> lock(buzzer.mutex);
-  CHECK((std::find(buzzer.melodies.begin(), buzzer.melodies.end(), "alarm") == buzzer.melodies.end()));
-}
-
-SRF_TEST(coordinator_request_supply_presses_call_button) {
-  srf::Context context;
-  srf::Node map(context, "map_marker");
-  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(5), srf::QOS_LATCHED);
-  FakeLlm llm(context, R"({"intent":"request_supply"})");
-  FakeVla vla(context);
-  FakeNav nav(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  CHECK_EQ(std::string("done"), srf::Json::parse(run_prompt(context, "작업 리필 요청해")).value_or(srf::Json())["stage"].as_string());
-  std::lock_guard<std::mutex> lock(vla.mutex);
-  CHECK_EQ(std::size_t{1}, vla.goals.size());
-  const auto goal = srf::Json::parse(vla.goals.front()).value_or(srf::Json());
-  CHECK_EQ(std::string("press"), goal["kind"].as_string());
-  CHECK_EQ(std::string("button_supply"), goal["bin"].as_string());
-  std::lock_guard<std::mutex> nav_lock(nav.mutex);
-  CHECK((nav.xs == std::vector<double>{4.0}));  // 호출 패널 접근 자세로
-}
-
-SRF_TEST(coordinator_sort_requests_empty_when_bin_full) {
-  srf::Context context;
-  srf::Node map(context, "map_marker");
-  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(1), srf::QOS_LATCHED);  // 캔 바구니는 1개면 참
-  FakeLlm llm(context, R"({"intent":"sort","target":"can","when_bin_full":"request_empty"})");
-  const std::string can = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})";
-  FakeVlm vlm(context, {can, can, can, R"({"decision":"hold","reason":"absent"})"});
-  FakeVla vla(context);
-  FakeNav nav(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto done = srf::Json::parse(run_prompt(context, "분리수거하다 통이 차면 치워 달라고 해")).value_or(srf::Json());
-  CHECK_EQ(std::string("done"), done["stage"].as_string());
-  CHECK_NEAR(2.0, done["placed"]["can"].as_double(), 1e-9);
-  std::vector<std::string> kinds;
-  {
-    std::lock_guard<std::mutex> lock(vla.mutex);
-    for (const auto& g : vla.goals) {
-      const auto j = srf::Json::parse(g).value_or(srf::Json());
-      kinds.push_back(j["kind"].as_string() + (j["kind"].as_string() == "press" ? ":" + j["bin"].as_string() : ""));
-    }
-  }
-  // 집기·넣기 → (꽉 참) 비우기 버튼 → 집기·넣기
-  CHECK((kinds == std::vector<std::string>{"pick", "place", "press:button_empty", "pick", "place"}));
-}
-
-SRF_TEST(coordinator_sort_here_does_not_go_to_mat) {
-  srf::Context context;
-  srf::Node map(context, "map_marker");
-  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(5), srf::QOS_LATCHED);
-  FakeLlm llm(context, R"({"intent":"sort","target":"can","where":"here"})");
-  FakeVlm vlm(context, {R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})"});
-  FakeVla vla(context);
-  FakeNav nav(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto done = srf::Json::parse(run_prompt(context, "앞에 있는 캔을 주워 분리수거해")).value_or(srf::Json());
-  CHECK_EQ(std::string("done"), done["stage"].as_string());
-  std::lock_guard<std::mutex> lock(nav.mutex);
-  CHECK((nav.xs == std::vector<double>{2.0}));  // 매트로 가지 않고 바로 캔 바구니로, 하나만
-}
-
-SRF_TEST(coordinator_sort_retries_vlm_absent_then_selects) {
-  srf::Context context;
-  srf::Node map(context, "map_marker");
-  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(5), srf::QOS_LATCHED);
-  FakeLlm llm(context, R"({"intent":"sort","target":"can","where":"here"})");
-  const std::string can = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})";
-  FakeVlm vlm(context, {R"({"decision":"hold","reason":"absent"})", can});
-  FakeVla vla(context);
-  FakeNav nav(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto done = srf::Json::parse(run_prompt(context, "앞에 있는 캔을 주워 분리수거해")).value_or(srf::Json());
-  CHECK_EQ(std::string("done"), done["stage"].as_string());
-  CHECK_NEAR(1.0, done["placed"]["can"].as_double(), 1e-9);
-  std::lock_guard<std::mutex> lock(vla.mutex);
-  CHECK_EQ(std::size_t{2}, vla.goals.size());  // pick + place
-}
-
-SRF_TEST(coordinator_sort_retries_pick_then_verifies) {
-  srf::Context context;
-  srf::Node map(context, "map_marker");
-  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(5), srf::QOS_LATCHED);
-  FakeLlm llm(context, R"({"intent":"sort","target":"can","where":"here"})");
-  const std::string can = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})";
-  FakeVlm vlm(context, {can});
-  FakeVla vla(context);
-  vla.fail_next = 1;
-  FakeNav nav(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto done = srf::Json::parse(run_prompt(context, "앞에 있는 캔을 주워 분리수거해")).value_or(srf::Json());
-  CHECK_EQ(std::string("done"), done["stage"].as_string());
-  CHECK_NEAR(1.0, done["placed"]["can"].as_double(), 1e-9);
-  std::lock_guard<std::mutex> lock(vla.mutex);
-  CHECK_EQ(std::size_t{3}, vla.goals.size());  // pick 실패 1 + pick 성공 1 + place 1
-}
-
-SRF_TEST(coordinator_sort_repicks_with_fresh_target_after_failure) {
-  srf::Context context;
-  srf::Node map(context, "map_marker");
-  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(5), srf::QOS_LATCHED);
-  FakeLlm llm(context, R"({"intent":"sort","target":"can","where":"here"})");
-  const std::string first = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})";
-  const std::string second = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[5,6,7,8]},"target_xyz":[0.4,0.1,0.03]})";
-  FakeVlm vlm(context, {first, second});
-  FakeVla vla(context);
-  vla.fail_next = 1;
-  FakeNav nav(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto done = srf::Json::parse(run_prompt(context, "앞에 있는 캔을 주워 분리수거해")).value_or(srf::Json());
-  CHECK_EQ(std::string("done"), done["stage"].as_string());
-  std::lock_guard<std::mutex> lock(vla.mutex);
-  CHECK_EQ(std::size_t{3}, vla.goals.size());
-  CHECK(vla.goals[1].find("0.4") != std::string::npos);  // 두 번째 pick 은 새 관측 위치
-}
-
-SRF_TEST(coordinator_sort_pick_verification_retries_then_errors) {
-  srf::Context context;
-  srf::Node map(context, "map_marker");
-  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(5), srf::QOS_LATCHED);
-  FakeLlm llm(context, R"({"intent":"sort","target":"can","where":"here"})");
-  const std::string can = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})";
-  FakeVlm vlm(context, {can, can, can});
-  vlm.pick_answer = "no";
-  FakeVla vla(context);
-  FakeNav nav(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto done = srf::Json::parse(run_prompt(context, "앞에 있는 캔을 주워 분리수거해")).value_or(srf::Json());
-  CHECK_EQ(std::string("error"), done["stage"].as_string());  // 손에 없으면 성공 아님
-  std::lock_guard<std::mutex> lock(vla.mutex);
-  CHECK_EQ(std::size_t{3}, vla.goals.size());
-}
-
-SRF_TEST(coordinator_sort_unverified_when_camera_says_no) {
-  srf::Context context;
-  srf::Node map(context, "map_marker");
-  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(5), srf::QOS_LATCHED);
-  FakeLlm llm(context, R"({"intent":"sort","target":"can","where":"here"})");
-  const std::string can = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})";
-  FakeVlm vlm(context, {can});
-  vlm.place_answer = "no";
-  FakeVla vla(context);
-  FakeNav nav(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto done = srf::Json::parse(run_prompt(context, "앞에 있는 캔을 주워 분리수거해")).value_or(srf::Json());
-  CHECK_EQ(std::string("unverified"), done["stage"].as_string());
-  CHECK(!done["placed"].contains("can"));  // 확인 못 했으면 성공으로 세지 않는다
-}
-
-SRF_TEST(coordinator_sort_holds_when_bin_full_by_default) {
-  srf::Context context;
-  srf::Node map(context, "map_marker");
-  map.publish<srf::msgs::MapMarkers>("map_markers", markers_with_panel(1), srf::QOS_LATCHED);
-  FakeLlm llm(context, R"({"intent":"sort","target":"can"})");
-  const std::string can = R"({"decision":"select","reason":"ok","target":{"category":"can","label":"cola","bbox":[1,2,3,4]},"target_xyz":[0.2,0.0,0.03]})";
-  FakeVlm vlm(context, {can, can});
-  FakeVla vla(context);
-  FakeNav nav(context);
-  srf_recycling_ws::Coordinator coordinator(context);
-  srf_recycling_ws::PromptInput prompt(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const auto done = srf::Json::parse(run_prompt(context, "캔 넣어")).value_or(srf::Json());
-  CHECK_EQ(std::string("hold"), done["stage"].as_string());
-  CHECK_EQ(std::string("bin_full"), done["reason"].as_string());
-  std::lock_guard<std::mutex> lock(vla.mutex);
-  CHECK_EQ(std::size_t{2}, vla.goals.size());  // 한 개 넣고 멈춤 (버튼 안 누름)
+  CHECK(buzzer.played("beep"));
 }

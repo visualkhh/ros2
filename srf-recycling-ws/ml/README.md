@@ -88,8 +88,8 @@ Python 환경은 `ml/.venv` 하나로 통합한다 (VLM·VLA·서버 sidecar 공
 |---|---|---|
 | `engine/nodes/prompt_input` | service `prompt/submit`, topic `prompt/status` | 사람 입력 → `coordinator/task` goal, 진행·결과를 화면으로 |
 | `engine/nodes/coordinator` | action `coordinator/task`, service `coordinator/stop` | 여러 노드를 불러 계획·실행 (분리수거 반복, 보류면 차단), 진행은 feedback |
-| `engine/nodes/llm` | service `llm/parse` | 말 → intent (규칙 우선, Ollama 폴백) — 해석만 |
-| `engine/nodes/vlm` | service `vlm/query`, `vlm/select` | SmolVLM2 sidecar(`ml/vlm`)에 질문, 고르기(select/hold + bbox → 3D) |
+| `engine/nodes/llm` | action `llm/plan` | 말 → task 목록 (Ollama, JSON 스키마 강제) — 계획만 |
+| `engine/nodes/vlm` | action `vlm/step`, `vlm/detect` | task + 영상 → 다음 step (step_policy=rule 이면 규칙 + detect, model 이면 SmolVLM2), 보이는 물체 |
 | `engine/nodes/vla` | action `vla/execute`, service `vla/stop` | VLA sidecar(`ml/vla`)를 4 Hz 로 호출해 바퀴·팔·그리퍼·부저 청크 실행 |
 
 ml/ 작업은 이 노드들의 **모델 쪽**을 채운다.

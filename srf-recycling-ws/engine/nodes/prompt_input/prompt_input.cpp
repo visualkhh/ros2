@@ -27,11 +27,12 @@ PromptInput::PromptInput(srf::Context& context)
       preview_(std::make_unique<TaskClient>(context, "coordinator/preview")) {
   create_service<srf::msgs::String, srf::msgs::String>(
       "prompt/submit", [this](const srf::msgs::String& request) { return submit(request); });
-  // 지금 coordinator 가 하는 작업 (작업 취소에 goal id 가 필요하다 — 스케줄러 등 다른 곳이 맡긴 작업도)
-  plan_subscription_ = subscribe<srf::msgs::String>("coordinator/plan", [this](const srf::msgs::String& m) {
-    const srf::Json plan = srf::Json::parse(m.data).value_or(srf::Json());
+  // 지금 coordinator 가 하는 job (작업 취소에 goal id 가 필요하다 — 스케줄러 등 다른 곳이 맡긴 job 도)
+  job_subscription_ = subscribe<srf::msgs::String>("coordinator/job", [this](const srf::msgs::String& m) {
+    const srf::Json job = srf::Json::parse(m.data).value_or(srf::Json());
+    const std::string state = job["state"].as_string();
     std::lock_guard<std::mutex> lock(mutex_);
-    running_goal_ = plan["state"].as_string() == "running" ? plan["goal_id"].as_string() : std::string{};
+    running_goal_ = state == "planning" || state == "running" ? job["goal_id"].as_string() : std::string{};
   }, srf::QOS_LATCHED);
   // 미리 보기 (action coordinator/preview, 실행하지 않음)
   create_service<srf::msgs::String, srf::msgs::String>("prompt/preview", [this](const srf::msgs::String& request) {
@@ -111,7 +112,7 @@ srf::msgs::String PromptInput::submit(const srf::msgs::String& request) {
     });
     *holder = handle->goal_id();
     status(handle->goal_id(), text, R"({"stage":"queued"})");
-    // 끝(done/error/hold)도 coordinator 가 feedback 으로 보낸다 → 그대로 prompt/status 로 간다
+    // 끝(done/failed/cancelled)도 coordinator 가 feedback 으로 보낸다 → 그대로 prompt/status 로 간다
     return srf::msgs::String{reply(true, "goal_id", handle->goal_id())};
   } catch (const std::exception& error) {
     return srf::msgs::String{reply(false, "error", std::string("coordinator 없음: ") + error.what())};

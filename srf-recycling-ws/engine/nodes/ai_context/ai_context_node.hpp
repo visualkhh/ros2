@@ -47,7 +47,7 @@ struct AiServerHealth {
 // 소유권: 하드웨어 상태/진단은 RobotStatus, 자세/속도는 센서/컨트롤러,
 // TF는 robot_state_publisher가 소유한다. 이 노드는 그 canonical 토픽들을
 // 읽어 하나의 JSON으로 조합만 하며 OpenCR/LDS/카메라를 직접 제어하지 않는다.
-// 지도·지도 마커·구역·TF 프레임·VLM 이 본 물체(vlm/objects)·지금 작업(coordinator/plan)도 같이 모은다 →
+// 지도·지도 마커·구역·TF 프레임·VLM 이 본 물체(vlm/objects)·지금 job(coordinator/job)도 같이 모은다 →
 // LLM/VLM/VLA 가 같은 사실을 보고 판단한다 (글로 바꾸는 건 ai_prompt.hpp 의 context_prompt).
 // topic: robot_context (String JSON, 5Hz)
 class AiContextNode final : public srf::Node {
@@ -137,7 +137,7 @@ class AiContextNode final : public srf::Node {
   std::string slam_mode_;
   srf::Json objects_;  // vlm/objects 마지막 것
   double objects_stamp_ = 0.0;
-  srf::Json task_;     // coordinator/plan 마지막 것
+  srf::Json task_;     // coordinator/job 마지막 것
   srf::Json schedules_;  // scheduler/status 마지막 것
 
   srf::Buffer tf_buffer_;

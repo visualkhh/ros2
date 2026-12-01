@@ -336,7 +336,7 @@ AiContextNode::AiContextNode(srf::Context& context, std::string scan_topic,
     objects_ = srf::Json::parse(m.data).value_or(srf::Json());
     objects_stamp_ = now();
   }, srf::QOS_LATCHED);
-  task_subscription_ = subscribe<srf::msgs::String>("coordinator/plan", [this](const srf::msgs::String& m) {
+  task_subscription_ = subscribe<srf::msgs::String>("coordinator/job", [this](const srf::msgs::String& m) {
     std::lock_guard<std::mutex> lock(state_mutex_);
     task_ = srf::Json::parse(m.data).value_or(srf::Json());
   }, srf::QOS_LATCHED);
@@ -599,7 +599,7 @@ void AiContextNode::update() {
       out["objects"]["age"] = rounded(current - objects_stamp_, 1);
       out["objects"]["items"] = objects_["objects"];
     }
-    if (task_.is_object()) out["task"] = task_;
+    if (task_.is_object()) out["job"] = task_;
     // 스케줄: 이름·cron·할 일·다음 실행·마지막 결과 (LLM 이 "그 스케줄"을 이름으로 찾게)
     out["schedules"] = srf::Json::array();
     for (const auto& job : schedules_["jobs"].as_array()) {

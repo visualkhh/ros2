@@ -1,200 +1,127 @@
-# AI 재설계 — LLM · VLM · VLA 3층 구조
+# AI 구조 — LLM · VLM · VLA 3층
 
-상태: **설계안 (합의 전)**. 합의되면 이 문서가 `documents/software-architecture/`의 AI 부분을 대신한다.
+상태: **구현됨 (2026-12-01)**. 단, VLM 은 아직 step 과제를 학습하지 않았다 → `vlm` 노드 `step_policy=rule` (§6).
+`documents/software-architecture/` 의 AI 부분(llm/parse · vlm/select · coordinator/plan)은 이 문서 이전 구조다.
 
 ## 1. 한 줄
 
 ```
-사람 말 ─▶ prompt_input ─▶ coordinator ─┬─▶ llm/plan    : 말     → task 목록
-                                        ├─▶ vlm/step    : task   → step 목록 (앞 것만 실행, 매번 다시)
-                                        ├─▶ vla/execute : step   → 행동 벡터 청크 (4 Hz)
-                                        └─▶ Nav2 · MoveIt · 부저 · scheduler … (모델 없이 되는 step·task)
+사람 말 ─▶ prompt_input ─▶ coordinator ─┬─▶ llm/plan    : 말 + 영상 + 상황 + 지난 job  → task 목록
+                                        ├─▶ vlm/step    : task + 영상 + 로봇 상태 + 이력 → step 목록 (첫 것만 실행, 매번 다시)
+                                        ├─▶ vla/execute : step + 영상 + 깊이 + 관절·바퀴  → 행동 벡터 청크 (4 Hz)
+                                        └─▶ Nav2 · MoveIt · 부저 · scheduler · explore …  (모델이 필요 없는 것)
 ```
 
-- 노드 사이는 **action**이다. goal = 요청, feedback = 주기 상태, result = 끝, cancel = 취소.
-- 모든 payload는 `srf::msgs::String` JSON.
-- 모델 서버(`tools/{llm,vlm,vla}_server.py`)는 **도메인 로직 없는 프록시**다. 모델을 돌리고 모델을 바꾸는 일만 한다.
-  프롬프트 조립, 검증, 재시도는 전부 엔진 노드가 한다.
-- **coordinator**는 모델이 아니다. 출력을 검증하고, 이력을 들고, 층 사이를 잇고, 재시도·취소·정지를 맡는다.
-  "분리수거는 이 순서로" 같은 순서는 더 이상 코드에 없다 (규칙 폴백만, §6).
+- 노드 사이는 **action** — goal = 요청, feedback = 주기 상태, result = 끝, cancel = 취소. payload 는 `srf::msgs::String` JSON.
+- 모델 서버 `tools/{llm,vlm,vla}_server.py` 는 **도메인 로직 없는 프록시**: 모델을 돌리고, 모델 목록·교체만 한다.
+  프롬프트 조립 · 검증 · 재시도는 전부 엔진 노드.
+- **coordinator 는 모델이 아니다**: 출력 검증 · 이력 · 층 사이 전달 · 재시도 상한 · 취소 · 정지. "분리수거는 이 순서" 같은 순서는 없다.
 
 ## 2. 용어
 
-| 말 | 뜻 | 누가 만든다 |
+| 말 | 뜻 | 만드는 곳 |
 |---|---|---|
-| job | 사람 문장 한 건 = `coordinator/task` goal 하나 | prompt_input |
-| task | 큰 일 하나. `{"task": 이름, ...인자}` | LLM |
-| step | task를 이루는 짧은 동작 하나. `{"step": 이름, ...인자}` | VLM (또는 direct task면 coordinator) |
-| action | VLA가 내는 행동 벡터 (v, w, j1~j4, gripper, buzzer, arm_speed) | VLA |
-| history | 지금 job에서 끝난 task·step과 결과 | coordinator |
+| job | 사람 문장 한 건 = `coordinator/task` goal 하나 | prompt_input (또는 scheduler) |
+| task | 큰 일 하나 `{"task": 이름, ...인자}` | LLM |
+| step | task 를 이루는 짧은 동작 `{"step": 이름, ...인자}` | VLM (vision task) |
+| action | VLA 행동 벡터 `v, w, j1~j4, gripper, buzzer, arm_speed` | VLA |
+| history | 지금 task 에서 끝난 step 과 결과 / 지난 job 5개 | coordinator |
 
-## 3. 어휘 (모델이 고를 수 있는 것)
+## 3. 어휘 — `engine/nodes/ai/vocabulary.cpp` 표 하나
 
-어휘는 **coordinator가 소유**하고 `coordinator/vocabulary`(래치)로 낸다. llm·vlm 노드가 이걸 읽어 프롬프트에 넣는다.
-모델이 어휘 밖의 이름이나 잘못된 인자를 내면 coordinator가 거부한다 (재요청 1회 → 실패).
+LLM 프롬프트(설명·예시) · LLM 출력 스키마 · coordinator 검사가 모두 이 표에서 나온다. 화면은 `coordinator/vocabulary` 로 본다.
 
-### 3.1 task (LLM 출력)
+### task (LLM)
 
 | task | 인자 | 종류 |
 |---|---|---|
-| `sort` | `target`: can·pet·paper·all, `where`?: here, `when_bin_full`?: request_empty·stop | **vision** |
-| `press` | `button`: supply·empty_can·empty_pet·empty_paper | **vision** |
-| `describe` | `question` | vision (vlm/query 한 번) |
-| `explore` | | direct (탐사 + vlm/detect) |
-| `go_to` | `place` (지도 마커 이름) | direct |
-| `remember_place` | `name`, `role`?: place·start | direct |
-| `save_map` | `name`? | direct |
-| `drive` | `direction`: forward·backward·left·right, `meters`? `degrees`? | direct |
-| `arm_preset` | `preset`: home·stow | direct |
-| `buzzer` | `melody` | direct |
-| `dance` | `style` | direct |
-| `hide` · `approach` | | direct |
-| `schedule_add`·`_update`·`_remove`·`_list`·`_history`·`_run`·`_cancel` | (지금과 같음) | direct |
-| `reply` | `text` | direct (말로 답만. 할 수 없는 요청도 이것) |
+| sort | target: can·pet·paper·all, where?: work_mat·here, when_bin_full?: stop·request_empty | **vision** |
+| press | button: supply·empty | **vision** |
+| reply | text — 질문·인사·할 수 없는 일에 말로만 답 (LLM 이 영상을 보고 답한다) | direct |
+| go_to | place (아는 지도 마커만) | direct |
+| remember_place · save_map · explore | name, role | direct |
+| drive · arm_preset · buzzer · dance · hide · approach | | direct |
+| schedule_add · _update · _remove · _list · _history · _run · _cancel | name, when, command, enabled | direct |
 
-- **vision** task만 VLM이 step을 만든다. **direct** task는 coordinator가 step 하나로 바로 실행한다 (모델이 틀릴 여지를 줄인다).
-- `sequence`는 없어진다. task 목록 자체가 순서다.
-- `stop`(비상 정지)은 task가 아니다. 규칙으로 바로 처리한다 (§7).
+vision task 만 VLM 이 step 을 만든다. direct task 는 coordinator 가 바로 실행한다 (모델이 틀릴 곳을 줄인다).
+여러 일은 task 목록 자체가 순서다 (예전 sequence 없음). 비상 정지는 task 가 아니다 (§7).
 
-### 3.2 step (VLM 출력)
+### step (VLM)
 
 | step | 인자 | 실행 |
 |---|---|---|
-| `navigate` | `marker` (지도 마커: work_mat_approach, bin_can_approach …) | Nav2 |
-| `pick` | `category`, `bbox` [x0,y0,x1,y1] 0~1000 | vlm 노드가 bbox→3D, vla/execute kind=pick |
-| `place` | `bin`: bin_can·bin_pet·bin_paper | vla/execute kind=place |
-| `press` | `button` (마커 이름) | vla/execute kind=press |
-| `turn` | `degrees` | 바퀴 (찾기·시야 바꾸기) |
-| `wait` | `seconds`, `reason` | 기다림 (사람이 지나간다 등) |
-| `done` | `reason` | task 성공 끝 |
-| `fail` | `reason`: absent·ambiguous·unreachable·bin_full … | task 실패 끝 |
+| navigate | marker | Nav2 (`_approach` 마커가 있으면 그리로) |
+| pick | category, bbox [0~1000] (+ vlm 노드가 붙이는 target_xyz) | vla/execute, 끝나면 팔 접기 |
+| place | bin: bin_can·bin_pet·bin_paper | vla/execute |
+| press | button: supply·empty | vla/execute |
+| turn | degrees | 바퀴 |
+| wait | seconds, reason | 기다림 |
+| done | reason | task 성공 끝 |
+| fail | reason: absent·ambiguous·bin_full·unreachable·pick_failed·place_failed·press_failed·navigate_failed·no_depth | task 실패 끝 + 알람 |
 
-검증(`verify_pick`·`verify_place`)은 따로 없다. step이 끝나면 **새 영상 + 그 step 결과**로 vlm/step을 다시 부르고,
-VLM이 "쥐었다 → place" 또는 "놓쳤다 → 다시 pick"을 고른다. 시뮬레이터 truth는 학습 라벨과 시험에만 쓴다.
+검증 step 은 따로 없다. step 이 끝나면 **새 영상 + 그 결과(이력)** 로 vlm/step 을 다시 부르고, VLM 이 "쥐었다 → place" /
+"놓쳤다 → 다시 pick" 을 고른다.
 
-### 3.3 action (VLA 출력)
+### action (VLA)
 
-출력 차원은 **모델 구조로 고정**이다 (입력으로 주는 목록이 아니다). 지금과 같은 9차원:
-`v, w, j1, j2, j3, j4, gripper, buzzer, arm_speed`. 8스텝 청크, 4 Hz, 앞 4스텝 실행 후 다시 묻는다.
-vla 노드가 한계로 자르고 명령(cmd_vel, 팔 목표, 그리퍼, 부저)으로 바꾼다. 서버 `/health`가 action 이름을 알려 주고,
-노드는 시작 때 자기 것과 맞는지 검사한다 (안 맞으면 vla/execute 거부).
+출력 차원은 모델 구조로 고정 (입력 목록이 아니다). vla 노드가 한계로 자르고 명령으로 바꾼다. 지시문은 step 에서
+`ai::vla_instruction` 이 만든다 — VLA 학습 데이터(`simulator/tools/vla_demos.cpp`)와 글자까지 같다.
 
 ## 4. 노드와 action
 
-모든 action은 goal·feedback·result가 String JSON이다.
-
-### prompt_input (거의 그대로)
-- service `prompt/submit`·`prompt/cancel`·`prompt/stop` → action `coordinator/task`
-- topic `prompt/status`
-
-### coordinator
-- action `coordinator/task`
-  - goal `{"text"}`
-  - feedback (0.3 s 솎음)
-    `{"stage": "planning|task|step|done|failed|cancelled", "tasks": [...상태], "task_index", "steps": [...상태], "step_index", "detail"}`
-  - result `{"ok", "tasks", "history", "error"?}`
-- service `coordinator/stop` (비상 정지)
-- topic `coordinator/vocabulary` (래치), `coordinator/job` (래치, 지금 job 전체 — 지금의 coordinator/plan)
-
-job 실행:
-```
-tasks = llm/plan(text, history)                        # 검증 실패면 1회 재요청
-for task in tasks:
-  if direct(task): run_direct(task); continue
-  loop (최대 N step, 최대 T 초):
-    steps = vlm/step(task, history)                    # 검증; 실패면 규칙 폴백(§6)
-    s = steps[0]                                       # 나머지는 화면 표시용
-    if s.step in (done, fail): break
-    result = run_step(s)                               # Nav2 / vla/execute / turn / wait
-    history.append(s, result)
-  if task failed and 남은 task가 그 결과에 기대면: job 실패
-```
-
-### llm — action `llm/plan` (지금 `llm/parse` 대신)
-- goal: `{"text", "history": [...]}`
-- 노드가 붙이는 것
-  - `coordinator/vocabulary`의 task 목록
-  - `robot_context` 요약: 위치, 아는 장소, **VLM이 본 물체 글 요약**, 지금 job, 스케줄
-- 영상은 넣지 않는다. LLM은 글만 본다. 장면은 VLM이 글로 바꿔 준다.
-- 출력: Ollama `format`에 JSON 스키마를 줘서 강제한다. `{"tasks":[{"task":..., ...}], "reply": "사람에게 할 말"}`
-- result `{"ok", "model", "tasks", "reply"}`
-- action `llm/ask`(자유 질문)는 유지한다. `reply`·`describe`로 흡수할 수 있으면 나중에 지운다.
-
-### vlm — action `vlm/step` (새로), `vlm/query`·`vlm/detect` 유지, `vlm/select` 삭제
-- goal: `{"task": {...}, "history": [마지막 K=4 step과 결과]}`
-- 노드가 붙이는 것
-  - 최신 컬러 영상
-  - 화면 안 지도 마커 상자 (지금 marker_context)
-  - step 어휘
-  - **상태 요약 한 줄**: 위치·가까운 마커, 그리퍼 열림·쥠, 앞 장애물 거리, 바구니 채움
-- 센서 원본(라이다 배열·깊이 영상)은 넣지 않는다.
-- 출력: `{"steps":[{"step":..., ...}], "seen":[{"category","bbox"}]}`
-- `pick`이면 노드가 bbox → 깊이 + TF → `target_xyz`(base_link)를 붙여 돌려준다. 3D를 못 구하면 그 step은 `fail unreachable`로 바꾼다.
-- result `{"ok", "steps", "seen", "answer"(원출력)}`
-
-### vla — action `vla/execute` (거의 그대로)
-- goal: `{"step": {...}, "target_xyz"?, "instruction"}`
-  - instruction은 step에서 **한 함수로** 만든다 (학습과 같은 글자): `"pick the can"`, `"place into bin_can"`, `"press button_supply"`
-- 4 Hz 루프는 그대로: 관측(29 상태 + RGB + 깊이) → 청크 → 4스텝 실행
-- feedback (4 Hz) `{"t", "action", "clipped", "phase"?}`
-- result `{"ok", "reason": "settled|timeout|cancelled|blocked", "steps"}`
-
-### ai_context (그대로)
-`robot_context` 5 Hz. 각 노드가 여기서 자기에게 필요한 요약만 꺼낸다 (`ai_prompt.cpp`에 층별 요약 함수 추가).
-
-## 5. 모델 서버 (`tools/*_server.py`) — 프록시만
-
-| 서버 | 지금 | 바꿀 것 |
+| 노드 | action / service | goal → result |
 |---|---|---|
-| llm | Ollama `/api/chat` 프록시, 모델 고정 (`--model`) | `GET /models` (Ollama `/api/tags` 전부), `POST /model {"name"}`, `GET /` 선택 페이지 — vlm·vla와 같은 모양 |
-| vlm | `/query`, `/models`, `/model` | 그대로 (프롬프트는 노드가 만든다) |
-| vla | `/act`, `/models`, `/model` | `/health`에 action 이름 추가 |
+| prompt_input | service prompt/submit · preview · cancel · stop, topic prompt/status | 문장 → coordinator/task |
+| coordinator | action coordinator/task | 문장 → feedback {"stage": planning·planned·task·step·progress·notice} → {"ok","answer","job","error"?} (끝 stage: done·failed·cancelled) |
+| | action coordinator/preview | 문장 → {"ok","tasks"} (실행 안 함) |
+| | service coordinator/stop · topic coordinator/job (래치) · coordinator/status · coordinator/vocabulary | |
+| llm | action llm/plan · service llm/models · llm/model | {"text","history","rejected"?} → {"ok","model","tasks"} |
+| vlm | action vlm/step · vlm/detect · service vlm/models · vlm/model · param step_policy | {"task","history"} → {"ok","source","steps","observation"} |
+| vla | action vla/execute · service vla/stop · vla/models · vla/model | {"step","instruction"?} → {"ok",...} (feedback 4 Hz) |
 
-엔진 쪽 `llm/models`·`llm/model`은 vlm·vla 노드와 같은 방식으로 추가한다 (viz AI 패널에서 고른다).
+job 실행 (`coordinator.cpp`):
+```
+tasks = llm/plan(문장, 지난 job)            # 어휘 검사 실패 → 이유를 붙여 한 번 다시 → 또 틀리면 job 실패
+for task in tasks:                          # 하나가 실패하면 나머지는 skipped
+  direct → run_direct(task)
+  vision → 반복 (최대 max_steps=60) { steps = vlm/step(task, 이력); s = steps[0]; 검사;
+                                     done/fail 이면 끝; 결과 = run_step(s); 이력에 추가 }
+```
 
-## 6. 규칙 폴백 (학습 전에도 돌게)
+## 5. 각 층의 입력 (사용자 설계 → 구현)
 
-`vlm/step`을 새로 학습하기 전에는 VLM이 step을 못 만든다. coordinator에 **StepPolicy** 둘을 둔다:
-- `model`: vlm/step 호출
-- `rule`: 지금 `sort`·`press_button` 순서를 "다음 step 고르기" 함수로 옮긴 것.
-  입력은 vlm/step과 같은 (task, history, 상태)다. 물체 선택만 `vlm/detect`로 한다.
+| 층 | 입력 | 구현에서 |
+|---|---|---|
+| LLM | 문장 · task 어휘 · 영상 · 상황 · 작업 내역 | 영상은 최신 프레임 그대로 · 상황 = robot_context 글(장소·VLM 이 본 물체·지금 job·스케줄·센서 요약) · 작업 내역 = 지난 job 5개 |
+| VLM | task · step 어휘 · 영상 · 상황 · 이력 · 센서 | 센서 **원본은 넣지 않고 요약**: 가까운 마커, 쥔 것, 바구니 채움, 화면 안 마커 상자. 이력은 마지막 4개 (`ai::step_prompt`) |
+| VLA | step · 영상 · 상황 · 센서 | step → 지시문, RGB + 깊이 + 29 상태(관절·속도·전류·odom·라이다 앞·손끝·목표) — 지금과 같다 |
 
-파라미터 `step_policy: rule|model`. 학습 데이터의 정답 라벨도 이 규칙과 시뮬레이터 truth로 만든다 → 같은 함수 하나.
+## 6. VLM step 정책 — 규칙 대체와 학습
+
+`vlm` 노드 param `step_policy`:
+- `rule` (기본): `ai::rule_steps` — 물체 고르기만 vlm/detect. 학습 전에도 분리수거가 돈다.
+- `model`: SmolVLM2 sidecar 에 영상 + `ai::step_prompt` 글. 답이 어휘에 안 맞으면 규칙으로 대신한다 (source=rule_fallback).
+
+같은 규칙이 **학습 라벨**이 된다: 시뮬레이터 데이터 공장이 (영상, step_prompt, rule_steps 답) 을 만든다 — **아직 안 함** (§9).
 
 ## 7. 안전
 
-- "멈춰·정지·stop"은 prompt_input에서 규칙으로 바로 `coordinator/stop` (지금과 같음). 모델을 거치지 않는다.
-- 모든 action에 시간 제한. 응답 없음 → goal 취소 → step 실패 (지금과 같음).
-- task 하나의 step 수 상한 (기본 40)과 시간 상한. VLM이 같은 step을 3번 연속 실패하면 task 실패.
-- keepout 구역, 속도 구역은 Nav2·vla 노드 한계가 그대로 지킨다. 모델 출력은 언제나 잘린다.
+- "멈춰·정지·그만·stop" 은 prompt_input 이 규칙으로 바로 coordinator/stop. 모델을 거치지 않는다.
+- 모든 하위 action 에 시간 제한 → 응답 없으면 goal 취소 → 실패.
+- vision task 하나의 step 상한(60), 같은 step 연속 실패 상한(규칙: pick·place·press 3, navigate 2).
+- 주행·회전은 odom 으로 재고 2 s 정체 = 막힘, 배터리·팔 온도·앞 장애물 안전 정지. VLA 출력은 언제나 한계로 잘린다.
 
-## 8. 학습 (`ml/`)
+## 8. 시험
 
-학습 입력과 추론 입력의 글자가 같아야 한다. 프롬프트 조립은 **한 곳**에서 한다.
-- C++ 노드: `ai_prompt.cpp`
-- Python 학습: `ml/common/prompts.py`
-- 시험: 같은 입력에 같은 글자가 나오는지 고정 예제로 검사한다 (`tests/test_prompts.cpp` + `ml/common/test_prompts.py`가 같은 fixture JSON을 읽는다).
+- `tests/test_ai.cpp` — 어휘 검사, VLA 지시문, step 답 읽기, step 프롬프트 글자 고정, 규칙 정책 (분리수거 순환·없음·꽉 참·재시도·버튼)
+- `tests/test_coordinator.cpp` — vlm 대역이 진짜 규칙 정책으로 작은 세계를 흉내: 분리수거 순환, task 순서, 꽉 차면 비우기,
+  실패 알람·뒤 task 건너뜀, pick 재시도, 어휘 밖 step 거부, LLM 재질문, 지난 job 전달·reply, 미리 보기, 탐사, 장소, 선점, 취소, 정지, 숨기, 스케줄
+- `tests/test_llm.cpp` — 스키마·프롬프트, 그리고 `SRF_RECYCLING_WS_LLM_LIVE=<게이트웨이>` 면 실제 모델로 8 문장
 
-| 모델 | 샘플 | 데이터 | 비고 |
-|---|---|---|---|
-| LLM | (문장 + task 어휘 + 상황 요약) → `{"tasks","reply"}` | `ml/llm/cases.jsonl` (손으로 + 생성) | 처음엔 학습 없이 few-shot + 스키마. 이 파일은 회귀 시험용 |
-| VLM step | (영상 + 마커 맥락 + task + history + 상태 요약) → `{"steps","seen"}` | 시뮬레이터 데이터 공장. 정답 = §6 규칙 + truth. 실패 상황(놓침·가림·꽉 참)도 일부러 만든다 | 새 과제. select는 이것으로 대체, detect는 유지 |
-| VLA | (영상 + 깊이 + 29 상태 + step instruction) → 8×9 청크 | 지금 데이터 (`vla_demos`). instruction만 step에서 만드는 함수로 | 거의 그대로 |
+## 9. 남은 것
 
-## 9. 지우는 것
-
-- coordinator: `sort()` 순서, `verify_pick/place`, `sequence`, `steps_for()`, `rule_plan` → task/step 루프 + StepPolicy(rule)로
-- llm: `llm/parse`, intent 단일 plan → `llm/plan`
-- vlm: `vlm/select` → `vlm/step`
-- 토픽: `coordinator/skills` → `coordinator/vocabulary`, `coordinator/plan` → `coordinator/job`
-- viz `plugins/ai.js`: job·task·step 2단 표시로
-
-## 10. 순서
-
-1. 이 문서 합의
-2. coordinator 재작성 (task/step 루프, 어휘, StepPolicy=rule) + llm/plan
-   → 학습 없이 시뮬레이터에서 지금과 같은 분리수거가 돌아야 한다
-3. llm 서버 모델 선택 + 엔진 llm/models·llm/model
-4. vlm/step 노드 + 프롬프트 공용화 + 데이터 공장 + 학습 → `step_policy=model`
-5. vla instruction 정리 + 재학습
-6. viz 갱신, 문서 정리 (`software-architecture/` 갱신)
+1. **VLM step 학습 데이터**: 시뮬레이터 데이터 공장(`simulator/tools/dataset.cpp`)이 `ai::step_prompt` + `ai::rule_steps` 로
+   step 샘플을 내고, `ml/vlm` 이 그것으로 미세조정 → `step_policy=model`. 실패 상황(놓침·가림·꽉 참)을 일부러 넣는다.
+2. 실기에서 "쥐었나"는 지금 이력으로만 추정한다 (시뮬레이터는 진실값). 그리퍼 위치·전류로 재는 것은 실기 시험 때.
+3. LLM 회귀 문장을 예시 밖 말투로 늘리기 (ml/llm/README.md).
+4. `documents/software-architecture/` 를 이 구조로 다시 쓰기.

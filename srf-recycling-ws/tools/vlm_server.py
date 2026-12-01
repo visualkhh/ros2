@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VLM sidecar (PC): 엔진 vlm 노드(vlm/query·vlm/select·vlm/detect)가 HTTP 로 묻는다.
+"""VLM sidecar (PC): 엔진 vlm 노드(vlm/step·vlm/detect)가 HTTP 로 묻는다.
 
   tools/.venv/bin/python tools/vlm_server.py --onnx artifacts/models/vlm/v3-onnx
   tools/.venv/bin/python tools/vlm_server.py --model artifacts/ml/vlm/runs/v1/merged

@@ -1,3 +1,5 @@
+> **주의 (2026-12-01)**: AI 부분(llm/parse · vlm/select · coordinator/plan · skills)은 이전 구조다. 지금 구조는 [../ai-redesign.md](../ai-redesign.md).
+
 # 재활용 워크스페이스 소프트웨어 아키텍처
 
 > 범위: `srf-recycling-ws` 프로젝트의 실행 구조와 노드 간 협력. SRF 프레임워크 자체를 설명하기보다, 이 프로젝트에서 입력이 어떻게 계획·실행되고 결과가 사용자에게 돌아오는지 설명합니다.

@@ -1,0 +1,129 @@
+// ai 공용: 어휘 검사 · step 프롬프트 · step 답 읽기 · 규칙 정책 (노드 없이 순수 함수)
+#include <string>
+
+#include "nodes/ai/step_policy.hpp"
+#include "nodes/ai/vocabulary.hpp"
+#include "srf/util/json.hpp"
+#include "test_framework.hpp"
+
+namespace {
+
+srf::Json J(const char* text) { return srf::Json::parse(text).value_or(srf::Json()); }
+
+std::string first_step(const srf::Json& steps) { return steps.as_array().at(0)["step"].as_string(); }
+
+}  // namespace
+
+SRF_TEST(ai_vocabulary_checks_names_args_and_enums) {
+  using srf_recycling_ws::ai::check_task;
+  using srf_recycling_ws::ai::check_step;
+  CHECK(!check_task(J(R"({"task":"sort","target":"can"})")));
+  CHECK(check_task(J(R"({"task":"sort"})")).has_value());                      // 필수 target 빠짐
+  CHECK(check_task(J(R"({"task":"sort","target":"glass"})")).has_value());     // enum 밖
+  CHECK(check_task(J(R"({"task":"fly"})")).has_value());                       // 어휘 밖
+  CHECK(check_task(J(R"({"task":"drive","direction":"forward","meters":"1"})")).has_value());  // 타입
+  CHECK(!check_task(J(R"({"task":"press","button":"supply"})")));
+  CHECK(!check_task(J(R"({"task":"reply","text":"안녕"})")));
+  CHECK(!check_step(J(R"({"step":"pick","category":"can","bbox":[1,2,30,40]})")));
+  CHECK(check_step(J(R"({"step":"pick","category":"can","bbox":[30,2,1,40]})")).has_value());  // x1<x0
+  CHECK(check_step(J(R"({"step":"fail","reason":"tired"})")).has_value());
+}
+
+SRF_TEST(ai_vla_instruction_matches_demo_data_text) {
+  using srf_recycling_ws::ai::vla_instruction;
+  // simulator/tools/vla_demos.cpp 의 지시문과 같아야 한다
+  CHECK_EQ(std::string("pick up the PET bottle"), vla_instruction(J(R"({"step":"pick","category":"pet"})")));
+  CHECK_EQ(std::string("put the can in the can bin"), vla_instruction(J(R"({"step":"place","bin":"bin_can"})")));
+  CHECK_EQ(std::string("press the empty bins button"), vla_instruction(J(R"({"step":"press","button":"empty"})")));
+}
+
+SRF_TEST(ai_parse_steps_accepts_object_or_array_and_rejects_bad_steps) {
+  std::string error;
+  auto steps = srf_recycling_ws::ai::parse_steps(R"({"steps":[{"step":"navigate","marker":"work_mat_approach"}]})", error);
+  CHECK(steps.has_value());
+  steps = srf_recycling_ws::ai::parse_steps("```json\n[{\"step\":\"done\"}]\n```", error);
+  CHECK(steps.has_value());
+  CHECK(!srf_recycling_ws::ai::parse_steps(R"({"steps":[{"step":"jump"}]})", error).has_value());
+  CHECK(!srf_recycling_ws::ai::parse_steps("I think pick the can", error).has_value());
+}
+
+SRF_TEST(ai_step_prompt_is_stable_text) {
+  const srf::Json task = J(R"({"task":"sort","target":"can"})");
+  const srf::Json history = J(R"([{"step":{"step":"navigate","marker":"work_mat_approach"},"ok":true}])");
+  const srf::Json obs = J(R"({"near":"work_mat_approach","bins":{"bin_can":{"capacity":5}},"markers_in_view":"Map markers in view: none."})");
+  const std::string text = srf_recycling_ws::ai::step_prompt(task, history, obs);
+  // 학습 데이터와 글자가 같아야 하므로 모양을 고정한다
+  CHECK_EQ(std::string("Task: sort target=can\n"
+                       "Steps: navigate(marker) pick(category,bbox) place(bin) press(button) turn(degrees) "
+                       "wait(seconds,reason) done(reason) fail(reason)\n"
+                       "Robot: near=work_mat_approach holding=none\n"
+                       "Bins: bin_can 0/5\n"
+                       "Map markers in view: none.\n"
+                       "History:\n- navigate marker=work_mat_approach: ok\n"
+                       "What are the next steps? Reply in JSON."),
+           text);
+}
+
+SRF_TEST(ai_rule_sort_cycle) {
+  using srf_recycling_ws::ai::rule_steps;
+  const srf::Json task = J(R"({"task":"sort","target":"can"})");
+  // 1) 매트 앞이 아니면 매트로
+  srf::Json obs = srf::Json::object();
+  obs["near"] = "";
+  obs["bins"] = J(R"({"bin_can":{"capacity":5}})");
+  CHECK_EQ(std::string("navigate"), first_step(rule_steps(task, srf::Json::array(), obs)));
+  // 2) 매트 앞: 아래쪽(가까운) 캔을 집고, 바구니로, 넣기
+  obs["near"] = "work_mat_approach";
+  obs["objects"] = J(R"([{"category":"pet","bbox":[0,0,10,900]},{"category":"can","bbox":[0,0,10,500]},{"category":"can","bbox":[0,0,10,700]}])");
+  srf::Json steps = rule_steps(task, srf::Json::array(), obs);
+  CHECK_EQ(std::string("pick"), first_step(steps));
+  CHECK_NEAR(700.0, steps.as_array()[0]["bbox"].as_array()[3].as_double(), 1e-9);
+  CHECK_EQ(std::string("place"), steps.as_array()[2]["step"].as_string());
+  // 3) 집었다 (이력) → 바구니로 이동, 바구니 앞이면 넣기
+  const srf::Json history = J(R"([{"step":{"step":"pick","category":"can","bbox":[0,0,10,700]},"ok":true}])");
+  steps = rule_steps(task, history, obs);
+  CHECK_EQ(std::string("bin_can_approach"), steps.as_array()[0]["marker"].as_string());
+  obs["near"] = "bin_can_approach";
+  CHECK_EQ(std::string("place"), first_step(rule_steps(task, history, obs)));
+  // 4) 진실값이 "안 쥐었다" 면 이력보다 그것 → 다시 매트로
+  obs["holding"] = "";
+  CHECK_EQ(std::string("navigate"), first_step(rule_steps(task, history, obs)));
+}
+
+SRF_TEST(ai_rule_sort_absent_bin_full_and_retries) {
+  using srf_recycling_ws::ai::rule_steps;
+  srf::Json obs = J(R"({"near":"work_mat_approach","bins":{"bin_can":{"capacity":2}},"objects":[]})");
+  const srf::Json task = J(R"({"task":"sort","target":"can"})");
+  // 없으면 두 번 다시 보고 끝
+  CHECK_EQ(std::string("wait"), first_step(rule_steps(task, srf::Json::array(), obs)));
+  const srf::Json looked = J(R"([{"step":{"step":"wait","seconds":0.5,"reason":"look_again"},"ok":true},
+                                 {"step":{"step":"wait","seconds":0.5,"reason":"look_again"},"ok":true}])");
+  srf::Json steps = rule_steps(task, looked, obs);
+  CHECK_EQ(std::string("absent"), steps.as_array()[0]["reason"].as_string());
+  // 바구니가 차면: 기본은 실패(bin_full), request_empty 면 호출 패널로
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,700]}])");
+  const srf::Json full = J(R"([{"step":{"step":"place","bin":"bin_can"},"ok":true},{"step":{"step":"place","bin":"bin_can"},"ok":true}])");
+  steps = rule_steps(task, full, obs);
+  CHECK_EQ(std::string("bin_full"), steps.as_array()[0]["reason"].as_string());
+  steps = rule_steps(J(R"({"task":"sort","target":"can","when_bin_full":"request_empty"})"), full, obs);
+  CHECK_EQ(std::string("call_panel_approach"), steps.as_array()[0]["marker"].as_string());
+  // 비우기를 누른 뒤엔 다시 0 → 집는다
+  srf::Json emptied = full;
+  emptied.push(J(R"({"step":{"step":"press","button":"empty"},"ok":true})"));
+  CHECK_EQ(std::string("pick"), first_step(rule_steps(task, emptied, obs)));
+  // 집기가 세 번 연달아 실패하면 task 실패
+  const srf::Json misses = J(R"([{"step":{"step":"pick","category":"can","bbox":[0,0,10,700]},"ok":false},
+                                 {"step":{"step":"pick","category":"can","bbox":[0,0,10,700]},"ok":false},
+                                 {"step":{"step":"pick","category":"can","bbox":[0,0,10,700]},"ok":false}])");
+  CHECK_EQ(std::string("pick_failed"), rule_steps(task, misses, obs).as_array()[0]["reason"].as_string());
+}
+
+SRF_TEST(ai_rule_press_goes_to_panel_then_done) {
+  using srf_recycling_ws::ai::rule_steps;
+  const srf::Json task = J(R"({"task":"press","button":"supply"})");
+  srf::Json steps = rule_steps(task, srf::Json::array(), J(R"({"near":""})"));
+  CHECK_EQ(std::string("call_panel_approach"), steps.as_array()[0]["marker"].as_string());
+  CHECK_EQ(std::string("supply"), steps.as_array()[1]["button"].as_string());
+  const srf::Json pressed = J(R"([{"step":{"step":"press","button":"supply"},"ok":true}])");
+  CHECK_EQ(std::string("done"), first_step(rule_steps(task, pressed, J(R"({"near":"call_panel_approach"})"))));
+}

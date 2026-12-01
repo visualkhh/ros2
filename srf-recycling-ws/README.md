@@ -165,7 +165,7 @@ LLM은 Ollama가 고른다 — `SRF_RECYCLING_WS_LLM_MODEL`(기본 `gemma3:4b`)�
 ### AI 명령 (viz AI 패널 또는 CLI)
 
 prompt_input → (action) coordinator → (action) llm 해석 · vlm · vla · Nav · 숨기/접근 · 탐사. 진행·취소·결과를 action 으로 주고받는다.
-viz AI 패널: 명령·**미리 보기**(실행 없이 계획)·작업 취소·비상 정지, **계획 단계**(coordinator/plan)·진행·알림·기록·AI 서버·스킬.
+viz AI 패널: 명령·**미리 보기**(실행 없이 task 목록)·작업 취소·비상 정지, **task · step 트리**(coordinator/job)·진행·알림·기록·AI 서버(LLM·VLM·VLA 모델 선택)·어휘. 구조는 [documents/ai-redesign.md](documents/ai-redesign.md).
 
 | 말 | 하는 일 |
 |---|---|

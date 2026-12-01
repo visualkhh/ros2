@@ -8,7 +8,10 @@ The robot (Pi) talks to this server instead of Ollama directly:
                          +-- RAG hook (future)
 
 Endpoints:
+    GET  /               model picker page
     GET  /health
+    GET  /models         {"ok":true,"models":[Ollama models],"name":current}
+    POST /model          {"name":"qwen2.5:7b"} -> switch the model used for every chat
     GET  /api/tags
     POST /api/chat
     POST /rag/query      (future; returns 501 for now)
@@ -67,6 +70,32 @@ def augment_chat(payload):
     messages.insert(0, {"role": "system", "content": context})
     payload["messages"] = messages
     return payload
+
+
+def ollama_models(backend):
+    """Names of the models the Ollama backend has pulled."""
+    _, body = http_json(backend.rstrip("/") + "/api/tags", timeout=5.0)
+    return sorted(m.get("name", "") for m in json.loads(body).get("models", []) if m.get("name"))
+
+
+PAGE = """<!doctype html><meta charset="utf-8"><title>LLM model</title>
+<body style="font-family:sans-serif;background:#111;color:#ddd;padding:16px">
+<h3>LLM gateway model</h3><div>Ollama 에 받아 둔 모델 중 하나를 고른다. 모든 요청에 이 모델을 쓴다.</div>
+<select id="m" style="margin-top:8px"></select> <span id="s"></span>
+<script>
+async function load() {
+  const r = await (await fetch('/models')).json();
+  const m = document.getElementById('m');
+  m.innerHTML = (r.models || []).map(n => '<option>' + n + '</option>').join('');
+  m.value = r.name; document.getElementById('s').textContent = r.ok ? '' : r.error;
+}
+document.getElementById('m').onchange = async (e) => {
+  const r = await (await fetch('/model', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                          body: JSON.stringify({name: e.target.value})})).json();
+  document.getElementById('s').textContent = r.ok ? 'ok: ' + r.name : r.error; load();
+};
+load();
+</script>"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -134,16 +163,35 @@ class Handler(BaseHTTPRequestHandler):
                 }],
             }, ensure_ascii=False))
             return
-        if self.path == "/":
-            self._reply(200, json.dumps({
-                "ok": True,
-                "service": "srf-llm-gateway",
-                "endpoints": ["/health", "/api/tags", "/api/chat"],
-            }, ensure_ascii=False))
+        if self.path == "/models":
+            try:
+                models = ollama_models(self.backend)
+                self._reply(200, json.dumps({"ok": True, "models": models, "name": Handler.model},
+                                            ensure_ascii=False))
+            except Exception as error:  # noqa: BLE001
+                self._reply(502, json.dumps({"ok": False, "error": f"Ollama backend error: {error}",
+                                             "models": [], "name": Handler.model}, ensure_ascii=False))
+            return
+        if self.path in ("/", "/index.html"):
+            self._reply(200, PAGE, "text/html; charset=utf-8")
             return
         self._error(404, "not found")
 
     def do_POST(self):
+        if self.path == "/model":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                name = json.loads(self.rfile.read(length).decode("utf-8")).get("name", "")
+                if name not in ollama_models(self.backend):
+                    self._error(404, f"Ollama 에 없는 모델: {name}")
+                    return
+            except Exception as error:  # noqa: BLE001
+                self._error(400, f"bad request: {error}")
+                return
+            Handler.model = name
+            print(f"[llm_server] model={name}", flush=True)
+            self._reply(200, json.dumps({"ok": True, "name": name}, ensure_ascii=False))
+            return
         if self.path == "/rag/query":
             self._error(501, "RAG is not configured yet")
             return

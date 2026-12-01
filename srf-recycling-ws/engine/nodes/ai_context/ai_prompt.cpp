@@ -79,19 +79,20 @@ std::string context_prompt(const srf::Json& c) {
     }
   }
 
-  const auto& task = c["task"];
-  out << "\n## Current task\n";
-  if (task.is_object() && task.contains("text")) {
-    out << "\"" << task["text"].as_string() << "\" → " << task["intent"].as_string() << " · " << task["state"].as_string()
-        << "\n";
-    for (const auto& step : task["steps"].as_array()) {
-      out << "  - [" << step["state"].as_string() << "] " << step["name"].as_string() << "\n";
+  const auto& job = c["job"];
+  out << "\n## Current job\n";
+  if (job.is_object() && !job["text"].as_string().empty()) {
+    out << "\"" << job["text"].as_string() << "\" · " << job["state"].as_string() << "\n";
+    for (const auto& task : job["tasks"].as_array()) {
+      out << "  - [" << task["state"].as_string() << "] " << task["text"].as_string();
+      if (!task["error"].as_string().empty()) out << " (" << task["error"].as_string() << ")";
+      out << "\n";
     }
   } else {
     out << "(idle)\n";
   }
 
-  out << "\n## Schedules (scheduler; names usable in schedule_* skills)\n";
+  out << "\n## Schedules (scheduler; names usable in schedule_* tasks)\n";
   if (c["schedules"].as_array().empty()) out << "(none)\n";
   for (const auto& j : c["schedules"].as_array()) {
     out << "- " << j["name"].as_string() << ": " << j["cron"].as_string() << " -> \"" << j["goal"].as_string() << "\""

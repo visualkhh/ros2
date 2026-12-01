@@ -16,6 +16,8 @@
 #include "srf/util/http.hpp"
 #include "srf/util/json.hpp"
 
+#include "../ai/vocabulary.hpp"
+
 
 namespace srf_recycling_ws {
 
@@ -432,10 +434,23 @@ bool Vla::scripted_place(const srf::Json& state, double period, bool& buzzer_on,
 
 srf::msgs::String Vla::execute(Handle& handle) {
   stop_.store(false);
-  const srf::Json goal = srf::Json::parse(handle.goal().data).value_or(srf::Json::object());
-  const std::string kind = goal["kind"].as_string("pick");
-  const std::string instruction = goal["instruction"].as_string("pick up the can");
-  const std::string bin = goal["bin"].as_string();
+  const srf::Json message = srf::Json::parse(handle.goal().data).value_or(srf::Json::object());
+  const srf::Json& order = message["step"];  // VLM step
+  const std::string kind = order["step"].as_string();
+  if (kind != "pick" && kind != "place" && kind != "press") {
+    srf::Json out = srf::Json::object();
+    out["ok"] = false;
+    out["error"] = "VLA 가 하는 step 이 아니다: " + kind;
+    return srf::msgs::String{out.dump()};
+  }
+  const std::string instruction = message["instruction"].as_string(ai::vla_instruction(order));
+  // 목표 마커: place = 바구니, press = 버튼, pick = 그 분류의 바구니 (진실값으로 쥔 분류를 맞춰 본다)
+  const std::string bin = kind == "place" ? order["bin"].as_string()
+                          : kind == "press" ? "button_" + order["button"].as_string()
+                                            : "bin_" + order["category"].as_string();
+  srf::Json goal = srf::Json::object();
+  goal["bin"] = bin;
+  goal["target_xyz"] = order["target_xyz"];
   const auto result = [&](bool ok, srf::Json extra) {
     stop_motion();
     std::string error;

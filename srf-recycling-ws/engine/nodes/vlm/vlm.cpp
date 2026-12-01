@@ -1,23 +1,22 @@
 #include "vlm.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
-#include <cstdio>
-#include <map>
-#include <cctype>
 #include <cstdint>
-#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "../ai/step_policy.hpp"
+#include "../ai/vocabulary.hpp"
 #include "srf/msgs.hpp"
+#include "srf/nodes/map/map_marker.hpp"
 #include "srf/qos.hpp"
 #include "srf/tf/math.hpp"
 #include "srf/util/base64.hpp"
 #include "srf/util/http.hpp"
 #include "srf/util/json.hpp"
-
 
 namespace srf_recycling_ws {
 
@@ -32,13 +31,6 @@ std::string query_body(const srf::msgs::Image& image, const std::string& questio
   body["height"] = static_cast<std::int64_t>(image.height);
   body["question"] = question;
   return body.dump();
-}
-
-srf::Json hold(const std::string& reason) {
-  srf::Json out = srf::Json::object();
-  out["decision"] = "hold";
-  out["reason"] = reason;
-  return out;
 }
 
 std::string sidecar_base(const std::string& url) {
@@ -103,7 +95,7 @@ std::string marker_context(std::vector<MarkerBox> boxes) {
 std::string Vlm::context_for(const srf::msgs::Image& image) {
   srf::msgs::MapMarkers markers;
   {
-    std::lock_guard<std::mutex> lock(markers_mutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
     markers = markers_;
   }
   if (image.width == 0 || image.height == 0) return marker_context({});
@@ -129,33 +121,35 @@ std::string Vlm::context_for(const srf::msgs::Image& image) {
   return marker_context(std::move(boxes));
 }
 
-Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic,
-                 double timeout_s, Camera camera)
+Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic, double timeout_s, Camera camera)
     : Node(context, "vlm"),
       url_(std::move(url)),
       camera_(std::move(camera)),
       camera_topic_(std::move(camera_topic)),
       timeout_s_(timeout_s > 0.0 ? timeout_s : 60.0) {
+  // 학습한 step 모델이 생기기 전에는 rule (ml/vlm 에서 step 과제로 학습 → model)
+  step_policy_ = declare_parameter<std::string>("step_policy", "rule",
+                                                [](const std::string& v) { return v == "rule" || v == "model"; });
   observe_period_ = declare_parameter<double>("observe_period", 5.0, [](double v) { return v >= 0.0; });
-  markers_subscription_ = subscribe<srf::msgs::MapMarkers>(
-      "map_markers", [this](const srf::msgs::MapMarkers& message) {
-        std::lock_guard<std::mutex> lock(markers_mutex_);
-        markers_ = message;
-      }, srf::QOS_LATCHED);
-  camera_subscription_ = subscribe<srf::msgs::Image>(
-      camera_topic_, [this](const srf::msgs::Image& message) {
-        std::lock_guard<std::mutex> lock(image_mutex_);
-        image_ = message;
-        image_seen_ = true;
-      });
+  markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    markers_ = m;
+  }, srf::QOS_LATCHED);
+  camera_subscription_ = subscribe<srf::msgs::Image>(camera_topic_, [this](const srf::msgs::Image& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    image_ = m;
+    image_seen_ = true;
+  });
+  depth_subscription_ = subscribe<srf::msgs::Image>(camera_.depth_topic, [this](const srf::msgs::Image& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    depth_ = m;
+    depth_seen_ = true;
+  });
+  truth_subscription_ = subscribe<srf::msgs::String>("recycling/truth", [this](const srf::msgs::String& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    truth_ = m.data;
+  });
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
-  depth_subscription_ = subscribe<srf::msgs::Image>(
-      camera_.depth_topic, [this](const srf::msgs::Image& message) {
-        std::lock_guard<std::mutex> lock(depth_mutex_);
-        depth_ = message;
-        depth_seen_ = true;
-      });
-  // 셋 다 action: 진행(asking)을 알리고, 끝나면 결과. 취소는 sidecar 답이 오면 버린다.
   const auto serve = [this, &context](const std::string& name, srf::msgs::String (Vlm::*handler)(const srf::msgs::String&)) {
     servers_.push_back(std::make_unique<Server>(context, name, [this, handler](auto& handle) {
       handle.publish_feedback(srf::msgs::String{R"({"stage":"asking"})"});
@@ -164,15 +158,20 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic,
       return result;
     }));
   };
-  serve("vlm/query", &Vlm::handle_query);
-  serve("vlm/select", &Vlm::handle_select);
+  serve("vlm/step", &Vlm::handle_step);
   serve("vlm/detect", &Vlm::handle_detect);
-  create_service<srf::msgs::String, srf::msgs::String>(
-      "vlm/models", [this](const srf::msgs::String& request) { return handle_models(request); });
-  create_service<srf::msgs::String, srf::msgs::String>(
-      "vlm/model", [this](const srf::msgs::String& request) { return handle_model(request); });
+  create_service<srf::msgs::String, srf::msgs::String>("vlm/models", [this](const srf::msgs::String&) {
+    const auto response = srf::http::get(sidecar_base(url_) + "/models", timeout_s_);
+    return response.ok ? srf::msgs::String{response.body} : http_error(response);
+  });
+  create_service<srf::msgs::String, srf::msgs::String>("vlm/model", [this](const srf::msgs::String& request) {
+    srf::Json body = srf::Json::parse(request.data).value_or(srf::Json::object());
+    if (!body.contains("name")) body["name"] = request.data;
+    const auto response = srf::http::post_json(sidecar_base(url_) + "/model", body.dump(), timeout_s_);
+    return response.ok ? srf::msgs::String{response.body} : http_error(response);
+  });
   observe_thread_ = std::thread([this] { observe_loop(); });
-  logger().info("Vlm: ready action=vlm/query|select|detect topic=vlm/objects observe=%.1fs sidecar=%s",
+  logger().info("Vlm: ready action=vlm/step|detect policy=%s observe=%.1fs sidecar=%s", step_policy_.value().c_str(),
                 observe_period_.value(), url_.c_str());
 }
 
@@ -181,6 +180,18 @@ Vlm::~Vlm() {
   if (observe_thread_.joinable()) observe_thread_.join();
   servers_.clear();
   shutdown();
+}
+
+void Vlm::status(const std::string& stage, srf::Json fields) {
+  srf::Json out = fields.is_object() ? std::move(fields) : srf::Json::object();
+  out["stage"] = stage;
+  publish<srf::msgs::String>("vlm/status", srf::msgs::String{out.dump()});
+}
+
+std::optional<srf::msgs::Image> Vlm::latest_image() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!image_seen_) return std::nullopt;
+  return image_;
 }
 
 // 스스로 주기적으로 본다 → vlm/objects 가 늘 "몇 초 전에 본 것"
@@ -192,80 +203,26 @@ void Vlm::observe_loop() {
     const double period = observe_period_.value();
     if (period <= 0.0 || waited < period) continue;
     waited = 0.0;
-    if (busy_.load() > 0) continue;  // select·query 가 sidecar 를 쓰는 중
-    bool seen = false;
-    {
-      std::lock_guard<std::mutex> lock(image_mutex_);
-      seen = image_seen_;
-    }
-    if (seen) (void)handle_detect(srf::msgs::String{"{}"});
+    if (busy_.load() > 0) continue;  // step·detect 가 sidecar 를 쓰는 중
+    if (const auto image = latest_image()) (void)detect(*image);
   }
 }
 
-srf::msgs::String Vlm::handle_query(const srf::msgs::String& request) {
-  const auto publish_status = [this](const std::string& stage, const std::string& key, const std::string& value) {
-    srf::Json status = srf::Json::object();
-    status["stage"] = stage;
-    if (!key.empty()) status[key] = value;
-    publish<srf::msgs::String>("vlm/status", srf::msgs::String{status.dump()}, srf::QOS_DEFAULT);
-  };
-  const auto doc = srf::Json::parse(request.data);
-  std::string question = doc ? (*doc)["question"].as_string() : request.data;
-  if (question.empty()) question = "What do you see?";
-  srf::msgs::Image image;
-  {
-    std::lock_guard<std::mutex> lock(image_mutex_);
-    if (!image_seen_) {
-      publish_status("error", "error", "카메라 프레임이 없다");
-      return srf::msgs::String{"VLM 오류: 카메라 프레임이 없다"};
-    }
-    image = image_;
-  }
-  question = context_for(image) + "\n" + question;
-  publish_status("querying", "question", question);
+std::optional<std::string> Vlm::ask(const srf::msgs::Image& image, const std::string& question, std::string& error) {
   ++busy_;
   struct Done {
     std::atomic<int>& n;
     ~Done() { --n; }
   } done{busy_};
-  const srf::http::Response response = srf::http::post_json(url_, query_body(image, question), timeout_s_);
-  if (!response.ok) {
-    publish_status("error", "error", response.error);
-    return srf::msgs::String{"VLM 오류: " + response.error};
-  }
-  const auto reply = srf::Json::parse(response.body);
-  if (!reply || !(*reply)["answer"].is_string()) {
-    publish_status("error", "error", "응답 파싱 실패");
-    return srf::msgs::String{"VLM 오류: 응답 파싱 실패"};
-  }
-  const std::string answer = (*reply)["answer"].as_string();
-  publish_status("done", "answer", answer);
-  return srf::msgs::String{answer};
-}
-
-std::optional<std::string> Vlm::ask(const std::string& question, srf::msgs::Image& image, std::string& error) {
-  ++busy_;
-  struct Done {
-    std::atomic<int>& n;
-    ~Done() { --n; }
-  } done{busy_};
-  {
-    std::lock_guard<std::mutex> lock(image_mutex_);
-    if (!image_seen_) {
-      error = "카메라 프레임이 없다";
-      return std::nullopt;
-    }
-    image = image_;
-  }
   const srf::http::Response response =
       srf::http::post_json(url_, query_body(image, context_for(image) + "\n" + question), timeout_s_);
   if (!response.ok) {
-    error = response.error;
+    error = response.error.empty() ? "http " + std::to_string(response.status) : response.error;
     return std::nullopt;
   }
   const auto reply = srf::Json::parse(response.body);
   if (!reply || !(*reply)["answer"].is_string()) {
-    error = "응답 파싱 실패";
+    error = "sidecar 응답에 answer 가 없다";
     return std::nullopt;
   }
   return (*reply)["answer"].as_string();
@@ -275,7 +232,7 @@ std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, con
   constexpr double kPi = 3.14159265358979323846;
   srf::msgs::Image depth;
   {
-    std::lock_guard<std::mutex> lock(depth_mutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!depth_seen_) return std::nullopt;
     depth = depth_;
   }
@@ -317,69 +274,137 @@ std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, con
   }
 }
 
-srf::msgs::String Vlm::handle_select(const srf::msgs::String& request) {
-  const std::string target = srf::Json::parse(request.data).value_or(srf::Json())["target"].as_string("all");
-  static const std::map<std::string, std::string> kWords{{"can", "can"}, {"pet", "PET bottle"}, {"paper", "paper"}};
-  const auto word = kWords.find(target);
-  // ml/vlm/vqa.py 의 select 문장과 같게
-  const std::string instruction = word == kWords.end() ? "sort all recyclables" : "sort the " + word->second;
-  const std::string question = "Instruction: " + instruction + ". Choose one object to grab, or hold. Reply in JSON.";
-  srf::msgs::Image image;
-  std::string error;
-  const auto answer = ask(question, image, error);
-  if (!answer) {
-    srf::Json out = hold("error");
-    out["error"] = error;
-    return srf::msgs::String{out.dump()};
-  }
-  // 모델 답은 JSON 이어야 한다. 형식이 틀리면 보류 (뒤 동작을 막는다)
-  const srf::Json reply = srf::Json::parse(*answer).value_or(srf::Json());
-  const std::string decision = reply["decision"].as_string();
-  if (decision != "select") {
-    srf::Json out = hold(decision == "hold" ? reply["reason"].as_string("low_confidence") : "invalid");
-    out["answer"] = *answer;
-    return srf::msgs::String{out.dump()};
+// 관측: 가까운 마커 · 쥔 것 · 바구니 채움 · 화면 안 마커 (step 정책 입력, ai/step_policy.hpp)
+srf::Json Vlm::observation(const srf::msgs::Image& image) {
+  srf::msgs::MapMarkers markers;
+  std::string truth;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    markers = markers_;
+    truth = truth_;
   }
   srf::Json out = srf::Json::object();
-  out["decision"] = "select";
-  out["reason"] = "ok";
-  out["target"]["category"] = reply["target"]["category"].as_string();
-  out["target"]["label"] = reply["target"]["label"].as_string();
-  const auto& box = reply["target"]["bbox"].as_array();
-  if (box.size() == 4 && box[2].as_double() > box[0].as_double() && box[3].as_double() > box[1].as_double()) {
-    const std::array<double, 4> bbox{box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()};
-    out["target"]["bbox"] = reply["target"]["bbox"];
-    if (const auto point = locate(image, bbox)) {
-      out["target_xyz"].push(point->x);
-      out["target_xyz"].push(point->y);
-      out["target_xyz"].push(point->z);
+  out["near"] = "";
+  try {
+    const auto t = tf_buffer_.lookup_transform("map", "base_footprint", std::nullopt, 0.2);
+    double best = 0.35;  // 이보다 멀면 "어느 마커 앞도 아니다"
+    for (const auto& m : markers.markers) {
+      const double d = std::hypot(m.pose.position.x - t.transform.translation.x, m.pose.position.y - t.transform.translation.y);
+      if (d < best) {
+        best = d;
+        out["near"] = m.name;
+      }
+    }
+  } catch (const std::exception&) {
+  }
+  srf::Json bins = srf::Json::object();
+  for (const char* bin : {"bin_can", "bin_pet", "bin_paper"}) {
+    if (const auto* m = srf::nodes::find_marker(markers, bin)) {
+      bins[bin]["capacity"] = static_cast<std::int64_t>(srf::nodes::marker_property_number(m->properties, "capacity").value_or(5));
     }
   }
-  out["answer"] = *answer;
-  srf::Json status = srf::Json::object();
-  status["stage"] = "select";
-  status["result"] = out;
-  publish<srf::msgs::String>("vlm/status", srf::msgs::String{status.dump()}, srf::QOS_DEFAULT);
+  // 시뮬레이터 진실이 있으면 쥔 것·바구니 채움은 그것으로 (실기는 이력으로 추정한다 — ai::holding_of · bins_of)
+  if (const auto doc = srf::Json::parse(truth); doc && doc->is_object()) {
+    std::string held;
+    for (const auto& item : (*doc)["items"].as_array()) {
+      if (item["state"].as_string() == "held") held = item["category"].as_string();
+    }
+    out["holding"] = held;
+    for (const auto& b : (*doc)["cell"]["bins"].as_array()) {
+      const std::string bin = "bin_" + b["bin"].as_string();
+      bins[bin]["capacity"] = b["capacity"].as_int(5);
+      bins[bin]["count"] = b["count"].as_int();
+    }
+  }
+  out["bins"] = bins;
+  out["markers_in_view"] = context_for(image);
+  return out;
+}
+
+srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
+  const srf::Json goal = srf::Json::parse(request.data).value_or(srf::Json::object());
+  const srf::Json& task = goal["task"];
+  const srf::Json history = goal["history"].is_array() ? goal["history"] : srf::Json::array();
+  srf::Json out = srf::Json::object();
+  const auto image = latest_image();
+  if (!image) {
+    out["ok"] = false;
+    out["error"] = "카메라 프레임이 없다";
+    return srf::msgs::String{out.dump()};
+  }
+  srf::Json obs = observation(*image);
+  srf::Json steps;
+  std::string source = "rule";
+  if (step_policy_.value() == "model") {
+    std::string error;
+    const auto answer = ask(*image, ai::step_prompt(task, history, obs), error);
+    if (answer) {
+      out["answer"] = *answer;
+      if (auto parsed = ai::parse_steps(*answer, error)) {
+        steps = *parsed;
+        source = "model";
+      }
+    }
+    if (steps.is_null()) {
+      out["model_error"] = error;
+      source = "rule_fallback";
+    }
+  }
+  if (steps.is_null()) {
+    // 규칙: 물체 고르기는 detect 로 (같은 영상 → 같은 bbox 로 3D)
+    srf::Json seen = detect(*image);
+    if (seen.contains("error")) {  // 못 본 것을 "없다"로 바꾸지 않는다
+      out["ok"] = false;
+      out["error"] = "vlm/detect: " + seen["error"].as_string();
+      return srf::msgs::String{out.dump()};
+    }
+    obs["objects"] = seen["objects"];
+    steps = ai::rule_steps(task, history, obs);
+  }
+  // 첫 step 이 pick 이면 bbox 안 깊이 → base_link 3D
+  srf::Json fixed = srf::Json::array();
+  for (std::size_t i = 0; i < steps.as_array().size(); ++i) {
+    srf::Json s = steps.as_array()[i];
+    const auto& box = s["bbox"].as_array();
+    if (i == 0 && s["step"].as_string() == "pick" && box.size() == 4) {
+      if (const auto point = locate(*image, {box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()})) {
+        s["target_xyz"].push(point->x);
+        s["target_xyz"].push(point->y);
+        s["target_xyz"].push(point->z);
+      }
+    }
+    fixed.push(std::move(s));
+  }
+  out["ok"] = true;
+  out["source"] = source;
+  out["steps"] = fixed;
+  out["observation"] = obs;
+  status("step", out);
   return srf::msgs::String{out.dump()};
 }
 
 srf::msgs::String Vlm::handle_detect(const srf::msgs::String&) {
+  const auto image = latest_image();
+  if (!image) return srf::msgs::String{R"({"objects":[],"error":"카메라 프레임이 없다"})"};
+  return srf::msgs::String{detect(*image).dump()};
+}
+
+srf::Json Vlm::detect(const srf::msgs::Image& image) {
   // ml/vlm/vqa.py 의 detect 문장과 같게
   const std::string question = "List every object you can see on the work mat in JSON.";
-  srf::msgs::Image image;
   std::string error;
   srf::Json out = srf::Json::object();
   out["objects"] = srf::Json::array();
-  const auto answer = ask(question, image, error);
+  const auto answer = ask(image, question, error);
   if (!answer) {
     out["error"] = error;
-    return srf::msgs::String{out.dump()};
+    return out;
   }
   out["answer"] = *answer;
   const srf::Json reply = srf::Json::parse(*answer).value_or(srf::Json());
   if (!reply.is_array()) {
     out["error"] = "답이 JSON 목록이 아니다";
-    return srf::msgs::String{out.dump()};
+    return out;
   }
   int dropped = 0;
   for (const auto& item : reply.as_array()) {
@@ -418,21 +443,7 @@ srf::msgs::String Vlm::handle_detect(const srf::msgs::String&) {
   seen["objects"] = out["objects"];
   seen["dropped"] = dropped;
   publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
-  return srf::msgs::String{out.dump()};
-}
-
-srf::msgs::String Vlm::handle_models(const srf::msgs::String&) {
-  const auto response = srf::http::get(sidecar_base(url_) + "/models", timeout_s_);
-  if (!response.ok) return http_error(response);
-  return srf::msgs::String{response.body};
-}
-
-srf::msgs::String Vlm::handle_model(const srf::msgs::String& request) {
-  srf::Json body = srf::Json::parse(request.data).value_or(srf::Json::object());
-  if (!body.contains("name")) body["name"] = request.data;
-  const auto response = srf::http::post_json(sidecar_base(url_) + "/model", body.dump(), timeout_s_);
-  if (!response.ok) return http_error(response);
-  return srf::msgs::String{response.body};
+  return out;
 }
 
 }  // namespace srf_recycling_ws

@@ -170,7 +170,7 @@ void register_arm_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
 }
 
 // AI 패널: prompt_input 서비스 → coordinator.
-//   prompt/submit  문장 → 작업 접수 (진행은 prompt/status 토픽, 계획 단계는 coordinator/plan 토픽)
+//   prompt/submit  문장 → 작업 접수 (진행은 prompt/status 토픽, task·step 은 coordinator/job 토픽)
 //   prompt/preview 문장 → 실행 없이 계획 (LLM 이라 수 초~수십 초: 바로 {"pending":true} 로 답하고
 //                  결과는 이벤트 "prompt/preview" 로. RPC 는 워커 하나라 기다리면 비상 정지까지 밀린다)
 //   prompt/cancel  지금 작업만 취소 · prompt/stop 비상 정지 (작업 취소 + 바퀴·팔·VLA·Nav 정지)
@@ -219,9 +219,9 @@ void register_prompt_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
   }
 }
 
-// VLM/VLA 모델 목록·선택은 각 노드의 vlm/models, vlm/model, vla/models, vla/model 서비스가 처리한다.
+// LLM/VLM/VLA 모델 목록·선택은 각 노드의 */models, */model 서비스가 처리한다 (노드는 서버에 그대로 전한다).
 void register_ai_model_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
-  for (const char* service : {"vlm/models", "vla/models"}) {
+  for (const char* service : {"llm/models", "vlm/models", "vla/models"}) {
     rpc.add(service, [&context, name = std::string(service)](const srf::Json&,
                                                              const srf::viz_web::WebRpc::Notify&) -> srf::Json {
       try {
@@ -236,7 +236,7 @@ void register_ai_model_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
       }
     });
   }
-  for (const char* service : {"vlm/model", "vla/model"}) {
+  for (const char* service : {"llm/model", "vlm/model", "vla/model"}) {
     rpc.add(service, [&context, name = std::string(service)](const srf::Json& params,
                                                              const srf::viz_web::WebRpc::Notify&) -> srf::Json {
       try {
@@ -292,9 +292,9 @@ int main(int argc, char** argv) {
       {"rl_nav_status", srf::net::Kind::String, srf::QOS_LATCHED},
       {"rl_nav_model_list", srf::net::Kind::String, srf::QOS_LATCHED},
       {"prompt/status", srf::net::Kind::String, srf::QOS_DEFAULT},  // prompt_input: coordinator 진행·결과
-      {"coordinator/plan", srf::net::Kind::String, srf::QOS_LATCHED},    // 지금 작업의 단계 목록·상태
+      {"coordinator/job", srf::net::Kind::String, srf::QOS_LATCHED},     // 지금 job: task · step 기록과 상태
       {"coordinator/status", srf::net::Kind::String, srf::QOS_DEFAULT},  // 진행·결과 (사람·스케줄 누가 맡겼든)
-      {"coordinator/skills", srf::net::Kind::String, srf::QOS_LATCHED},  // 할 수 있는 스킬
+      {"coordinator/vocabulary", srf::net::Kind::String, srf::QOS_LATCHED},  // task · step 어휘
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
       {"vlm/status", srf::net::Kind::String, srf::QOS_DEFAULT},
       {"vla/status", srf::net::Kind::String, srf::QOS_DEFAULT},

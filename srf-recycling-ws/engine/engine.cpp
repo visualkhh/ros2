@@ -224,10 +224,10 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   if (options_.enable_status) {
     status_ = std::make_unique<RobotStatus>(context_, opencr_, lidar_);
   }
-  // 사람 지시 → prompt_input → coordinator(계획·실행) → llm(해석) / vlm(고르기) / vla(움직임) / Nav / map_marker
+  // 사람 문장 → prompt_input → coordinator → llm/plan(task 목록) → vlm/step(step) → vla/execute(행동) · Nav · map_marker
   if (options_.enable_llm) {
-    llm_ = std::make_unique<Llm>(context_, options_.llm_ollama_url, options_.llm_model, options_.llm_timeout,
-                                 options_.camera_color_topic, options_.llm_include_image);
+    llm_ = std::make_unique<Llm>(context_, options_.llm_ollama_url, options_.llm_timeout, options_.camera_color_topic,
+                                 options_.llm_include_image);
   }
   if (options_.enable_vla) {
     Vla::Options vla;
@@ -596,8 +596,8 @@ void Engine::publish_ai_info() {
       << "\"grasp\":{\"enabled\":" << (options_.enable_grasp_detector ? "true" : "false")
       << ",\"source\":\"camera/color+depth\"},"
       << "\"services\":{\"prompt\":\"prompt/submit\",\"coordinator\":\"coordinator/task (action)\","
-      << "\"llm\":\"llm/parse\",\"pick\":\"pick/command\",\"nav\":\"nav/hide|nav/approach\","
-      << "\"vlm\":\"vlm/query|vlm/select\",\"vla\":\"vla/execute (action)\"}}";
+      << "\"llm\":\"llm/plan (action)\",\"pick\":\"pick/command\",\"nav\":\"nav/hide|nav/approach\","
+      << "\"vlm\":\"vlm/step|vlm/detect (action)\",\"vla\":\"vla/execute (action)\"}}";
   context_.topics().publish<srf::msgs::String>(
       "ai_info", srf::msgs::String{out.str()}, srf::QOS_LATCHED);
 }
