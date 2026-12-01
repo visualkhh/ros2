@@ -57,6 +57,16 @@ def judge(row, pred):
                     hit += 1
                     break
         return {"parsed": True, "hit": hit, "pred": len(pred), "truth": len(truth)}
+    if task == "fixtures":
+        pred = [p for p in pred if isinstance(p, dict)] if isinstance(pred, list) else []
+        used, hit = set(), 0
+        for t in truth:
+            for k, p in enumerate(pred):
+                if k not in used and p.get("name") == t["name"] and box_ok(p.get("bbox"), t["bbox"]):
+                    used.add(k)
+                    hit += 1
+                    break
+        return {"parsed": True, "hit": hit, "pred": len(pred), "truth": len(truth)}
     if task == "where":
         if not isinstance(pred, dict):
             return {"parsed": True, "visible": False}
@@ -99,6 +109,12 @@ def summarize(results):
     summary["detect_recall"] = hit / ntruth if ntruth else None
     lines.append(f"검출 정밀도     {rate(hit, npred)}")
     lines.append(f"검출 재현율     {rate(hit, ntruth)}")
+    fix = [j for r, j in results if r["task"] == "fixtures" and j["parsed"]]
+    fhit, fpred, ftruth = (sum(j.get(k, 0) for j in fix) for k in ("hit", "pred", "truth"))
+    summary["fixtures_precision"] = fhit / fpred if fpred else None
+    summary["fixtures_recall"] = fhit / ftruth if ftruth else None
+    lines.append(f"바구니·매트 정밀도 {rate(fhit, fpred)}")
+    lines.append(f"바구니·매트 재현율 {rate(fhit, ftruth)}")
     where = [j for r, j in results if r["task"] == "where"]
     lines.append(f"위치 보임 판단  {rate(sum(bool(j.get('visible')) for j in where), len(where))}")
     boxed = [j for j in where if "box" in j]

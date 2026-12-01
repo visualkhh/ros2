@@ -3,10 +3,11 @@
 
   ml/.venv/bin/python ml/vlm/vqa.py DATASET_DIR [DATASET_DIR ...] --out vqa.jsonl
 
-한 줄: {"image": 절대경로, "task": step|detect|where, "question", "answer"(JSON 문자열), "expect", "context"}
+한 줄: {"image": 절대경로, "task": step|detect|fixtures|where, "question", "answer"(JSON 문자열), "expect", "context"}
 - step: 엔진 vlm/step 과 같은 과제 (task + 로봇 상태 + 이력 → 다음 step 목록). 질문·답은 데이터 공장(dataset.cpp)이
   엔진과 같은 C++ 함수(ai::step_prompt · ai::rule_steps)로 이미 만들어 labels.jsonl 의 "steps" 에 넣었다 — 여기서는
   맥락 한 줄만 앞에 붙인다. expect = 첫 step 이름 (navigate·pick·place·press·wait·done·fail).
+- fixtures: 보이는 바구니·매트 전부 {"name","bbox"} (맥락 없이 — 지도가 없을 때 쓴다)
 - detect: 보이는 물체 전부 (엔진 vlm/detect, 탐사·주기 관찰·규칙 정책의 물체 고르기).
 - where: 바구니·매트 위치 (보조 과제).
 - 질문 앞에 맥락 한 줄 (context_line): 지금 화면 안의 지도 마커(매트·바구니·호출 패널·버튼) 상자.
@@ -62,8 +63,10 @@ def samples(label, image, rng):
     if rng.random() < NO_CONTEXT_RATIO:
         context = "Map markers in view: none."
     for sample in plain_samples(label, image, rng):
-        sample["question"] = context + "\n" + sample["question"]
-        sample["context"] = context
+        # fixtures 는 지도 마커가 없을 때(탐사) 바구니·매트를 찾는 과제다 — 맥락에 답이 있으면 베끼는 법만 배운다
+        ctx = "Map markers in view: none." if sample["task"] == "fixtures" else context
+        sample["question"] = ctx + "\n" + sample["question"]
+        sample["context"] = ctx
         yield sample
 
 
@@ -78,7 +81,13 @@ def plain_samples(label, image, rng):
     detect = [{"category": o["category"], "label": short(o), "bbox": norm_box(o["bbox"], w, h)} for o in objects]
     yield {"image": image, "task": "detect", "question": "List every object you can see on the work mat in JSON.",
            "answer": json.dumps(detect, separators=(",", ":")), "expect": "detect", "scene": label["scene"]["type"]}
-    # 3) 지도 마커 위치: 바구니·매트 하나
+    # 3) 바구니·매트 전부 (엔진 vlm/detect 의 fixtures — 지도 없이 탐사해도 회수통 위치를 알게, 자리가 바뀌어도 따라가게)
+    shown_fixtures = sorted(({"name": m["name"], "bbox": norm_box(m["bbox"], w, h)} for m in label["markers"]
+                             if m["name"] in BIN_WORDS and m["in_view"] and m["bbox"] and m["visible_ratio"] >= MIN_RATIO),
+                            key=lambda f: f["bbox"][0])
+    yield {"image": image, "task": "fixtures", "question": "List every bin and the work mat you can see in JSON.",
+           "answer": json.dumps(shown_fixtures, separators=(",", ":")), "expect": "fixtures", "scene": label["scene"]["type"]}
+    # 4) 지도 마커 위치: 바구니·매트 하나
     markers = [m for m in label["markers"] if m["name"] in BIN_WORDS]
     if markers:
         m = rng.choice(markers)
