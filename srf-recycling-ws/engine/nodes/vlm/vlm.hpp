@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <atomic>
 #include <thread>
 #include <memory>
@@ -34,6 +35,29 @@ namespace srf_recycling_ws {
 //          vlm/status  (String JSON) — 화면용
 // service: vlm/models · vlm/model — sidecar 모델 목록·교체
 // param:   step_policy ("rule" | "model"), observe_period (s, 0=끔) — 이 간격으로 스스로 detect
+// 깊이로 물체 찾기: VLM bbox 는 위치가 부정확하다 (중심 오차 중앙값 ~12 %, IoU≥0.5 는 6 %) → bbox 가 가리키는 "바닥 위로 솟은 덩어리"를
+// 깊이에서 잡아 그 덩어리의 3D 를 쓴다. bbox 는 어느 덩어리인지 고르는 데만 쓴다.
+//   depth_mm: 16UC1 깊이 (mm, 0 = 없음). 내부 파라미터 fx fy cx cy 는 깊이 영상 기준.
+//   box: 깊이 영상 화소 [x0,y0,x1,y1). base_from_optical: 카메라 광학 좌표 → base_link.
+//   floor_z: base_link 에서 바닥 높이 (base_link 가 바닥 위 1 cm → -0.01).
+//   radius: 물체 반지름 (보이는 앞면에서 중심까지 더한다: 캔 0.033 · 페트 0.035 · 종이 0.04)
+struct DepthCamera {
+  double fx = 0.0, fy = 0.0, cx = 0.0, cy = 0.0;
+  int width = 0, height = 0;
+};
+struct FoundObject {
+  srf::msgs::Vector3 center;  // base_link (m): x 앞 · z 중심 높이
+  int pixels = 0;             // 덩어리 크기 (깊이 화소)
+  std::array<int, 4> box{};   // 덩어리 상자 (깊이 화소)
+};
+struct FindStats {  // 진단용: 왜 못 찾았나
+  int window_pixels = 0, valid = 0, solid = 0, blobs = 0, best_inside = 0, best_size = 0;
+  double min_z = 1e9, max_z = -1e9;  // 창 안 점들의 base_link 높이 범위
+};
+std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera,
+                                       const srf::msgs::Transform& base_from_optical, const std::array<int, 4>& box,
+                                       double floor_z, double radius, FindStats* stats = nullptr);
+
 // 화면 안 지도 마커 하나 (0~1000 상자)
 struct MarkerBox {
   std::string name;
@@ -76,6 +100,7 @@ class Vlm final : public srf::Node {
   // 이 프레임에서 본 지도 마커 맥락 한 줄 (map TF 가 없으면 none)
   std::string context_for(const srf::msgs::Image& image);
   // bbox(0~1000) → base_link 3D. 깊이·TF 가 없으면 nullopt
+  bool depth_mm_ok(const srf::msgs::Image& depth) const;
   std::optional<srf::msgs::Vector3> locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox);
   void status(const std::string& stage, srf::Json fields);
 

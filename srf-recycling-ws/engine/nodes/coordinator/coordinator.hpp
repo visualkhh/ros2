@@ -80,8 +80,15 @@ class Coordinator final : public srf::Node {
     srf::Json result;
     double started = 0.0, finished = 0.0;
   };
+  struct PlanRecord {  // LLM 이 준 계획 하나 (처음 계획 · 재계획)
+    std::string origin = "plan";  // plan | replan#N
+    std::string reason;           // 재계획이면 왜 (이전 task 의 실패 이유)
+    std::string model;
+    double started = 0.0;
+  };
   struct TaskRecord {
     srf::Json task;
+    int plan = 0;                      // plans_ 의 칸
     std::string origin = "plan";       // plan | replan#N
     std::string state = "pending";     // pending · running · done · failed · cancelled · skipped · replaced
     std::vector<StepRecord> steps;
@@ -121,6 +128,7 @@ class Coordinator final : public srf::Node {
 
   // ---- 동작 (coordinator_steps.cpp) ----
   Outcome navigate(const std::string& marker);
+  Outcome navigate_once(const srf::msgs::MapMarker& target, const std::string& marker);
   Outcome vla(const srf::Json& step);
   Outcome move_base(double meters, double degrees);  // 직진(m) 또는 제자리 회전(도, + = 왼쪽)
   Outcome wait(double seconds);
@@ -131,7 +139,8 @@ class Coordinator final : public srf::Node {
 
   // ---- 보고 ----
   void report(const std::string& stage, srf::Json fields = srf::Json::object(), bool always = false);
-  srf::Json job_json() const;  // job_mutex_
+  srf::Json job_json() const;   // job_mutex_
+  srf::Json tree_json() const;  // job_mutex_ — job → 계획 → task → step(시도) · 이벤트 한 덩어리 트리
   void publish_job();
   void set_task_state(std::size_t index, const std::string& state, const std::string& error = {}, srf::Json detail = {});
 
@@ -139,9 +148,11 @@ class Coordinator final : public srf::Node {
   std::optional<srf::Json> call(StringClient& client, const srf::Json& goal, double timeout_s, std::string& error,
                                 const std::function<void(const srf::Json&)>& feedback = {});
   // 아무 action: 보내고 기다린다 (진행 중인 goal 은 emergency_stop 이 취소할 수 있게 기억)
+  //   stop_when: 참이 되면 goal 을 취소하고 error = stop_reason (정체 감시 같은 것)
   template <class Client, class Goal, class Feedback>
   std::optional<srf::ActionResult> await_goal(Client& client, const Goal& goal, double timeout_s, std::string& error,
-                                              std::function<void(const Feedback&)> feedback);
+                                              std::function<void(const Feedback&)> feedback,
+                                              const std::function<bool()>& stop_when = {}, const std::string& stop_reason = {});
 
   [[nodiscard]] bool cancelled() const { return cancel_.load(); }
 
@@ -177,6 +188,7 @@ class Coordinator final : public srf::Node {
   std::string answer_;
   int replans_ = 0;
   double job_started_ = 0.0, job_finished_ = 0.0;
+  std::vector<PlanRecord> plans_;
   std::vector<TaskRecord> tasks_;
   std::optional<std::size_t> current_task_;   // 지금 실행 중인 task 칸
   std::vector<srf::Json> events_;             // retry · fallback · guard · replan · error · notice
@@ -203,7 +215,8 @@ class Coordinator final : public srf::Node {
 template <class Client, class Goal, class Feedback>
 std::optional<srf::ActionResult> Coordinator::await_goal(Client& client, const Goal& goal, double timeout_s,
                                                          std::string& error,
-                                                         std::function<void(const Feedback&)> feedback) {
+                                                         std::function<void(const Feedback&)> feedback,
+                                                         const std::function<bool()>& stop_when, const std::string& stop_reason) {
   if (cancelled()) {
     error = "취소";
     return std::nullopt;
@@ -233,10 +246,12 @@ std::optional<srf::ActionResult> Coordinator::await_goal(Client& client, const G
       if (result.status == srf::GoalStatus::Canceled) error = "취소";
       return result;
     }
-    if (cancelled() || std::chrono::steady_clock::now() > deadline) {
+    if (cancelled() || (stop_when && stop_when()) || std::chrono::steady_clock::now() > deadline) {
       handle->cancel();
       forget();
-      error = cancelled() ? "취소" : client.name() + " 응답 없음 (" + std::to_string(static_cast<int>(timeout_s)) + " s)";
+      error = cancelled()              ? "취소"
+              : (stop_when && stop_when()) ? stop_reason
+                                           : client.name() + " 응답 없음 (" + std::to_string(static_cast<int>(timeout_s)) + " s)";
       return std::nullopt;
     }
   }

@@ -84,6 +84,12 @@ SRF_TEST(ai_rule_sort_cycle) {
   CHECK_EQ(std::string("bin_can_approach"), steps.as_array()[0]["marker"].as_string());
   obs["near"] = "bin_can_approach";
   CHECK_EQ(std::string("place"), first_step(rule_steps(task, history, obs)));
+  // 3-1) Nav2 는 마커에서 0.35 m 보다 떨어져 서기도 한다: 방금 그 마커로 이동이 성공했으면 도착한 것 (또 이동하지 않는다)
+  srf::Json arrived_history = history;
+  arrived_history.push(J(R"({"step":{"step":"navigate","marker":"bin_can_approach"},"ok":true})"));
+  obs["near"] = "";
+  CHECK_EQ(std::string("place"), first_step(rule_steps(task, arrived_history, obs)));
+  obs["near"] = "bin_can_approach";
   // 4) 진실값이 "안 쥐었다" 면 이력보다 그것 → 다시 매트로
   obs["holding"] = "";
   CHECK_EQ(std::string("navigate"), first_step(rule_steps(task, history, obs)));
@@ -98,6 +104,13 @@ SRF_TEST(ai_rule_sort_absent_bin_full_and_retries) {
   const srf::Json looked = J(R"([{"step":{"step":"wait","seconds":0.5,"reason":"look_again"},"ok":true},
                                  {"step":{"step":"wait","seconds":0.5,"reason":"look_again"},"ok":true}])");
   srf::Json steps = rule_steps(task, looked, obs);
+  // 매트에 간 적이 없이 근처에서 안 보이면 접근 자세로 한 번 가 본다 (방향이 어긋났을 수 있다)
+  CHECK_EQ(std::string("navigate"), first_step(steps));
+  CHECK_EQ(std::string("work_mat_approach"), steps.as_array()[0]["marker"].as_string());
+  srf::Json went = J(R"([{"step":{"step":"navigate","marker":"work_mat_approach"},"ok":true}])");
+  went.push(looked.as_array()[0]);
+  went.push(looked.as_array()[1]);
+  steps = rule_steps(task, went, obs);
   CHECK_EQ(std::string("absent"), steps.as_array()[0]["reason"].as_string());
   // 바구니가 차면: 기본은 실패(bin_full), request_empty 면 호출 패널로
   obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,700]}])");

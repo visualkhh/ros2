@@ -28,6 +28,46 @@ double wrap(double angle) { return std::atan2(std::sin(angle), std::cos(angle));
 
 }  // namespace
 
+// 한 번의 Nav2 이동. 25 s 동안 남은 거리가 0.15 m 도 안 줄면 정체 (길이 막혔다) → 취소하고 "정체" 로 돌려준다.
+Coordinator::Outcome Coordinator::navigate_once(const srf::msgs::MapMarker& target, const std::string& marker) {
+  srf::msgs::nav2::NavigateToPoseGoal goal;
+  goal.pose.header = srf::msgs::Header{now(), target.frame_id.empty() ? "map" : target.frame_id};
+  goal.pose.pose = target.pose;
+  std::string error;
+  struct Watch {
+    double best = 1e9;
+    std::chrono::steady_clock::time_point improved = std::chrono::steady_clock::now();
+    std::mutex mutex;
+  };
+  auto watch = std::make_shared<Watch>();
+  const auto result = await_goal<NavClient, srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback>(
+      *nav_, goal, kNavTimeout, error,
+      [this, marker, watch](const srf::msgs::nav2::NavigateToPoseFeedback& feedback) {
+        {
+          std::lock_guard<std::mutex> lock(watch->mutex);
+          if (feedback.distance_remaining < watch->best - 0.15) {
+            watch->best = feedback.distance_remaining;
+            watch->improved = std::chrono::steady_clock::now();
+          }
+        }
+        report("progress", make({{"navigate", marker}, {"remaining", feedback.distance_remaining}}));
+      },
+      [watch] {
+        std::lock_guard<std::mutex> lock(watch->mutex);
+        return std::chrono::steady_clock::now() - watch->improved > std::chrono::seconds(25);
+      },
+      "정체: 25 s 동안 목표에 다가가지 못했다 (길이 막혔다?)");
+  if (!result) return {false, error, {}};
+  if (result->status == srf::GoalStatus::Succeeded) return {true, {}, make({{"marker", marker}})};
+  error = "이동 실패: " + marker;
+  if (const auto* nav = std::any_cast<srf::msgs::nav2::NavigateToPoseResult>(&result->result);
+      nav != nullptr && !nav->error_msg.empty()) {
+    error += " (" + nav->error_msg + ")";
+  }
+  return {false, error, {}};
+}
+
+// 이동: 길이 막히면 (정체·실패) 뒤로 물러나고 방향을 틀어 경로를 다시 찾는다 (최대 3번). 물러날 때 라이다 뒤가 막혀 있으면 안전 정지.
 Coordinator::Outcome Coordinator::navigate(const std::string& requested) {
   srf::msgs::MapMarker target;
   std::string marker = requested;
@@ -39,22 +79,20 @@ Coordinator::Outcome Coordinator::navigate(const std::string& requested) {
     if (found == nullptr) return {false, "지도 마커가 없다: " + requested, {}};
     target = *found;
   }
-  srf::msgs::nav2::NavigateToPoseGoal goal;
-  goal.pose.header = srf::msgs::Header{now(), target.frame_id.empty() ? "map" : target.frame_id};
-  goal.pose.pose = target.pose;
-  std::string error;
-  const auto result = await_goal<NavClient, srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback>(
-      *nav_, goal, kNavTimeout, error, [this, marker](const srf::msgs::nav2::NavigateToPoseFeedback& feedback) {
-        report("progress", make({{"navigate", marker}, {"remaining", feedback.distance_remaining}}));
-      });
-  if (!result) return {false, error, {}};
-  if (result->status == srf::GoalStatus::Succeeded) return {true, {}, make({{"marker", marker}})};
-  error = "이동 실패: " + marker;
-  if (const auto* nav = std::any_cast<srf::msgs::nav2::NavigateToPoseResult>(&result->result);
-      nav != nullptr && !nav->error_msg.empty()) {
-    error += " (" + nav->error_msg + ")";
+  Outcome outcome;
+  for (int attempt = 1; attempt <= 3; ++attempt) {
+    outcome = navigate_once(target, marker);
+    if (outcome.ok || cancelled()) return outcome;
+    if (attempt == 3) break;
+    event("retry", "이동 " + marker + " 막힘 (" + std::to_string(attempt) + "/3): " + outcome.error + " → 뒤로 물러나 방향을 바꿔 경로를 다시 찾는다",
+          make({{"marker", marker}}));
+    // 뒤로 0.35 m (막혔던 쪽에서 빠져나온다) → 번갈아 ±70° 돌아 다른 쪽을 보게 한다 → 새 경로
+    const Outcome back = move_base(-0.35, 0.0);
+    if (!back.ok && !cancelled()) event("retry", "뒤로 물러나지 못했다: " + back.error);
+    if (cancelled()) break;
+    (void)move_base(0.0, attempt % 2 == 1 ? 70.0 : -70.0);
   }
-  return {false, error, {}};
+  return outcome;
 }
 
 Coordinator::Outcome Coordinator::vla(const srf::Json& step) {
@@ -65,8 +103,7 @@ Coordinator::Outcome Coordinator::vla(const srf::Json& step) {
                           [this](const srf::Json& feedback) { report("progress", make({{"vla", feedback}})); });
   if (!reply) return {false, error, {}};
   if (!(*reply)["ok"].as_bool()) return {false, "vla: " + (*reply)["error"].as_string("실패"), {}};
-  // 쥔 채 팔을 앞에 두면 라이다·충돌 모니터가 막혀 Nav2 가 recovery 에 빠진다 → 접는다 (그리퍼는 그대로)
-  if (name == "pick") (void)arm_preset("stow");
+  // 쥔 채 팔을 앞에 두면 라이다 앞을 가려 충돌 감시·Nav2 가 막힌다. 접으면 물체가 몸통에 닿는다 → vla 노드가 pick 끝에 팔을 위로 올린다.
   return {true, {}, *reply};
 }
 

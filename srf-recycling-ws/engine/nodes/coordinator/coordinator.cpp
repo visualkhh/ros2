@@ -172,6 +172,7 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
     job_finished_ = 0.0;
     tasks_.clear();
     events_.clear();
+    plans_.clear();
     current_task_.reset();
     last_stage_.clear();
   }
@@ -202,9 +203,14 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
       std::lock_guard<std::mutex> lock(job_mutex_);
       model_ = model;
       job_state_ = "running";
+      PlanRecord first;
+      first.model = model;
+      first.started = job_started_;
+      plans_.push_back(first);
       for (const auto& t : tasks->as_array()) {
         TaskRecord record;
         record.task = t;
+        record.plan = 0;
         tasks_.push_back(std::move(record));
       }
     }
@@ -251,10 +257,17 @@ srf::msgs::String Coordinator::execute(TaskHandle& handle) {
           if (tasks_[i].state == "pending") tasks_[i].state = "replaced";
         }
         index = tasks_.size();
+        PlanRecord again;
+        again.origin = "replan#" + std::to_string(replans_);
+        again.reason = error;
+        again.model = model;
+        again.started = wall_time();
+        plans_.push_back(again);
         for (const auto& t : next->as_array()) {
           TaskRecord record;
           record.task = t;
-          record.origin = "replan#" + std::to_string(replans_);
+          record.plan = static_cast<int>(plans_.size()) - 1;
+          record.origin = again.origin;
           tasks_.push_back(std::move(record));
         }
       }
@@ -640,11 +653,95 @@ void Coordinator::event(const std::string& kind, const std::string& message, srf
   {
     std::lock_guard<std::mutex> lock(job_mutex_);
     if (current_task_ && !item.contains("task_index")) item["task_index"] = static_cast<std::int64_t>(*current_task_);
+    item["plan"] = static_cast<std::int64_t>(plans_.empty() ? 0 : plans_.size() - 1);
     events_.push_back(item);
     if (events_.size() > kEvents) events_.erase(events_.begin());
   }
   publish_job();
   report("event", item);
+}
+
+// 트리: job → 계획 → task → step. 같은 step 이 연달아 여러 번이면 한 노드 아래 시도 노드로, 이벤트는 일어난 task 아래에 시간순으로.
+//   노드: {"id","kind":job|plan|task|step|attempt|event,"text","state","node"?,"source"?,"attempt"?,"started"?,"finished"?,"detail"?,"children":[]}
+srf::Json Coordinator::tree_json() const {
+  const auto node = [](const std::string& id, const char* kind, const std::string& text, const std::string& state) {
+    srf::Json out = make({{"id", id}, {"kind", kind}, {"text", text}, {"state", state}});
+    out["children"] = srf::Json::array();
+    return out;
+  };
+  const auto step_node = [&](const std::string& id, const char* kind, const StepRecord& s) {
+    srf::Json out = node(id, kind, ai::describe(s.step), s.state);
+    out["node"] = s.node;
+    out["source"] = s.source;
+    out["attempt"] = s.attempt;
+    out["started"] = s.started;
+    if (s.finished > 0.0) out["finished"] = s.finished;
+    if (!s.progress.is_null()) out["progress"] = s.progress;
+    if (!s.result.is_null()) out["detail"] = s.result;
+    return out;
+  };
+  srf::Json root = node("job", "job", text_, job_state_);
+  root["started"] = job_started_;
+  if (job_finished_ > 0.0) root["finished"] = job_finished_;
+  if (!job_error_.empty()) root["detail"] = job_error_;
+  for (std::size_t pi = 0; pi < plans_.size(); ++pi) {
+    const std::string pid = "p" + std::to_string(pi);
+    const auto& plan = plans_[pi];
+    srf::Json p = node(pid, "plan", plan.origin == "plan" ? "계획 (LLM " + plan.model + ")" : "재계획 " + plan.origin.substr(6) + " (LLM " + plan.model + ")", "pending");
+    p["started"] = plan.started;
+    if (!plan.reason.empty()) p["detail"] = "이유: " + plan.reason;
+    bool any_running = false, any_failed = false, all_done = true, any = false, all_replaced = true;
+    for (std::size_t ti = 0; ti < tasks_.size(); ++ti) {
+      const auto& t = tasks_[ti];
+      if (t.plan != static_cast<int>(pi)) continue;
+      any = true;
+      const std::string tid = pid + ".t" + std::to_string(ti);
+      srf::Json tn = node(tid, "task", ai::describe(t.task), t.state);
+      if (t.started > 0.0) tn["started"] = t.started;
+      if (t.finished > 0.0) tn["finished"] = t.finished;
+      if (!t.error.empty()) tn["detail"] = t.error;
+      else if (t.detail.is_object() && !t.detail["answer"].as_string().empty()) tn["detail"] = t.detail["answer"];
+      // 시간순 병합: step 그룹과 이벤트
+      std::vector<std::pair<double, srf::Json>> items;
+      for (std::size_t si = 0; si < t.steps.size();) {
+        std::size_t end = si + 1;
+        while (end < t.steps.size() && signature(t.steps[end].step) == signature(t.steps[si].step)) ++end;
+        const std::string sid = tid + ".s" + std::to_string(si);
+        srf::Json group = step_node(sid, "step", t.steps[end - 1]);  // 그룹의 상태·진행은 마지막 시도
+        if (end - si > 1) {
+          group["attempt"] = static_cast<std::int64_t>(end - si);
+          for (std::size_t k = si; k < end; ++k) {
+            group["children"].push(step_node(sid + ".a" + std::to_string(k - si + 1), "attempt", t.steps[k]));
+          }
+        }
+        items.emplace_back(t.steps[si].started, std::move(group));
+        si = end;
+      }
+      for (std::size_t ei = 0; ei < events_.size(); ++ei) {
+        const auto& e = events_[ei];
+        if (e["task_index"].as_int(-1) != static_cast<std::int64_t>(ti) || e["kind"].as_string() == "plan") continue;
+        srf::Json en = node(tid + ".e" + std::to_string(ei), "event", e["message"].as_string(), e["kind"].as_string());
+        en["started"] = e["t"];
+        items.emplace_back(e["t"].as_double(), std::move(en));
+      }
+      std::stable_sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+      for (auto& item : items) tn["children"].push(std::move(item.second));
+      any_running = any_running || t.state == "running";
+      any_failed = any_failed || t.state == "failed";
+      all_done = all_done && t.state == "done";
+      all_replaced = all_replaced && t.state == "replaced";
+      p["children"].push(std::move(tn));
+    }
+    // 계획 단계의 이벤트 (task 에 속하지 않는 것: LLM 재시도·거부·재계획 이유)
+    for (std::size_t ei = 0; ei < events_.size(); ++ei) {
+      const auto& e = events_[ei];
+      if (e.contains("task_index") || e["plan"].as_int(0) != static_cast<std::int64_t>(pi) || e["kind"].as_string() == "plan") continue;
+      p["children"].push(node(pid + ".e" + std::to_string(ei), "event", e["message"].as_string(), e["kind"].as_string()));
+    }
+    p["state"] = !any ? job_state_ : any_running ? "running" : all_replaced ? "replaced" : any_failed ? "failed" : all_done ? "done" : "pending";
+    root["children"].push(std::move(p));
+  }
+  return root;
 }
 
 srf::Json Coordinator::job_json() const {
@@ -676,6 +773,7 @@ srf::Json Coordinator::job_json() const {
   srf::Json out = make({{"goal_id", goal_id_}, {"text", text_}, {"state", job_state_}, {"model", model_}, {"tasks", tasks},
                         {"replans", replans_}, {"events", events}, {"started", job_started_}});
   if (job_finished_ > 0.0) out["finished"] = job_finished_;
+  out["tree"] = tree_json();
   if (!active.is_null()) out["active"] = active;
   if (!answer_.empty()) out["answer"] = answer_;
   if (!job_error_.empty()) out["error"] = job_error_;

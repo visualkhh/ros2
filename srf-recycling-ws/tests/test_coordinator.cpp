@@ -169,11 +169,16 @@ struct FakeVla : srf::Node {
 struct FakeNav : srf::Node {
   std::mutex mutex;
   std::vector<double> xs;
+  int fail_next = 0;  // 이만큼은 실패 (Aborted) — 길이 막힌 경우
   std::unique_ptr<NavServer> server;
   explicit FakeNav(srf::Context& c) : Node(c, "bt_navigator") {
     server = std::make_unique<NavServer>(c, srf::msgs::nav2::NAVIGATE_TO_POSE_ACTION, [this](auto& handle) {
       std::lock_guard<std::mutex> lock(mutex);
       xs.push_back(handle.goal().pose.pose.position.x);
+      if (fail_next > 0) {
+        --fail_next;
+        throw std::runtime_error("경로 없음");
+      }
       return srf::msgs::nav2::NavigateToPoseResult{};
     });
   }
@@ -437,6 +442,14 @@ SRF_TEST(coordinator_replans_after_failure_and_reply_only_is_still_failure) {
   CHECK(status["answer"].as_string().find("꽉 찼어요") != std::string::npos);
   const auto& job = status["job"];
   CHECK(has_event(job, "replan"));
+  // 트리: job → 계획 두 개 (처음 · 재계획 #1), 첫 계획은 실패, 재계획 아래에 새 task
+  const auto& plans = job["tree"]["children"].as_array();
+  CHECK_EQ(std::size_t{2}, plans.size());
+  CHECK_EQ(std::string("plan"), plans.at(0)["kind"].as_string());
+  CHECK_EQ(std::string("failed"), plans.at(0)["state"].as_string());
+  CHECK(plans.at(1)["text"].as_string().find("재계획 #1") != std::string::npos);
+  CHECK(plans.at(1)["detail"].as_string().find("bin_full") != std::string::npos);  // 재계획 이유
+  CHECK_EQ(std::string("task"), plans.at(1)["children"].as_array().at(0)["kind"].as_string());
   const auto& tasks = job["tasks"].as_array();
   CHECK_EQ(std::size_t{3}, tasks.size());
   CHECK_EQ(std::string("failed"), tasks.at(0)["state"].as_string());
@@ -481,6 +494,19 @@ SRF_TEST(coordinator_failed_pick_is_retried_from_fresh_observation) {
   CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "pick", "place"}));
   CHECK(has_event(status["job"], "retry"));
   CHECK_EQ(2, status["job"]["tasks"].as_array().at(0)["steps"].as_array().at(1)["attempt"].as_int());  // 같은 pick 두 번째
+  // 트리: 같은 pick 두 시도는 step 노드 하나 아래 시도 노드 둘 (실패 → 성공), 재시도 이벤트는 같은 task 아래
+  const auto& task_node = status["job"]["tree"]["children"].as_array().at(0)["children"].as_array().at(0);
+  bool saw_group = false, saw_event = false;
+  for (const auto& child : task_node["children"].as_array()) {
+    if (child["kind"].as_string() == "step" && child["children"].as_array().size() == 2) {
+      saw_group = true;
+      CHECK_EQ(std::string("failed"), child["children"].as_array().at(0)["state"].as_string());
+      CHECK_EQ(std::string("done"), child["children"].as_array().at(1)["state"].as_string());
+      CHECK_EQ(std::string("attempt"), child["children"].as_array().at(0)["kind"].as_string());
+    }
+    saw_event = saw_event || child["kind"].as_string() == "event";
+  }
+  CHECK(saw_group && saw_event);
   // 두 번째 vlm/step 은 실패한 pick 을 이력으로 받았다
   std::lock_guard<std::mutex> lock(vlm.mutex);
   CHECK(!vlm.goals.at(1)["history"].as_array().at(0)["ok"].as_bool(true));
@@ -612,6 +638,33 @@ SRF_TEST(coordinator_failed_pick_then_absent_is_not_success) {
   const srf::Json status = run_prompt(cell.context, "앞에 있는 캔 넣어");
   CHECK_EQ(std::string("failed"), status["stage"].as_string());  // 하나도 못 넣었는데 "완료" 가 되면 안 된다
   CHECK(status["error"].as_string().find("찾지 못했다") != std::string::npos);
+}
+
+SRF_TEST(coordinator_blocked_navigation_backs_up_and_replans_path) {
+  Cell cell;
+  cell.nav.fail_next = 1;  // 처음 경로는 막혔다
+  FakeLlm llm(cell.context, R"([{"task":"go_to","place":"work_mat_approach"}])");
+  srf::Node world(cell.context, "world");
+  std::atomic<double> x{0.0};
+  auto odom_timer = world.create_timer(0.05, [&] {  // 뒤로 물러나는 동안 움직이는 로봇
+    srf::msgs::Odometry odom;
+    odom.pose.pose.orientation.w = 1.0;
+    x.store(x.load() - 0.01);
+    odom.pose.pose.position.x = x.load();
+    world.publish("odom", odom);
+  });
+  srf_recycling_ws::Coordinator coordinator(cell.context);
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const srf::Json status = run_prompt(cell.context, "작업 매트로 가");
+  CHECK_EQ(std::string("done"), status["stage"].as_string());  // 다시 찾은 경로로 도착
+  std::lock_guard<std::mutex> lock(cell.nav.mutex);
+  CHECK_EQ(std::size_t{2}, cell.nav.xs.size());  // 두 번째 시도
+  bool saw = false;
+  for (const auto& e : status["job"]["events"].as_array()) {
+    saw = saw || (e["kind"].as_string() == "retry" && e["message"].as_string().find("뒤로 물러나") != std::string::npos);
+  }
+  CHECK(saw);
 }
 
 SRF_TEST(coordinator_stop_sentence_is_a_task) {

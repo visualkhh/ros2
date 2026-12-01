@@ -47,6 +47,128 @@ srf::msgs::String http_error(const srf::http::Response& response) {
 
 }  // namespace
 
+std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera,
+                                       const srf::msgs::Transform& base_from_optical, const std::array<int, 4>& box,
+                                       double floor_z, double radius, FindStats* stats) {
+  FindStats local;
+  FindStats& st = stats != nullptr ? *stats : local;
+  const int w = camera.width, h = camera.height;
+  if (w <= 0 || h <= 0 || depth_mm.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) return std::nullopt;
+  // 찾는 창: bbox 를 가로세로 60 % 씩 넓힌다 (bbox 가 빗나가도 옆의 덩어리를 잡도록)
+  const int bw = box[2] - box[0], bh = box[3] - box[1];
+  const int pad = std::max({bw, bh, 60});  // VLM bbox 가 빗나가도 옆의 덩어리가 창 안에 들어오게
+  const int x0 = std::max(0, box[0] - pad), x1 = std::min(w, box[2] + pad);
+  const int y0 = std::max(0, box[1] - pad), y1 = std::min(h, box[3] + pad);
+  if (x1 - x0 < 3 || y1 - y0 < 3) return std::nullopt;
+  const int cw = x1 - x0, ch = y1 - y0;
+  st.window_pixels = cw * ch;
+  constexpr double kMinHeight = 0.015, kMaxHeight = 0.25;  // 바닥 위 1.5~25 cm: 물품 (더 높은 것은 팔·사람·벽)
+  std::vector<srf::msgs::Vector3> point(static_cast<std::size_t>(cw) * static_cast<std::size_t>(ch));
+  std::vector<char> solid(point.size(), 0);
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      const double z = depth_mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] / 1000.0;
+      if (z < 0.10 || z > 2.5) continue;
+      const srf::msgs::Vector3 optical{(x - camera.cx) * z / camera.fx, (y - camera.cy) * z / camera.fy, z};
+      const auto p = srf::tfmath::apply(base_from_optical, optical);
+      const std::size_t i = static_cast<std::size_t>(y - y0) * static_cast<std::size_t>(cw) + static_cast<std::size_t>(x - x0);
+      point[i] = p;
+      solid[i] = p.z - floor_z >= kMinHeight && p.z - floor_z <= kMaxHeight;
+      ++st.valid;
+      st.solid += solid[i];
+      st.min_z = std::min(st.min_z, p.z);
+      st.max_z = std::max(st.max_z, p.z);
+    }
+  }
+  // 덩어리: 4 이웃, 이웃끼리 깊이 차 4 cm 이하
+  std::vector<int> label(point.size(), -1);
+  struct Blob {
+    std::vector<std::size_t> cells;
+    int inside = 0;
+  };
+  std::vector<Blob> blobs;
+  for (std::size_t seed = 0; seed < point.size(); ++seed) {
+    if (!solid[seed] || label[seed] >= 0) continue;
+    Blob blob;
+    std::vector<std::size_t> stack{seed};
+    label[seed] = static_cast<int>(blobs.size());
+    while (!stack.empty()) {
+      const std::size_t i = stack.back();
+      stack.pop_back();
+      blob.cells.push_back(i);
+      const int px = static_cast<int>(i % static_cast<std::size_t>(cw)) + x0, py = static_cast<int>(i / static_cast<std::size_t>(cw)) + y0;
+      if (px >= box[0] && px < box[2] && py >= box[1] && py < box[3]) ++blob.inside;
+      const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+      for (int k = 0; k < 4; ++k) {
+        const int nx = px + dx[k] - x0, ny = py + dy[k] - y0;
+        if (nx < 0 || ny < 0 || nx >= cw || ny >= ch) continue;
+        const std::size_t j = static_cast<std::size_t>(ny) * static_cast<std::size_t>(cw) + static_cast<std::size_t>(nx);
+        if (!solid[j] || label[j] >= 0) continue;
+        if (std::abs(point[j].x - point[i].x) > 0.04 && std::abs(point[j].y - point[i].y) > 0.04) continue;
+        label[j] = label[i];
+        stack.push_back(j);
+      }
+    }
+    blobs.push_back(std::move(blob));
+  }
+  // bbox 안에 가장 많이 들어 있는 덩어리 (너무 작으면 잡음)
+  const Blob* best = nullptr;
+  for (const auto& blob : blobs) {
+    if (blob.cells.size() < 12) continue;
+    if (best == nullptr || blob.inside > best->inside || (blob.inside == best->inside && blob.cells.size() > best->cells.size())) best = &blob;
+  }
+  st.blobs = static_cast<int>(blobs.size());
+  if (best != nullptr) {
+    st.best_inside = best->inside;
+    st.best_size = static_cast<int>(best->cells.size());
+  }
+  // bbox 와 겹치는 덩어리가 없으면 (VLM 위치가 빗나갔다) bbox 중심에서 가장 가까운 큰 덩어리를 쓴다
+  if (best == nullptr || best->inside < 6) {
+    const double bcx = (box[0] + box[2]) / 2.0, bcy = (box[1] + box[3]) / 2.0;
+    const double reach = std::max(100.0, 2.0 * std::max(bw, bh));
+    double nearest = 1e18;
+    best = nullptr;
+    for (const auto& blob : blobs) {
+      if (blob.cells.size() < 40) continue;
+      double sx = 0.0, sy = 0.0;
+      for (const std::size_t i : blob.cells) {
+        sx += static_cast<double>(i % static_cast<std::size_t>(cw)) + x0;
+        sy += static_cast<double>(i / static_cast<std::size_t>(cw)) + y0;
+      }
+      const double d = std::hypot(sx / static_cast<double>(blob.cells.size()) - bcx, sy / static_cast<double>(blob.cells.size()) - bcy);
+      if (d < reach && d < nearest) {
+        nearest = d;
+        best = &blob;
+      }
+    }
+    if (best == nullptr) return std::nullopt;
+  }
+  std::vector<double> xs, ys, zs;
+  FoundObject out;
+  out.box = {1 << 30, 1 << 30, -1, -1};
+  for (const std::size_t i : best->cells) {
+    xs.push_back(point[i].x);
+    ys.push_back(point[i].y);
+    zs.push_back(point[i].z);
+    const int px = static_cast<int>(i % static_cast<std::size_t>(cw)) + x0, py = static_cast<int>(i / static_cast<std::size_t>(cw)) + y0;
+    out.box = {std::min(out.box[0], px), std::min(out.box[1], py), std::max(out.box[2], px + 1), std::max(out.box[3], py + 1)};
+  }
+  const auto median = [](std::vector<double>& v) {
+    std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+    return v[v.size() / 2];
+  };
+  const double mx = median(xs), my = median(ys);
+  std::sort(zs.begin(), zs.end());
+  const double top = zs[zs.size() * 9 / 10];  // 윗면 (잡음 한 점에 흔들리지 않게 90 백분위)
+  // 보이는 것은 앞면 → 중심은 시선 방향(수평)으로 반지름만큼 안쪽
+  const double norm = std::hypot(mx, my);
+  out.center.x = norm > 1e-6 ? mx + radius * mx / norm : mx;
+  out.center.y = norm > 1e-6 ? my + radius * my / norm : my;
+  out.center.z = (top + floor_z) / 2.0;  // 바닥~윗면의 가운데 = 물체 중심 높이
+  out.pixels = static_cast<int>(best->cells.size());
+  return out;
+}
+
 int norm_coord(double value, double size) { return static_cast<int>(std::floor(value * 1000.0 / size + 0.5)); }
 
 std::optional<std::array<int, 4>> project_marker(const srf::msgs::MapMarker& m, const srf::msgs::Transform& optical_from_map,
@@ -228,6 +350,8 @@ std::optional<std::string> Vlm::ask(const srf::msgs::Image& image, const std::st
   return (*reply)["answer"].as_string();
 }
 
+bool Vlm::depth_mm_ok(const srf::msgs::Image& depth) const { return depth.encoding == "16UC1" && depth.width > 0 && depth.height > 0; }
+
 std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox) {
   constexpr double kPi = 3.14159265358979323846;
   srf::msgs::Image depth;
@@ -243,6 +367,43 @@ std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, con
   const double c_fx = (cw * 0.5) / std::tan(camera_.color_hfov_deg * kPi / 360.0);
   const double d_fx = (dw * 0.5) / std::tan(camera_.depth_hfov_deg * kPi / 360.0);
   const double d_fy = (dh * 0.5) / std::tan(camera_.depth_vfov_deg * kPi / 360.0);
+  // 1) 깊이에서 bbox 가 가리키는 덩어리를 잡는다 (VLM bbox 는 위치가 부정확하다). 못 잡으면 2) 아래 bbox 안 깊이로.
+  if (depth_mm_ok(depth)) {
+    std::array<int, 4> box{};  // bbox(0~1000, color) → 깊이 화소: color 광선을 깊이 화소로
+    const double bx[2] = {bbox[0] / 1000.0 * cw, bbox[2] / 1000.0 * cw}, by[2] = {bbox[1] / 1000.0 * ch, bbox[3] / 1000.0 * ch};
+    for (int k = 0; k < 2; ++k) {
+      box[static_cast<std::size_t>(2 * k)] = static_cast<int>(dw * 0.5 + d_fx * (bx[k] - cw * 0.5) / c_fx);
+      box[static_cast<std::size_t>(2 * k + 1)] = static_cast<int>(dh * 0.5 + d_fy * (by[k] - ch * 0.5) / c_fx);
+    }
+    box = {std::clamp(box[0], 0, dw - 1), std::clamp(box[1], 0, dh - 1), std::clamp(box[2], 1, dw), std::clamp(box[3], 1, dh)};
+    try {
+      const auto transform = tf_buffer_.lookup_transform("base_link", camera_.color_frame,
+                                                         color.header.stamp > 0.0 ? color.header.stamp - 0.05 : now());
+      std::vector<std::uint16_t> mm(static_cast<std::size_t>(dw) * static_cast<std::size_t>(dh));
+      const std::size_t stride = static_cast<std::size_t>(step);
+      for (int y = 0; y < dh; ++y) {
+        for (int x = 0; x < dw; ++x) {
+          const std::size_t at = static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x) * 2;
+          mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(dw) + static_cast<std::size_t>(x)] =
+              static_cast<std::uint16_t>(depth.data[at] | (depth.data[at + 1] << 8));
+        }
+      }
+      DepthCamera dc;
+      dc.fx = d_fx;
+      dc.fy = d_fy;
+      dc.cx = dw * 0.5;
+      dc.cy = dh * 0.5;
+      dc.width = dw;
+      dc.height = dh;
+      FindStats stats;
+      if (const auto found = find_object(mm, dc, transform.transform, box, -0.010, 0.035, &stats)) return found->center;
+      logger().info("Vlm: 깊이에서 물체 덩어리를 못 찾음 box=[%d,%d,%d,%d] 창 %d 화소 · 깊이 있음 %d · 솟은 점 %d · 덩어리 %d (최대 %d 화소, bbox 안 %d) · 높이 %.2f~%.2f m",
+                    box[0], box[1], box[2], box[3], stats.window_pixels, stats.valid, stats.solid, stats.blobs, stats.best_size,
+                    stats.best_inside, stats.min_z, stats.max_z);
+    } catch (const std::exception& exception) {
+      logger().warn("Vlm: TF base_link<-%s 없음: %s", camera_.color_frame.c_str(), exception.what());
+    }
+  }
   // bbox 가운데 60% 의 깊이를 모아 가까운 면(20 백분위)을 물체 앞면으로 본다
   const double x0 = bbox[0] / 1000.0 * cw, y0 = bbox[1] / 1000.0 * ch, x1 = bbox[2] / 1000.0 * cw, y1 = bbox[3] / 1000.0 * ch;
   const double mx = (x1 - x0) * 0.2, my = (y1 - y0) * 0.2;
@@ -257,7 +418,10 @@ std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, con
       if (meters > 0.10 && meters < 2.5) depths.push_back(meters);
     }
   }
-  if (depths.size() < 5) return std::nullopt;
+  if (depths.size() < 5) {
+    logger().info("Vlm: bbox [%.0f,%.0f,%.0f,%.0f] 안에 쓸 깊이가 %zu 개뿐 (0.10~2.5 m)", bbox[0], bbox[1], bbox[2], bbox[3], depths.size());
+    return std::nullopt;
+  }
   std::sort(depths.begin(), depths.end());
   const double surface = depths[depths.size() / 5];
   const double width = (x1 - x0) * surface / c_fx;
@@ -365,7 +529,8 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
   srf::Json fixed = srf::Json::array();
   for (std::size_t i = 0; i < steps.as_array().size(); ++i) {
     srf::Json s = steps.as_array()[i];
-    const auto& box = s["bbox"].as_array();
+    const srf::Json& readonly = s;  // 읽기만: 비-const operator[] 는 없는 키를 null 로 만든다 ("bbox": null)
+    const auto& box = readonly["bbox"].as_array();
     if (i == 0 && s["step"].as_string() == "pick" && box.size() == 4) {
       if (const auto point = locate(*image, {box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()})) {
         s["target_xyz"].push(point->x);

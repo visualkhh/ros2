@@ -35,7 +35,8 @@ constexpr double kMaxW = 0.50;  // rad/s
 constexpr double kBaseLinkZ = 0.010;
 constexpr const char* kVlaCmdTopic = "cmd_vel_vla";  // Nav2(cmd_vel_nav)와 분리, twist_mux가 우선순위로 고른다
 constexpr double kPickAlign = 0.30;  // 이 거리부터 제자리 정렬
-constexpr double kPickStop = 0.24;   // teacher standoff_pick 과 같게
+constexpr double kPickStop = 0.24;   // teacher standoff_pick 과 같게 (press 도 0.24)
+constexpr double kPlaceStop = 0.30;  // teacher standoff_place (바구니 중심까지). 접근은 충돌 감시를 끄고 (engine.cpp ignore_topics) 여기까지 간다
 constexpr std::array<double, 3> kReach{0.22, 0.16, 30.0};  // teacher reach_x, reach_z, reach_pitch (ml/vla/teacher.json)
 constexpr double kShakeAmp = 0.15;                         // teacher shake_amp
 constexpr double kGripClose = -0.005;                      // teacher grip_close
@@ -358,7 +359,8 @@ bool Vla::scripted_grasp(const srf::Json& state, double period, bool& buzzer_on,
   if (!move(descend, -0.005, 35)) { error = "scripted grasp: close 시간 초과"; return false; }
   if (!move(lift, -0.005, 30)) { error = "scripted grasp: lift 시간 초과"; return false; }
   (void)shake(period, buzzer_on);   // 흔들어 본다 (쥐었는지는 execute 가 held() 로)
-  (void)move(reach, -0.005, 40);    // 앞으로 뻗은 채 끝낸다 (접는 것은 coordinator 가 MoveIt 으로)
+  // 들고 다닐 자세: 팔을 위로 (물체가 몸통·카메라·라이다 높이에 걸리지 않는다). 뻗은 자세 그대로는 라이다 앞을 가린다.
+  (void)move({0.0, -1.0, 0.3, 0.7}, -0.005, 45);
   return true;
 }
 
@@ -390,13 +392,30 @@ bool Vla::scripted_place(const srf::Json& state, double period, bool& buzzer_on,
     return false;
   };
   std::array<double, 4> over{}, ready{0.0, -1.0, 0.3, 0.7};
-  if (!solve(bx - 0.06, by, bz + 0.08, 45.0, over)) {
-    error = "scripted place: over_bin IK 실패";
-    return false;
-  }
   const auto move = [&](const std::array<double, 4>& goal, double grip, int max_steps) {
     return move_arm(goal, grip, max_steps, period, buzzer_on);
   };
+  // 쥔 채로 먼저 팔을 위로 (몸통·카메라에 안 닿는 자세): 거기서 IK 를 풀면 접힌 자세에서 풀 때보다 잘 풀린다.
+  (void)move(ready, -0.005, 40);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (std::size_t j = 0; j < 4; ++j) q4[j] = commanded_[j];
+  }
+  // 바구니 위: costmap 때문에 바구니 가까이(바깥 가장자리)까지만 올 수 있다 (바구니 중심까지 0.43 m 안팎, 팔은 ~0.34 m 까지).
+  // 바구니 안쪽 가까운 절반 위에 놓는다: 중심 앞 0.06 m 가 닿으면 거기, 아니면 닿는 데까지 (가장자리 안쪽 0.11 m 까지만 당긴다).
+  constexpr double kReachX = 0.34, kHalfBin = 0.11;
+  const double drop_x = std::clamp(kReachX, bx - kHalfBin, bx - 0.06) == kReachX ? kReachX : std::clamp(bx - 0.06, bx - kHalfBin, kReachX);
+  bool solved = false;
+  for (const double height : {0.08, 0.11, 0.05}) {
+    for (const double x : {drop_x, drop_x - 0.03, drop_x - 0.06}) {
+      if ((solved = solve(x, by, bz + height, 45.0, over))) break;
+    }
+    if (solved) break;
+  }
+  if (!solved) {
+    error = "scripted place: over_bin IK 실패 (바구니 x=" + std::to_string(bx) + ")";
+    return false;
+  }
   if (!move(over, -0.005, 35)) { error = "scripted place: over_bin 시간 초과"; return false; }
   if (!move(over, 0.019, 35)) { error = "scripted place: open 시간 초과"; return false; }
   (void)move(ready, 0.019, 40);
@@ -501,6 +520,7 @@ srf::msgs::String Vla::execute(Handle& handle) {
     if (holding && !*holding) return failure("not_held: 흔들어 본 뒤 손에 없다");
     extra["held"] = holding ? srf::Json(true) : srf::Json("unknown");
     extra["shaken"] = true;
+    (void)move_arm({0.0, -1.0, 0.3, 0.7}, -0.005, 45, options_.period_s, shake_buzzer);  // 들고 다닐 자세: 팔 위로
     return result(true, std::move(extra));
   };
   // 대상(base_link) → odom 에 고정: 로봇이 다가가도 같은 물체를 가리킨다
@@ -590,12 +610,15 @@ srf::msgs::String Vla::execute(Handle& handle) {
     const auto chunk = request(instruction, *state, error);
     if (!chunk) return failure(error);
     ++requests;
-    // pick: 목표 0.30 m 안이면 정렬 회전, 0.24 m 안이면 base 정지 후 팔만.
-    // place/press: Nav2가 이미 위치를 잡았으므로 base는 항상 정지.
+    // 목표 앞까지 다가가는 것은 결정론적 어댑터가 한다 (teacher 의 approach 단계와 같다):
+    //   pick = 대상 · place = 바구니 · press = 버튼. Nav2 접근 자세는 대상에서 0.5~0.7 m 라 팔이 닿지 않는다 (팔 닿는 거리 ~0.36 m).
+    //   standoff: pick 0.24 · place 0.30 · press 0.24 (ml/vla/teacher.json). 닿는 거리 안이면 팔 동작 (대체 동작 또는 모델).
     const auto& target_state = (*state)["target_xyz"].as_array();
     const double target_x = target_state.size() == 3 ? target_state[0].as_double() : 1.0;
     const double target_y = target_state.size() == 3 ? target_state[1].as_double() : 0.0;
-    if (kind == "place") {
+    const double standoff = kind == "place" ? kPlaceStop : kPickStop;
+    const bool in_reach = target_x < standoff + 0.04 && std::abs(target_y) < 0.08;
+    if (kind == "place" && in_reach) {
       stop_motion();
       std::string place_error;
       if (scripted_place(*state, period.count(), buzzer_on, place_error)) {
@@ -623,7 +646,7 @@ srf::msgs::String Vla::execute(Handle& handle) {
       }
       if (!grasp_error.empty()) logger().warn("Vla: %s", grasp_error.c_str());
     }
-    const bool hold_base = kind != "pick" || target_x < kPickStop;
+    const bool hold_base = in_reach;
     // 청크가 "멈춤"(바퀴 0, 관절·그리퍼 변화 없음)이면 할 일이 끝난 것
     bool static_chunk = true;
     for (const auto& a : *chunk) {
@@ -646,17 +669,19 @@ srf::msgs::String Vla::execute(Handle& handle) {
       if (handle.is_cancel_requested() || stop_.load()) return failure("취소");
       std::string clipped;
       Action a = (*chunk)[k];
-      if (kind == "pick" && target_state.size() == 3) {
+      if (target_state.size() == 3) {
         // teacher와 같은 결정론적 접근: 목표 방위로 회전, 정렬되면 standoff까지 전진.
         // 정책 v/w를 그대로 쓰면 목표 앞에서 앞뒤로 진동한다.
         const double bearing = std::atan2(target_y, target_x + 0.08);
-        if (target_x < 0.26 && std::abs(target_y) < 0.06) {
+        if (in_reach) {
           a[0] = a[1] = 0.0;
         } else {
           a[1] = std::clamp(1.2 * bearing, -0.35, 0.35);
-          a[0] = std::abs(bearing) < 0.35 ? std::clamp(0.9 * (target_x - 0.24), -0.04, 0.06) : 0.0;
+          a[0] = std::abs(bearing) < 0.35 ? std::clamp(0.9 * (target_x - standoff), -0.04, 0.06) : 0.0;
+          // 충돌 감시를 껐으니 진짜 부딪히지 않게 우리가 막는다: 앞 라이다가 0.10 m 안이면 전진하지 않는다 (물러나는 것은 허용)
+          if (a[0] > 0.0 && (*state)["scan_front_min"].as_double(3.5) < 0.10) a[0] = 0.0;
         }
-      } else if (kind != "pick") {
+      } else {
         a[0] = a[1] = 0.0;
       }
       apply(a, period.count(), buzzer_on, clipped);

@@ -61,6 +61,13 @@ int successes(const srf::Json& history, const std::string& name) {
   return n;
 }
 
+// 그 마커에 도착했나: 0.35 m 안이거나 (Nav2 도착 허용 오차는 그보다 크다) 방금 그리로 이동이 성공했다
+bool arrived(const srf::Json& history, const srf::Json& observation, const std::string& marker) {
+  if (observation["near"].as_string() == marker) return true;
+  const srf::Json& previous = last(history);
+  return previous["ok"].as_bool() && previous["step"]["step"].as_string() == "navigate" && previous["step"]["marker"].as_string() == marker;
+}
+
 srf::Json navigate(const std::string& marker) { return make({{"step", "navigate"}, {"marker", marker}}); }
 
 srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf::Json& observation) {
@@ -75,7 +82,7 @@ srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf:
     const std::string bin = "bin_" + held;
     if (trailing_failures(history, "place") >= kMaxTries) return one(make({{"step", "fail"}, {"reason", "place_failed"}}));
     srf::Json steps = srf::Json::array();
-    if (near != bin + "_approach") steps.push(navigate(bin + "_approach"));
+    if (!arrived(history, observation, bin + "_approach")) steps.push(navigate(bin + "_approach"));
     steps.push(make({{"step", "place"}, {"bin", bin}}));
     return steps;
   }
@@ -86,7 +93,7 @@ srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf:
       last(history)["ok"].as_bool()) {
     return one(make({{"step", "press"}, {"button", "empty"}}));
   }
-  if (!here && near != "work_mat_approach") return one(navigate("work_mat_approach"));
+  if (!here && !arrived(history, observation, "work_mat_approach")) return one(navigate("work_mat_approach"));
   // 매트 앞: 대상 고르기 (화면 아래 = 가까운 것 먼저)
   const srf::Json* best = nullptr;
   for (const auto& o : observation["objects"].as_array()) {
@@ -98,6 +105,13 @@ srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf:
   }
   if (best == nullptr) {
     if (trailing_looks(history) < 2) return one(make({{"step", "wait"}, {"seconds", 0.5}, {"reason", "look_again"}}));
+    // 매트 앞인데 안 보인다: 서 있는 자리·방향이 어긋났을 수 있다 → 접근 자세로 다시 가서 (방향도 맞춘다) 한 번 더 본다.
+    // 이 task 에서 매트로 간 적이 없으면 (처음부터 근처에 있었다) 한 번 가 본다.
+    bool went_to_mat = false;
+    for (const auto& h : history.as_array()) {
+      went_to_mat = went_to_mat || (h["step"]["step"].as_string() == "navigate" && h["step"]["marker"].as_string() == "work_mat_approach");
+    }
+    if (!went_to_mat && !here) return one(navigate("work_mat_approach"));
     return one(make({{"step", "done"}, {"reason", "absent"}}));
   }
   const std::string category = (*best)["category"].as_string();
@@ -124,7 +138,7 @@ srf::Json press_steps(const srf::Json& task, const srf::Json& history, const srf
   if (trailing_failures(history, "navigate") >= 2) return one(make({{"step", "fail"}, {"reason", "navigate_failed"}}));
   if (trailing_failures(history, "press") >= kMaxTries) return one(make({{"step", "fail"}, {"reason", "press_failed"}}));
   srf::Json steps = srf::Json::array();
-  if (observation["near"].as_string() != "call_panel_approach") steps.push(navigate("call_panel_approach"));
+  if (!arrived(history, observation, "call_panel_approach")) steps.push(navigate("call_panel_approach"));
   steps.push(make({{"step", "press"}, {"button", task["button"]}}));
   return steps;
 }

@@ -236,7 +236,7 @@ std::optional<std::string> check_step(const srf::Json& item) {
 std::string describe(const srf::Json& item) {
   std::string out = item.contains("task") ? item["task"].as_string() : item["step"].as_string();
   for (const auto& [key, value] : item.as_object()) {
-    if (key == "task" || key == "step" || key == "target_xyz") continue;
+    if (key == "task" || key == "step" || key == "target_xyz" || value.is_null()) continue;
     out += " " + key + "=" + (value.is_string() ? value.as_string() : value.dump());
   }
   return out;

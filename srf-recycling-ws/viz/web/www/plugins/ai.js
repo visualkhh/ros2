@@ -28,7 +28,7 @@ function title(parent, text) {
 function describe(item) {
   if (!item || typeof item !== 'object') return String(item ?? '');
   const name = item.task || item.step || '?';
-  const args = Object.entries(item).filter(([k]) => k !== 'task' && k !== 'step' && k !== 'target_xyz')
+  const args = Object.entries(item).filter(([k, v]) => k !== 'task' && k !== 'step' && k !== 'target_xyz' && v !== null)
     .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`);
   return [name, ...args].join(' ');
 }
@@ -90,6 +90,79 @@ function renderJob(list, tasks) {
       list.append(node);
     }
   });
+}
+
+// ---- 트리: job → 계획(처음·재계획) → task → step(여러 시도는 시도 노드) + 이벤트 ----
+const KIND_LABEL = { job: 'JOB', plan: '계획', task: 'task', step: '', attempt: '', event: '' };  // step·시도는 아이콘으로 (좁은 패널에서 글이 줄바꿈되지 않게)
+const TREE_ICON = { ...ICON, planning: '…', queued: '⏳', retry: '↻', fallback: '⇄', guard: '⛔', error: '✗', replan: '↺', notice: '🔔' };
+const TREE_COLOR = { ...COLOR, planning: 'var(--warn)', retry: 'var(--warn)', fallback: 'var(--warn)', guard: 'var(--bad)', error: 'var(--bad)',
+                     replan: 'var(--accent)', notice: 'var(--text)', replaced: 'var(--muted)' };
+
+function defaultOpen(node) {
+  if (node.kind === 'job' || node.kind === 'plan') return true;
+  return ['running', 'failed', 'pending', 'planning'].includes(node.state);
+}
+
+function treeLine(node) {
+  const row = element('div');
+  row.style.cssText = 'display:flex; gap:6px; align-items:baseline; flex-wrap:wrap; padding:1px 0;';
+  const icon = element('span', '', TREE_ICON[node.state] || '○');
+  icon.style.color = TREE_COLOR[node.state] || 'var(--muted)';
+  icon.style.width = '1em';
+  row.append(icon);
+  if (KIND_LABEL[node.kind]) row.append(tag(KIND_LABEL[node.kind], node.kind === 'plan' ? 'var(--accent)' : undefined));
+  const text = element('span', '', node.text || '');
+  if (node.state === 'running' || node.state === 'planning') text.style.color = 'var(--warn)';
+  if (node.kind === 'event') text.style.color = TREE_COLOR[node.state] || 'var(--muted)';
+  row.append(text);
+  if (node.kind === 'event') return row;
+  if (node.node) row.append(tag(node.node));
+  if (node.attempt > 1 && node.kind === 'step') row.append(tag(`${node.attempt}번 시도`, 'var(--warn)'));
+  if (node.kind === 'attempt') row.append(tag(`시도 ${node.attempt}`, 'var(--warn)'));
+  if (node.source && !['model', 'direct'].includes(node.source)) {
+    row.append(tag(node.source, node.source === 'rule_fallback' ? 'var(--warn)' : undefined));
+  }
+  if (node.started) row.append(element('span', 'muted', seconds(node.started, node.finished)));
+  if (node.state === 'running' && node.progress) row.append(element('span', 'muted', progressText(node.progress)));
+  const detail = typeof node.detail === 'string' ? node.detail : node.detail?.error || node.detail?.answer || '';
+  if (detail) row.append(element('span', 'muted', `· ${String(detail).slice(0, 140)}`));
+  return row;
+}
+
+function renderTree(container, root, openMap) {
+  container.replaceChildren();
+  if (!root || !root.id) {
+    container.append(element('div', 'muted', '-'));
+    return;
+  }
+  const build = (node) => {
+    const kids = node.children || [];
+    if (kids.length === 0) {
+      const leaf = treeLine(node);
+      leaf.style.paddingLeft = '14px';
+      return leaf;
+    }
+    const box = document.createElement('details');
+    box.open = openMap.has(node.id) ? openMap.get(node.id) : defaultOpen(node);
+    const summary = document.createElement('summary');
+    summary.style.cssText = 'cursor:pointer; list-style:none; display:flex; gap:4px; align-items:baseline;';
+    const glyph = element('span', 'muted', box.open ? '▾' : '▸');
+    glyph.style.width = '10px';
+    box.addEventListener('toggle', () => {
+      openMap.set(node.id, box.open);
+      glyph.textContent = box.open ? '▾' : '▸';
+    });
+    const line = treeLine(node);
+    line.style.flex = '1';
+    summary.append(glyph, line);
+    box.append(summary);
+    const inner = element('div');
+    inner.style.cssText = 'margin-left:10px; padding-left:8px; border-left:1px solid var(--line);';
+    for (const child of kids) inner.append(build(child));
+    box.append(inner);
+    return box;
+  };
+  container.append(build(root));
 }
 
 function renderEvents(list, events) {
@@ -209,16 +282,12 @@ export function init(host) {
   progressRow.classList.add('nowrap');
   const activeRow = row(body, '일하는 노드');
   activeRow.classList.add('nowrap');
-  title(body, 'task · step (LLM 이 task 를, VLM 이 step 을 만든다)');
+  title(body, '실행 트리 (계획 → task → step · 시도 · 재시도 · 재계획)');
   const jobList = element('div');
   jobList.style.fontSize = '12px';
   body.append(jobList);
-  renderJob(jobList, []);
-  title(body, '재시도 · 대체 · 재계획 · 오류');
-  const eventList = element('div');
-  eventList.style.fontSize = '11px';
-  body.append(eventList);
-  renderEvents(eventList, []);
+  const openMap = new Map();  // 노드 id → 펼침 (사용자가 누른 것을 갱신할 때도 유지)
+  renderTree(jobList, null, openMap);
 
   // ---- 미리 보기 ----
   const previewBox = element('div');
@@ -394,8 +463,7 @@ export function init(host) {
     activeGoal = job.goal_id;
     jobHead.textContent = job.text || '-';
     setLevel(stateRow, STAGES[job.state] || job.state || '-', LEVEL[job.state] || (FINAL.has(job.state) ? '' : 'warn'));
-    renderJob(jobList, job.tasks);
-    renderEvents(eventList, job.events);
+    renderTree(jobList, job.tree, openMap);
     const active = job.active;
     setLevel(activeRow, active ? [active.node, active.step, seconds(active.since), active.progress ? progressText(active.progress) : '']
       .filter(Boolean).join(' · ') : '-', active ? 'warn' : '');
@@ -412,7 +480,7 @@ export function init(host) {
     let event;
     try { event = JSON.parse(message.data); } catch { return; }
     if (event.goal_id && activeGoal && event.goal_id !== activeGoal && event.stage === 'planning') {
-      renderJob(jobList, []);  // 새 job: 지난 것이 남지 않게
+      openMap.clear();  // 새 job: 지난 job 의 펼침 상태를 버린다
     }
     if (event.goal_id) activeGoal = event.goal_id;
     if (event.text) jobHead.textContent = event.text;

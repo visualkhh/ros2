@@ -525,7 +525,10 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"cmd_vel_in_topic", std::string("cmd_vel_smoothed")},
           {"cmd_vel_out_topic", std::string("cmd_vel")},
           {"PolygonSlow.slowdown_ratio", 0.6},
-          {"ignore_collision_during_teleop", true}});
+          {"ignore_collision_during_teleop", true},
+          // VLA 의 마지막 접근 (집기·놓기·버튼): 팔 작업은 일부러 물체·바구니 가까이 간다 (속도 ≤0.06 m/s).
+          // 충돌 감시는 라이다 앞쪽 폴리곤이라 목표를 장애물로 보고 세운다 → 이 토픽 명령이 오는 동안은 끈다.
+          {"ignore_topics", std::vector<std::string>{"cmd_vel_vla"}}});
 
   sensors_ = std::make_unique<srf::sensor::SensorManager>();
   sensors_->set_time_source(&context_.time_source());

@@ -115,6 +115,40 @@ for task in tasks:                          # 하나가 실패하면 나머지�
 | coordinator → `coordinator/job` (래치) | 지금 job: task(출처 plan/replan#n, 상태, 시각, 오류, 결과) → step(실행 노드 nav2·vla·base·moveit·…, 상태, n번째 시도, 출처 model/rule/rule_fallback, 시각, 노드의 마지막 진행, 결과) · 지금 일하는 노드(active) · events |
 | viz AI 패널 | 작업 목록 · 지금 작업 상태/진행/일하는 노드 · task·step 트리 · 재시도·대체·재계획·오류 기록 |
 
+## 4-3. 실행 트리 (coordinator/job.tree)
+
+한눈에 보이게 한 트리로 낸다 (viz AI 패널이 이것을 그린다):
+
+```
+job "캔 분리수거해"                           실행 중
+├ 계획 (LLM gemma3:4b)                       실패
+│ └ task sort target=can                     실패
+│   ├ navigate work_mat_approach  [nav2]      ✓
+│   ├ pick category=can           [vla]       ✗   ← 같은 step 연달아 = 한 노드 아래 시도 노드
+│   │   ├ 시도 1 ✗ not_held
+│   │   └ 시도 2 ✓
+│   └ ↻ retry · ⛔ guard · ⚠ error             ← 일어난 task 아래 시간순 이벤트
+└ 재계획 #1 (이유: bin_full)                 실행 중
+  ├ task press button=empty                  ✓
+  └ task sort target=can                     ▶ …
+```
+
+노드 `{id, kind: job|plan|task|step|attempt|event, text, state, node, source, attempt, started, finished, progress, detail, children}`.
+plan 노드는 재계획이면 이유를 `detail` 에 가진다. 이전 평평한 `tasks`·`events` 도 그대로 있다 (prompt_input 목록·시험이 쓴다).
+
+## 4-4. 위치 찾기 · 접근 · 이동 복구 (2026-12-01 실제 시뮬레이터 시험으로 고친 것)
+
+- **물체 3D = 깊이 덩어리** (`vlm.cpp find_object`): VLM bbox 는 중심 오차가 중앙값 ~12 % 라 믿지 못한다 (한 번 16 cm 빗나가 집기가 헛손질).
+  bbox 는 "어느 덩어리인지" 고르는 데만 쓰고, 바닥 위 1.5~25 cm 로 솟은 깊이 덩어리의 중심을 쓴다 (bbox 와 안 겹치면 가장 가까운 큰 덩어리).
+  못 찾으면 예전 방식(bbox 안 깊이). 한계: 덩어리가 VLM 이 말한 물체와 다른 물체일 수 있다 (카테고리 불일치).
+- **접근은 충돌 감시를 끈다**: VLA 의 마지막 접근(집기·놓기·버튼)은 일부러 목표 가까이 간다 (≤0.06 m/s). 충돌 감시(라이다 앞 폴리곤)가 목표 자체를 장애물로 보고
+  세웠다 → `CollisionMonitor ignore_topics=[cmd_vel_vla]` (srf 에 추가한 옵션). 대신 vla 노드가 앞 라이다 0.10 m 안이면 전진을 멈춘다.
+  Nav2 costmap 은 Nav2 가 경로를 만들 때만 쓰므로 cmd_vel_vla 에는 원래 영향이 없다 — 바구니 앞 접근 지점이 바구니에서 ~0.43 m 인 것은 costmap 부풀림 때문이고,
+  팔 닿는 거리(~0.36 m)보다 멀어서 VLA 가 마지막 ~0.1 m 를 다가가야 한다 (standoff: pick 0.24 · place 0.30 · press 0.24).
+- **이동이 막히면** (`coordinator_steps.cpp navigate`): 25 s 동안 남은 거리가 0.15 m 도 안 줄면 정체 → 취소 → 뒤로 0.35 m → ±70° 돌아 경로를 다시 찾는다 (최대 3번, 이벤트로 남는다).
+- **들고 갈 때 팔은 위로** (`vla.cpp`): pick 끝에 팔을 위로(0,-1,0.3,0.7, 손끝 z≈0.34 m) 올린다. 뻗은 채·접은 채는 물체가 라이다 높이에 걸리거나 몸통에 닿는다.
+- 규칙: 도착은 "마커 0.35 m 안 **또는** 방금 그리로 이동 성공" (Nav2 허용 오차가 더 커서 계속 다시 이동하던 문제), 매트 앞에서 안 보이면 접근 자세로 한 번 다시 간다.
+
 ## 5. 각 층의 입력 (사용자 설계 → 구현)
 
 | 층 | 입력 | 구현에서 |
