@@ -70,8 +70,7 @@ Coordinator::Coordinator(srf::Context& context, std::map<std::string, srf::Param
       max_steps_(declare_parameter<double>("max_steps", 60.0, [](double v) { return v >= 1.0; })),
       max_replans_(declare_parameter<double>("max_replans", 2.0, [](double v) { return v >= 0.0; })),
       explore_max_seconds_(declare_parameter<double>("explore.max_seconds", 600.0, [](double v) { return v > 0.0; })),
-      explore_observe_period_(declare_parameter<double>("explore.observe_period", 3.0, [](double v) { return v > 0.0; })),
-      explore_merge_radius_(declare_parameter<double>("explore.merge_radius", 0.5, [](double v) { return v > 0.0; })) {
+      explore_observe_period_(declare_parameter<double>("explore.observe_period", 3.0, [](double v) { return v > 0.0; })) {
   behaviors_["hide"] = std::make_unique<StringClient>(context, "nav/hide");
   behaviors_["approach"] = std::make_unique<StringClient>(context, "nav/approach");
   context_subscription_ = subscribe<srf::msgs::String>("robot_context", [this](const srf::msgs::String& m) {

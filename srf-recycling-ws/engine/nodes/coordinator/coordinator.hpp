@@ -171,7 +171,6 @@ class Coordinator final : public srf::Node {
   srf::Parameter<double> max_replans_;         // job 하나에서 다시 계획하는 횟수 상한
   srf::Parameter<double> explore_max_seconds_;
   srf::Parameter<double> explore_observe_period_;
-  srf::Parameter<double> explore_merge_radius_;
 
   std::atomic<bool> cancel_{false};
   std::mutex cancels_mutex_;

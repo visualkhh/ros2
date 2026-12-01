@@ -250,7 +250,9 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic, doubl
       camera_topic_(std::move(camera_topic)),
       timeout_s_(timeout_s > 0.0 ? timeout_s : 60.0) {
   // 학습한 step 모델이 생기기 전에는 rule (ml/vlm 에서 step 과제로 학습 → model)
-  step_policy_ = declare_parameter<std::string>("step_policy", "rule",
+  // 환경변수 SRF_RECYCLING_WS_STEP_POLICY=model 로도 바꾼다 (시험·비교용). 기본 rule.
+  const char* policy_env = std::getenv("SRF_RECYCLING_WS_STEP_POLICY");
+  step_policy_ = declare_parameter<std::string>("step_policy", policy_env != nullptr ? policy_env : "rule",
                                                 [](const std::string& v) { return v == "rule" || v == "model"; });
   observe_period_ = declare_parameter<double>("observe_period", 5.0, [](double v) { return v >= 0.0; });
   markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {

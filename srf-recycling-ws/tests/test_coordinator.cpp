@@ -13,6 +13,7 @@
 
 #include "nodes/ai/step_policy.hpp"
 #include "nodes/coordinator/coordinator.hpp"
+#include "nodes/object_marker/object_marker.hpp"
 #include "nodes/prompt_input/prompt_input.hpp"
 #include "srf/action.hpp"
 #include "srf/context.hpp"
@@ -254,6 +255,10 @@ struct FakeVlmDetect : srf::Node {
       out["objects"] = srf::Json::array();
       out["objects"].push(J(R"({"category":"can","label":"cola","map_xyz":[)" + std::to_string(2.0 + jitter) + R"(,1.0,0.05]})"));
       if (n > 0) out["objects"].push(J(R"({"category":"pet","label":"water","map_xyz":[4.0,3.0,0.1]})"));
+      srf::Json seen = srf::Json::object();  // 진짜 vlm 노드처럼 본 것을 토픽으로도 낸다 (object_marker 가 마커로)
+      seen["stamp"] = now();
+      seen["objects"] = out["objects"];
+      publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
       return srf::msgs::String{out.dump()};
     });
   }
@@ -268,6 +273,10 @@ struct FakeVlmVanish : srf::Node {
       srf::Json out = srf::Json::object();
       out["objects"] = srf::Json::array();
       if (calls++ < seen_for) out["objects"].push(J(R"({"category":"can","label":"cola","map_xyz":[2.0,1.0,0.05]})"));
+      srf::Json seen = srf::Json::object();
+      seen["stamp"] = now();
+      seen["objects"] = out["objects"];
+      publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
       return srf::msgs::String{out.dump()};
     });
   }
@@ -728,6 +737,7 @@ SRF_TEST(coordinator_explore_maps_and_marks_what_vlm_sees) {
   FakeExplorer explorer(context);
   FakeVlmDetect vlm(context);
   srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::ObjectMarkers object_markers(context);
   srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.3}});
   srf_recycling_ws::PromptInput prompt(context);
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -770,6 +780,7 @@ SRF_TEST(coordinator_explore_removes_marker_when_object_is_gone) {
   FakeExplorer explorer(context, 60);  // 6초
   FakeVlmVanish vlm(context, 4);       // 처음 4번만 보인다
   srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::ObjectMarkers object_markers(context);
   srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.3}});
   srf_recycling_ws::PromptInput prompt(context);
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -777,9 +788,30 @@ SRF_TEST(coordinator_explore_removes_marker_when_object_is_gone) {
   CHECK_EQ(std::string("done"), status["stage"].as_string());
   CHECK(vlm.calls.load() >= 8);  // 4번 보고 3번 이상 "없다"
   CHECK(srf::nodes::find_marker(markers.markers(), "seen_can_1") == nullptr);  // 찍었다가 지웠다
-  bool removed_event = false;
-  for (const auto& e : status["job"]["events"].as_array()) removed_event = removed_event || e["kind"].as_string() == "marker";
-  CHECK(removed_event);
+}
+
+// 같은 자리를 VLM 이 캔·기타·불명으로 오가며 말해도 마커는 하나, 종류는 많이 본 쪽
+SRF_TEST(object_marker_merges_same_spot_across_categories) {
+  srf::Context context;
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::ObjectMarkers object_markers(context);
+  srf::Node vlm(context, "vlm");
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const char* categories[] = {"can", "can", "other", "can", "unknown", "can"};
+  for (int i = 0; i < 6; ++i) {
+    srf::Json seen = srf::Json::object();
+    seen["stamp"] = vlm.now();
+    seen["objects"] = srf::Json::array();
+    seen["objects"].push(J(std::string(R"({"category":")") + categories[i] + R"(","label":"x","map_xyz":[)" + std::to_string(2.0 + 0.03 * (i % 2)) + R"(,1.0,0.03]})"));
+    vlm.publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+  }
+  const auto all = markers.markers();
+  CHECK_EQ(std::size_t{1}, all.markers.size());
+  if (!all.markers.empty()) {
+    CHECK_EQ(std::string("can"), srf::nodes::marker_property(all.markers[0].properties, "category").value_or(""));
+    CHECK(srf::nodes::marker_property_number(all.markers[0].properties, "seen").value_or(0) >= 5);
+  }
 }
 
 SRF_TEST(coordinator_remember_place_then_go_to) {

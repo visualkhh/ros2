@@ -93,14 +93,6 @@ Coordinator::Outcome Coordinator::save_map(std::string name) {
 Coordinator::Outcome Coordinator::explore() {
   const double max_seconds = explore_max_seconds_.value();
   const double observe_period = explore_observe_period_.value();
-  const double merge_radius = explore_merge_radius_.value();
-  struct Seen {
-    std::string name, category, label;
-    double x = 0.0, y = 0.0, z = 0.0;
-    int count = 0;
-    int missed = 0;  // 보여야 하는 자리를 봤는데 없었던 연속 횟수
-  };
-  std::vector<Seen> seen;
   int rounds = 0, vlm_errors = 0;
   try {
     const auto ok = context().services().call<srf::msgs::String, srf::msgs::Bool>("map_catalog/set_slam_mode",
@@ -127,79 +119,18 @@ Coordinator::Outcome Coordinator::explore() {
   };
   if (const std::string failed = start_run(max_seconds); !failed.empty()) return {false, failed, {}};
   const auto started_at = std::chrono::steady_clock::now();
+  // 움직이는 동안 쉬지 않고 VLM 에 묻는다. 본 물체를 마커로 만들고 갱신·삭제하는 것은 object_marker 노드가 한다 (vlm/objects 를 구독 —
+  // 탐사든 위치 추정이든 항상 돈다). 여기서는 자주 보게만 한다.
   const auto observe = [&] {
     std::string error;
     const auto detected = call(*vlm_detect_, srf::Json::object(), 60.0, error);
     ++rounds;
-    if (!detected || detected->contains("error")) {
-      ++vlm_errors;
-      return;
-    }
-    srf::msgs::MapMarkers changed;
-    changed.header = srf::msgs::Header{now(), "map"};
-    // 이미 찍은 마커 자리를 지금 카메라가 보고 있는데 (화면 안·0.3~1.6 m) 같은 자리에 아무것도 안 잡히면 없어진 것 → 3번 연속이면 마커를 지운다.
-    //   shortcut: 분류가 달라도 가까우면 "있다"로 본다 (merge_radius + 0.1 m), 가려져서 안 보인 것도 없다고 셀 수 있다. 3번 연속 조건으로 완화.
-    std::optional<srf::msgs::Transform> optical_from_map;
-    try {
-      optical_from_map = tf_buffer_.lookup_transform("camera_color_optical_frame", "map", std::nullopt, 0.1).transform;
-    } catch (const std::exception&) {
-    }
-    srf::msgs::MapMarkers removed_check;
-    if (optical_from_map) {
-      for (auto it = seen.begin(); it != seen.end();) {
-        const auto p = srf::tfmath::apply(*optical_from_map, srf::msgs::Point{it->x, it->y, it->z});
-        const bool in_view = p.z > 0.3 && p.z < 1.6 && std::abs(p.x / p.z) < 0.55 && std::abs(p.y / p.z) < 0.27;
-        bool found = false;
-        for (const auto& object : (*detected)["objects"].as_array()) {
-          const auto& q = object["map_xyz"].as_array();
-          found = found || (q.size() == 3 && std::hypot(q[0].as_double() - it->x, q[1].as_double() - it->y) < merge_radius + 0.1);
-        }
-        it->missed = !in_view || found ? 0 : it->missed + 1;
-        if (it->missed >= 3) {
-          try {
-            (void)context().services().call<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{it->name});
-          } catch (const std::exception&) {
-          }
-          event("marker", "마커 " + it->name + " 삭제: 그 자리를 3번 다시 봤는데 없다");
-          it = seen.erase(it);
-        } else {
-          ++it;
-        }
-      }
-    }
-    for (const auto& object : (*detected)["objects"].as_array()) {
-      const auto& p = object["map_xyz"].as_array();
-      if (p.size() != 3) continue;  // map 좌표가 아직 없다 (SLAM 이 막 시작)
-      const std::string category = object["category"].as_string("unknown");
-      const double x = p[0].as_double(), y = p[1].as_double(), z = p[2].as_double();
-      auto match = std::find_if(seen.begin(), seen.end(), [&](const Seen& s) {
-        return s.category == category && std::hypot(s.x - x, s.y - y) < merge_radius;
-      });
-      if (match == seen.end()) {
-        seen.push_back(Seen{"seen_" + category + "_" + std::to_string(seen.size() + 1), category, object["label"].as_string()});
-        match = std::prev(seen.end());
-      }
-      match->x = (match->x * match->count + x) / (match->count + 1);
-      match->y = (match->y * match->count + y) / (match->count + 1);
-      match->z = (match->z * match->count + z) / (match->count + 1);
-      ++match->count;
-      srf::msgs::MapMarker marker;
-      marker.name = match->name;
-      marker.kind = "observed";
-      marker.frame_id = "map";
-      marker.pose.position = {match->x, match->y, match->z};
-      marker.pose.orientation.w = 1.0;
-      marker.scale = {0.1, 0.1, 0.1};
-      marker.properties = {{"category", match->category}, {"label", match->label}, {"seen", std::to_string(match->count)},
-                           {"source", "vlm"}};
-      changed.markers.push_back(std::move(marker));
-    }
-    if (changed.markers.empty()) return;
-    try {
-      (void)context().services().call<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", changed);
-    } catch (const std::exception&) {
-    }
-    report("progress", make({{"explore", "observing"}, {"markers", static_cast<std::int64_t>(seen.size())}}));
+    if (!detected || detected->contains("error")) ++vlm_errors;
+  };
+  const auto marker_count = [&] {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return static_cast<std::int64_t>(std::count_if(markers_.markers.begin(), markers_.markers.end(),
+                                                   [](const auto& m) { return m.kind == "observed"; }));
   };
   srf::Json explored;
   const auto deadline = started_at + std::chrono::duration<double>(max_seconds + 60.0);
@@ -209,13 +140,13 @@ Coordinator::Outcome Coordinator::explore() {
   auto ref_time = std::chrono::steady_clock::now();
   int escapes = 0;
   while (true) {
-    observe();  // 움직이는 동안 계속 VLM 에 묻는다 (한 번 묻는 데 ~3 s)
+    observe();
     const auto outcome = run->result(0.2);
     if (cancelled() || (outcome.status == srf::GoalStatus::Accepted && std::chrono::steady_clock::now() > deadline)) {
       run->cancel();
       std::lock_guard<std::mutex> lock(cancels_mutex_);
       cancels_.erase(run_id);
-      return {false, cancelled() ? "취소" : "탐사 응답 없음", make({{"markers", static_cast<std::int64_t>(seen.size())}})};
+      return {false, cancelled() ? "취소" : "탐사 응답 없음", make({{"markers", marker_count()}})};
     }
     if (outcome.status != srf::GoalStatus::Accepted) {
       const auto* data = std::any_cast<srf::msgs::String>(&outcome.result);
@@ -247,7 +178,7 @@ Coordinator::Outcome Coordinator::explore() {
       }
       (void)move_base(-0.30, 0.0);
       (void)move_base(0.0, escapes % 2 == 1 ? 90.0 : -90.0);
-      if (cancelled()) return {false, "취소", make({{"markers", static_cast<std::int64_t>(seen.size())}})};
+      if (cancelled()) return {false, "취소", make({{"markers", marker_count()}})};
       const double left = max_seconds - std::chrono::duration<double>(std::chrono::steady_clock::now() - started_at).count();
       if (const std::string failed = start_run(std::max(30.0, left)); !failed.empty()) return {false, failed, {}};
       ref_set = false;
@@ -258,17 +189,17 @@ Coordinator::Outcome Coordinator::explore() {
     cancels_.erase(run_id);
   }
   observe();  // 마지막 자리에서 한 번 더
-  srf::Json detail = make({{"explore", explored}, {"markers", static_cast<std::int64_t>(seen.size())}, {"rounds", rounds},
+  srf::Json detail = make({{"explore", explored}, {"markers", marker_count()}, {"rounds", rounds},
                            {"vlm_errors", vlm_errors}});
   // 프론티어가 다 없어졌으면 (닫힌 공간) 지도·마커를 저장한다
   if (explored["reason"].as_string() == "complete") {
     const Outcome saved = save_map("");
     detail["saved"] = saved.detail["name"];
-    notify(saved.ok ? "탐사 끝: 지도 '" + saved.detail["name"].as_string() + "' 와 마커 " + std::to_string(seen.size()) + "개 저장"
+    notify(saved.ok ? "탐사 끝: 지도 '" + saved.detail["name"].as_string() + "' 와 마커 " + std::to_string(marker_count()) + "개 저장"
                     : "탐사는 끝났는데 지도 저장에 실패했다",
            saved.ok ? "success" : "alarm");
   }
-  detail["answer"] = "탐사 끝: 본 것 " + std::to_string(seen.size()) + "개";
+  detail["answer"] = "탐사 끝: 본 것 " + std::to_string(marker_count()) + "개";
   return {explored["ok"].as_bool(), explored["reason"].as_string(), detail};
 }
 

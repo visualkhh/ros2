@@ -48,6 +48,7 @@
 #include "nodes/ai_context/ai_context_node.hpp"
 #include "nodes/grasp_detector/grasp_detector_node.hpp"
 #include "nodes/coordinator/coordinator.hpp"
+#include "nodes/object_marker/object_marker.hpp"
 #include "nodes/llm/llm.hpp"
 #include "nodes/nav_behavior/nav_behavior_node.hpp"
 #include "nodes/pick_place/pick_place_node.hpp"
@@ -249,6 +250,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
     vlm_ = std::make_unique<Vlm>(context_, options_.vlm_url, options_.camera_color_topic, options_.vlm_timeout,
                                      std::move(camera));
+    object_marker_ = std::make_unique<ObjectMarkers>(context_);  // 본 물체 → 마커 (탐사·위치 추정 모두)
   }
   if (options_.enable_coordinator) {
     coordinator_ = std::make_unique<Coordinator>(context_);

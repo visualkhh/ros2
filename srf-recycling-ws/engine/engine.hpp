@@ -61,6 +61,7 @@ class PickPlaceNode;
 class NavBehaviorNode;
 class GraspDetectorNode;
 class AiContextNode;
+class ObjectMarkers;
 
 struct EngineOptions {
   std::string urdf_path;
@@ -189,6 +190,7 @@ class Engine {
   std::unique_ptr<NavBehaviorNode> nav_behavior_;
   std::unique_ptr<GraspDetectorNode> grasp_detector_;
   std::unique_ptr<AiContextNode> ai_context_;
+  std::unique_ptr<ObjectMarkers> object_marker_;
   std::unique_ptr<srf::sensor::SensorManager> sensors_;
   std::unique_ptr<srf::control::ControlManager> controls_;
   std::unique_ptr<srf::control::ControllerManager> controller_manager_;
