@@ -1,6 +1,6 @@
 # AI 구조 — LLM · VLM · VLA 3층
 
-상태: **구현됨 (2026-12-01)**. 단, VLM 은 아직 step 과제를 학습하지 않았다 → `vlm` 노드 `step_policy=rule` (§6).
+상태: **구현됨 (2026-12-01)**. VLM v6 · VLA v5-vlm5 를 학습했다 (점수는 [ml/README.md](../ml/README.md)). `vlm` 노드 기본은 `step_policy=rule` — 규칙과 모델의 실제 비교는 아직 없다 (§6).
 `documents/software-architecture/` 의 AI 부분(llm/parse · vlm/select · coordinator/plan)은 이 문서 이전 구조다.
 
 ## 1. 한 줄
@@ -163,11 +163,11 @@ plan 노드는 재계획이면 이유를 `detail` 에 가진다. 이전 평평�
 - `rule` (기본): `ai::rule_steps` — 물체 고르기만 vlm/detect. 학습 전에도 분리수거가 돈다.
 - `model`: SmolVLM2 sidecar 에 영상 + `ai::step_prompt` 글. 답이 어휘에 안 맞으면 규칙으로 대신한다 (source=rule_fallback).
 
-같은 규칙이 **학습 라벨**이 된다: 시뮬레이터 데이터 공장이 (영상, step_prompt, rule_steps 답) 을 만든다 — **아직 안 함** (§9).
+같은 규칙이 **학습 라벨**이 된다: 시뮬레이터 데이터 공장이 (영상, step_prompt, rule_steps 답) 을 만든다 (§8-1). v6 의 첫 step 일치율은 88.9 % 이고, 이것은 규칙을 흉내 낸 정도이지 일을 해내는 비율이 아니다.
 
 ## 7. 안전
 
-- "멈춰·정지·그만·stop" 은 prompt_input 이 규칙으로 바로 coordinator/stop. 모델을 거치지 않는다.
+- 비상 정지는 화면의 버튼(`prompt/stop` → coordinator/stop)이다. 말로 하는 "멈춰" 는 단어 매칭 없이 LLM 이 `stop` task 로 만들고, 새 문장이 오면 하던 job 을 먼저 취소해 로봇은 바로 선다 (§1).
 - 모든 하위 action 에 시간 제한 → 응답 없으면 goal 취소 → 실패.
 - vision task 하나의 step 상한(60), 같은 step 연속 실패 상한(규칙: pick·place·press 3, navigate 2).
 - 주행·회전은 odom 으로 재고 2 s 정체 = 막힘, 배터리·팔 온도·앞 장애물 안전 정지. VLA 출력은 언제나 한계로 잘린다.
@@ -190,9 +190,19 @@ plan 노드는 재계획이면 이유를 `detail` 에 가진다. 이전 평평�
   뻗은 자세로 끝, place 는 MoveIt 으로 접은 자세에서 시작 ([ml/vla/teacher.md](../ml/vla/teacher.md)). 엔진 vla 노드도 pick 끝에
   흔든 뒤 held 확인 (시뮬레이터 진실값 / 실기 그리퍼 열림) → 놓쳤으면 실패 → VLM 이 다시 고른다.
 
+## 8-2. 물체 마커 — ObjectMarkers (`engine/nodes/object_marker`)
+
+탐사(SLAM)든 지도 위 위치 추정이든 항상 돈다. vlm 노드가 5 초마다(`observe_period`) `vlm/detect` 를 스스로 불러 래치 토픽 `vlm/objects` 를 내고 (탐사는 3 초), ObjectMarkers 가 받는다.
+
+- 마커 `seen_<종류>_<번호>`: `kind=dynamic`, `owner=object_marker`, `persistent=true`. 자기 owner 의 dynamic 마커만 검증하고 지도를 불러오면 이어받는다.
+- 같은 자리(0.15 m, 종류 무관)는 한 마커: 위치 이동 평균, 종류는 득표.
+- 깊이 검증(2 Hz): 마커가 화면 안(0.3~1.6 m)이면 그 자리 깊이를 본다 → 솟은 덩어리가 12 cm 안에 있으면 위치를 덩어리 쪽으로 옮기고, 4번 연속 없으면 `map_marker/remove`. 깊이가 절반 이상 비면 보류. 깊이가 안 들어오면 VLM 이 3번 못 잡을 때 지운다.
+- `markers.yaml` 을 쓰는 것은 `map_marker` 노드 하나 (`.tmp` 에 쓰고 rename, 저장 직렬화). 다른 노드는 `map_marker/upsert`·`remove` 서비스만 부른다.
+- 한계: 종류·label 은 검증하지 않는다 (있나 없나만 본다). 시뮬레이터 시험에서 마커 위치가 `recycling/truth` 와 크게 달랐던 것은 원인을 아직 모른다.
+
 ## 9. 남은 것
 
-1. 새 데이터로 VLM·VLA 다시 학습하기 (코드는 준비됨, 학습은 안 돌렸다) → `step_policy=model`.
+1. `step_policy=model` 과 `rule` 을 같은 장면·여러 시드로 돌려 비교하기 (VLM v6 은 학습·ONNX·시험을 마쳤다).
 2. 실기 "쥐었나" 판정은 그리퍼 위치 문턱 하나 (shortcut) — 실기 시험에서 전류도 같이 보게.
 3. VLA 조교 place 의 약 절반이 `over_bin` 에서 막힌다 (전부터 있던 문제).
 3. LLM 회귀 문장을 예시 밖 말투로 늘리기 (ml/llm/README.md).

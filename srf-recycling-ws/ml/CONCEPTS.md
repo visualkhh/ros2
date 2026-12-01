@@ -1,420 +1,106 @@
-# VLM · VLA · Teacher 개념 정리
-
-이 문서는 “VLA는 어떻게 학습하는가”, “teacher는 어디에 있고 무엇을 아는가”,
-“긴 자연어는 어디서 처리되는가”를 코드 기준으로 정리한다.
-
-> 코드: `simulator/tools/vla_demos.cpp`, `simulator/tools/dataset.cpp`,
-> `ml/vlm/vqa.py`, `ml/vla/{data,features,train}.py`,
-> `engine/nodes/coordinator/coordinator.cpp`, `engine/nodes/vla/vla.cpp`
-
----
+# 개념 정리 — LLM · VLM · VLA · 조교 · ObjectMarkers
 
 ## 0. 한눈에
 
-| 구성 | 역할 | 입력 | 출력 |
-|---|---|---|---|
-| LLM (`ml/llm`) | 긴 자연어 → intent/slot | 사용자 문장 | `pick`, `place`, `press`, `status` ... |
-| Coordinator (`engine/nodes/coordinator`) | intent → 작업 순서 | LLM 결과, VLM 결과 | `kind`, `target_xyz`, `bin` ... |
-| VLM (`ml/vlm`) | 이미지 + task·상태·이력 → 다음 step 목록 | RGB, step 질문 (`ai::step_prompt`) | `{"steps":[{"step":"pick","category","bbox"}, …]}` (예전 select/hold 는 step 으로 합쳐졌다) |
-| VLA (`ml/vla`) | 짧은 지시 + 관측 → 행동 | RGB, depth, state 29, instruction | action chunk 8×9 |
-| Teacher (시뮬레이터 조교) | 진실값 + kind → 정답 행동 | 시뮬레이터 truth, kind | `action` 라벨 |
-| Simulator | 데이터 공장 · 평가 환경 | - | RGB, depth, state, truth |
+| | 입력 | 출력 | 단위 | 언제 |
+|---|---|---|---|---|
+| LLM | 사람 문장 + 영상 + 상황 + 지난 job | task 목록 `{"task":…}` | 큰 일 | 사람이 말할 때, 실패해서 재계획할 때 |
+| VLM | task + 영상 + 로봇 상태 요약 + 이력 | step 목록 `{"step":…}` (첫 것만 실행) | 짧은 동작 | step 이 끝날 때마다 |
+| VLA | step 의 지시문 + 영상 + 깊이 + 관절·바퀴 상태 | 행동 8 스텝 (v, w, j1-4, gripper, buzzer, arm_speed) | 0.25 s | 4 Hz (pick·place·press 동안) |
 
-### 런타임 흐름
-
-```text
-사용자 자연어
-   │
-   ▼
-LLM  ── intent/slot ──▶  Coordinator
-                              │
-              ┌───────────────┼────────────────┐
-              ▼               ▼                ▼
-          VLM 선택        Nav2 이동         VLA 동작
-       (무엇을 집을까)   (매트/바구니 앞)   (바퀴·팔·그리퍼)
+```
+사람 말 ─ prompt_input ─ coordinator ┬─ llm/plan ──▶ [sort can]
+                                     │   vision task 마다 반복 (최대 60 step)
+                                     ├─ vlm/step ──▶ [navigate work_mat_approach, pick can bbox, …]  → 첫 step 만
+                                     │   step 마다 실행
+                                     ├─ Nav2 (navigate) · vla/execute (pick·place·press) · base (turn) · MoveIt (팔 접기)
+                                     └─ 끝나면 새 영상 + 결과 이력으로 vlm/step 을 다시 → done / fail 이 나오면 task 끝
 ```
 
-### 데이터 생성 흐름
+- **coordinator 는 모델이 아니다.** 검증·이력·층 사이 전달·재시도 상한·취소·정지·재계획만 한다. "분리수거는 이 순서" 같은 순서는 코드에 없다 — LLM 이 task 를, VLM 이 step 을 정한다.
+- **단어 매칭 지름길이 없다.** "멈춰" 도 LLM 이 `stop` task 로 만든다. 새 문장이 들어오면 coordinator 가 하던 job 을 먼저 취소하므로 LLM 이 생각하는 동안에도 로봇은 선다.
+- **어휘 하나**: `engine/nodes/ai/vocabulary.cpp` 표 하나에서 LLM 프롬프트·스키마, coordinator 검사, VLA 지시문이 나온다. 학습 데이터도 같은 C++ 함수로 만들어서 학습과 실행의 글이 어긋나지 않는다.
+- **실패하면 다시**: 응답 없음 → 재시도 3번 · 어휘 밖 → 이유를 붙여 다시 묻기 · VLM 이 어휘 밖 → 규칙으로 대신 · 같은 step 3번 실패 → task 중단 · task 실패 → LLM 에 재계획(최대 2번). 모두 job 에 기록되고 viz 의 실행 트리에 보인다.
 
-```text
-시뮬레이터 truth (물체/바구니/버튼/관절/holding)
-   │
-   ▼
-Teacher (phase 상태머신 + IK + P제어)
-   │
-   ▼
-(관측, 정답 action) 을 steps.jsonl 에 기록
-   │
-   ▼
-VLA head 가 action 을 모방 (behavior cloning)
-```
+## 1. 용어
 
----
+| 말 | 뜻 |
+|---|---|
+| job | 사람 문장 한 건 = `coordinator/task` goal 하나 |
+| task | LLM 이 만든 큰 일. **vision**(sort, press — VLM 이 step 을 만든다) · **direct**(go_to, stop, explore … — coordinator 가 바로 실행) |
+| step | VLM 이 만든 짧은 동작: navigate · pick · place · press · turn · wait · done · fail |
+| action | VLA 의 행동 벡터 (4 Hz) |
+| history | 지금 task 에서 끝난 step 과 결과 / 지난 job 5개 |
+| 조교(teacher) | VLA 정답 행동을 만드는 시뮬레이터 안의 스크립트 |
+| 데이터 공장 | VLM 학습 데이터를 만드는 시뮬레이터 도구 (`dataset.cpp`) |
 
-## 1. VLA는 RL이 아니다
+## 2. VLA 는 RL 이 아니다
 
-현재 VLA는 **모방학습(behavior cloning)** 이다.
+학습은 **모방학습(행동 복제)** 이다. 보상·환경 루프가 없고, 조교가 낸 (관측, 행동) 쌍을 그대로 회귀한다 (연속값 smooth L1, 부저 BCE).
+RL 로 바꾸려면 시뮬레이터에서 정책을 닫힌 루프로 돌려 보상(집기 성공·바구니 안)을 주는 학습 환경이 따로 필요하다. 지금은 그것이 없다.
+대신 DART(실행 행동에 잡음, 라벨은 깨끗한 행동)로 "틀어졌을 때 돌아오는 법"을 데이터에 넣는다.
 
-```text
-VLA 입력:  VLM feature(RGB + instruction) + state 29 + depth
-VLA 출력:  action chunk 8 × 9
-           v, w, j1..j4, gripper, buzzer, arm_speed
-손실:      smooth L1 + BCE
-정답:      teacher 가 기록한 action
-```
+## 3. 조교는 무엇을 아는가
 
-| | RL (Isaac Sim 스타일) | 현재 VLA (BC) |
+`simulator/tools/vla_demos.cpp` 의 조교는 **특권 정보**를 쓴다: 물체·바구니의 진실 위치, 관절 상태, 충돌.
+단계 상태 머신 + IK + 바퀴 비례제어로 정답 행동을 만든다.
+
+- pick: reach(팔 앞으로) → approach → pregrasp → descend → close → lift → shake(흔들어 확인) → carry
+- place: approach → over_bin → open → retreat · press: above_press → press → release → retreat
+- 성공 = 시뮬레이터가 알려 준다 (쥐었나 · 바구니 안인가). 실패(`stuck`·`ik`·`lost_on_shake`)한 회차는 학습에서 뺀다.
+- 파라미터는 `ml/vla/teacher.json` 으로 밖에 꺼내 두었다 → [vla/teacher.md](vla/teacher.md). `--view` 로 조교의 카메라 화면을 눈으로 볼 수 있다.
+
+**학습된 VLA 는 특권 정보를 못 본다.** 같은 시점의 영상·깊이·관절·바퀴 상태와 (VLM 이 구한) 대상 위치·(지도 마커로 아는) 바구니 위치만 입력으로 받는다.
+
+## 4. VLM 은 무엇을 배우는가
+
+이미지 + 질문 글 → 답 글(JSON). 정답은 데이터 공장이 **그 이미지에서 실제로 보이는 것**과 규칙 정책(`ai::rule_steps`)으로 만든다.
+step(다음 동작) · detect(보이는 물체) · where(마커 위치) 세 과제, 손실은 답 토큰 cross-entropy 하나. 자세한 것은 [vlm/VLM.md](vlm/VLM.md).
+
+**긴 자연어는 어디로 가나**: 사람의 한국어는 LLM 이 task 로 바꾼다. VLM 은 영어 고정 템플릿(task · 로봇 상태 · 이력)만 읽고, VLA 는 step 에서 만든 짧은 지시문 하나만 읽는다.
+한 모델이 긴 말·계획·동작을 다 하면 작은 모델은 못 배운다 — 층마다 말의 길이와 어휘를 좁혀서 층을 나눴다.
+
+## 5. step 정책: 규칙 vs 모델
+
+`vlm` 노드 `step_policy` (`SRF_RECYCLING_WS_STEP_POLICY`):
+
+| | 누가 step 을 고르나 | 물체 검출 |
 |---|---|---|
-| 학습 루프 | `env.step(action)` → obs, reward, done | 데이터셋 `(obs, action)` |
-| 정답 | 보상으로 간접 학습 | teacher action 이 직접 정답 |
-| 탐험 | 있음 | 없음 |
-| 보상함수 | 필수 | 없음 |
-| 환경함수 | 학습 중 계속 호출 | 데이터 생성/평가할 때만 |
-| 목적함수 | return 최대화 | action loss 최소화 |
+| `rule` (기본) | `ai::rule_steps` — 학습 라벨을 만든 바로 그 함수 | VLM detect |
+| `model` | SmolVLM2 (영상 + `ai::step_prompt`). 어휘 밖이면 규칙으로 대신 | VLM detect |
 
-즉 학습 중에는 시뮬레이터를 돌리지 않는다. 시뮬레이터는 **데모를 만들 때**와
-**학습된 정책을 평가할 때**만 쓰인다.
+모델은 규칙을 흉내 내도록 학습했다 (v6 일치율 88.9 %). 그래서 모델이 규칙보다 나을 수는 없고, 장점은 규칙으로 못 쓰는 입력(영상 속 상황)을 볼 수 있다는 가능성뿐이다.
+같은 장면에서 둘을 돌려 비교한 결과는 아직 없다.
 
-### RL로 바꾸려면
+## 6. 위치 찾기와 접근
 
-별도로 필요한 것:
+- VLM bbox 는 부정확하다 (IoU 2~6 %). 물체의 3D 위치는 **깊이 덩어리**(바닥 위 1.5~25 cm 로 솟은 것)의 중심이다. bbox 는 후보 고르기용.
+- Nav2 는 대상 근처(5~10 cm)까지만 데려간다. 마지막 접근은 VLA 가 바퀴로 한다 (≤0.06 m/s, 충돌 감시를 끄고 앞 라이다 0.10 m 에서 스스로 멈춘다).
+- 이동이 막히면 coordinator 가 25 s 정체를 보고 취소 → 뒤로 0.35 m → ±70° 돌아 다시 간다 (최대 3번).
 
-```text
-env.reset() / env.step()
-reward = grasp 성공 + lift 높이 + bin 착지 - 충돌 - 시간
-termination / truncation
-병렬 env
-PPO / SAC
-```
+## 7. ObjectMarkers — 본 것을 지도에 (그리고 틀리면 지운다)
 
-가능하지만 pick/place는 **스크립트 조교 + 모방학습이 훨씬 효율적**이다.
-원하면 “BC로 초기화 → RL fine-tuning” 형태로 later 붙일 수 있다.
+- VLM 이 5 초마다 보이는 물체를 낸다 (`vlm/objects`). `ObjectMarkers` 가 그것을 `kind=dynamic`, `owner=object_marker` 마커로 만들어 `map_marker` 서비스로 넣는다.
+- 구분값: **dynamic** 은 움직이거나 치워질 수 있는 것, 그리고 **owner** 가 그 마커를 책임지는 노드다. 노드는 자기 것만 검증하고, 사람이나 다른 노드가 만든 마커는 건드리지 않는다.
+- 검증 = 마커 자리를 깊이 카메라로 직접 본다. 솟은 덩어리가 있으면 위치를 갱신하고, 없는 것을 4번 연속 확인하면 지운다. 무엇인지(종류·label)는 속성일 뿐 검증하지 않는다.
+- `markers.yaml` 을 쓰는 노드는 `map_marker` 하나다. 다른 노드는 서비스(`map_marker/upsert` · `remove`)만 부른다. 저장은 `.tmp` 에 쓰고 rename 하며, 동시에 저장하지 않게 뮤텍스가 직렬화한다.
+- 탐사(SLAM)든 지도 위 위치 추정이든 항상 돈다. 지도를 불러오면 자기 dynamic 마커를 이어받고, 그 자리를 다시 봤을 때 없으면 지운다.
 
----
+## 8. 기록과 안전
 
-## 2. Teacher는 어디에 있고 무엇을 아는가
-
-### 위치
-
-| 무엇 | 파일 |
-|---|---|
-| Teacher phase/IK/제어 로직 | `simulator/tools/vla_demos.cpp` |
-| Teacher 물리 파라미터 | `ml/vla/teacher.json` |
-| Teacher 설명 | `ml/vla/teacher.md` |
-
-`teacher.json`은 **자연어를 이해하는 파일이 아니다.**
-`standoff`, `pitch`, `grip_open` 같은 물리 파라미터만 담는다.
-
-### Teacher가 아는 것 (privileged state)
-
-데모를 만들 때 teacher는 시뮬레이터 내부 진실값을 본다.
-
-- 대상 물체의 실제 위치·크기·카테고리
-- 바구니 위치·높이
-- 버튼 위치
-- 로봇 위치·관절 상태
-- `robot->holding()` (쥐었는지)
-- `world.button_presses()` (버튼 눌렸는지)
-- `world.bin_containing()` (바구니에 들어갔는지)
-
-VLA는 런타임에 이 진실값을 보지 못한다. 데이터를 만들 때만 teacher가 본다.
-
-### 정답 행동을 계산하는 방식
-
-```text
-pick:
-  approach   → 바퀴로 대상 앞 standoff_pick m까지
-  pregrasp   → IK로 물체 위 자세
-  descend    → IK로 아래
-  close      → 그리퍼 닫기
-  lift       → 들어올리기
-  carry      → ready 자세
-
-place:
-  over_bin   → IK로 바구니 위
-  open       → 그리퍼 열기
-  retreat    → 팔 빼기
-
-press:
-  above_press → 버튼 위
-  press       → 누르기
-  release     → 떼기
-  retreat     → 팔 빼기
-```
-
-바퀴는 대상 방향/거리로 비례 제어한다.
-
-```cpp
-bearing = atan2(ty, tx + shoulder_offset);
-a.w = clamp(base_w_gain * bearing, -base_max_w, base_max_w);
-a.v = clamp(base_v_gain * (tx - standoff), base_min_v, base_max_v);
-```
-
-팔은 목표 위치를 IK로 관절각으로 바꾼다.
-
-```cpp
-auto q = expert.ik(target_x, target_y, target_z, pitch, current_q);
-step_toward(a.joints, *q, joint_step);
-```
-
-이렇게 계산된 `v, w, joints, gripper, buzzer, arm_speed`를
-매 0.25초마다 `steps.jsonl`의 `action`에 저장한다.
-
-### “정답”의 의미
-
-> Teacher가 하는 행동이 곧 정답이다.
-
-사람이 라벨링하는 게 아니라 **규칙 기반 조교의 판단이 정답의 정의**다.
-
-- teacher가 서툴면 VLA도 서툰 행동을 배운다.
-- `teacher.json`을 바꾸면 정답 자체가 바뀐다.
-- 바꾼 뒤에는 데모를 다시 만들어야 한다.
-
-### 성공/실패 판정
-
-- `close` 후 `robot->holding()` → 집기 성공
-- `open` 후 `world.bin_containing(item)` → 놓기 성공
-- `world.button_presses()` 증가 → 버튼 성공
-- 실패 시 `reason = missed / wrong_bin / stuck ...`
-- 성공한 회차만 VLA 학습에 쓴다.
-
-### 티쳐를 눈으로 보기
-
-```bash
-./build/srf_recycling_ws_vla_demos \
-  --out /tmp/vla-view \
-  --episodes 5 \
-  --seed 7 \
-  --teacher ml/vla/teacher.json \
-  --view
-```
-
-D435 카메라 화면 + `phase / step / action`이 실시간으로 보인다.
-`--view`는 로봇 카메라 시점이며, 월드 전체 3D 뷰는 별도 GUI 시뮬레이터의 영역이다.
-
----
-
-## 3. VLM은 무엇을 학습하는가
-
-VLM은 행동을 배우지 않는다. **이미지 + 질문 → 정답 JSON**을 배운다.
-
-```text
-입력:  이미지 + 질문
-출력:  {"decision":"select", "reason":"normal",
-        "target":{"category":"can", "bbox":[...]}}
-       또는
-       {"decision":"hold", "reason":"ambiguous"}
-```
-
-- 손실: 답 토큰 cross-entropy
-- 보상/환경 루프 없음
-- 정답 라벨러:
-  - `simulator/tools/dataset.cpp` — 장면 truth로 category/bbox/정상·모호·부재 생성
-  - `ml/vlm/vqa.py` — Q&A JSONL로 변환
-
-즉 VLM의 teacher는 **행동 조교가 아니라 라벨러(labeler)** 다.
-
-VLM이 배우는 것:
-
-- 물체 인식(category, bbox)
-- `select` vs `hold`
-- `normal` / `ambiguous` / `absent` 판단
-
-VLM이 배우지 않는 것:
-
-- “집고 → 이동하고 → 놓아라” 같은 다단계 계획
-- 바퀴/팔의 low-level action
-
-계획은 coordinator/LLM이 만든다.
-
----
-
-## 4. 긴 자연어는 어디로 가는가
-
-**VLA와 teacher에는 긴 자연어가 직접 들어가지 않는다.**
-
-```text
-사용자: "저기 있는 캔 좀 집어서 캔통에 넣어줘"
-   │
-   ▼
-LLM: intent = pick, category = can
-   │
-   ▼
-Coordinator: kind = "pick", target_xyz = ..., bin = "bin_can"
-   │
-   ▼
-VLA: instruction = "pick up the can"   ← 짧은 문장
-     RGB + depth + state
-     → action 8×9
-```
-
-데이터 생성 때도 마찬가지다. 생성기가 `kind`와 `instruction`을 정해 준다.
-
-```cpp
-run_episode("pick", item, "pick up the " + word, ...);
-run_episode("place", item, "put the " + word + " in the " + category + " bin", ...);
-run_episode("press", item, "press the empty bins button", ...);
-```
-
-Teacher는 `instruction` 내용을 파싱하지 않는다. `kind`와 진실값으로 행동을 계산한다.
-`instruction`은 VLA가 “pick인지 place인지”를 구분하는 언어 조건으로만 쓰인다.
-
-### 왜 이렇게 나누나
-
-- LLM이 긴 자연어·모호성을 정규화
-- VLA는 짧고 일관된 지시만 배우면 됨
-- Teacher는 `kind`만 알면 정확한 라벨 생성 가능
-- 디버깅·교체가 쉽다 (LLM만 바꾸기, VLA만 바꾸기)
-
-End-to-end VLA(OpenVLA/π0 계열)는 긴 자연어를 직접 먹지만,
-그만큼 훨씬 많은 언어-행동 데이터와 GPU가 필요하다.
-
----
-
-## 5. VLA가 하지 않는 것
-
-| 일 | 담당 |
-|---|---|
-| 긴 자연어 이해 | LLM |
-| 작업 순서 결정 (pick→nav→place) | Coordinator |
-| 지도 기반 주행 | Nav2 |
-| 물체 선택/보류 | VLM |
-| 바퀴·팔 low-level action | VLA |
-| 정답 action 생성 | Teacher (데이터 생성) |
-
-VLA는 “무엇을 할지”를 스스로 계획하지 않는다.
-Coordinator가 준 `kind`/`instruction`/`target_xyz` 안에서 동작을 모방한다.
-
----
-
-## 6. 데이터 형식
-
-`artifacts/datasets/vla/<VERSION>/episodes/*/steps.jsonl`:
-
-```json
-{
-  "step": 0,
-  "phase": "approach",
-  "state": {
-    "odom": {"v": 0, "w": 0},
-    "arm": {"position": [0, -1.75, 1.344, 0.9023, 0]},
-    "ee": [0.0145, 0, 0.1573, 0.4963, 0],
-    "target_xyz": [0.6772, 0.4146, 0.0044],
-    "bin_xyz": [-2.9601, 1.5602, 0.09]
-  },
-  "action": {
-    "v": 0,
-    "w": 0.5,
-    "joints": [0, -1.515, 1.109, 0.7],
-    "gripper": 0.019,
-    "buzzer": 1,
-    "arm_speed": 0.94
-  },
-  "truth": { "...": "분석용" }
-}
-```
-
-| 필드 | 학습에 쓰나? |
-|---|---|
-| `rgb`, `depth` | ✅ 입력 |
-| `state` | ✅ 입력 |
-| `action` | ✅ 정답 |
-| `truth` | ❌ 분석용 |
-| `phase` | ❌ 분석/평가용 |
-
-런타임에는 `truth`가 없다. `target_xyz`는 VLM bbox + depth + TF,
-`bin_xyz`는 map marker + TF로 만든다.
-
----
-
-## 7. Pick / Place / Press 순서
-
-### Pick
-
-```text
-approach → pregrasp → descend → close → lift → carry
-```
-
-pick 데모는 “들고 ready 자세”에서 끝난다.
-
-### 이동
-
-```text
-Nav2: work_mat_approach → bin_<category>_approach
-```
-
-이 이동은 VLA가 아니라 Nav2가 한다.
-
-### Place
-
-```text
-over_bin → open → retreat
-```
-
-place 데모는 바구니 앞에서 시작한다 (데모에서는 Nav 대신 순간이동).
-
-### Press
-
-```text
-above_press → press → release → retreat
-```
-
-호출 버튼(리필/비우기)을 누르는 회차.
-
----
-
-## 8. Teacher 파라미터 바꾸기
-
-`ml/vla/teacher.json`:
-
-- `standoff_pick/press/place`
-- `base_max_v`, `base_max_w`, `base_v_gain`, `base_w_gain`
-- `joint_step_min/max`
-- `pregrasp_dz`, `descend_dz`, `lift_dz`
-- `pregrasp_pitch`, `descend_pitch`, `lift_pitch`
-- `place_drop_dx`, `place_over_dz`, `place_over_pitch`
-- `press_above_dz`, `press_dz`, `press_release_dz`, `press_pitch`
-- `grip_open`, `grip_close`, `ready_pose`
-
-바꾼 뒤:
-
-```bash
-FORCE=1 VLA_EPISODES=200 ./ml/make-vla-data.sh
-./ml/train-vla.sh
-```
-
-일부만 확인:
-
-```bash
-VLA_EPISODES=5 FORCE=1 ./ml/make-vla-data.sh
-```
-
----
+- 모든 모델 호출은 서버 로그에 요청·응답 전부(이미지는 크기만)가 남는다: `artifacts/logs/{llm,vlm,vla}_server.log`. coordinator 는 `coordinator/job` 에 task·step·시도·출처(model/rule/rule_fallback)·재시도·재계획을 래치로 낸다.
+- **안전은 모델 밖에서**: 정지·관절 한계·속도·작업 영역·충돌·시간 제한은 엔진 노드가 소유한다. 모델 출력은 언제나 후보다. 모든 하위 action 에 시간 제한이 있고, 응답이 없으면 goal 을 취소한다.
+- 비상 정지는 화면의 버튼(`prompt/stop`)이다. 말로 하는 "멈춰" 는 LLM 을 거친다.
 
 ## 9. 파일 지도
 
-| 역할 | 파일 |
+| 무엇 | 어디 |
 |---|---|
-| VLM 데이터 라벨러 | `simulator/tools/dataset.cpp`, `ml/vlm/vqa.py` |
-| VLA teacher | `simulator/tools/vla_demos.cpp` |
-| VLA teacher 파라미터 | `ml/vla/teacher.json` |
-| VLA 데이터 읽기 | `ml/vla/data.py` |
-| VLA feature 추출 | `ml/vla/features.py` |
-| VLA head 학습 | `ml/vla/train.py` |
-| VLA 평가 | `ml/vla/evaluate.py` |
-| VLA ONNX | `ml/vla/export_onnx.py` |
-| 런타임 VLA 서버 | `tools/vla_server.py` |
-| 런타임 VLA 노드 | `engine/nodes/vla/vla.cpp` |
-| 전체 미션 순서 | `engine/nodes/coordinator/coordinator.cpp` |
-
----
-
-## 10. 한 줄 요약
-
-```text
-VLM  = 이미지+질문 → 선택/보류 (지도학습, 라벨러가 정답 생성)
-VLA  = 짧은 지시+관측 → action (모방학습, teacher가 정답 생성)
-Teacher = 시뮬레이터 진실값 + kind → 정답 action
-LLM/Coordinator = 긴 자연어 → 짧은 구조화 명령
-Nav2 = 바구니/매트까지 주행
-```
+| 어휘 · 프롬프트 · 규칙 정책 | `engine/nodes/ai/vocabulary.cpp`, `ai/step_policy.cpp` |
+| 지휘 | `engine/nodes/coordinator/` (`coordinator.cpp` job 실행, `coordinator_steps.cpp` step, `coordinator_tasks.cpp` direct task) |
+| llm · vlm · vla 노드 | `engine/nodes/{llm,vlm,vla}/` |
+| 물체 마커 | `engine/nodes/object_marker/` |
+| 모델 서버 | `tools/{llm,vlm,vla}_server.py`, `tools/server_log.py` |
+| 데이터 공장 · 조교 | `simulator/tools/dataset.cpp`, `simulator/tools/vla_demos.cpp` |
+| 학습 | `ml/vlm/`, `ml/vla/`, `ml/*.sh` |
+| 설계 문서 | `documents/ai-redesign.md` |

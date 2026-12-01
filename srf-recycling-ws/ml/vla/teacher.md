@@ -109,7 +109,7 @@ VLA_TEACHER=ml/vla/teacher.json VLA_EPISODES=5 FORCE=1 ./ml/make-vla-data.sh
 VLM은 행동을 배우는 게 아니라 **이미지+질문 → 정답 JSON**을 배운다.
 
 - 정답 라벨 생성: `simulator/tools/dataset.cpp` + `ml/vlm/vqa.py`
-- 정답 종류: **다음 step** (`ai::rule_steps`, 엔진과 같은 함수), detect(보이는 물체), where(마커 위치)
+- 정답 종류: **다음 step** (`ai::rule_steps`, 엔진과 같은 함수), detect(보이는 물체), where(마커 위치) — 자세한 것은 [../vlm/VLM.md](../vlm/VLM.md)
 - 손실: 답 토큰 cross-entropy
 - 보상/환경 루프 없음
 
@@ -120,7 +120,7 @@ VLM은 행동을 배우는 게 아니라 **이미지+질문 → 정답 JSON**을
 
 - 데이터: `VERSION=v5 VLA_EPISODES=200` → 성공 회차 144 (pick 87 · place 50 · press 7), 실패 56 (place `stuck` 35 · press `stuck` 12 · pick `ik` 6 · pick `stuck` 3). 학습에는 성공 회차만 쓴다 → **press 7회는 적다**.
 - 입력: 상태 29차원의 `cur0~4`(관절·그리퍼 전류)는 원래 들어 있었다. 전류 스케일을 1.0 → 0.5 로 바꿨다 (시뮬레이터에서 그리퍼가 쥐면 0.05 → 0.45, `ml/vla/data.py`).
-- 특징 추출 VLM: v4 merged (select 과제로 학습한 것 — step 과제로 다시 학습하면 바꿔 끼워 다시 뽑는다).
+- 특징 추출 VLM: v4 merged (이때는 step 과제를 학습한 VLM 이 아직 없었다. 아래 v5-vlm5 에서 VLM v5 특징으로 바꿨다).
 - test (회차 단위 분리, 1110 스텝): 관절 오차 0.076 rad · 그리퍼 열림/닫힘 일치 96.1 % · 부저 98.6 %. phase 별로는 reach 0.078 · pregrasp 0.087 · lift 0.093 · shake 0.106 · close 0.108 · descend 0.114.
 - 이것은 한 스텝 행동의 오차이지 **닫힌 루프 성공률이 아니다** (시뮬레이터에서 head 로 pick 을 시켜 본 적 없다).
 
