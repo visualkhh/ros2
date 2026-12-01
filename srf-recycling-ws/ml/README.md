@@ -68,7 +68,7 @@ ssh pak@pak.local 'cd /home/pak/ros2/srf-recycling-ws && ./build.sh robot'     #
 # 엔진이 PC 서버를 보게 (PC 의 IP; ./run-ai-servers.sh 가 마지막에 출력해 준다)
 export SRF_RECYCLING_WS_OLLAMA_URL=http://<PC-IP>:8767 SRF_RECYCLING_WS_VLM_URL=http://<PC-IP>:8766/query SRF_RECYCLING_WS_VLA_URL=http://<PC-IP>:8765/act
 ```
-모델 파일(`artifacts/models/{vlm,vla}/<이름>`)은 서버가 읽는다. Pi 에 복사해 둘 수는 있지만 Pi 의 엔진은 읽지 않는다 (ONNX 는 PC GPU 에서 돈다).
+모델 파일(`artifacts/models/{vlm,vla}/<이름>`)은 PC 서버만 읽는다. **Pi 에는 복사할 필요가 없다** (ONNX 는 PC GPU 에서 돌고 Pi 의 엔진은 HTTP 로 묻기만 한다).
 
 ## 서버 실행
 
