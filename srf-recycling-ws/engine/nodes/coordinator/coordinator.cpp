@@ -533,6 +533,20 @@ Coordinator::Outcome Coordinator::run_vision(std::size_t index) {
     if (name == "done") {
       srf::Json detail = placed();
       detail["reason"] = step["reason"];
+      std::int64_t total = 0;
+      for (const auto& [bin, n] : detail["placed"].as_object()) {
+        (void)bin;
+        total += n.as_int();
+      }
+      bool failed_before = false;
+      for (const auto& h : history.as_array()) failed_before = failed_before || !h["ok"].as_bool();
+      // "더 없다" 가 성공이 되려면 실제로 한 일이 있거나 처음부터 할 게 없었어야 한다. 집기·넣기에 실패해 놓고
+      // 물체를 못 찾는 건 끝난 게 아니다 (못 본 것일 수 있다) → 실패로 알려 사람이 확인하게 한다.
+      if (step["reason"].as_string() == "absent" && total == 0 && failed_before) {
+        return {false, "집기·넣기에 실패한 뒤 물체를 찾지 못했다 (넣은 것 0개) — 확인이 필요하다", detail};
+      }
+      detail["answer"] = total > 0 ? std::to_string(total) + "개를 분리수거함에 넣었어요"
+                                    : step["reason"].as_string() == "absent" ? "처리할 물체가 없었어요" : "끝났어요";
       return {true, {}, detail};
     }
     if (name == "fail") return {false, "VLM: " + outcome.error, placed()};

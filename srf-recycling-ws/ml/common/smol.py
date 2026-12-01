@@ -79,8 +79,12 @@ def open_image(path):
     return Image.open(path).convert("RGB")
 
 
+# 보이는 물체 목록(detect) 답이 가장 길다 (학습 데이터 최대 약 630 글자 ≈ 250 토큰). 128 로 자르면 JSON 이 끊긴다.
+MAX_NEW_TOKENS = 384
+
+
 @torch.inference_mode()
-def generate(processor, net, image, question, max_new_tokens=128):
+def generate(processor, net, image, question, max_new_tokens=MAX_NEW_TOKENS):
     inputs = encode(processor, image, question).to(net.device)
     out = net.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
     return processor.batch_decode(out[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0].strip()

@@ -56,7 +56,8 @@ Turn the user's request into an ordered list of tasks from the task list below. 
 - A condition "~면" (if/when something happens, e.g. 통이 꽉 차면) is not a time: sort when_bin_full=request_empty.
 - A clock time (N분 뒤에, N시에, 매일, 매주, 평일, N분마다) → schedule_add; command = the rest as a natural Korean sentence.
 - Questions, greetings, and anything no task can do → reply with a short answer in the user's language.
-  You can see the camera image: answer questions about the scene from it and from "Objects seen by the camera".
+  Questions about what the robot sees: look at the attached camera image and "Objects seen by the camera" NOW and
+  describe only what is really there. Never repeat an earlier answer from the recent jobs list.
 - Only facts in the context are true: places = "Known places". go_to needs a known place name;
   remember_place and save_map take the NEW name the user said.
 Reply with the JSON object only.)";

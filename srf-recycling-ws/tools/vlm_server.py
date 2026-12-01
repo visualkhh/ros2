@@ -11,6 +11,7 @@
   POST /model       {"name":"v3-onnx"} → 그 폴더의 ONNX로 교체
 """
 import argparse
+import time
 import base64
 import io
 import json
@@ -21,6 +22,8 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+import server_log  # noqa: E402  (tools/server_log.py)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT / "ml" / "vlm"))  # smol.py, export_onnx.py
@@ -48,6 +51,16 @@ def list_models():
     return sorted(p.name for p in MODELS_ROOT.iterdir() if p.is_dir() and is_onnx(p))
 
 
+def name_of(path):
+    """models-root 안의 항목(링크 포함)과 같은 폴더면 그 이름, 아니면 폴더 이름. 선택 목록과 현재 모델 이름이 어긋나지 않게."""
+    path = Path(path).resolve()
+    if MODELS_ROOT.exists():
+        for entry in MODELS_ROOT.iterdir():
+            if entry.is_dir() and entry.resolve() == path:
+                return entry.name
+    return path.name
+
+
 class VlmModel:
     """모델 하나를 들고 있다가 /model 요청에서 원자적으로 교체한다."""
 
@@ -59,7 +72,7 @@ class VlmModel:
         self.answer = None
         self.label = ""
         self.path = Path(path).resolve()
-        self.name = self.path.name
+        self.name = name_of(self.path)
         self.load(self.path)
 
     def _load(self, path):
@@ -81,7 +94,7 @@ class VlmModel:
             self.answer = answer
             self.label = label
             self.path = Path(path).resolve()
-            self.name = self.path.name
+            self.name = name_of(self.path)
         print(f"[vlm serve] model → {self.label}", flush=True)
 
     def select(self, name):
@@ -199,19 +212,26 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/query":
                 question = str(payload.get("question", "")).strip() or "What do you see?"
                 image = image_from(payload)
+                started = time.time()
+                server_log.log("vlm_server", "REQUEST", path=self.path, question=question,
+                               image={"size": list(image.size), "encoding": payload.get("encoding")}, model=self.state.name)
                 text = self.state.generate(image, question)
+                server_log.log("vlm_server", "RESPONSE", path=self.path, answer=text, ms=round((time.time() - started) * 1000))
                 self.reply(200, {"ok": True, "answer": text})
             elif self.path == "/model":
                 name = str(payload.get("name", "")).strip()
+                server_log.log("vlm_server", "REQUEST", path=self.path, name=name)
                 label = self.state.select(name)
+                server_log.log("vlm_server", "RESPONSE", path=self.path, model=label, name=self.state.name)
                 self.reply(200, {"ok": True, "model": label, "name": self.state.name})
             else:
                 self.reply(404, {"ok": False, "error": "not found"})
         except Exception as error:  # noqa: BLE001 - 노드에 그대로 알린다
+            server_log.log("vlm_server", "ERROR", path=self.path, error=str(error))
             self.reply(400, {"ok": False, "error": str(error)})
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("[vlm serve] " + fmt % args + "\n")
+        pass  # 접속 줄은 REQUEST/RESPONSE 가 대신한다 (health 확인이 몇 초마다 와서 로그만 흐린다)
 
 
 def main():

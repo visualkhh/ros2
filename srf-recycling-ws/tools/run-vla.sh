@@ -61,16 +61,16 @@ health() { curl -fsS --max-time 2 "http://127.0.0.1:$port/health" >/dev/null 2>&
 if health; then
   echo "[vla] 이미 실행 중 (:$port)"
 else
-  echo "[vla] 시작 (:$port, log=$log_dir/vla.log)"
+  echo "[vla] 시작 (:$port, log=$log_dir/vla_server.log)"
   nohup "$python" "$here/vla_server.py" "${head_args[@]}" --vlm "$vlm_model" --models-root "$models_root" \
     --threads "$threads" --device "$device" \
-    --host "$bind" --port "$port" >"$log_dir/vla.log" 2>&1 </dev/null &
+    --host "$bind" --port "$port" >"$log_dir/vla_server.log" 2>&1 </dev/null &
   echo $! >"$run_dir/vla.pid"
   for _ in $(seq 1 180); do
     health && break
     sleep 1
   done
-  health || { echo "[vla] 실패 — $log_dir/vla.log" >&2; exit 1; }
+  health || { echo "[vla] 실패 — $log_dir/vla_server.log" >&2; exit 1; }
   echo "[vla] ready (:$port)"
 fi
 ip="$( (hostname -I 2>/dev/null || ipconfig getifaddr en0 2>/dev/null) | awk '{print $1}')"

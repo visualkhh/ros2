@@ -33,23 +33,23 @@ health() { curl -fsS --max-time 2 "http://127.0.0.1:$port/health" >/dev/null 2>&
 if health; then
   echo "[vlm] 이미 실행 중 (:$port)"
 else
-  echo "[vlm] 시작 (:$port, log=$log_dir/vlm.log)"
+  echo "[vlm] 시작 (:$port, log=$log_dir/vlm_server.log)"
   if [ -n "$vlm_onnx" ]; then
     [ -f "$vlm_onnx/decoder_model_merged.onnx" ] || { echo "[vlm] ONNX 없음: $vlm_onnx" >&2; exit 1; }
     nohup "$python" "$here/vlm_server.py" --onnx "$vlm_onnx" --models-root "$models_root" \
       --threads "$threads" --device "$device" \
-      --host "$bind" --port "$port" >"$log_dir/vlm.log" 2>&1 </dev/null &
+      --host "$bind" --port "$port" >"$log_dir/vlm_server.log" 2>&1 </dev/null &
   else
     nohup "$python" "$here/vlm_server.py" --model "$vlm_model" --models-root "$models_root" \
       --threads "$threads" --device "$device" \
-      --host "$bind" --port "$port" >"$log_dir/vlm.log" 2>&1 </dev/null &
+      --host "$bind" --port "$port" >"$log_dir/vlm_server.log" 2>&1 </dev/null &
   fi
   echo $! >"$run_dir/vlm.pid"
   for _ in $(seq 1 180); do
     health && break
     sleep 1
   done
-  health || { echo "[vlm] 실패 — $log_dir/vlm.log" >&2; exit 1; }
+  health || { echo "[vlm] 실패 — $log_dir/vlm_server.log" >&2; exit 1; }
   echo "[vlm] ready (:$port)"
 fi
 ip="$( (hostname -I 2>/dev/null || ipconfig getifaddr en0 2>/dev/null) | awk '{print $1}')"

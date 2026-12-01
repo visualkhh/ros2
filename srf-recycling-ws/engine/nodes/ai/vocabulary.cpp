@@ -75,7 +75,7 @@ srf::Json build_tasks() {
                  "only answer in words (questions about what the camera sees, greetings, things no task can do). "
                  "text = the answer in the user's language",
                  fields({{"text", arg("string", "the answer", {}, true)}}),
-                 {{"앞에 뭐가 보여?", R"([{"task":"reply","text":"작업 매트 위에 캔 두 개와 페트병 하나가 보여요."}])"},
+                 {{"안녕", R"([{"task":"reply","text":"안녕하세요! 무엇을 도와드릴까요?"}])"},
                   {"오늘 날씨 어때?", R"([{"task":"reply","text":"날씨는 알 수 없어요."}])"}}));
   list.push(task("go_to", "direct", "navigate to a known place (a name from the known places list)",
                  fields({{"place", arg("string", "a map marker name from the known places", {}, true)}}),

@@ -13,6 +13,7 @@
   POST /model       {"name":"v3-onnx"} → 그 폴더의 VLA head로 교체 (VLM은 그대로)
 """
 import argparse
+import time
 import base64
 import io
 import json
@@ -24,6 +25,8 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+
+import server_log  # noqa: E402  (tools/server_log.py)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ml" / "vla"))  # data.py, features.py, train.py (data.py 가 ml/vlm 을 붙인다)
@@ -261,34 +264,31 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             request = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
             if self.path == "/act":
+                started = time.time()
+                server_log.log("vla_server", "REQUEST", path=self.path, instruction=request.get("instruction", ""),
+                               state=request.get("state"), rgb=request.get("rgb"), depth=request.get("depth"),
+                               model=self.state.name)
                 vlm = features.vlm_feature(self.processor, self.net, rgb_image(request["rgb"]), request["instruction"])
                 depth = depth_grid(request["depth"]).astype(np.float32)
                 state = data.state_vector(request["state"])
                 actions = self.state.act(vlm, state, depth)
-                if os.environ.get("VLA_DEBUG", "1") != "0":
-                    raw = request.get("state", {})
-                    target = raw.get("target_xyz", [])
-                    ee = raw.get("ee", [])
-                    first = actions[0] if actions else []
-                    print(f"[vla act] {request.get('instruction','')[:32]!r} "
-                          f"target={[round(float(x), 3) for x in target]} "
-                          f"ee={[round(float(x), 3) for x in ee[:3]]} "
-                          f"v={round(float(first[0]), 3) if first else None} "
-                          f"w={round(float(first[1]), 3) if first else None} "
-                          f"j={[round(float(x), 2) for x in first[2:6]] if first else None} "
-                          f"grip={round(float(first[6]), 4) if first else None}", flush=True)
+                # 행동 청크 8스텝 = [v, w, j1~j4, gripper, buzzer, arm_speed] (모델 원출력, 어댑터 한계로 자르기 전)
+                server_log.log("vla_server", "RESPONSE", path=self.path, actions=actions, ms=round((time.time() - started) * 1000))
                 self.reply(200, {"ok": True, "actions": actions})
             elif self.path == "/model":
                 name = str(request.get("name", "")).strip()
+                server_log.log("vla_server", "REQUEST", path=self.path, name=name)
                 label = self.state.select(name)
+                server_log.log("vla_server", "RESPONSE", path=self.path, model=label, name=self.state.name)
                 self.reply(200, {"ok": True, "model": label, "name": self.state.name})
             else:
                 self.reply(404, {"ok": False, "error": "not found"})
         except Exception as error:  # noqa: BLE001 - 노드에 그대로 알린다
+            server_log.log("vla_server", "ERROR", path=self.path, error=str(error))
             self.reply(400, {"ok": False, "error": str(error)})
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("[vla server] " + fmt % args + "\n")
+        pass  # 접속 줄은 REQUEST/RESPONSE 가 대신한다
 
 
 def main():

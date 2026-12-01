@@ -25,10 +25,12 @@ Then on the robot:
 """
 import argparse
 import json
+import time
 import os
 import sys
 import urllib.error
 import urllib.request
+import server_log  # tools/server_log.py
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DEFAULT_BACKEND = os.environ.get("SRF_RECYCLING_WS_OLLAMA_BACKEND", "http://127.0.0.1:11434")
@@ -122,12 +124,21 @@ class Handler(BaseHTTPRequestHandler):
         try:
             status, body = http_json(url, method=method, payload=payload,
                                      timeout=self.timeout_s)
+            if path == "/api/chat":
+                try:
+                    reply = json.loads(body)
+                    content = (reply.get("message") or {}).get("content")
+                except Exception:  # noqa: BLE001
+                    content = body[:500].decode("utf-8", "replace") if isinstance(body, bytes) else str(body)[:500]
+                server_log.log("llm_server", "RESPONSE", path=path, status=status, content=content,
+                               ms=round((time.time() - getattr(self, "_started", time.time())) * 1000))
             self._reply(status, body)
         except urllib.error.HTTPError as error:
             body = error.read()
             self._reply(error.code, body or json.dumps(
                 {"ok": False, "error": str(error)}).encode("utf-8"))
         except Exception as error:  # noqa: BLE001 - surface backend failure to the robot
+            server_log.log("llm_server", "ERROR", path=path, error=str(error))
             self._error(502, f"Ollama backend error: {error}")
 
     def do_GET(self):
@@ -189,7 +200,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(400, f"bad request: {error}")
                 return
             Handler.model = name
-            print(f"[llm_server] model={name}", flush=True)
+            server_log.log("llm_server", "EVENT", model=name)
             self._reply(200, json.dumps({"ok": True, "name": name}, ensure_ascii=False))
             return
         if self.path == "/rag/query":
@@ -210,12 +221,16 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(options, dict):
                 options.setdefault("num_ctx", int(os.environ.get("SRF_RECYCLING_WS_LLM_NUM_CTX", "8192")))
             payload = augment_chat(payload)
+            server_log.log("llm_server", "REQUEST", path="/api/chat", model=payload.get("model"),
+                           options=payload.get("options"), format_schema_chars=len(json.dumps(payload.get("format", ""))),
+                           messages=payload.get("messages"))
+            self._started = time.time()
             self._proxy("/api/chat", method="POST", payload=payload)
         except Exception as error:  # noqa: BLE001 - report request errors to the robot
             self._error(400, f"bad request: {error}")
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("[llm_server] " + fmt % args + "\n")
+        pass  # 접속 줄은 REQUEST/RESPONSE 가 대신한다
 
 
 def main():

@@ -18,14 +18,14 @@ health() { curl -fsS --max-time 2 "http://127.0.0.1:$port/health" >/dev/null 2>&
 if health; then
   echo "[llm] 이미 실행 중 (:$port)"
 else
-  echo "[llm] 시작 (:$port, log=$log_dir/llm.log)"
-  nohup "$python" "$here/llm_server.py" --host "$bind" --port "$port" >"$log_dir/llm.log" 2>&1 </dev/null &
+  echo "[llm] 시작 (:$port, log=$log_dir/llm_server.log)"
+  nohup "$python" "$here/llm_server.py" --host "$bind" --port "$port" >"$log_dir/llm_server.log" 2>&1 </dev/null &
   echo $! >"$run_dir/llm.pid"
   for _ in $(seq 1 180); do
     health && break
     sleep 1
   done
-  health || { echo "[llm] 실패 — $log_dir/llm.log" >&2; exit 1; }
+  health || { echo "[llm] 실패 — $log_dir/llm_server.log" >&2; exit 1; }
   echo "[llm] ready (:$port)"
 fi
 ip="$( (hostname -I 2>/dev/null || ipconfig getifaddr en0 2>/dev/null) | awk '{print $1}')"

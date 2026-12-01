@@ -115,6 +115,9 @@ def export(model_dir, out):
     print(f"[export] → {out}")
 
 
+from smol import MAX_NEW_TOKENS  # noqa: E402
+
+
 class OnnxVlm:
     """ONNX 3개로 답을 만든다 (greedy). evaluate.py --onnx 도 이걸 쓴다."""
 
@@ -144,7 +147,7 @@ class OnnxVlm:
         self.eos = {self.processor.tokenizer.convert_tokens_to_ids("<end_of_utterance>"),
                     self.processor.tokenizer.eos_token_id}
 
-    def generate(self, image, question, max_new_tokens=128):
+    def generate(self, image, question, max_new_tokens=MAX_NEW_TOKENS):
         inputs = smol.encode(self.processor, image, question)
         ids = inputs["input_ids"].numpy()
         features = self.vision.run(None, {"pixel_values": inputs["pixel_values"].numpy(),

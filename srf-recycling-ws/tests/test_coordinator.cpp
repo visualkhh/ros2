@@ -374,6 +374,7 @@ SRF_TEST(coordinator_sort_runs_vlm_steps_until_absent) {
   CHECK_EQ(std::string("done"), task["state"].as_string());
   CHECK_EQ(std::int64_t{2}, task["detail"]["placed"]["bin_can"].as_int());
   CHECK_EQ(std::string("absent"), task["detail"]["reason"].as_string());
+  CHECK_EQ(std::string("2개를 분리수거함에 넣었어요"), task["detail"]["answer"].as_string());
   // 매트 → 집기 → 캔 바구니 → 넣기 (×2) → 매트 (다시 두 번 봐도 없음)
   CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "place", "pick", "place"}));
   {
@@ -596,6 +597,21 @@ SRF_TEST(coordinator_guard_stops_same_failing_step) {
   CHECK_EQ(std::string("failed"), status["stage"].as_string());
   CHECK(has_event(status["job"], "guard"));
   CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "pick", "pick"}));
+}
+
+SRF_TEST(coordinator_failed_pick_then_absent_is_not_success) {
+  Cell cell({"can"});
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","where":"here"}])");
+  FakeVlm vlm(cell.context, cell.world);
+  cell.vla.fail_next = 1;  // 집기 실패 → 그 사이 물체를 못 보게 된다 (검출이 놓침)
+  vlm.scripted.push_back(R"({"ok":true,"source":"rule","steps":[{"step":"pick","category":"can","bbox":[0,0,10,500],"target_xyz":[0.2,0,0.03]}]})");
+  vlm.scripted.push_back(R"({"ok":true,"source":"rule","steps":[{"step":"done","reason":"absent"}]})");
+  srf_recycling_ws::Coordinator coordinator(cell.context, {{"max_replans", 0.0}});
+  srf_recycling_ws::PromptInput prompt(cell.context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const srf::Json status = run_prompt(cell.context, "앞에 있는 캔 넣어");
+  CHECK_EQ(std::string("failed"), status["stage"].as_string());  // 하나도 못 넣었는데 "완료" 가 되면 안 된다
+  CHECK(status["error"].as_string().find("찾지 못했다") != std::string::npos);
 }
 
 SRF_TEST(coordinator_stop_sentence_is_a_task) {
