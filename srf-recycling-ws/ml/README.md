@@ -18,7 +18,7 @@
 
 | 하는 일 | 스크립트 | 결과 |
 |---|---|---|
-| VLM 데이터 생성 | `./ml/make-vlm-data.sh` | `artifacts/datasets/<VERSION>/{train,val,test}` |
+| VLM 데이터 생성 | `./ml/make-vlm-data.sh` | `artifacts/datasets/vlm/<VERSION>/{train,val,test}` |
 | VLM 학습·test·ONNX | `./ml/train-vlm.sh` | `artifacts/ml/vlm/runs/<VERSION>/{merged,onnx,test.txt}` |
 | VLA 시범 생성 | `./ml/make-vla-data.sh` | `artifacts/datasets/vla/<VERSION>` |
 | VLA 헤드 학습·test·ONNX | `./ml/train-vla.sh` | `artifacts/ml/vla/runs/<VERSION>/{head.pt,onnx,test.txt}` |
@@ -28,7 +28,7 @@
 데이터를 새로 만들려면 `FORCE=1 VERSION=v4 ./ml/make-vlm-data.sh`.
 
 ### 산출물 위치
-- `artifacts/datasets/` — 생성된 학습 데이터 (입력)
+- `artifacts/datasets/{vlm,vla}/<VERSION>/` — 생성된 학습 데이터 (입력). VLM 과 VLA 가 같은 모양
 - `artifacts/ml/{vlm,vla}/` — **학습 중/학습 결과**: runs, 체크포인트, 로그, 리포트, ONNX, HF 캐시
 - `artifacts/models/` — **배포용 최종 모델만**. 노드가 읽는 폴더(`policy.onnx` 등)는 사람이 최종 파일을 골라 복사한다.
 

@@ -2,8 +2,8 @@
 # Ubuntu + NVIDIA CUDA 에서 VLM만 빠르게 학습한다 (Mac 에서 만든 데이터셋을 그대로 복사해서).
 #
 #   # Mac: 데이터셋 복사 (751MB)
-#   rsync -av --progress srf-recycling-ws/artifacts/datasets/v3 \
-#       work:~/ros2/srf-recycling-ws/artifacts/datasets/
+#   rsync -av --progress srf-recycling-ws/artifacts/datasets/vlm/v3 \
+#       work:~/ros2/srf-recycling-ws/artifacts/datasets/vlm/
 #
 #   # Ubuntu:
 #   cd ~/ros2/srf-recycling-ws
@@ -12,7 +12,7 @@
 #   ./ml/vlm/train-cuda.sh
 #
 # 환경변수:
-#   VLM_DATA=artifacts/datasets/v3       데이터 폴더
+#   VLM_DATA=artifacts/datasets/vlm/v3       데이터 폴더
 #   VLM_OUT=artifacts/ml/vlm/runs/v3-cuda
 #   VLM_EPOCHS=4  VLM_ACCUM=8  VLM_RANK=16
 # sh(dash)로 실행하면 bash로 다시 실행한다 (pipefail 등 bash 문법).
@@ -22,14 +22,14 @@ here="$(cd "$(dirname "$0")" && pwd)"
 ws="$(cd "$here/../.." && pwd)"
 cd "$ws"
 P="${PYTHON:-ml/.venv/bin/python}"
-D="${VLM_DATA:-artifacts/datasets/v3}"
+D="${VLM_DATA:-artifacts/datasets/vlm/v3}"
 R="${VLM_OUT:-artifacts/ml/vlm/runs/v3-cuda}"
 EPOCHS="${VLM_EPOCHS:-4}"
 ACCUM="${VLM_ACCUM:-8}"
 RANK="${VLM_RANK:-16}"
 
 [ -x "$P" ] || { echo "venv 없음: $P — ./ml/setting-venv.sh 참고" >&2; exit 1; }
-[ -f "$D/train.jsonl" ] || { echo "데이터 없음: $D/train.jsonl — Mac에서 artifacts/datasets/v3 를 복사해라" >&2; exit 1; }
+[ -f "$D/train.jsonl" ] || { echo "데이터 없음: $D/train.jsonl — Mac에서 artifacts/datasets/vlm/v3 를 복사해라" >&2; exit 1; }
 
 "$P" - <<'PY'
 import torch, sys
@@ -44,7 +44,7 @@ PY
 # Mac 에서 만든 절대 경로(/Users/...)를 이 머신의 데이터 경로로 바꾼다.
 "$P" - <<'PY'
 import json, os, pathlib
-data = pathlib.Path(os.environ.get("VLM_DATA", "artifacts/datasets/v3")).resolve()
+data = pathlib.Path(os.environ.get("VLM_DATA", "artifacts/datasets/vlm/v3")).resolve()
 for name in ("train", "val", "test"):
     path = data / f"{name}.jsonl"
     if not path.exists():
@@ -53,7 +53,7 @@ for name in ("train", "val", "test"):
     for line in path.read_text().splitlines():
         row = json.loads(line)
         image = str(row.get("image", ""))
-        for marker in (f"/artifacts/datasets/{data.name}/", f"/{data.name}/"):
+        for marker in (f"/artifacts/datasets/vlm/{data.name}/", f"/{data.name}/"):
             if marker in image:
                 row["image"] = str(data / image.split(marker, 1)[1])
                 break

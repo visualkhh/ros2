@@ -40,7 +40,7 @@ srf_recycling_ws_dataset ──▶ images/*.png + labels.jsonl   (헤드리스 �
 ```
 
 아래는 수동으로 한 단계씩 돌리는 명령이다.
-D=artifacts/datasets   # git 에 안 올린다
+D=artifacts/datasets/vlm   # git 에 안 올린다
 
 # 1) 데이터: train · val · test 를 시드를 다르게 (장면·화소 잡음이 겹치지 않는다)
 #    train = 학습, val = 학습 중 지켜보며 정하는 데(에폭·데이터 비율·문턱값), test = 다 정한 뒤 마지막에 한 번만 채점

@@ -34,7 +34,7 @@ VLM_KEEP_CHECKPOINTS="${VLM_KEEP_CHECKPOINTS:-30}"
 VLM_RESUME="${VLM_RESUME:-auto}"
 VLM_BASE_MODEL="${VLM_BASE_MODEL:-HuggingFaceTB/SmolVLM2-256M-Video-Instruct}"
 P="${PYTHON:-ml/.venv/bin/python}"
-D="${VLM_DATA:-artifacts/datasets/$VERSION}"
+D="${VLM_DATA:-artifacts/datasets/vlm/$VERSION}"
 R="${VLM_OUT:-artifacts/ml/vlm/runs/$VERSION}"
 
 usage() {

@@ -5,14 +5,14 @@ Mac CPU 학습은 8,000장 × 4 epoch 에 약 8시간 걸린다. **RTX 5060(CUDA
 ## 0. 준비물
 - Ubuntu + NVIDIA 드라이버 (`nvidia-smi` 정상)
 - Python 3.12
-- Mac에서 만든 데이터셋 `srf-recycling-ws/artifacts/datasets/v3` (751MB, 8000 train / 400 val / 100 test)
+- Mac에서 만든 데이터셋 `srf-recycling-ws/artifacts/datasets/vlm/v3` (751MB, 8000 train / 400 val / 100 test)
 
 ## 1. 데이터 복사 (Mac에서)
 ```bash
-rsync -av --progress srf-recycling-ws/artifacts/datasets/v3 \
-    work:~/ros2/srf-recycling-ws/artifacts/datasets/
+rsync -av --progress srf-recycling-ws/artifacts/datasets/vlm/v3 \
+    work:~/ros2/srf-recycling-ws/artifacts/datasets/vlm/
 ```
-USB/클라우드면 `artifacts/datasets/v3` 폴더를 같은 위치에 두면 된다.
+USB/클라우드면 `artifacts/datasets/vlm/v3` 폴더를 같은 위치에 두면 된다.
 JSONL 안의 이미지 경로는 Mac 절대 경로라서, 학습 스크립트가 **현재 머신 경로로 자동 수정**한다.
 
 ## 2. CUDA PyTorch + venv (Ubuntu)

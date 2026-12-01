@@ -6,8 +6,8 @@
 #   VLM_DATA_JOBS=4 ./ml/make-vlm-data.sh       # CPU 병렬 생성
 #   FORCE=1 ./ml/make-vlm-data.sh               # 기존 데이터 지우고 다시 생성
 #
-# 결과: artifacts/datasets/<VERSION>/{train,val,test}/ (images + labels.jsonl)
-#       artifacts/datasets/<VERSION>/{train,val,test}.jsonl (질문·답)
+# 결과: artifacts/datasets/vlm/<VERSION>/{train,val,test}/ (images + labels.jsonl)
+#       artifacts/datasets/vlm/<VERSION>/{train,val,test}.jsonl (질문·답)
 # sh(dash)로 실행하면 bash로 다시 실행한다 (pipefail 등 bash 문법).
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -euo pipefail
@@ -17,7 +17,7 @@ cd "$ws"
 source ./paths.sh
 
 VERSION="${VERSION:-v3}"
-D="${VLM_DATA:-artifacts/datasets/$VERSION}"
+D="${VLM_DATA:-artifacts/datasets/vlm/$VERSION}"
 TRAIN_COUNT="${VLM_TRAIN_COUNT:-4000}"
 VAL_COUNT="${VLM_VAL_COUNT:-300}"
 TEST_COUNT="${VLM_TEST_COUNT:-300}"
