@@ -52,9 +52,15 @@ def context_line(label):
     return "Map markers in view: " + "; ".join(parts) + "."
 
 
+NO_CONTEXT_RATIO = 0.4  # 이 비율은 마커가 보여도 "none" 으로: 지도·마커가 없을 때(탐사)도 물체를 보게 한다
+
+
 def samples(label, image, rng):
     """모든 질문 앞에 맥락 한 줄을 붙인다"""
     context = context_line(label)
+    # 마커 맥락이 있는 장면에서만 물체가 나오는 학습 분포라, "none" 이면 [] 로 답하는 지름길을 배웠다 (지도 없이 탐사하면 물체를 하나도 못 본다).
+    if rng.random() < NO_CONTEXT_RATIO:
+        context = "Map markers in view: none."
     for sample in plain_samples(label, image, rng):
         sample["question"] = context + "\n" + sample["question"]
         sample["context"] = context

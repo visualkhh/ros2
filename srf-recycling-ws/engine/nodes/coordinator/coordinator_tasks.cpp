@@ -109,18 +109,23 @@ Coordinator::Outcome Coordinator::explore() {
     return {false, std::string("map_catalog 없음: ") + error.what(), {}};
   }
   report("progress", make({{"explore", "mapping"}}));
-  std::shared_ptr<srf::ClientGoalHandle<srf::msgs::String, srf::msgs::String, srf::msgs::String>> run;
-  try {
-    run = explore_->send_goal(srf::msgs::String{make({{"max_seconds", max_seconds}}).dump()},
-                              [this](const srf::msgs::String& feedback) { report("progress", make({{"explore", parsed(feedback.data)}})); });
-  } catch (const std::exception& error) {
-    return {false, std::string("explore 노드 없음: ") + error.what(), {}};
-  }
-  const std::string run_id = run->goal_id();
-  {
+  using RunHandle = std::shared_ptr<srf::ClientGoalHandle<srf::msgs::String, srf::msgs::String, srf::msgs::String>>;
+  RunHandle run;
+  std::string run_id;
+  const auto start_run = [&](double seconds) -> std::string {  // 탐사 goal 을 (다시) 보낸다. 실패면 이유
+    try {
+      run = explore_->send_goal(srf::msgs::String{make({{"max_seconds", seconds}}).dump()},
+                                [this](const srf::msgs::String& feedback) { report("progress", make({{"explore", parsed(feedback.data)}})); });
+    } catch (const std::exception& error) {
+      return std::string("explore 노드 없음: ") + error.what();
+    }
+    run_id = run->goal_id();
     std::lock_guard<std::mutex> lock(cancels_mutex_);
     cancels_[run_id] = [run] { run->cancel(); };
-  }
+    return {};
+  };
+  if (const std::string failed = start_run(max_seconds); !failed.empty()) return {false, failed, {}};
+  const auto started_at = std::chrono::steady_clock::now();
   const auto observe = [&] {
     std::string error;
     const auto detected = call(*vlm_detect_, srf::Json::object(), 60.0, error);
@@ -166,9 +171,15 @@ Coordinator::Outcome Coordinator::explore() {
     report("progress", make({{"explore", "observing"}, {"markers", static_cast<std::int64_t>(seen.size())}}));
   };
   srf::Json explored;
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(max_seconds + 60.0);
+  const auto deadline = started_at + std::chrono::duration<double>(max_seconds + 60.0);
+  // 끼임 감시: 30 s 동안 0.15 m·0.3 rad 도 안 움직이면 탐사를 멈추고 뒤로 물러나 돌아 빠져나온 뒤 다시 탐사 (최대 5번)
+  double ref_x = 0.0, ref_y = 0.0, ref_yaw = 0.0;
+  bool ref_set = false;
+  auto ref_time = std::chrono::steady_clock::now();
+  int escapes = 0;
   while (true) {
-    const auto outcome = run->result(observe_period);
+    observe();  // 움직이는 동안 계속 VLM 에 묻는다 (한 번 묻는 데 ~3 s)
+    const auto outcome = run->result(0.2);
     if (cancelled() || (outcome.status == srf::GoalStatus::Accepted && std::chrono::steady_clock::now() > deadline)) {
       run->cancel();
       std::lock_guard<std::mutex> lock(cancels_mutex_);
@@ -180,7 +191,36 @@ Coordinator::Outcome Coordinator::explore() {
       explored = parsed(data != nullptr ? data->data : std::string("{}"));
       break;
     }
-    observe();
+    double x = 0.0, y = 0.0, yaw = 0.0;
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      x = odom_x_;
+      y = odom_y_;
+      yaw = odom_yaw_;
+    }
+    const auto now_t = std::chrono::steady_clock::now();
+    if (!ref_set || std::hypot(x - ref_x, y - ref_y) > 0.15 || std::abs(std::atan2(std::sin(yaw - ref_yaw), std::cos(yaw - ref_yaw))) > 0.3) {
+      ref_x = x;
+      ref_y = y;
+      ref_yaw = yaw;
+      ref_time = now_t;
+      ref_set = true;
+    } else if (now_t - ref_time > std::chrono::seconds(30) && escapes < 5) {
+      ++escapes;
+      event("retry", "탐사 중 끼었다 (30 s 동안 제자리) → 탐사를 멈추고 뒤로 물러나 돌아서 빠져나온 뒤 다시 탐사 (" + std::to_string(escapes) + "/5)");
+      run->cancel();
+      (void)run->result(5.0);
+      {
+        std::lock_guard<std::mutex> lock(cancels_mutex_);
+        cancels_.erase(run_id);
+      }
+      (void)move_base(-0.30, 0.0);
+      (void)move_base(0.0, escapes % 2 == 1 ? 90.0 : -90.0);
+      if (cancelled()) return {false, "취소", make({{"markers", static_cast<std::int64_t>(seen.size())}})};
+      const double left = max_seconds - std::chrono::duration<double>(std::chrono::steady_clock::now() - started_at).count();
+      if (const std::string failed = start_run(std::max(30.0, left)); !failed.empty()) return {false, failed, {}};
+      ref_set = false;
+    }
   }
   {
     std::lock_guard<std::mutex> lock(cancels_mutex_);

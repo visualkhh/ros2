@@ -311,6 +311,8 @@ RecyclingWindow::RecyclingWindow(SharedScene& scene, srf::simulator::SnapshotSto
   add_preset(QStringLiteral("3×"), 3.0);
   add_preset(QStringLiteral("5×"), 5.0);
   add_preset(QStringLiteral("10×"), 10.0);
+  add_preset(QStringLiteral("30×"), 30.0);
+  add_preset(QStringLiteral("100×"), 100.0);
   auto* view_button = new QToolButton(toolbar);
   view_button->setText(QStringLiteral("CAM"));
   view_button->setToolTip(QStringLiteral("3D 진실 뷰 ↔ D435 카메라 (C)"));
