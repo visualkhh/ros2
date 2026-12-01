@@ -444,14 +444,18 @@ bool Vla::shake(double period, bool& buzzer_on) {
   return move_arm(center, grip, 20, period, buzzer_on) && ok;
 }
 
-// 쥐고 있나: 시뮬레이터는 진실값, 실기는 그리퍼가 다 닫히지 않았다 (물체가 손가락을 막는다)
+// 쥐고 있나: 시뮬레이터는 진실값. 실기는 그리퍼 위치(물체가 손가락을 막아 다 안 닫힘) + 그리퍼 전류(막힌 손가락을 계속 미는 힘)
 std::optional<bool> Vla::held() {
   if (truth_seen_.load()) return truth_held_.load();
   std::lock_guard<std::mutex> lock(mutex_);
   if (!joints_seen_) return std::nullopt;
   for (std::size_t i = 0; i < joints_.name.size() && i < joints_.position.size(); ++i) {
-    // shortcut: 위치 문턱 하나 (닫기 명령 -0.005 보다 4 mm 이상 열려 있으면 쥔 것). 실기 시험에서 전류도 같이 보게 고친다.
-    if (joints_.name[i] == "gripper_left_joint") return joints_.position[i] > kGripClose + 0.004;
+    if (joints_.name[i] != "gripper_left_joint") continue;
+    const bool blocked = joints_.position[i] > kGripClose + 0.004;  // 닫기 명령(-0.005)보다 4 mm 이상 열려 있다
+    // 전류가 없으면(effort 비어 있음) 위치만. 있으면 같이 본다: 시뮬레이터에서 쥐면 0.45, 쉬면 0.05 (ml/vla 학습 입력과 같은 값)
+    // shortcut: 문턱 0.2 A 하나. 실기 D435·Dynamixel 시험에서 실제 쥘 때 값을 재서 고친다.
+    const bool pushing = i >= joints_.effort.size() || std::abs(joints_.effort[i]) > 0.2;
+    return blocked && pushing;
   }
   return std::nullopt;
 }

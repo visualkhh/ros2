@@ -16,7 +16,8 @@ STATE_NAMES = (["v", "w"] + [f"q{i}" for i in range(5)] + [f"dq{i}" for i in ran
                + ["ee_x", "ee_y", "ee_z", "ee_pitch", "ee_yaw", "front"] + ["tx", "ty", "tz", "bx", "by", "bz"])
 ACTION_NAMES = ["v", "w", "j1", "j2", "j3", "j4", "gripper", "buzzer", "arm_speed"]
 # 고정 정규화 (데이터 통계가 아니라 물리 범위 → 실기·다른 데이터셋에서도 같은 값)
-STATE_SCALE = np.array([0.1, 0.5] + [3.0, 2.0, 1.5, 2.0, 0.02] + [1.0] * 4 + [0.03] + [1.0] * 5
+# 전류 cur0~4 (A): 쉴 때 ~0.05, 그리퍼가 물체를 쥐면 0.45 로 오른다 (시뮬레이터 측정) → 0.5 로 나눠 쥠 신호가 ~1 이 되게
+STATE_SCALE = np.array([0.1, 0.5] + [3.0, 2.0, 1.5, 2.0, 0.02] + [1.0] * 4 + [0.03] + [0.5] * 5
                        + [0.4, 0.4, 0.4, 1.6, 3.0, 3.5] + [1.0] * 6, dtype=np.float32)
 ACTION_CENTER = np.array([0, 0, 0, 0, 0, 0, 0.007, 0, 0.4], dtype=np.float32)
 ACTION_SCALE = np.array([0.1, 0.5, 3.0, 2.0, 1.5, 2.0, 0.012, 1.0, 0.4], dtype=np.float32)
