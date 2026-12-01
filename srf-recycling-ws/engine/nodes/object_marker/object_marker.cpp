@@ -4,6 +4,7 @@
 #include <cmath>
 #include <utility>
 
+#include "../vlm/vlm.hpp"  // find_object
 #include "srf/nodes/map/map_marker.hpp"
 #include "srf/tf/math.hpp"
 
@@ -17,16 +18,19 @@ double marker_number(const std::vector<srf::msgs::KeyValue>& properties, const s
 
 }  // namespace
 
-ObjectMarkers::ObjectMarkers(srf::Context& context, std::map<std::string, srf::ParamValue> parameters)
+ObjectMarkers::ObjectMarkers(srf::Context& context, Camera camera, std::map<std::string, srf::ParamValue> parameters)
     : Node(context, "object_marker", std::move(parameters)),
+      camera_(std::move(camera)),
       merge_radius_(declare_parameter<double>("merge_radius", 0.15, [](double v) { return v > 0.0; })),
-      max_missed_(declare_parameter<double>("max_missed", 3.0, [](double v) { return v >= 1.0; })) {
+      max_missed_(declare_parameter<double>("max_missed", 3.0, [](double v) { return v >= 1.0; })),
+      max_depth_missed_(declare_parameter<double>("max_depth_missed", 4.0, [](double v) { return v >= 1.0; })) {
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   objects_subscription_ = subscribe<srf::msgs::String>("vlm/objects", [this](const srf::msgs::String& m) {
     on_objects(srf::Json::parse(m.data).value_or(srf::Json()));
   }, srf::QOS_LATCHED);
   markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) { on_markers(m); },
                                                            srf::QOS_LATCHED);
+  depth_subscription_ = subscribe<srf::msgs::Image>(camera_.depth_topic, [this](const srf::msgs::Image& m) { on_depth(m); });
   logger().info("ObjectMarkers: ready (vlm/objects → map_marker, merge=%.2f m, max_missed=%.0f)", merge_radius_.value(), max_missed_.value());
 }
 
@@ -113,7 +117,7 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
       changed.markers.push_back(marker_of(t));
     }
     // 보여야 하는 자리를 봤는데 없으면 센다
-    if (optical_from_map) {
+    if (optical_from_map && !depth_seen_) {
       for (std::size_t i = 0; i < matched.size() && i < tracks_.size();) {
         Track& t = tracks_[i];
         const auto p = srf::tfmath::apply(*optical_from_map, srf::msgs::Point{t.x, t.y, t.z});
@@ -146,6 +150,96 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
     }
     publish<srf::msgs::String>("object_marker/event", srf::msgs::String{"마커 " + name + " 삭제: 그 자리를 다시 봤는데 없다"});
     logger().info("ObjectMarkers: %s 삭제 (그 자리를 %d 번 다시 봤는데 없다)", name.c_str(), static_cast<int>(max_missed_.value()));
+  }
+}
+
+// 깊이로 마커 자리를 직접 본다: 솟은 덩어리가 있으면 그 위치로 갱신, 없으면 센다 (연속 max_depth_missed 번이면 삭제)
+void ObjectMarkers::on_depth(const srf::msgs::Image& depth) {
+  constexpr double kPi = 3.14159265358979323846;
+  const int w = static_cast<int>(depth.width), h = static_cast<int>(depth.height);
+  if (depth.encoding != "16UC1" || w <= 0 || h <= 0) return;
+  srf::msgs::Transform optical_from_map, base_from_optical, map_from_base;
+  try {
+    optical_from_map = tf_buffer_.lookup_transform(camera_.frame, "map", std::nullopt, 0.1).transform;
+    base_from_optical = tf_buffer_.lookup_transform("base_link", camera_.frame, std::nullopt, 0.1).transform;
+    map_from_base = tf_buffer_.lookup_transform("map", "base_link", std::nullopt, 0.1).transform;
+  } catch (const std::exception&) {
+    return;
+  }
+  const int step = depth.step > 0 ? static_cast<int>(depth.step) : w * 2;
+  std::vector<std::uint16_t> mm(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const std::size_t at = static_cast<std::size_t>(y) * static_cast<std::size_t>(step) + static_cast<std::size_t>(x) * 2;
+      mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] =
+          static_cast<std::uint16_t>(depth.data[at] | (depth.data[at + 1] << 8));
+    }
+  }
+  DepthCamera dc;
+  dc.fx = (w * 0.5) / std::tan(camera_.depth_hfov_deg * kPi / 360.0);
+  dc.fy = (h * 0.5) / std::tan(camera_.depth_vfov_deg * kPi / 360.0);
+  dc.cx = w * 0.5;
+  dc.cy = h * 0.5;
+  dc.width = w;
+  dc.height = h;
+  srf::msgs::MapMarkers changed;
+  changed.header = srf::msgs::Header{now(), "map"};
+  std::vector<std::string> removed;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    depth_seen_ = true;
+    for (std::size_t i = 0; i < tracks_.size();) {
+      Track& t = tracks_[i];
+      const auto p = srf::tfmath::apply(optical_from_map, srf::msgs::Point{t.x, t.y, t.z});
+      const double u = dc.cx + dc.fx * p.x / std::max(p.z, 1e-6), v = dc.cy + dc.fy * p.y / std::max(p.z, 1e-6);
+      const bool in_view = p.z > 0.3 && p.z < 1.6 && u > 8 && u < w - 8 && v > 8 && v < h - 8;
+      if (!in_view || t.created > now() - 1.0) {
+        ++i;
+        continue;
+      }
+      const int r = std::max(6, static_cast<int>(0.06 * dc.fx / p.z));  // 마커 반경 6 cm 가 화면에서 차지하는 화소
+      const std::array<int, 4> box{static_cast<int>(u) - r, static_cast<int>(v) - r, static_cast<int>(u) + r, static_cast<int>(v) + r};
+      FindStats stats;
+      const auto found = find_object(mm, dc, base_from_optical, box, -0.010, 0.035, &stats);
+      if (stats.valid < stats.window_pixels / 2) {  // 깊이가 비었다 (가려짐·반사): 판단 보류
+        ++i;
+        continue;
+      }
+      bool confirmed = false;
+      if (found) {
+        const auto m = srf::tfmath::apply(map_from_base, found->center);
+        if (std::hypot(m.x - t.x, m.y - t.y) < 0.12) {
+          confirmed = true;
+          const bool moved = std::hypot(m.x - t.x, m.y - t.y) > 0.02;
+          t.x += (m.x - t.x) * 0.5;
+          t.y += (m.y - t.y) * 0.5;
+          t.z = m.z;
+          t.depth_missed = 0;
+          t.missed = 0;
+          if (moved) changed.markers.push_back(marker_of(t));
+        }
+      }
+      if (!confirmed && ++t.depth_missed >= static_cast<int>(max_depth_missed_.value())) {
+        removed.push_back(t.name);
+        tracks_.erase(tracks_.begin() + static_cast<std::ptrdiff_t>(i));
+        continue;
+      }
+      ++i;
+    }
+  }
+  if (!changed.markers.empty()) {
+    try {
+      (void)context().services().call<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", changed);
+    } catch (const std::exception&) {
+    }
+  }
+  for (const auto& name : removed) {
+    try {
+      (void)context().services().call<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name});
+    } catch (const std::exception&) {
+    }
+    publish<srf::msgs::String>("object_marker/event", srf::msgs::String{"마커 " + name + " 삭제: 깊이로 그 자리를 다시 봤는데 물체가 없다"});
+    logger().info("ObjectMarkers: %s 삭제 (깊이로 %d 번 다시 봤는데 없다)", name.c_str(), static_cast<int>(max_depth_missed_.value()));
   }
 }
 
