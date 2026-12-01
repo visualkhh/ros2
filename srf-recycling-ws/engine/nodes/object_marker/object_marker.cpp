@@ -56,7 +56,8 @@ srf::msgs::MapMarker ObjectMarkers::marker_of(const Track& track) const {
   marker.pose.position = {track.x, track.y, track.z};
   marker.pose.orientation.w = 1.0;
   marker.scale = {0.1, 0.1, 0.1};
-  marker.properties = {{"category", top_category(track)}, {"label", track.label}, {"seen", std::to_string(track.count)}, {"source", "vlm"}};
+  marker.properties = {{"category", top_category(track)}, {"label", track.label}, {"seen", std::to_string(track.count)}, {"owner", "object_marker"}};
+  marker.persistent = true;  // 마지막으로 본 자리를 지도에 남긴다 (다시 갔을 때 없으면 그때 지운다)
   return marker;
 }
 
@@ -243,11 +244,11 @@ void ObjectMarkers::on_depth(const srf::msgs::Image& depth) {
   }
 }
 
-// 지도가 바뀌었다: 불러온 dynamic 마커는 이어받고, 사람이 지운 (더는 없는) 마커는 추적을 그만둔다
+// 지도가 바뀌었다: 내가 만든 (owner=object_marker) dynamic 마커만 이어받고, 남이 만든 것은 건드리지 않는다. 불러온 것은 이어받고, 사람이 지운 (더는 없는) 마커는 추적을 그만둔다
 void ObjectMarkers::on_markers(const srf::msgs::MapMarkers& markers) {
   std::lock_guard<std::mutex> lock(mutex_);
   for (const auto& m : markers.markers) {
-    if (m.kind != "dynamic" || srf::nodes::marker_property(m.properties, "source").value_or("") != "vlm") continue;
+    if (m.kind != "dynamic" || srf::nodes::marker_property(m.properties, "owner").value_or("") != "object_marker") continue;
     const bool tracked = std::any_of(tracks_.begin(), tracks_.end(), [&](const Track& t) { return t.name == m.name; });
     if (tracked) continue;
     Track track;

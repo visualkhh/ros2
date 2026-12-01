@@ -13,13 +13,13 @@
 
 namespace srf_recycling_ws {
 
-// VLM 이 본 물체 → 지도 마커 (kind=dynamic, source=vlm). 탐사(SLAM)든 지도에서 위치 추정(localization)이든 항상 돈다.
+// VLM 이 본 물체 → 지도 마커 (kind=dynamic, owner=object_marker). 탐사(SLAM)든 지도에서 위치 추정(localization)이든 항상 돈다.
 //   vlm/objects (vlm 노드가 5 s 마다, 탐사 중에는 더 자주 낸다) 를 받아:
 //     · 같은 자리(merge_radius 안, 종류가 달라도)면 같은 물체 → 위치는 이동 평균, 종류는 많이 본 쪽 (VLM 이 캔/기타/불명을 오가도 마커는 하나)
 //     · 새 자리면 새 마커 seen_<종류>_<번호>
 //     · 마커 자리를 깊이 카메라로 직접 본다 (2 Hz, 화면 안 · 0.3~1.6 m): 거기 바닥 위로 솟은 덩어리가 있으면 위치를 그 덩어리로 갱신,
 //       max_depth_missed 번 연속 없으면 마커를 지운다 (치워졌다). 깊이가 아직 안 들어오면 VLM 이 max_missed 번 못 잡을 때 지운다.
-//   지도를 불러오면 그 안의 dynamic 마커를 이어받는다 (다시 봤을 때 없으면 지울 수 있게). 사람이 지운 마커는 추적도 그만둔다.
+//   지도를 불러오면 그 안의 내 (owner=object_marker) dynamic 마커를 이어받는다 (다시 봤을 때 없으면 지울 수 있게). 사람이 지운 마커는 추적도 그만둔다.
 // topic:   vlm/objects (구독), map_markers (구독) · service map_marker/upsert · map_marker/remove (호출)
 // param:   merge_radius (m, 0.15), max_missed (3), max_depth_missed (4)
 class ObjectMarkers final : public srf::Node {
