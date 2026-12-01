@@ -225,7 +225,27 @@ Coordinator::Outcome Coordinator::arm_preset(const std::string& preset) {
         report("progress", make({{"moveit", feedback.state}, {"progress", feedback.progress}}));
       });
   if (!result) return {false, error, {}};
-  if (result->status == srf::GoalStatus::Succeeded) return {true, {}, make({{"preset", preset}})};
+  if (result->status == srf::GoalStatus::Succeeded) {
+    // MoveIt 이 성공이라고 해도 팔이 정말 그 자세인지 본다 (다른 노드가 팔을 쥐고 있었거나 컨트롤러가 안 따라가면 "완료" 가 거짓이 된다).
+    // 접은 자세(stow)는 값을 알고 있다. 8 s 안에 ±0.2 rad 로 오지 않으면 실패.
+    if (preset == "stow") {
+      const double goal[4] = {0.0, -1.75, 1.344, 0.902};
+      srf::Json joints;
+      for (int i = 0; i < 40; ++i) {
+        {
+          std::lock_guard<std::mutex> lock(state_mutex_);
+          joints = parsed(robot_context_)["arm"]["joints"];
+        }
+        bool close = joints.as_array().size() >= 4;
+        for (std::size_t j = 0; j < 4 && close; ++j) close = std::abs(joints.as_array()[j].as_double(9.0) - goal[j]) < 0.2;
+        if (close) return {true, {}, make({{"preset", preset}})};
+        if (cancelled()) return {false, "취소", {}};
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      }
+      return {false, "팔이 접히지 않았다 (MoveIt 은 성공이라 했지만 관절 " + joints.dump() + ")", {}};
+    }
+    return {true, {}, make({{"preset", preset}})};
+  }
   const auto* move = std::any_cast<srf::msgs::moveit::MoveGroupResult>(&result->result);
   return {false, move != nullptr && !move->error_msg.empty() ? move->error_msg : "MoveIt 실패", {}};
 }
