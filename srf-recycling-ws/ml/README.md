@@ -74,7 +74,7 @@ SRF_RECYCLING_WS_VLM_NAME=v6-onnx SRF_RECYCLING_WS_VLA_NAME=v5-onnx ./run-ai-ser
 | VLM v6 | JSON 100 % · 다음 step 88.9 % · navigate 98.4 · pick 83.1 · place 100 · wait 60.8 · bbox IoU≥0.5 1.9 % · 검출 정밀도/재현율 4.0/4.7 % |
 | VLA v5-vlm5 | 관절 오차 0.073 rad · 그리퍼 열림/닫힘 일치 96.4 % · 부저 98.8 % (한 스텝 행동 오차) |
 
-- 엔진 기본은 `step_policy=rule` — step 은 규칙(`ai::rule_steps`)이 고르고 VLM 은 물체 검출만 한다. 규칙과 모델의 실제 비교(같은 장면 여러 시드)는 아직 안 했다.
+- 엔진 기본은 `step_policy=rule` — step 은 규칙(`ai::rule_steps`)이 고르고 VLM 은 물체 검출만 한다. 시드 2개로 돌려 본 결과 규칙·모델 모두 캔 4개 중 0개 성공이었고, 모델은 더 느렸다 ([CONCEPTS.md §5](CONCEPTS.md)). 병목은 pick 과 검출·위치다.
 - bbox 는 믿지 못한다. 물체 3D 위치는 깊이 덩어리로 구하고 bbox 는 "어느 덩어리인지" 고르는 데만 쓴다.
 - VLA 점수는 닫힌 루프 성공률이 아니다. 런타임의 기본 접근은 결정적 어댑터, 마지막 집기·놓기는 스크립트 IK 다.
 - 시뮬 점수는 실물에 합산하지 않는다. 실물 사진 평가 세트는 없다.
