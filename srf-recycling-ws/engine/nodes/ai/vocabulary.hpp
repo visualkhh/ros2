@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <set>
 #include <string>
 
 #include "srf/util/json.hpp"
@@ -25,6 +26,12 @@ const srf::Json* find_step(const std::string& name);
 // 어휘 밖 이름 · 필수 인자 빠짐 · enum 밖 값 · 타입 틀림이면 이유 (사람이 읽는 글), 맞으면 nullopt
 std::optional<std::string> check_task(const srf::Json& task);
 std::optional<std::string> check_step(const srf::Json& step);
+
+// task 가 쓰는 자원: base(바퀴) · arm(팔) · speaker(부저) · map(지도 파일). 같은 자원을 쓰는 일은 동시에 못 한다 → 무관한 일만 병렬이 된다.
+//   이동·VLA 는 팔 자세도 쥔다 (팔이 라이다 앞을 가린다 — 이동 중에 팔을 움직이면 안 된다). stop 은 전부, 모르는 이름도 전부 (안전한 쪽).
+//   reply · schedule_* 는 자원이 없다 (물리 동작이 아니다).
+std::set<std::string> resources(const srf::Json& task);
+bool conflicts(const std::set<std::string>& a, const std::set<std::string>& b);
 
 // {"task":"sort","target":"can"} → "sort target=can" (화면·이력·프롬프트에 같은 모양으로)
 std::string describe(const srf::Json& item);

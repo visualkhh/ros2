@@ -337,8 +337,22 @@ AiContextNode::AiContextNode(srf::Context& context, std::string scan_topic,
     objects_stamp_ = now();
   }, srf::QOS_LATCHED);
   task_subscription_ = subscribe<srf::msgs::String>("coordinator/job", [this](const srf::msgs::String& m) {
+    // [job, …] (실행 중 + 최근 끝난 것). job 은 하나가 아니다: 동시에 도는 것을 LLM 이 다 알아야 한다.
+    const srf::Json list = srf::Json::parse(m.data).value_or(srf::Json());
+    srf::Json latest, running = srf::Json::array();
+    for (const auto& job : list.as_array()) {
+      latest = job;
+      const std::string state = job["state"].as_string();
+      if (state == "done" || state == "failed" || state == "cancelled") continue;
+      srf::Json brief = srf::Json::object();
+      brief["text"] = job["text"];
+      brief["state"] = job["state"];
+      brief["tasks"] = job["tasks"];
+      running.push(std::move(brief));
+    }
     std::lock_guard<std::mutex> lock(state_mutex_);
-    task_ = srf::Json::parse(m.data).value_or(srf::Json());
+    task_ = std::move(latest);
+    running_ = std::move(running);
   }, srf::QOS_LATCHED);
   schedules_subscription_ = subscribe<srf::msgs::String>("scheduler/status", [this](const srf::msgs::String& m) {
     std::lock_guard<std::mutex> lock(state_mutex_);
@@ -600,6 +614,7 @@ void AiContextNode::update() {
       out["objects"]["items"] = objects_["objects"];
     }
     if (task_.is_object()) out["job"] = task_;
+    out["jobs"] = running_.is_array() ? running_ : srf::Json::array();
     // 스케줄: 이름·cron·할 일·다음 실행·마지막 결과 (LLM 이 "그 스케줄"을 이름으로 찾게)
     out["schedules"] = srf::Json::array();
     for (const auto& job : schedules_["jobs"].as_array()) {

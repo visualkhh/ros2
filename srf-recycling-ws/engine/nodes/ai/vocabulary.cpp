@@ -233,6 +233,28 @@ std::optional<std::string> check_step(const srf::Json& item) {
   return std::nullopt;
 }
 
+std::set<std::string> resources(const srf::Json& task) {
+  const std::string name = task["task"].as_string();
+  if (name == "reply" || name.rfind("schedule_", 0) == 0) return {};
+  if (name == "buzzer") return {"speaker"};
+  if (name == "arm_preset") return {"arm"};
+  if (name == "save_map") return {"map"};
+  if (name == "remember_place") return {"base", "map"};  // 지금 자리를 기억한다 → 바퀴가 움직이면 안 된다
+  if (name == "explore") return {"base", "arm", "map"};
+  if (name == "sort" || name == "press" || name == "go_to" || name == "drive" || name == "dance" || name == "hide" ||
+      name == "approach") {
+    return {"base", "arm"};
+  }
+  return {"base", "arm", "speaker", "map"};  // stop · 모르는 이름
+}
+
+bool conflicts(const std::set<std::string>& a, const std::set<std::string>& b) {
+  for (const auto& r : a) {
+    if (b.count(r) != 0) return true;
+  }
+  return false;
+}
+
 std::string describe(const srf::Json& item) {
   std::string out = item.contains("task") ? item["task"].as_string() : item["step"].as_string();
   for (const auto& [key, value] : item.as_object()) {

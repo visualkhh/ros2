@@ -23,14 +23,14 @@ srf::Json parsed(const std::string& text) { return srf::Json::parse(text).value_
 
 }  // namespace
 
-Coordinator::Outcome Coordinator::go_to(const std::string& place) {
-  Outcome outcome = navigate(place);
+Coordinator::Outcome Coordinator::go_to(Job& job, const std::string& place) {
+  Outcome outcome = navigate(job, place);
   if (outcome.ok) outcome.detail = make({{"answer", place + " 에 왔어요"}});
   return outcome;
 }
 
 // 지금 위치를 이름 붙인 지도 마커로 (map 좌표, 방향 포함). role start = 이 지도의 출발 위치 (지도에 하나)
-Coordinator::Outcome Coordinator::remember_place(const std::string& requested, const std::string& role) {
+Coordinator::Outcome Coordinator::remember_place(Job& job, const std::string& requested, const std::string& role) {
   const bool start = role == "start";
   const std::string name = !requested.empty() ? requested : start ? std::string("start")
                                                                   : "place_" + std::to_string(std::time(nullptr));
@@ -69,7 +69,7 @@ Coordinator::Outcome Coordinator::remember_place(const std::string& requested, c
                           {"y", marker.pose.position.y}, {"answer", name + " 을(를) 기억했어요"}})};
 }
 
-Coordinator::Outcome Coordinator::save_map(std::string name) {
+Coordinator::Outcome Coordinator::save_map(Job& job, std::string name) {
   if (name.empty()) {
     const std::time_t t = std::time(nullptr);
     char stamp[32];
@@ -90,7 +90,7 @@ Coordinator::Outcome Coordinator::save_map(std::string name) {
 }
 
 // 탐사: SLAM 지도 만들기 + 프론티어 주행 + 몇 초마다 vlm/detect → 본 것을 지도 마커로 (가까운 같은 분류는 평균)
-Coordinator::Outcome Coordinator::explore() {
+Coordinator::Outcome Coordinator::explore(Job& job) {
   const double max_seconds = explore_max_seconds_.value();
   const double observe_period = explore_observe_period_.value();
   int rounds = 0, vlm_errors = 0;
@@ -101,7 +101,7 @@ Coordinator::Outcome Coordinator::explore() {
   } catch (const std::exception& error) {
     return {false, std::string("map_catalog 없음: ") + error.what(), {}};
   }
-  report("progress", make({{"explore", "mapping"}}));
+  report(job, "progress", make({{"explore", "mapping"}}));
   {  // 탐사를 시작한 자리 = 출발 위치. 지도에 없으면 기억해 둔다 ("처음 위치로 와" 가 갈 곳)
     bool has_start = false;
     {
@@ -110,7 +110,7 @@ Coordinator::Outcome Coordinator::explore() {
         return srf::nodes::marker_property(m.properties, "role").value_or("") == "start";
       });
     }
-    if (!has_start) (void)remember_place("", "start");
+    if (!has_start) (void)remember_place(job, "", "start");
   }
   using RunHandle = std::shared_ptr<srf::ClientGoalHandle<srf::msgs::String, srf::msgs::String, srf::msgs::String>>;
   RunHandle run;
@@ -118,13 +118,13 @@ Coordinator::Outcome Coordinator::explore() {
   const auto start_run = [&](double seconds) -> std::string {  // 탐사 goal 을 (다시) 보낸다. 실패면 이유
     try {
       run = explore_->send_goal(srf::msgs::String{make({{"max_seconds", seconds}}).dump()},
-                                [this](const srf::msgs::String& feedback) { report("progress", make({{"explore", parsed(feedback.data)}})); });
+                                [this, &job](const srf::msgs::String& feedback) { report(job, "progress", make({{"explore", parsed(feedback.data)}})); });
     } catch (const std::exception& error) {
       return std::string("explore 노드 없음: ") + error.what();
     }
     run_id = run->goal_id();
-    std::lock_guard<std::mutex> lock(cancels_mutex_);
-    cancels_[run_id] = [run] { run->cancel(); };
+    std::lock_guard<std::mutex> lock(job.cancels_mutex);
+    job.cancels[run_id] = [run] { run->cancel(); };
     return {};
   };
   if (const std::string failed = start_run(max_seconds); !failed.empty()) return {false, failed, {}};
@@ -133,7 +133,7 @@ Coordinator::Outcome Coordinator::explore() {
   // 탐사든 위치 추정이든 항상 돈다). 여기서는 자주 보게만 한다.
   const auto observe = [&] {
     std::string error;
-    const auto detected = call(*vlm_detect_, srf::Json::object(), 60.0, error);
+    const auto detected = call(job, *vlm_detect_, srf::Json::object(), 60.0, error);
     ++rounds;
     if (!detected || detected->contains("error")) ++vlm_errors;
   };
@@ -152,11 +152,11 @@ Coordinator::Outcome Coordinator::explore() {
   while (true) {
     observe();
     const auto outcome = run->result(0.2);
-    if (cancelled() || (outcome.status == srf::GoalStatus::Accepted && std::chrono::steady_clock::now() > deadline)) {
+    if (cancelled(job) || (outcome.status == srf::GoalStatus::Accepted && std::chrono::steady_clock::now() > deadline)) {
       run->cancel();
-      std::lock_guard<std::mutex> lock(cancels_mutex_);
-      cancels_.erase(run_id);
-      return {false, cancelled() ? "취소" : "탐사 응답 없음", make({{"markers", marker_count()}})};
+      std::lock_guard<std::mutex> lock(job.cancels_mutex);
+      job.cancels.erase(run_id);
+      return {false, cancelled(job) ? "취소" : "탐사 응답 없음", make({{"markers", marker_count()}})};
     }
     if (outcome.status != srf::GoalStatus::Accepted) {
       const auto* data = std::any_cast<srf::msgs::String>(&outcome.result);
@@ -179,33 +179,33 @@ Coordinator::Outcome Coordinator::explore() {
       ref_set = true;
     } else if (now_t - ref_time > std::chrono::seconds(30) && escapes < 5) {
       ++escapes;
-      event("retry", "탐사 중 끼었다 (30 s 동안 제자리) → 탐사를 멈추고 뒤로 물러나 돌아서 빠져나온 뒤 다시 탐사 (" + std::to_string(escapes) + "/5)");
+      event(job, "retry", "탐사 중 끼었다 (30 s 동안 제자리) → 탐사를 멈추고 뒤로 물러나 돌아서 빠져나온 뒤 다시 탐사 (" + std::to_string(escapes) + "/5)");
       run->cancel();
       (void)run->result(5.0);
       {
-        std::lock_guard<std::mutex> lock(cancels_mutex_);
-        cancels_.erase(run_id);
+        std::lock_guard<std::mutex> lock(job.cancels_mutex);
+        job.cancels.erase(run_id);
       }
-      (void)move_base(-0.30, 0.0);
-      (void)move_base(0.0, escapes % 2 == 1 ? 90.0 : -90.0);
-      if (cancelled()) return {false, "취소", make({{"markers", marker_count()}})};
+      (void)move_base(job, -0.30, 0.0);
+      (void)move_base(job, 0.0, escapes % 2 == 1 ? 90.0 : -90.0);
+      if (cancelled(job)) return {false, "취소", make({{"markers", marker_count()}})};
       const double left = max_seconds - std::chrono::duration<double>(std::chrono::steady_clock::now() - started_at).count();
       if (const std::string failed = start_run(std::max(30.0, left)); !failed.empty()) return {false, failed, {}};
       ref_set = false;
     }
   }
   {
-    std::lock_guard<std::mutex> lock(cancels_mutex_);
-    cancels_.erase(run_id);
+    std::lock_guard<std::mutex> lock(job.cancels_mutex);
+    job.cancels.erase(run_id);
   }
   observe();  // 마지막 자리에서 한 번 더
   srf::Json detail = make({{"explore", explored}, {"markers", marker_count()}, {"rounds", rounds},
                            {"vlm_errors", vlm_errors}});
   // 프론티어가 다 없어졌으면 (닫힌 공간) 지도·마커를 저장한다
   if (explored["reason"].as_string() == "complete") {
-    const Outcome saved = save_map("");
+    const Outcome saved = save_map(job, "");
     detail["saved"] = saved.detail["name"];
-    notify(saved.ok ? "탐사 끝: 지도 '" + saved.detail["name"].as_string() + "' 와 마커 " + std::to_string(marker_count()) + "개 저장"
+    notify(job, saved.ok ? "탐사 끝: 지도 '" + saved.detail["name"].as_string() + "' 와 마커 " + std::to_string(marker_count()) + "개 저장"
                     : "탐사는 끝났는데 지도 저장에 실패했다",
            saved.ok ? "success" : "alarm");
   }
@@ -213,18 +213,18 @@ Coordinator::Outcome Coordinator::explore() {
   return {explored["ok"].as_bool(), explored["reason"].as_string(), detail};
 }
 
-Coordinator::Outcome Coordinator::drive(const srf::Json& task) {
+Coordinator::Outcome Coordinator::drive(Job& job, const srf::Json& task) {
   const std::string direction = task["direction"].as_string();
   if (direction == "left" || direction == "right") {
     const double degrees = std::clamp(task["degrees"].as_double(90.0), 5.0, 360.0);
-    return move_base(0.0, direction == "left" ? degrees : -degrees);
+    return move_base(job, 0.0, direction == "left" ? degrees : -degrees);
   }
   const double meters = task["meters"].as_double();
   if (!(meters > 0.0)) return {false, "drive 에 meters 가 없다", {}};
-  return move_base(std::clamp(meters, 0.05, 5.0) * (direction == "backward" ? -1.0 : 1.0), 0.0);
+  return move_base(job, std::clamp(meters, 0.05, 5.0) * (direction == "backward" ? -1.0 : 1.0), 0.0);
 }
 
-Coordinator::Outcome Coordinator::arm_preset(const std::string& preset) {
+Coordinator::Outcome Coordinator::arm_preset(Job& job, const std::string& preset) {
   switch_arm(false);  // VLA·춤이 arm_command_controller 를 켜 두었을 수 있다 → MoveIt 전에 trajectory 로
   srf::msgs::moveit::MoveGroupGoal goal;
   goal.preset = preset;
@@ -232,9 +232,9 @@ Coordinator::Outcome Coordinator::arm_preset(const std::string& preset) {
   goal.cartesian = true;
   goal.grip = -1.0;  // 그리퍼는 그대로
   std::string error;
-  const auto result = await_goal<MoveClient, srf::msgs::moveit::MoveGroupGoal, srf::msgs::moveit::MoveGroupFeedback>(
-      *move_, goal, 60.0, error, [this](const srf::msgs::moveit::MoveGroupFeedback& feedback) {
-        report("progress", make({{"moveit", feedback.state}, {"progress", feedback.progress}}));
+  const auto result = await_goal<MoveClient, srf::msgs::moveit::MoveGroupGoal, srf::msgs::moveit::MoveGroupFeedback>(job, 
+      *move_, goal, 60.0, error, [this, &job](const srf::msgs::moveit::MoveGroupFeedback& feedback) {
+        report(job, "progress", make({{"moveit", feedback.state}, {"progress", feedback.progress}}));
       });
   if (!result) return {false, error, {}};
   if (result->status == srf::GoalStatus::Succeeded) {
@@ -251,7 +251,7 @@ Coordinator::Outcome Coordinator::arm_preset(const std::string& preset) {
         bool close = joints.as_array().size() >= 4;
         for (std::size_t j = 0; j < 4 && close; ++j) close = std::abs(joints.as_array()[j].as_double(9.0) - goal[j]) < 0.2;
         if (close) return {true, {}, make({{"preset", preset}})};
-        if (cancelled()) return {false, "취소", {}};
+        if (cancelled(job)) return {false, "취소", {}};
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
       }
       return {false, "팔이 접히지 않았다 (MoveIt 은 성공이라 했지만 관절 " + joints.dump() + ")", {}};
@@ -262,7 +262,7 @@ Coordinator::Outcome Coordinator::arm_preset(const std::string& preset) {
   return {false, move != nullptr && !move->error_msg.empty() ? move->error_msg : "MoveIt 실패", {}};
 }
 
-Coordinator::Outcome Coordinator::buzzer(const std::string& melody) {
+Coordinator::Outcome Coordinator::buzzer(Job& job, const std::string& melody) {
   try {
     const auto response =
         context().services().call<srf::msgs::String, srf::msgs::TriggerResponse>("buzzer/melody", srf::msgs::String{melody});
@@ -273,14 +273,14 @@ Coordinator::Outcome Coordinator::buzzer(const std::string& melody) {
   return {true, {}, make({{"melody", melody}})};
 }
 
-Coordinator::Outcome Coordinator::dance(const std::string& style) {
+Coordinator::Outcome Coordinator::dance(Job& job, const std::string& style) {
   const bool use_arm = style == "show" || style == "wave";
   if (use_arm) switch_arm(true);
-  if (style == "celebrate") (void)buzzer("success");
-  if (style == "show") (void)buzzer("party");
+  if (style == "celebrate") (void)buzzer(job, "success");
+  if (style == "show") (void)buzzer(job, "party");
   const double duration = style == "show" ? 8.0 : style == "bow" ? 2.0 : style == "dance" ? 4.0 : 3.0;
   const auto started = std::chrono::steady_clock::now();
-  for (int tick = 0; !cancelled(); ++tick) {
+  for (int tick = 0; !cancelled(job); ++tick) {
     const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     if (t >= duration) break;
     double v = 0.0, w = 0.0;
@@ -314,21 +314,21 @@ Coordinator::Outcome Coordinator::dance(const std::string& style) {
   }
   publish<srf::msgs::Twist>("cmd_vel_nav", srf::msgs::Twist{});
   if (use_arm) switch_arm(false);
-  if (cancelled()) return {false, "취소", {}};
+  if (cancelled(job)) return {false, "취소", {}};
   return {true, {}, make({{"style", style}})};
 }
 
-Coordinator::Outcome Coordinator::nav_behavior(const std::string& name) {
+Coordinator::Outcome Coordinator::nav_behavior(Job& job, const std::string& name) {
   std::string error;
-  const auto reply = call(*behaviors_.at(name), srf::Json::object(), 120.0, error,
-                          [this, &name](const srf::Json& feedback) { report("progress", make({{"behavior", name}, {"progress", feedback}})); });
+  const auto reply = call(job, *behaviors_.at(name), srf::Json::object(), 120.0, error,
+                          [this, &job, &name](const srf::Json& feedback) { report(job, "progress", make({{"behavior", name}, {"progress", feedback}})); });
   if (!reply) return {false, error, {}};
   if (!(*reply)["ok"].as_bool()) return {false, (*reply)["error"].as_string("실패"), {}};
   return {true, {}, *reply};
 }
 
 // 스케줄 task → scheduler 서비스 (등록·수정·조회는 바로 끝난다. 정해진 때가 되면 scheduler 가 coordinator/task 로 문장을 보낸다)
-Coordinator::Outcome Coordinator::schedule(const srf::Json& task) {
+Coordinator::Outcome Coordinator::schedule(Job& job, const srf::Json& task) {
   const std::string name = task["task"].as_string();
   const std::string method = name.substr(std::string("schedule_").size());
   srf::Json request = srf::Json::object();

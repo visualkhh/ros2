@@ -3,7 +3,9 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
+#include <unordered_map>
 
 #include "srf/action.hpp"
 #include "srf/msgs.hpp"
@@ -18,9 +20,10 @@ namespace srf_recycling_ws {
 //   내가 보낸 것 + 다른 곳(스케줄러)이 coordinator 에 맡긴 것 모두 (coordinator/job 으로 안다).
 // service: prompt/submit  (String 문장 -> String JSON {"accepted","goal_id"})
 //          prompt/preview (String 문장 -> String JSON {"ok","tasks"}) — action coordinator/preview, 실행 안 함
-//          prompt/cancel  (Trigger) — 지금 job 의 coordinator/task goal 을 action 취소
+//          prompt/cancel  (Trigger) — 하던 작업 전부(병렬로 도는 것도)를 coordinator/task goal action 취소
+//          prompt/cancel_goal (String goal_id → String JSON) — 그 작업 하나만 취소 (나머지는 계속)
 //          prompt/stop    (Trigger) — 비상 정지 (coordinator/stop)
-//          prompt/history (String -> String JSON 작업 목록, prompt/jobs 와 같은 내용)
+//          prompt/history (String -> String JSON: 요청한 순서(오래된 것 → 최신)의 Work 배열. 각 Work 는 job 하나의 실행 기록 전체 — coordinator/job.work 와 같은 모양)
 // topic:   prompt/status (String JSON: coordinator feedback/result + goal_id·text)
 //          prompt/jobs   (String JSON, 래치) {"jobs":[{"goal_id","text","source","state","submitted","started","finished",
 //                                               "tasks":[{"text","state"}],"answer","error"}], "running", "queued"}
@@ -39,14 +42,17 @@ class PromptInput final : public srf::Node {
   void status(const std::string& goal_id, const std::string& text, const std::string& json);
   void on_job(const srf::Json& job);
   srf::Json& entry(const std::string& goal_id, const std::string& text, const std::string& source);  // mutex_
-  srf::Json jobs_json() const;  // mutex_
+  srf::Json jobs_json() const;     // mutex_ — prompt/jobs 토픽: 요약 (새 것부터)
+  srf::Json history_json() const;  // mutex_ — prompt/history: Work 배열 (오래된 것부터)
   void publish_jobs();
 
   std::unique_ptr<TaskClient> task_;
   std::unique_ptr<TaskClient> preview_;
   mutable std::mutex mutex_;
-  std::string running_goal_;
+  std::string running_goal_;               // 가장 최근에 움직인 (끝나지 않은) goal — prompt/jobs 의 running
+  std::set<std::string> running_goals_;    // 끝나지 않은 goal 전부 (병렬로 도는 것도) — prompt/cancel 이 모두 취소한다
   std::deque<srf::Json> jobs_;  // 오래된 것부터, 최대 kHistory
+  std::unordered_map<std::string, srf::Json> works_;  // goal_id → coordinator/job.work (토픽에는 싣지 않는다 — 커서 호출로만 가져간다)
   srf::Subscription<srf::msgs::String> job_subscription_;
 };
 

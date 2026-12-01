@@ -91,6 +91,13 @@ std::string context_prompt(const srf::Json& c) {
   } else {
     out << "(idle)\n";
   }
+  // 동시에 도는 다른 job (서로 무관한 일은 같이 한다)
+  if (c["jobs"].as_array().size() > 1) {
+    out << "running now (in parallel):\n";
+    for (const auto& running : c["jobs"].as_array()) {
+      out << "  * \"" << running["text"].as_string() << "\" · " << running["state"].as_string() << "\n";
+    }
+  }
 
   out << "\n## Schedules (scheduler; names usable in schedule_* tasks)\n";
   if (c["schedules"].as_array().empty()) out << "(none)\n";

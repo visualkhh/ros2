@@ -137,7 +137,8 @@ class AiContextNode final : public srf::Node {
   std::string slam_mode_;
   srf::Json objects_;  // vlm/objects 마지막 것
   double objects_stamp_ = 0.0;
-  srf::Json task_;     // coordinator/job 마지막 것
+  srf::Json task_;     // coordinator/job 중 가장 최근에 하는 것 (없으면 마지막 것)
+  srf::Json running_;  // 하는 중인 job 전부 (동시에 도는 것 포함) — 요약만
   srf::Json schedules_;  // scheduler/status 마지막 것
 
   srf::Buffer tf_buffer_;

@@ -13,8 +13,10 @@
 ```
 
 - 노드 사이는 **action** — goal = 요청, feedback = 주기 상태, result = 끝, cancel = 취소. payload 는 `srf::msgs::String` JSON.
-- **단어 매칭 지름길은 없다.** "멈춰" 도 LLM 이 `stop` task 로 만든다. 새 문장이 들어오는 순간 coordinator 가 하던 job 을
-  취소하므로 (선점) LLM 이 생각하는 동안에도 로봇은 바로 멈춘다. 화면의 "비상 정지" 는 버튼(prompt/stop)이다.
+- **단어 매칭 지름길은 없다.** "멈춰" 도 LLM 이 `stop` task 로 만든다 (`stop` 은 모든 자원을 쥔다).
+- **job 은 동시에 여럿 돈다** (최대 4). 새 문장이 와도 하던 job 은 계속하고, LLM 계획이 나온 뒤 쓸 자원이 하던 job 과 안 겹치면
+  같이 한다. 겹치면 그 job 을 취소하고(선점) 새것을 한다. 그러므로 계획이 나오기 전에는 로봇이 서지 않는다 — 즉시 정지는
+  화면의 "비상 정지" 버튼(prompt/stop)이다. 자원(바퀴·팔·부저·지도)은 `ai/vocabulary.cpp resources()` 표 하나가 정한다.
 - 모델 서버 `tools/{llm,vlm,vla}_server.py` 는 **도메인 로직 없는 프록시**: 모델을 돌리고, 모델 목록·교체만 한다.
   프롬프트 조립 · 검증 · 재시도는 전부 엔진 노드.
 - **coordinator 는 모델이 아니다**: 출력 검증 · 이력 · 층 사이 전달 · 재시도 상한 · 취소 · 정지. "분리수거는 이 순서" 같은 순서는 없다.
@@ -111,30 +113,42 @@ for task in tasks:                          # 하나가 실패하면 나머지�
 
 | 어디 | 무엇 |
 |---|---|
-| prompt_input → `prompt/jobs` (래치) · `prompt/history` | 작업 목록 30개: 대기·계획 중·실행 중·완료·실패·취소, 문장, 출처(prompt/스케줄), task 요약(n/m), 재계획 수, 답·오류, 시각 |
-| coordinator → `coordinator/job` (래치) | 지금 job: task(출처 plan/replan#n, 상태, 시각, 오류, 결과) → step(실행 노드 nav2·vla·base·moveit·…, 상태, n번째 시도, 출처 model/rule/rule_fallback, 시각, 노드의 마지막 진행, 결과) · 지금 일하는 노드(active) · events |
+| prompt_input → `prompt/jobs` (래치 토픽) | 작업 요약 목록 30개 (새 것부터): 대기·계획 중·실행 중·완료·실패·취소, 문장, 출처(prompt/스케줄), task 요약(n/m), 재계획 수, 답·오류, 시각 |
+| coordinator → `coordinator/job` (래치) | **[job, …]** (실행 중 + 최근 끝난 것). job 마다: task(출처 plan/replan#n, 상태, 시각, 오류, 결과) → step(실행 노드 nav2·vla·base·moveit·…, 상태, n번째 시도, 출처 model/rule/rule_fallback, 시각, 노드의 마지막 진행, 결과) · 지금 일하는 노드(active) · events |
 | viz AI 패널 | 작업 목록 · 지금 작업 상태/진행/일하는 노드 · task·step 트리 · 재시도·대체·재계획·오류 기록 |
 
-## 4-3. 실행 트리 (coordinator/job.tree)
+## 4-3. 실행 기록 — Work 사슬 (coordinator/job 의 각 job.work)
 
-한눈에 보이게 한 트리로 낸다 (viz AI 패널이 이것을 그린다):
+실행 기록은 **Work** 하나가 자기 타입을 가진 재귀 구조다. 순차는 `work` 안에 다음 Work 가 이어지는 계층이고, `work` 가 **배열**이면 병렬이다 (병렬은 아직 만들지 않는다).
 
-```
-job "캔 분리수거해"                           실행 중
-├ 계획 (LLM gemma3:4b)                       실패
-│ └ task sort target=can                     실패
-│   ├ navigate work_mat_approach  [nav2]      ✓
-│   ├ pick category=can           [vla]       ✗   ← 같은 step 연달아 = 한 노드 아래 시도 노드
-│   │   ├ 시도 1 ✗ not_held
-│   │   └ 시도 2 ✓
-│   └ ↻ retry · ⛔ guard · ⚠ error             ← 일어난 task 아래 시간순 이벤트
-└ 재계획 #1 (이유: bin_full)                 실행 중
-  ├ task press button=empty                  ✓
-  └ task sort target=can                     ▶ …
+```ts
+type Work = {
+  id: string, type: 'job' | 'plan' | 'task' | 'step', name: string, state: string,
+  input?: any,                         // job=사람 문장 · task/step=그 JSON
+  node?: string, source?: string,      // step: 실행 노드 · model|rule|rule_fallback
+  attempt?: number,                    // step: 같은 step 을 연달아 몇 번째 하는가 (시도마다 step 하나)
+  started?: number, finished?: number, progress?: any, detail?: any,
+  events: { t: number, kind: string, message: string }[],   // 일어난 Work 의 기록 (retry · guard · error …)
+  work?: Work | Work[],                // 순차: 다음 Work · 배열: 병렬(아직 없음)
+}
 ```
 
-노드 `{id, kind: job|plan|task|step|attempt|event, text, state, node, source, attempt, started, finished, progress, detail, children}`.
-plan 노드는 재계획이면 이유를 `detail` 에 가진다. 이전 평평한 `tasks`·`events` 도 그대로 있다 (prompt_input 목록·시험이 쓴다).
+```
+job "캔 분리수거해"
+ └ work: plan  계획 (LLM gemma3:4b)
+    └ work: task  sort target=can
+       └ work: step  navigate work_mat_approach   ✓
+          └ work: step  pick category=can         ✗  (attempt 1)
+             └ work: step  pick category=can      ✓  (attempt 2)
+                └ work: plan  재계획 1 (이유: bin_full) …
+```
+
+viz AI 패널은 이 사슬을 타입 깊이(job > plan > task > step)로 묶어 그린다 — step 이 수십 개여도 계단처럼 들여쓰지 않는다 (`ai.js workTree`).
+이전 평평한 `tasks`·`events` 도 그대로 있다 (prompt_input 목록·시험이 쓴다).
+
+**지난 job 의 기록 — `prompt/history` 서비스**: 요청한 순서(오래된 것 → 최신)의 **Work 배열** `[Work, Work, …]` 을 돌려준다 (최근 30개, 진행 중인 것·대기 중인 것 포함).
+각 원소는 job 하나의 Work 사슬 전체다 (`id` = goal_id). 이 배열은 "요청 목록"이지 병렬이 아니다 — 병렬은 `work` 가 배열일 때만.
+Work 사슬은 크기 때문에 `prompt/jobs` 토픽에는 싣지 않고 이 호출로만 가져간다. 진행 중인 job 은 `coordinator/job` 토픽으로 실시간을 따로 볼 수 있다.
 
 ## 4-4. 위치 찾기 · 접근 · 이동 복구 (2026-12-01 실제 시뮬레이터 시험으로 고친 것)
 
@@ -207,3 +221,17 @@ plan 노드는 재계획이면 이유를 `detail` 에 가진다. 이전 평평�
 3. VLA 조교 place 의 약 절반이 `over_bin` 에서 막힌다 (전부터 있던 문제).
 3. LLM 회귀 문장을 예시 밖 말투로 늘리기 (ml/llm/README.md).
 4. `documents/software-architecture/` 를 이 구조로 다시 쓰기.
+
+
+## 4-5. 병렬 처리
+
+| 층 | 무엇이 동시에 도나 | 어떻게 정하나 |
+|---|---|---|
+| **job 끼리** (항상) | 서로 무관한 사람 요청 (`[work, work]`) | 계획이 나온 뒤 쓸 자원이 안 겹치면 같이, 겹치면 하던 것을 취소하고 새것 |
+| **job 안** (기본 꺼짐) | 한 문장 안의 자원이 안 겹치는 마지막 task 들 (`work: Work[]`) | 파라미터 `parallel_tasks=true`. 자원이 안 겹쳐도 "하고 나서" 같은 순차를 뜻할 수 있어 켜지 않았다 |
+
+- 폐루프(LLM → VLM → step → 결과 → 다시 VLM)는 그대로 순차다. 병렬은 서로 무관한 일만.
+- 자원: `base`(바퀴) · `arm`(팔) · `speaker`(부저) · `map`(지도 파일). 이동·VLA 는 팔 자세도 쥔다 (이동 중 팔을 움직이면 라이다를 가린다). `reply`·`schedule_*` 는 자원이 없다. `stop`·모르는 이름은 전부.
+- 병렬인 것들은 각자 따로 끝나고 실패한다. 하나가 실패해도 다른 것은 계속한다 (취소·정지만 해당 job/전부에게).
+- 취소: `prompt/cancel_goal`(goal_id 하나) · `prompt/cancel`(하던 것 전부) · `prompt/stop`(비상 정지).
+- Work 스키마의 한계: `work` 한 칸이 "다음" 과 "병렬 가지" 를 같이 못 담아서, 병렬 묶음 뒤에 이어지는 일(실패해서 다시 계획한 것)은 실패한 가지의 끝에 붙인다.

@@ -32,9 +32,10 @@ PromptInput::PromptInput(srf::Context& context)
       preview_(std::make_unique<TaskClient>(context, "coordinator/preview")) {
   create_service<srf::msgs::String, srf::msgs::String>(
       "prompt/submit", [this](const srf::msgs::String& request) { return submit(request); });
-  // coordinator 의 지금 job (누가 맡겼든) → 작업 목록 갱신 · 취소할 goal id
+  // coordinator 의 job 들 [job, job, …] (실행 중 + 최근 끝난 것, 누가 맡겼든) → 작업 목록 갱신 · 취소할 goal id
   job_subscription_ = subscribe<srf::msgs::String>("coordinator/job", [this](const srf::msgs::String& m) {
-    on_job(srf::Json::parse(m.data).value_or(srf::Json()));
+    const srf::Json list = srf::Json::parse(m.data).value_or(srf::Json());
+    for (const auto& job : list.as_array()) on_job(job);
   }, srf::QOS_LATCHED);
   create_service<srf::msgs::String, srf::msgs::String>("prompt/preview", [this](const srf::msgs::String& request) {
     try {
@@ -51,20 +52,39 @@ PromptInput::PromptInput(srf::Context& context)
     }
   });
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
-      "prompt/cancel", [this](const srf::msgs::TriggerRequest&) {
-        std::string goal;
+      "prompt/cancel", [this](const srf::msgs::TriggerRequest&) {  // 하던 작업 전부 (병렬로 도는 것도)
+        std::set<std::string> goals;
         {
           std::lock_guard<std::mutex> lock(mutex_);
-          goal = running_goal_;
+          goals = running_goals_;
         }
-        if (goal.empty()) return srf::msgs::TriggerResponse{false, "하던 작업이 없다"};
+        if (goals.empty()) return srf::msgs::TriggerResponse{false, "하던 작업이 없다"};
         try {
-          return task_->cancel(goal) ? srf::msgs::TriggerResponse{true, "cancelled " + goal}
-                                     : srf::msgs::TriggerResponse{false, "이미 끝났다: " + goal};
+          std::string cancelled;
+          for (const auto& goal : goals) {
+            if (task_->cancel(goal)) cancelled += (cancelled.empty() ? "" : ", ") + goal;
+          }
+          return cancelled.empty() ? srf::msgs::TriggerResponse{false, "이미 끝났다"}
+                                   : srf::msgs::TriggerResponse{true, "cancelled " + cancelled};
         } catch (const std::exception& error) {
           return srf::msgs::TriggerResponse{false, std::string("coordinator 없음: ") + error.what()};
         }
       });
+  // 작업 하나만 취소: goal_id (prompt/jobs 의 각 작업에 있다). 병렬로 도는 다른 작업은 계속한다.
+  create_service<srf::msgs::String, srf::msgs::String>("prompt/cancel_goal", [this](const srf::msgs::String& request) {
+    const std::string goal = srf::strings::trim(request.data);
+    if (goal.empty()) return srf::msgs::String{reply(false, "error", "goal_id 가 없다")};
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (running_goals_.count(goal) == 0) return srf::msgs::String{reply(false, "error", "하고 있는 작업이 아니다: " + goal)};
+    }
+    try {
+      return task_->cancel(goal) ? srf::msgs::String{reply(true, "goal_id", goal)}
+                                 : srf::msgs::String{reply(false, "error", "이미 끝났다: " + goal)};
+    } catch (const std::exception& error) {
+      return srf::msgs::String{reply(false, "error", std::string("coordinator 없음: ") + error.what())};
+    }
+  });
   // 비상 정지 버튼 = 작업이 없어도 모든 움직임을 멈춘다 → coordinator/stop
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
       "prompt/stop", [this](const srf::msgs::TriggerRequest& request) {
@@ -76,10 +96,10 @@ PromptInput::PromptInput(srf::Context& context)
       });
   create_service<srf::msgs::String, srf::msgs::String>("prompt/history", [this](const srf::msgs::String&) {
     std::lock_guard<std::mutex> lock(mutex_);
-    return srf::msgs::String{jobs_json().dump()};
+    return srf::msgs::String{history_json().dump()};
   });
   publish_jobs();
-  logger().info("PromptInput: ready (service=prompt/submit|preview|cancel|stop|history, topic=prompt/status|prompt/jobs)");
+  logger().info("PromptInput: ready (service=prompt/submit|preview|cancel|cancel_goal|stop|history, topic=prompt/status|prompt/jobs)");
 }
 
 PromptInput::~PromptInput() { shutdown(); }
@@ -96,7 +116,10 @@ srf::Json& PromptInput::entry(const std::string& goal_id, const std::string& tex
   job["submitted"] = wall_time();
   job["tasks"] = srf::Json::array();
   jobs_.push_back(std::move(job));
-  while (jobs_.size() > kHistory) jobs_.pop_front();
+  while (jobs_.size() > kHistory) {
+    works_.erase(jobs_.front()["goal_id"].as_string());
+    jobs_.pop_front();
+  }
   return jobs_.back();
 }
 
@@ -110,6 +133,27 @@ srf::Json PromptInput::jobs_json() const {
   }
   out["running"] = running_goal_;
   out["queued"] = queued;
+  return out;
+}
+
+// 요청한 순서(오래된 것 → 최신)의 Work 배열. 아직 시작 못 한 job(대기)은 일 없이 job Work 하나만.
+srf::Json PromptInput::history_json() const {
+  srf::Json out = srf::Json::array();
+  for (const auto& job : jobs_) {
+    const auto found = works_.find(job["goal_id"].as_string());
+    if (found != works_.end()) {
+      out.push(found->second);
+      continue;
+    }
+    srf::Json work = srf::Json::object();
+    work["id"] = job["goal_id"];
+    work["type"] = "job";
+    work["name"] = job["text"];
+    work["input"] = job["text"];
+    work["state"] = job["state"];
+    work["events"] = srf::Json::array();
+    out.push(std::move(work));
+  }
   return out;
 }
 
@@ -129,6 +173,11 @@ void PromptInput::on_job(const srf::Json& job) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     running_goal_ = finished(state) ? (running_goal_ == goal_id ? std::string{} : running_goal_) : goal_id;
+    if (finished(state)) {
+      running_goals_.erase(goal_id);
+    } else {
+      running_goals_.insert(goal_id);
+    }
     srf::Json& e = entry(goal_id, job["text"].as_string(), "other");  // 내가 보낸 게 아니면 스케줄러 등
     const std::string before = e["state"].as_string();
     e["state"] = state;
@@ -145,6 +194,7 @@ void PromptInput::on_job(const srf::Json& job) {
     if (!job["answer"].as_string().empty()) e["answer"] = job["answer"];
     if (!job["error"].as_string().empty()) e["error"] = job["error"];
     if (job.contains("replans")) e["replans"] = job["replans"];
+    if (job.contains("work")) works_[goal_id] = job["work"];  // 진행 중에도 계속 갱신 → 끝나면 그대로 기록으로 남는다
   }
   publish_jobs();
 }

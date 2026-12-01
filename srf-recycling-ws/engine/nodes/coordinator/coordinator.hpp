@@ -2,13 +2,16 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "srf/action.hpp"
@@ -38,10 +41,11 @@ namespace srf_recycling_ws {
 //
 // action:  coordinator/task    (goal String 문장 → feedback String JSON {"stage",...} → result String JSON)
 //            stage: planning · planned · task · step · progress · notice · 끝(done | failed | cancelled)
-//            새 goal 이 오면 하던 job 을 취소한다 (선점). 취소 = 이 action 의 cancel.
+//            job 은 동시에 kMaxJobs 개까지 돈다. 새 goal 이 와도 하던 job 을 바로 취소하지 않고, 계획이 나온 뒤 쓸 자원(바퀴·팔·부저·지도)이
+//            하던 job 과 겹칠 때만 그 job 을 취소한다 (선점). 안 겹치면 같이 한다. 취소 = 이 action 의 cancel (goal 하나) 또는 coordinator/stop (전부).
 //          coordinator/preview (goal String 문장 → result {"ok","tasks","reply"}) — 계획만, 실행 안 함
 // service: coordinator/stop (Trigger) — 비상 정지 (job 취소 + 바퀴·팔·VLA·Nav 즉시)
-// topic:   coordinator/job        (String JSON, 래치) — 지금 job: 문장 · task 목록 · task 마다 step 기록과 상태
+// topic:   coordinator/job        (String JSON, 래치) — [job, …] 실행 중 + 최근 끝난 job 들: 문장 · task 목록 · Work 사슬(work) · 상태
 //          coordinator/status     (String JSON) — feedback 과 같은 내용 + goal_id · text (누가 맡겼든 화면이 본다)
 //          coordinator/vocabulary (String JSON, 래치) — {"tasks","steps"} 할 수 있는 것
 class Coordinator final : public srf::Node {
@@ -95,6 +99,35 @@ class Coordinator final : public srf::Node {
     std::string error;
     srf::Json detail;
     double started = 0.0, finished = 0.0;
+    int group = -1;                    // 같은 번호의 task 는 동시에 실행했다 (-1 = 혼자). Work 에서는 work 가 배열이 된다
+  };
+  // job 하나 = 사람 문장 한 건. job 끼리는 서로 무관하다: 상태·취소·실패가 따로이고, 자원이 안 겹치면 동시에 돈다.
+  struct Job {
+    TaskHandle* handle = nullptr;
+    std::string goal_id, text, state = "planning", model, error, answer;
+    int replans = 0;
+    double started = 0.0, finished = 0.0;
+    std::vector<PlanRecord> plans;
+    std::vector<TaskRecord> tasks;
+    std::set<std::size_t> running_tasks;                 // 지금 실행 중인 task 칸들 (묶음이면 여럿)
+    std::map<std::thread::id, std::size_t> task_of;      // 그 task 를 실행하는 스레드 → 칸 (이벤트·진행이 어느 task 것인지)
+    std::vector<srf::Json> events;                       // retry · fallback · guard · replan · error · notice
+    std::string last_stage;
+    std::chrono::steady_clock::time_point last_report{};
+    double front_baseline = 0.0;                         // 시작 때 앞 라이다 (팔이 가리는 것은 장애물이 아니다)
+    std::atomic<bool> cancel{false};
+    std::mutex cancels_mutex;
+    std::map<std::string, std::function<void()>> cancels;  // 진행 중인 하위 goal id → 취소
+    std::set<std::string> resources;                     // 쥐고 있는 자원 (jobs_mutex_). 계획이 나온 뒤 쥔다
+    bool finished_flag = false;                          // jobs_mutex_
+    mutable std::mutex mutex;
+    // 이 스레드(없으면 하나뿐인 실행 중 task)가 하는 task 칸. mutex 를 쥔 채 부른다.
+    [[nodiscard]] std::optional<std::size_t> current_task() const {
+      const auto it = task_of.find(std::this_thread::get_id());
+      if (it != task_of.end()) return it->second;
+      if (running_tasks.size() == 1) return *running_tasks.begin();
+      return std::nullopt;
+    }
   };
 
   // ---- job ----
@@ -102,59 +135,70 @@ class Coordinator final : public srf::Node {
   srf::msgs::String preview(TaskHandle& handle);
   // llm/plan → 검사된 task 목록 (틀리면 한 번 다시 묻는다). 실패면 nullopt + error
   // progress (재계획): {"done","failed","remaining"} — 있으면 LLM 이 "여기서부터" 계획한다
-  std::optional<srf::Json> plan(const std::string& text, std::string& model, std::string& error,
+  std::optional<srf::Json> plan(Job& job, const std::string& text, std::string& model, std::string& error,
                                 const std::function<bool()>& stop, const srf::Json& progress = srf::Json());
-  srf::Json progress_for(std::size_t failed_index, const std::string& error) const;  // job_mutex_
-  void event(const std::string& kind, const std::string& message, srf::Json extra = srf::Json::object());
-  std::size_t begin_step(std::size_t task, srf::Json step, const std::string& source, const std::string& node);
-  void end_step(std::size_t task, std::size_t index, const Outcome& outcome);
+  srf::Json progress_for(const Job& job, std::size_t failed_index, const std::string& error) const;  // job.mutex
+  void event(Job& job, const std::string& kind, const std::string& message, srf::Json extra = srf::Json::object());
+  std::size_t begin_step(Job& job, std::size_t task, srf::Json step, const std::string& source, const std::string& node);
+  void end_step(Job& job, std::size_t task, std::size_t index, const Outcome& outcome);
   std::optional<std::string> check(const srf::Json& task);
-  Outcome run_task(std::size_t index);
-  Outcome run_vision(std::size_t index);
-  Outcome run_direct(const srf::Json& task);
-  Outcome run_step(const srf::Json& step);
+  Outcome run_task(Job& job, std::size_t index);
+  // 서로 무관한(자원이 안 겹치는) task [first, first+count) 를 동시에 실행한다. 각자 따로 끝나고 하나가 실패해도 나머지는 계속한다.
+  Outcome run_group(Job& job, std::size_t first, std::size_t count);
+  // first 부터 끝까지 남은 task 가 둘 이상이고 서로 자원이 안 겹치면 그 수, 아니면 1. (마지막 묶음만 — 묶음 뒤에 이어지는 일이 없어야 한다)
+  std::size_t independent_tail(const Job& job, std::size_t first);
+  Outcome run_vision(Job& job, std::size_t index);
+  Outcome run_direct(Job& job, const srf::Json& task);
+  Outcome run_step(Job& job, const srf::Json& step);
+
+  // ---- 여러 job 을 동시에 ----
+  // 계획이 나온 뒤: 이 job 이 쓸 자원을 쥔다. 다른 job 이 겹치는 자원을 쥐고 있으면 그 job 을 취소하고(선점) 놓을 때까지 기다린다.
+  // 안 겹치면 바로 (병렬). 기다리는 동안 이 job 이 취소되면 false.
+  bool claim(Job& job, const std::set<std::string>& want);
+  void cancel_job(Job& job);                    // 이 job 만 취소 (하위 goal 취소) — 바퀴를 쥐고 있었으면 멈춘다
+  void finish_job(Job& job);                    // 자원을 놓고 기다리는 job 을 깨운다
+  std::shared_ptr<Job> start_job(TaskHandle& handle);
 
   // ---- direct task (coordinator_tasks.cpp) ----
-  Outcome go_to(const std::string& place);
-  Outcome remember_place(const std::string& name, const std::string& role);
-  Outcome save_map(std::string name);
-  Outcome explore();
-  Outcome drive(const srf::Json& task);
-  Outcome arm_preset(const std::string& preset);
-  Outcome buzzer(const std::string& melody);
-  Outcome dance(const std::string& style);
-  Outcome nav_behavior(const std::string& name);
-  Outcome schedule(const srf::Json& task);
+  Outcome go_to(Job& job, const std::string& place);
+  Outcome remember_place(Job& job, const std::string& name, const std::string& role);
+  Outcome save_map(Job& job, std::string name);
+  Outcome explore(Job& job);
+  Outcome drive(Job& job, const srf::Json& task);
+  Outcome arm_preset(Job& job, const std::string& preset);
+  Outcome buzzer(Job& job, const std::string& melody);
+  Outcome dance(Job& job, const std::string& style);
+  Outcome nav_behavior(Job& job, const std::string& name);
+  Outcome schedule(Job& job, const srf::Json& task);
 
   // ---- 동작 (coordinator_steps.cpp) ----
-  Outcome navigate(const std::string& marker);
-  Outcome navigate_once(const srf::msgs::MapMarker& target, const std::string& marker);
-  Outcome vla(const srf::Json& step);
-  Outcome move_base(double meters, double degrees);  // 직진(m) 또는 제자리 회전(도, + = 왼쪽)
-  Outcome wait(double seconds);
+  Outcome navigate(Job& job, const std::string& marker);
+  Outcome navigate_once(Job& job, const srf::msgs::MapMarker& target, const std::string& marker);
+  Outcome vla(Job& job, const srf::Json& step);
+  Outcome move_base(Job& job, double meters, double degrees);  // 직진(m) 또는 제자리 회전(도, + = 왼쪽)
+  Outcome wait(Job& job, double seconds);
   bool switch_arm(bool manual);
   void halt();  // 바퀴 0 + vla/nav/pick stop (job 은 그대로)
-  std::string safety_stop_reason(bool moving) const;
-  void notify(const std::string& message, const std::string& melody);
+  std::string safety_stop_reason(const Job& job, bool moving) const;
+  void notify(Job& job, const std::string& message, const std::string& melody);
 
   // ---- 보고 ----
-  void report(const std::string& stage, srf::Json fields = srf::Json::object(), bool always = false);
-  srf::Json job_json() const;   // job_mutex_
-  srf::Json tree_json() const;  // job_mutex_ — job → 계획 → task → step(시도) · 이벤트 한 덩어리 트리
-  void publish_job();
-  void set_task_state(std::size_t index, const std::string& state, const std::string& error = {}, srf::Json detail = {});
+  void report(Job& job, const std::string& stage, srf::Json fields = srf::Json::object(), bool always = false);
+  srf::Json job_json(const Job& job) const;   // job.mutex
+  srf::Json work_json(const Job& job) const;  // job.mutex — Work 사슬: job → 계획 → task → step(시도마다) … work 안에 다음 Work
+  void publish_job();                         // 모든 job(실행 중 + 최근 끝난 것)을 [job, job, …] 한 덩어리로 coordinator/job 에
 
   // String action 에 goal 을 보내고 끝을 기다린다. 취소·시간 초과면 goal 을 취소하고 nullopt.
-  std::optional<srf::Json> call(StringClient& client, const srf::Json& goal, double timeout_s, std::string& error,
+  std::optional<srf::Json> call(Job& job, StringClient& client, const srf::Json& goal, double timeout_s, std::string& error,
                                 const std::function<void(const srf::Json&)>& feedback = {});
-  // 아무 action: 보내고 기다린다 (진행 중인 goal 은 emergency_stop 이 취소할 수 있게 기억)
+  // 아무 action: 보내고 기다린다 (진행 중인 goal 은 cancel_job/emergency_stop 이 취소할 수 있게 기억)
   //   stop_when: 참이 되면 goal 을 취소하고 error = stop_reason (정체 감시 같은 것)
   template <class Client, class Goal, class Feedback>
-  std::optional<srf::ActionResult> await_goal(Client& client, const Goal& goal, double timeout_s, std::string& error,
+  std::optional<srf::ActionResult> await_goal(Job& job, Client& client, const Goal& goal, double timeout_s, std::string& error,
                                               std::function<void(const Feedback&)> feedback,
                                               const std::function<bool()>& stop_when = {}, const std::string& stop_reason = {});
 
-  [[nodiscard]] bool cancelled() const { return cancel_.load(); }
+  [[nodiscard]] static bool cancelled(const Job& job) { return job.cancel.load(); }
 
   std::unique_ptr<StringClient> llm_plan_;
   std::unique_ptr<StringClient> vlm_step_;
@@ -169,31 +213,18 @@ class Coordinator final : public srf::Node {
 
   srf::Parameter<double> max_steps_;           // vision task 하나의 step 상한
   srf::Parameter<double> max_replans_;         // job 하나에서 다시 계획하는 횟수 상한
+  // 한 문장 안에서 자원이 안 겹치는 마지막 task 들을 동시에 한다. 기본 꺼짐 — 자원이 안 겹쳐도 "하고 나서" 처럼 순차를 뜻할 수 있어서
+  // 어느 것이 동시인지 말해 주는 방법(LLM 출력)이 정해질 때까지 켜지 않는다. 서로 다른 job 끼리의 병렬은 이것과 무관하게 항상 된다.
+  srf::Parameter<bool> parallel_tasks_;
   srf::Parameter<double> explore_max_seconds_;
   srf::Parameter<double> explore_observe_period_;
 
-  std::atomic<bool> cancel_{false};
-  std::mutex cancels_mutex_;
-  std::map<std::string, std::function<void()>> cancels_;  // 진행 중인 하위 goal id → 취소
-
-  // 지금 job (화면·feedback 용)
-  mutable std::mutex job_mutex_;
-  TaskHandle* current_ = nullptr;
-  std::string goal_id_;
-  std::string text_;
-  std::string job_state_ = "idle";
-  std::string model_;
-  std::string job_error_;
-  std::string answer_;
-  int replans_ = 0;
-  double job_started_ = 0.0, job_finished_ = 0.0;
-  std::vector<PlanRecord> plans_;
-  std::vector<TaskRecord> tasks_;
-  std::optional<std::size_t> current_task_;   // 지금 실행 중인 task 칸
-  std::vector<srf::Json> events_;             // retry · fallback · guard · replan · error · notice
-  std::string last_stage_;
-  std::chrono::steady_clock::time_point last_report_{};
-  // 지난 job 들 (LLM 의 작업 내역) — 오래된 것부터, 최대 kJobMemory
+  // 실행 중인 job 과 최근에 끝난 job (오래된 것부터). 끝난 것은 kRecentJobs 개까지만 남긴다.
+  std::mutex jobs_mutex_;
+  std::condition_variable jobs_cv_;               // 자원을 놓을 때
+  std::vector<std::shared_ptr<Job>> jobs_;
+  std::mutex publish_mutex_;                      // coordinator/job 을 만들어 내는 동안 (옛 스냅샷이 새것을 덮지 않게)
+  // 지난 job 들 (LLM 의 작업 내역) — 오래된 것부터, 최대 kJobMemory (jobs_mutex_)
   std::deque<srf::Json> past_jobs_;
 
   mutable std::mutex state_mutex_;
@@ -202,7 +233,6 @@ class Coordinator final : public srf::Node {
   bool markers_seen_ = false;
   double odom_x_ = 0.0, odom_y_ = 0.0, odom_yaw_ = 0.0;
   bool odom_seen_ = false;
-  double front_baseline_ = 0.0;  // job 시작 때 앞 라이다 (팔이 가리는 것은 장애물이 아니다)
 
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
@@ -212,11 +242,11 @@ class Coordinator final : public srf::Node {
 };
 
 template <class Client, class Goal, class Feedback>
-std::optional<srf::ActionResult> Coordinator::await_goal(Client& client, const Goal& goal, double timeout_s,
+std::optional<srf::ActionResult> Coordinator::await_goal(Job& job, Client& client, const Goal& goal, double timeout_s,
                                                          std::string& error,
                                                          std::function<void(const Feedback&)> feedback,
                                                          const std::function<bool()>& stop_when, const std::string& stop_reason) {
-  if (cancelled()) {
+  if (cancelled(job)) {
     error = "취소";
     return std::nullopt;
   }
@@ -229,12 +259,12 @@ std::optional<srf::ActionResult> Coordinator::await_goal(Client& client, const G
   }
   const std::string id = handle->goal_id();
   {
-    std::lock_guard<std::mutex> lock(cancels_mutex_);
-    cancels_[id] = [handle] { handle->cancel(); };
+    std::lock_guard<std::mutex> lock(job.cancels_mutex);
+    job.cancels[id] = [handle] { handle->cancel(); };
   }
-  const auto forget = [this, &id] {
-    std::lock_guard<std::mutex> lock(cancels_mutex_);
-    cancels_.erase(id);
+  const auto forget = [&job, &id] {
+    std::lock_guard<std::mutex> lock(job.cancels_mutex);
+    job.cancels.erase(id);
   };
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeout_s);
   while (true) {
@@ -245,10 +275,10 @@ std::optional<srf::ActionResult> Coordinator::await_goal(Client& client, const G
       if (result.status == srf::GoalStatus::Canceled) error = "취소";
       return result;
     }
-    if (cancelled() || (stop_when && stop_when()) || std::chrono::steady_clock::now() > deadline) {
+    if (cancelled(job) || (stop_when && stop_when()) || std::chrono::steady_clock::now() > deadline) {
       handle->cancel();
       forget();
-      error = cancelled()              ? "취소"
+      error = cancelled(job)              ? "취소"
               : (stop_when && stop_when()) ? stop_reason
                                            : client.name() + " 응답 없음 (" + std::to_string(static_cast<int>(timeout_s)) + " s)";
       return std::nullopt;

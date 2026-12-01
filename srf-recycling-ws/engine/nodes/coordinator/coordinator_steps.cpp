@@ -29,7 +29,7 @@ double wrap(double angle) { return std::atan2(std::sin(angle), std::cos(angle));
 }  // namespace
 
 // 한 번의 Nav2 이동. 25 s 동안 남은 거리가 0.15 m 도 안 줄면 정체 (길이 막혔다) → 취소하고 "정체" 로 돌려준다.
-Coordinator::Outcome Coordinator::navigate_once(const srf::msgs::MapMarker& target, const std::string& marker) {
+Coordinator::Outcome Coordinator::navigate_once(Job& job, const srf::msgs::MapMarker& target, const std::string& marker) {
   srf::msgs::nav2::NavigateToPoseGoal goal;
   goal.pose.header = srf::msgs::Header{now(), target.frame_id.empty() ? "map" : target.frame_id};
   goal.pose.pose = target.pose;
@@ -40,9 +40,9 @@ Coordinator::Outcome Coordinator::navigate_once(const srf::msgs::MapMarker& targ
     std::mutex mutex;
   };
   auto watch = std::make_shared<Watch>();
-  const auto result = await_goal<NavClient, srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback>(
+  const auto result = await_goal<NavClient, srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback>(job, 
       *nav_, goal, kNavTimeout, error,
-      [this, marker, watch](const srf::msgs::nav2::NavigateToPoseFeedback& feedback) {
+      [this, &job, marker, watch](const srf::msgs::nav2::NavigateToPoseFeedback& feedback) {
         {
           std::lock_guard<std::mutex> lock(watch->mutex);
           if (feedback.distance_remaining < watch->best - 0.15) {
@@ -50,7 +50,7 @@ Coordinator::Outcome Coordinator::navigate_once(const srf::msgs::MapMarker& targ
             watch->improved = std::chrono::steady_clock::now();
           }
         }
-        report("progress", make({{"navigate", marker}, {"remaining", feedback.distance_remaining}}));
+        report(job, "progress", make({{"navigate", marker}, {"remaining", feedback.distance_remaining}}));
       },
       [watch] {
         std::lock_guard<std::mutex> lock(watch->mutex);
@@ -68,7 +68,7 @@ Coordinator::Outcome Coordinator::navigate_once(const srf::msgs::MapMarker& targ
 }
 
 // 이동: 길이 막히면 (정체·실패) 뒤로 물러나고 방향을 틀어 경로를 다시 찾는다 (최대 3번). 물러날 때 라이다 뒤가 막혀 있으면 안전 정지.
-Coordinator::Outcome Coordinator::navigate(const std::string& requested) {
+Coordinator::Outcome Coordinator::navigate(Job& job, const std::string& requested) {
   srf::msgs::MapMarker target;
   std::string marker = requested;
   {
@@ -81,43 +81,43 @@ Coordinator::Outcome Coordinator::navigate(const std::string& requested) {
   }
   Outcome outcome;
   for (int attempt = 1; attempt <= 3; ++attempt) {
-    outcome = navigate_once(target, marker);
-    if (outcome.ok || cancelled()) return outcome;
+    outcome = navigate_once(job, target, marker);
+    if (outcome.ok || cancelled(job)) return outcome;
     if (attempt == 3) break;
-    event("retry", "이동 " + marker + " 막힘 (" + std::to_string(attempt) + "/3): " + outcome.error + " → 뒤로 물러나 방향을 바꿔 경로를 다시 찾는다",
+    event(job, "retry", "이동 " + marker + " 막힘 (" + std::to_string(attempt) + "/3): " + outcome.error + " → 뒤로 물러나 방향을 바꿔 경로를 다시 찾는다",
           make({{"marker", marker}}));
     // 뒤로 0.35 m (막혔던 쪽에서 빠져나온다) → 번갈아 ±70° 돌아 다른 쪽을 보게 한다 → 새 경로
-    const Outcome back = move_base(-0.35, 0.0);
-    if (!back.ok && !cancelled()) event("retry", "뒤로 물러나지 못했다: " + back.error);
-    if (cancelled()) break;
-    (void)move_base(0.0, attempt % 2 == 1 ? 70.0 : -70.0);
+    const Outcome back = move_base(job, -0.35, 0.0);
+    if (!back.ok && !cancelled(job)) event(job, "retry", "뒤로 물러나지 못했다: " + back.error);
+    if (cancelled(job)) break;
+    (void)move_base(job, 0.0, attempt % 2 == 1 ? 70.0 : -70.0);
   }
   return outcome;
 }
 
-Coordinator::Outcome Coordinator::vla(const srf::Json& step) {
+Coordinator::Outcome Coordinator::vla(Job& job, const srf::Json& step) {
   const std::string name = step["step"].as_string();
   if (name == "pick" && step["target_xyz"].as_array().size() != 3) return {false, "no_depth: 집을 물체의 3D 위치를 모른다", {}};
   std::string error;
-  const auto reply = call(*vla_, make({{"step", step}, {"instruction", ai::vla_instruction(step)}}), kVlaTimeout, error,
-                          [this](const srf::Json& feedback) { report("progress", make({{"vla", feedback}})); });
+  const auto reply = call(job, *vla_, make({{"step", step}, {"instruction", ai::vla_instruction(step)}}), kVlaTimeout, error,
+                          [this, &job](const srf::Json& feedback) { report(job, "progress", make({{"vla", feedback}})); });
   if (!reply) return {false, error, {}};
   if (!(*reply)["ok"].as_bool()) return {false, "vla: " + (*reply)["error"].as_string("실패"), {}};
   // 쥔 채 팔을 앞에 두면 라이다 앞을 가려 충돌 감시·Nav2 가 막힌다. 접으면 물체가 몸통에 닿는다 → vla 노드가 pick 끝에 팔을 위로 올린다.
   return {true, {}, *reply};
 }
 
-Coordinator::Outcome Coordinator::wait(double seconds) {
+Coordinator::Outcome Coordinator::wait(Job& job, double seconds) {
   const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(std::clamp(seconds, 0.0, 30.0));
   while (std::chrono::steady_clock::now() < until) {
-    if (cancelled()) return {false, "취소", {}};
+    if (cancelled(job)) return {false, "취소", {}};
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
   return {true, {}, {}};
 }
 
 // 직진(meters, - = 뒤로) 또는 제자리 회전(degrees, + = 왼쪽). odom 으로 재고, 2 s 동안 안 움직이면 막힌 것.
-Coordinator::Outcome Coordinator::move_base(double meters, double degrees) {
+Coordinator::Outcome Coordinator::move_base(Job& job, double meters, double degrees) {
   const bool turn = meters == 0.0;
   double x0 = 0.0, y0 = 0.0, yaw0 = 0.0;
   {
@@ -134,11 +134,11 @@ Coordinator::Outcome Coordinator::move_base(double meters, double degrees) {
   double best = 0.0;
   const auto stop = [this] { publish<srf::msgs::Twist>("cmd_vel_nav", srf::msgs::Twist{}); };
   while (true) {
-    if (cancelled()) {
+    if (cancelled(job)) {
       stop();
       return {false, "취소", {}};
     }
-    const std::string unsafe = safety_stop_reason(true);
+    const std::string unsafe = safety_stop_reason(job, true);
     if (!unsafe.empty()) {
       stop();
       return {false, "안전 정지: " + unsafe, {}};
@@ -186,14 +186,14 @@ bool Coordinator::switch_arm(bool manual) {
   }
 }
 
-std::string Coordinator::safety_stop_reason(bool moving) const {
+std::string Coordinator::safety_stop_reason(const Job& job, bool moving) const {
   srf::Json state;
   double baseline = 0.0;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     if (robot_context_.empty()) return {};
     state = srf::Json::parse(robot_context_).value_or(srf::Json());
-    baseline = front_baseline_;
+    baseline = job.front_baseline;
   }
   const auto text = [](double value) {
     char buffer[32];

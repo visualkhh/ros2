@@ -139,3 +139,21 @@ SRF_TEST(ai_rule_press_goes_to_panel_then_done) {
   const srf::Json pressed = J(R"([{"step":{"step":"press","button":"supply"},"ok":true}])");
   CHECK_EQ(std::string("done"), first_step(rule_steps(task, pressed, J(R"({"near":"call_panel_approach"})"))));
 }
+
+SRF_TEST(ai_resources_decide_what_can_run_together) {
+  const auto use = [](const char* json) { return srf_recycling_ws::ai::resources(srf::Json::parse(json).value_or(srf::Json())); };
+  using srf_recycling_ws::ai::conflicts;
+  const auto sort = use(R"({"task":"sort","target":"can"})");
+  const auto go = use(R"({"task":"go_to","place":"work_mat"})");
+  const auto beep = use(R"({"task":"buzzer","melody":"beep"})");
+  const auto fold = use(R"({"task":"arm_preset","preset":"stow"})");
+  const auto reply = use(R"({"task":"reply","text":"hi"})");
+  CHECK(!conflicts(sort, beep));    // 분리수거하며 노래는 된다
+  CHECK(!conflicts(go, beep));      // 이동하면서 비프음
+  CHECK(!conflicts(sort, reply));   // 말로 답하는 것은 아무것과도 안 겹친다
+  CHECK(conflicts(sort, go));       // 둘 다 바퀴·팔
+  CHECK(conflicts(go, fold));       // 이동 중에 팔을 움직이면 안 된다 (라이다를 가린다)
+  CHECK(conflicts(use(R"({"task":"stop"})"), beep));  // stop 은 전부와 겹친다 → 모두 멈춘다
+  CHECK(conflicts(use(R"({"task":"뭔지모름"})"), reply) == false);  // 자원이 없는 것과는 안 겹친다
+  CHECK(conflicts(use(R"({"task":"뭔지모름"})"), beep));            // 모르는 이름은 안전한 쪽(전부)
+}

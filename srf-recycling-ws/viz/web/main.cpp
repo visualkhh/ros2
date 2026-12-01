@@ -173,7 +173,8 @@ void register_arm_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
 //   prompt/submit  문장 → 작업 접수 (진행은 prompt/status 토픽, task·step 은 coordinator/job 토픽)
 //   prompt/preview 문장 → 실행 없이 계획 (LLM 이라 수 초~수십 초: 바로 {"pending":true} 로 답하고
 //                  결과는 이벤트 "prompt/preview" 로. RPC 는 워커 하나라 기다리면 비상 정지까지 밀린다)
-//   prompt/cancel  지금 작업만 취소 · prompt/stop 비상 정지 (작업 취소 + 바퀴·팔·VLA·Nav 정지)
+//   prompt/cancel  하던 작업 전부 취소 · prompt/cancel_goal 그 goal_id 의 작업 하나만 취소 (병렬로 도는 다른 작업은 계속)
+//   prompt/stop 비상 정지 (작업 취소 + 바퀴·팔·VLA·Nav 정지)
 void register_prompt_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
   const auto text_call = [&context](const std::string& service, const std::string& text) {
     srf::Json result = srf::Json::object();
@@ -201,6 +202,9 @@ void register_prompt_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
     srf::Json result = srf::Json::object();
     result["pending"] = true;
     return result;
+  });
+  rpc.add("prompt/cancel_goal", [text_call](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
+    return text_call("prompt/cancel_goal", params["goal_id"].as_string());
   });
   for (const char* service : {"prompt/cancel", "prompt/stop"}) {
     rpc.add(service, [&context, name = std::string(service)](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {

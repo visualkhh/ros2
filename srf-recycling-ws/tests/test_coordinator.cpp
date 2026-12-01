@@ -379,6 +379,13 @@ struct Cell {
   }
 };
 
+// job["work"] 의 Work 사슬(work 안에 다음 Work)을 시간순 한 줄로 편다.
+std::vector<const srf::Json*> chain(const srf::Json& job) {
+  std::vector<const srf::Json*> out;
+  for (const srf::Json* w = &job["work"]; w->is_object(); w = &(*w)["work"]) out.push_back(w);
+  return out;
+}
+
 bool has_event(const srf::Json& job, const std::string& kind) {
   for (const auto& e : job["events"].as_array()) {
     if (e["kind"].as_string() == kind) return true;
@@ -465,14 +472,18 @@ SRF_TEST(coordinator_replans_after_failure_and_reply_only_is_still_failure) {
   CHECK(status["answer"].as_string().find("꽉 찼어요") != std::string::npos);
   const auto& job = status["job"];
   CHECK(has_event(job, "replan"));
-  // 트리: job → 계획 두 개 (처음 · 재계획 #1), 첫 계획은 실패, 재계획 아래에 새 task
-  const auto& plans = job["tree"]["children"].as_array();
+  // Work 사슬: job → 계획(처음, 실패) → … → 재계획 #1 → 새 task
+  const auto work = chain(job);
+  std::vector<const srf::Json*> plans;
+  for (const auto* w : work) {
+    if ((*w)["type"].as_string() == "plan") plans.push_back(w);
+  }
+  CHECK_EQ(std::string("job"), (*work.at(0))["type"].as_string());
   CHECK_EQ(std::size_t{2}, plans.size());
-  CHECK_EQ(std::string("plan"), plans.at(0)["kind"].as_string());
-  CHECK_EQ(std::string("failed"), plans.at(0)["state"].as_string());
-  CHECK(plans.at(1)["text"].as_string().find("재계획 #1") != std::string::npos);
-  CHECK(plans.at(1)["detail"].as_string().find("bin_full") != std::string::npos);  // 재계획 이유
-  CHECK_EQ(std::string("task"), plans.at(1)["children"].as_array().at(0)["kind"].as_string());
+  CHECK_EQ(std::string("failed"), (*plans.at(0))["state"].as_string());
+  CHECK((*plans.at(1))["name"].as_string().find("재계획 #1") != std::string::npos);
+  CHECK((*plans.at(1))["detail"].as_string().find("bin_full") != std::string::npos);  // 재계획 이유
+  CHECK_EQ(std::string("task"), (*plans.at(1))["work"]["type"].as_string());  // 재계획 바로 다음 Work 가 새 task
   const auto& tasks = job["tasks"].as_array();
   CHECK_EQ(std::size_t{3}, tasks.size());
   CHECK_EQ(std::string("failed"), tasks.at(0)["state"].as_string());
@@ -517,19 +528,20 @@ SRF_TEST(coordinator_failed_pick_is_retried_from_fresh_observation) {
   CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "pick", "place"}));
   CHECK(has_event(status["job"], "retry"));
   CHECK_EQ(2, status["job"]["tasks"].as_array().at(0)["steps"].as_array().at(1)["attempt"].as_int());  // 같은 pick 두 번째
-  // 트리: 같은 pick 두 시도는 step 노드 하나 아래 시도 노드 둘 (실패 → 성공), 재시도 이벤트는 같은 task 아래
-  const auto& task_node = status["job"]["tree"]["children"].as_array().at(0)["children"].as_array().at(0);
-  bool saw_group = false, saw_event = false;
-  for (const auto& child : task_node["children"].as_array()) {
-    if (child["kind"].as_string() == "step" && child["children"].as_array().size() == 2) {
-      saw_group = true;
-      CHECK_EQ(std::string("failed"), child["children"].as_array().at(0)["state"].as_string());
-      CHECK_EQ(std::string("done"), child["children"].as_array().at(1)["state"].as_string());
-      CHECK_EQ(std::string("attempt"), child["children"].as_array().at(0)["kind"].as_string());
+  // Work 사슬: 같은 pick 두 시도는 step Work 둘 (실패 → 성공, attempt 1 → 2), 재시도 이벤트는 일어난 Work 의 events
+  bool saw_attempts = false, saw_event = false;
+  const auto work = chain(status["job"]);
+  for (std::size_t i = 0; i < work.size(); ++i) {
+    for (const auto& e : (*work[i])["events"].as_array()) saw_event = saw_event || e["kind"].as_string() == "retry";
+    if (i + 1 < work.size() && (*work[i])["type"].as_string() == "step" && (*work[i + 1])["type"].as_string() == "step" &&
+        (*work[i + 1])["attempt"].as_int() == 2) {
+      saw_attempts = true;
+      CHECK_EQ(1, (*work[i])["attempt"].as_int());
+      CHECK_EQ(std::string("failed"), (*work[i])["state"].as_string());
+      CHECK_EQ(std::string("done"), (*work[i + 1])["state"].as_string());
     }
-    saw_event = saw_event || child["kind"].as_string() == "event";
   }
-  CHECK(saw_group && saw_event);
+  CHECK(saw_attempts && saw_event);
   // 두 번째 vlm/step 은 실패한 pick 을 이력으로 받았다
   std::lock_guard<std::mutex> lock(vlm.mutex);
   CHECK(!vlm.goals.at(1)["history"].as_array().at(0)["ok"].as_bool(true));
@@ -713,20 +725,24 @@ SRF_TEST(prompt_input_keeps_job_history) {
   llm.set(R"([{"task":"go_to","place":"없는곳"}])");
   CHECK_EQ(std::string("failed"), run_prompt(cell.context, "없는 곳으로 가")["stage"].as_string());
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  // prompt/history = 요청한 순서(오래된 것 → 최신)의 Work 배열. 각 Work 는 job 하나의 실행 기록 전체.
   const srf::Json history =
       J(cell.context.services().call<srf::msgs::String, srf::msgs::String>("prompt/history", srf::msgs::String{}).data);
-  const auto& jobs = history["jobs"].as_array();
-  CHECK_EQ(std::size_t{2}, jobs.size());
-  if (jobs.size() == 2) {
-    CHECK_EQ(std::string("없는 곳으로 가"), jobs[0]["text"].as_string());  // 새 것부터
-    CHECK_EQ(std::string("failed"), jobs[0]["state"].as_string());
-    CHECK(!jobs[0]["error"].as_string().empty());
-    CHECK_EQ(std::string("done"), jobs[1]["state"].as_string());
-    CHECK_EQ(std::string("prompt"), jobs[1]["source"].as_string());
-    CHECK_EQ(std::string("buzzer melody=beep"), jobs[1]["tasks"].as_array().at(0)["text"].as_string());
-    CHECK(jobs[1]["finished"].as_double() >= jobs[1]["submitted"].as_double());
+  const auto& works = history.as_array();
+  CHECK_EQ(std::size_t{2}, works.size());
+  if (works.size() == 2) {
+    CHECK_EQ(std::string("job"), works[0]["type"].as_string());
+    CHECK_EQ(std::string("삐 해"), works[0]["name"].as_string());  // 먼저 요청한 것이 앞
+    CHECK_EQ(std::string("done"), works[0]["state"].as_string());
+    CHECK_EQ(std::string("없는 곳으로 가"), works[1]["name"].as_string());
+    CHECK_EQ(std::string("failed"), works[1]["state"].as_string());
+    CHECK(!works[1]["detail"].as_string().empty());  // 실패 이유
+    CHECK(works[0]["id"].as_string() != works[1]["id"].as_string());
+    // 지난 job 도 계층이 그대로 남아 있다: job → 계획 → task …
+    CHECK_EQ(std::string("plan"), works[0]["work"]["type"].as_string());
+    CHECK_EQ(std::string("task"), works[0]["work"]["work"]["type"].as_string());
+    CHECK_EQ(std::string("buzzer melody=beep"), works[0]["work"]["work"]["name"].as_string());
   }
-  CHECK_EQ(std::string(""), history["running"].as_string());
 }
 
 SRF_TEST(coordinator_explore_maps_and_marks_what_vlm_sees) {
@@ -873,7 +889,8 @@ SRF_TEST(coordinator_remember_place_then_go_to) {
   srf::Node viewer(context, "viewer");
   auto sub = viewer.subscribe<srf::msgs::String>("coordinator/job", [&](const srf::msgs::String& m) {
     std::lock_guard<std::mutex> lock(mutex);
-    job = J(m.data);
+    const srf::Json list = J(m.data);  // [job, …] (실행 중 + 최근 끝난 것)
+    if (!list.as_array().empty()) job = list.as_array().back();
   }, srf::QOS_LATCHED);
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
@@ -976,6 +993,117 @@ SRF_TEST(coordinator_cancel_stops_current_job_only) {
   // 취소·비상 정지 뒤에도 다음 계획은 된다
   CHECK((context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/stop", {}).success));
   CHECK(preview(context, "탐사해")["ok"].as_bool());
+}
+
+// prompt/history → [Work, …] (요청 순서)
+srf::Json history_of(srf::Context& context) {
+  return J(context.services().call<srf::msgs::String, srf::msgs::String>("prompt/history", srf::msgs::String{}).data);
+}
+
+// history 의 index 번째 job 이 state 가 될 때까지 (최대 seconds)
+bool history_state(srf::Context& context, std::size_t index, const std::string& state, double seconds = 4.0) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+  while (std::chrono::steady_clock::now() < deadline) {
+    const srf::Json history = history_of(context);
+    const auto& works = history.as_array();
+    if (works.size() > index && works[index]["state"].as_string() == state) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  return false;
+}
+
+SRF_TEST(coordinator_runs_unrelated_jobs_in_parallel_and_cancels_one_by_goal_id) {
+  srf::Context context;
+  FakeLlm llm(context, R"([{"task":"explore"}])");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context, 100);
+  FakeVlmDetect vlm(context);
+  FakeBuzzer buzzer(context);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.2}});
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const srf::Json first = J(context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"탐사해"}).data);
+  const std::string explore_goal = first["goal_id"].as_string();
+  CHECK(!explore_goal.empty());
+  CHECK(history_state(context, 0, "running"));  // 탐사 (바퀴·팔·지도) 가 도는 중에
+
+  // 노래(부저)는 자원이 안 겹친다 → 탐사를 멈추지 않고 같이 한다
+  llm.set(R"([{"task":"buzzer","melody":"beep"}])");
+  CHECK_EQ(std::string("done"), run_prompt(context, "삐 해")["stage"].as_string());
+  CHECK(buzzer.played("beep"));
+  CHECK(!explorer.cancelled.load());
+  {
+    const srf::Json history = history_of(context);  // [Work, Work] — 요청한 순서
+    const auto& works = history.as_array();
+    CHECK_EQ(std::size_t{2}, works.size());
+    if (works.size() == 2) {
+      CHECK_EQ(std::string("탐사해"), works[0]["name"].as_string());
+      CHECK_EQ(std::string("running"), works[0]["state"].as_string());  // 첫째는 아직 하는 중
+      CHECK_EQ(std::string("삐 해"), works[1]["name"].as_string());
+      CHECK_EQ(std::string("done"), works[1]["state"].as_string());
+    }
+  }
+
+  // goal_id 로 그 작업 하나만 취소한다. 끝난 것은 취소할 수 없다.
+  CHECK(J(context.services().call<srf::msgs::String, srf::msgs::String>("prompt/cancel_goal", srf::msgs::String{explore_goal}).data)["accepted"].as_bool());
+  for (int i = 0; i < 60 && !explorer.cancelled.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(explorer.cancelled.load());
+  CHECK(history_state(context, 0, "cancelled"));
+  CHECK(history_state(context, 1, "done"));  // 다른 작업은 그대로
+  CHECK(!J(context.services().call<srf::msgs::String, srf::msgs::String>("prompt/cancel_goal", srf::msgs::String{explore_goal}).data)["accepted"].as_bool());
+}
+
+SRF_TEST(coordinator_job_that_needs_the_same_resources_preempts_the_running_one) {
+  srf::Context context;
+  FakeLlm llm(context, R"([{"task":"explore"}])");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context, 100);
+  FakeVlmDetect vlm(context);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.2}});
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"탐사해"});
+  CHECK(history_state(context, 0, "running"));
+  // 또 탐사 = 같은 바퀴·팔 → 하던 것을 멈추고 새것을 한다 (예전의 선점과 같다)
+  (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"다시 탐사해"});
+  CHECK(history_state(context, 0, "cancelled"));
+  CHECK(explorer.cancelled.load());
+  CHECK(history_state(context, 1, "running"));
+  // 전부 취소
+  CHECK((context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("prompt/cancel", {}).success));
+  CHECK(history_state(context, 1, "cancelled"));
+}
+
+SRF_TEST(coordinator_runs_independent_tasks_of_one_sentence_together_when_enabled) {
+  srf::Context context;
+  FakeLlm llm(context, R"([{"task":"explore"},{"task":"buzzer","melody":"beep"}])");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context, 6);
+  FakeVlmDetect vlm(context);
+  FakeBuzzer buzzer(context);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.2}, {"parallel_tasks", true}});
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  CHECK_EQ(std::string("done"), run_prompt(context, "탐사하며 노래해")["stage"].as_string());
+  CHECK(buzzer.played("beep"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const srf::Json history = history_of(context);
+  const auto& works = history.as_array();
+  CHECK_EQ(std::size_t{1}, works.size());
+  if (works.size() == 1) {
+    // job → 계획 → work 가 배열 = 같이 한 task 둘
+    const srf::Json& plan = works[0]["work"];
+    CHECK_EQ(std::string("plan"), plan["type"].as_string());
+    CHECK(plan["work"].is_array());
+    CHECK_EQ(std::size_t{2}, plan["work"].as_array().size());
+    if (plan["work"].as_array().size() == 2) {
+      CHECK_EQ(std::string("task"), plan["work"].as_array().at(0)["type"].as_string());
+      CHECK_EQ(std::string("buzzer melody=beep"), plan["work"].as_array().at(1)["name"].as_string());
+    }
+  }
 }
 
 SRF_TEST(coordinator_stop_during_drive_reports_cancelled) {

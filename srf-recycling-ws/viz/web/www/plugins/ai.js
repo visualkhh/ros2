@@ -92,8 +92,38 @@ function renderJob(list, tasks) {
   });
 }
 
-// ---- 트리: job → 계획(처음·재계획) → task → step(여러 시도는 시도 노드) + 이벤트 ----
-const KIND_LABEL = { job: 'JOB', plan: '계획', task: 'task', step: '', attempt: '', event: '' };  // step·시도는 아이콘으로 (좁은 패널에서 글이 줄바꿈되지 않게)
+// ---- 실행 기록: coordinator/job.work = Work 사슬 (work 안에 다음 Work). 화면에서는 type 깊이(job > plan > task > step)로 묶는다 ----
+const KIND_LABEL = { job: 'JOB', plan: '계획', task: 'task', step: '', event: '' };  // step 은 아이콘으로 (좁은 패널에서 글이 줄바꿈되지 않게)
+const RANK = { job: 0, plan: 1, task: 2, step: 3 };
+
+// 사슬이 길어도(step 이 수십 개여도) 계단처럼 들여쓰지 않는다.
+// work 가 배열이면 병렬 가지다 — 가지마다 같은 자리에서 시작해 따로 그리고 '병렬' 태그를 단다.
+function workTree(root) {
+  if (!root || !root.type) return null;
+  const toNode = (w, parallel) => ({
+    ...w, kind: w.type, text: w.name, parallel,
+    children: (w.events || []).map((e, i) => ({ id: `${w.id}.e${i}`, kind: 'event', text: e.message, state: e.kind, started: e.t, children: [] })),
+  });
+  const top = toNode(root, false);
+  const walk = (first, stack, parallel) => {
+    for (let w = first; w; w = w.work) {
+      if (Array.isArray(w)) {  // 병렬: 각 가지는 지금 자리에서 따로 시작한다
+        for (const branch of w) walk(branch, stack.slice(), true);
+        return;
+      }
+      while (stack.length > 1 && RANK[stack[stack.length - 1].type] >= RANK[w.type]) stack.pop();
+      const node = toNode(w, parallel && RANK[w.type] === RANK.task);
+      parallel = false;  // 태그는 가지의 첫 task 에만 (그 뒤에 이어진 것은 병렬이 아니다)
+      stack[stack.length - 1].children.push(node);
+      stack.push(node);
+    }
+  };
+  walk(root.work, [top], false);
+  const byTime = (n) => { n.children.sort((a, b) => (a.started || 0) - (b.started || 0)); n.children.forEach(byTime); };
+  byTime(top);
+  return top;
+}
+
 const TREE_ICON = { ...ICON, planning: '…', queued: '⏳', retry: '↻', fallback: '⇄', guard: '⛔', error: '✗', replan: '↺', notice: '🔔' };
 const TREE_COLOR = { ...COLOR, planning: 'var(--warn)', retry: 'var(--warn)', fallback: 'var(--warn)', guard: 'var(--bad)', error: 'var(--bad)',
                      replan: 'var(--accent)', notice: 'var(--text)', replaced: 'var(--muted)' };
@@ -117,8 +147,8 @@ function treeLine(node) {
   row.append(text);
   if (node.kind === 'event') return row;
   if (node.node) row.append(tag(node.node));
+  if (node.parallel) row.append(tag('병렬', 'var(--accent)'));
   if (node.attempt > 1 && node.kind === 'step') row.append(tag(`${node.attempt}번 시도`, 'var(--warn)'));
-  if (node.kind === 'attempt') row.append(tag(`시도 ${node.attempt}`, 'var(--warn)'));
   if (node.source && !['model', 'direct'].includes(node.source)) {
     row.append(tag(node.source, node.source === 'rule_fallback' ? 'var(--warn)' : undefined));
   }
@@ -127,6 +157,30 @@ function treeLine(node) {
   const detail = typeof node.detail === 'string' ? node.detail : node.detail?.error || node.detail?.answer || '';
   if (detail) row.append(element('span', 'muted', `· ${String(detail).slice(0, 140)}`));
   return row;
+}
+
+// job 여럿(동시에 도는 것 포함)을 새 것부터. 하는 중인 job 에는 그 작업만 취소하는 버튼.
+function renderJobTrees(container, jobs, openMap, onCancel) {
+  container.replaceChildren();
+  if (!jobs.length) {
+    container.append(element('div', 'muted', '-'));
+    return;
+  }
+  for (const job of jobs.slice().reverse()) {
+    const box = element('div');
+    box.style.cssText = 'border-bottom:1px solid var(--line); padding:2px 0 4px;';
+    const tree = element('div');
+    renderTree(tree, workTree(job.work), openMap);
+    box.append(tree);
+    if (!FINAL.has(job.state) && job.goal_id) {
+      const cancel = element('button', '', '이 작업만 취소');
+      cancel.type = 'button';
+      cancel.style.cssText = 'font-size:11px; padding:1px 6px; margin:2px 0 0 14px;';
+      cancel.addEventListener('click', () => onCancel(job.goal_id));
+      box.append(cancel);
+    }
+    container.append(box);
+  }
 }
 
 function renderTree(container, root, openMap) {
@@ -431,9 +485,18 @@ export function init(host) {
       setLevel(reply, `${label} RPC 실패: ${error.message}`, 'bad');
     }
   };
+  const cancelGoal = async (goalId) => {
+    try {
+      const result = await host.rpc('prompt/cancel_goal', { goal_id: goalId });
+      const ok = result.accepted === true;
+      setLevel(reply, `작업 취소: ${ok ? goalId : (result.error || '실패')}`, ok ? 'ok' : 'warn');
+    } catch (error) {
+      setLevel(reply, `작업 취소 RPC 실패: ${error.message}`, 'bad');
+    }
+  };
   button(controls, '미리 보기', () => preview(input.value.trim()));
   button(controls, '실행', () => submit(input.value.trim()), 'primary');
-  button(controls, '작업 취소', () => trigger('prompt/cancel', '작업 취소'));
+  button(controls, '전부 취소', () => trigger('prompt/cancel', '전부 취소'));
   button(controls, '비상 정지', () => trigger('prompt/stop', '비상 정지'), 'danger');
   button(previewButtons, '이대로 실행', () => submit(previewText), 'primary');
   button(previewButtons, '닫기', () => { previewBox.style.display = 'none'; });
@@ -457,13 +520,17 @@ export function init(host) {
 
   // ---- 토픽 ----
   host.onTopic('coordinator/job', (message) => {
-    let job;
-    try { job = JSON.parse(message.data); } catch { return; }
-    if (!job.goal_id) return;
+    let jobs;
+    try { jobs = JSON.parse(message.data); } catch { return; }
+    if (!Array.isArray(jobs)) jobs = jobs && jobs.goal_id ? [jobs] : [];  // 예전 모양(job 하나)도 받는다
+    // 위쪽 요약은 하는 중인 것 중 가장 최근 것 (없으면 가장 최근 것)
+    const running = jobs.filter((j) => !FINAL.has(j.state));
+    const job = running.length ? running[running.length - 1] : jobs[jobs.length - 1];
+    if (!job) return;
     activeGoal = job.goal_id;
-    jobHead.textContent = job.text || '-';
+    jobHead.textContent = (running.length > 1 ? `${running.length}개 동시에 · ` : '') + (job.text || '-');
     setLevel(stateRow, STAGES[job.state] || job.state || '-', LEVEL[job.state] || (FINAL.has(job.state) ? '' : 'warn'));
-    renderTree(jobList, job.tree, openMap);
+    renderJobTrees(jobList, jobs, openMap, cancelGoal);
     const active = job.active;
     setLevel(activeRow, active ? [active.node, active.step, seconds(active.since), active.progress ? progressText(active.progress) : '']
       .filter(Boolean).join(' · ') : '-', active ? 'warn' : '');
