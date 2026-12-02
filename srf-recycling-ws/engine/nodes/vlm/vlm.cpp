@@ -459,6 +459,7 @@ srf::Json Vlm::observation(const srf::msgs::Image& image) {
     const auto t = tf_buffer_.lookup_transform("map", "base_footprint", std::nullopt, 0.2);
     double best = 0.35;  // 이보다 멀면 "어느 마커 앞도 아니다"
     for (const auto& m : markers.markers) {
+      if (m.kind == "dynamic") continue;  // 본 물체(seen_*)는 "어디 앞"이 아니다 — 학습 때 못 본 값이라 모델이 빈 답을 낸다
       const double d = std::hypot(m.pose.position.x - t.transform.translation.x, m.pose.position.y - t.transform.translation.y);
       if (d < best) {
         best = d;
@@ -511,8 +512,12 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
     if (answer) {
       out["answer"] = *answer;
       if (auto parsed = ai::parse_steps(*answer, error)) {
-        steps = *parsed;
-        source = "model";
+        if (const auto bad = ai::inconsistent(parsed->as_array().front(), history, obs)) {
+          error = "모델 답이 상태와 맞지 않는다: " + *bad;  // → 아래에서 규칙으로 대신한다
+        } else {
+          steps = *parsed;
+          source = "model";
+        }
       }
     }
     if (steps.is_null()) {

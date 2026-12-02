@@ -187,6 +187,25 @@ srf::Json step_samples(const srf::msgs::MapMarkers& markers, const srf::msgs::Po
   } else {
     out.push(sample(task, srf::Json::array(), ""));  // 처음: 매트로 (where=here 면 바로 고르기)
   }
+  {
+    // 상태 구멍 메우기: 위 상황은 로봇 자세로 정해져 "쥔 채" 샘플이 바구니 앞에만 있었다. 실제 실행에서는 어느 자리에서든
+    // (near 가 start · work_mat · none ...) 쥔 직후·이동 성공 직후·넣은 직후가 온다 → 자세와 상관없이 세 가지를 본다.
+    const std::string c = categories[rng() % 3];
+    srf::Json history = srf::Json::array();
+    history.push(done(to_mat));
+    history.push(done(step({{"step", "pick"}, {"category", c}, {"bbox", srf::Json::parse("[400,500,450,560]").value()}})));
+    const double r = u(rng);
+    if (r < 0.5) {  // 쥔 직후 → 바구니로 이동
+      out.push(sample(task, history, c));
+    } else if (r < 0.75) {  // 바구니로 이동이 성공(Nav 는 마커에서 떨어져 서기도 한다) → 넣기
+      history.push(done(step({{"step", "navigate"}, {"marker", "bin_" + c + "_approach"}})));
+      out.push(sample(task, history, c));
+    } else {  // 넣은 직후 → 다음 물체 (where=here 면 끝)
+      history.push(done(step({{"step", "navigate"}, {"marker", "bin_" + c + "_approach"}})));
+      history.push(done(step({{"step", "place"}, {"bin", "bin_" + c}})));
+      out.push(sample(task, history, ""));
+    }
+  }
   if (u(rng) < 0.1) {
     out.push(sample(step({{"task", "press"}, {"button", u(rng) < 0.5 ? "supply" : "empty"}}), srf::Json::array(), ""));
   }

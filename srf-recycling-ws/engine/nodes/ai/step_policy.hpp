@@ -27,6 +27,10 @@ std::string step_prompt(const srf::Json& task, const srf::Json& history, const s
 // VLM 답 → step 목록 (검사까지). {"steps":[...]} 또는 [...] 를 받는다. 틀리면 nullopt + error
 std::optional<srf::Json> parse_steps(const std::string& answer, std::string& error);
 
+// 모델이 고른 첫 step 이 지금 상태와 모순이면 이유, 아니면 nullopt (쥐고 있는데 pick·wait·다른 바구니 place, 안 쥐고 place 등).
+// vlm 노드가 모델 답을 쓰기 전에 걸러 규칙으로 대신하는 데 쓴다.
+std::optional<std::string> inconsistent(const srf::Json& first, const srf::Json& history, const srf::Json& observation);
+
 // 규칙 정책: 같은 입력 → 다음 step 목록 (첫 것만 실행된다). 학습 전 대체이자 학습 라벨.
 srf::Json rule_steps(const srf::Json& task, const srf::Json& history, const srf::Json& observation);
 

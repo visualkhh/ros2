@@ -157,3 +157,23 @@ SRF_TEST(ai_resources_decide_what_can_run_together) {
   CHECK(conflicts(use(R"({"task":"뭔지모름"})"), reply) == false);  // 자원이 없는 것과는 안 겹친다
   CHECK(conflicts(use(R"({"task":"뭔지모름"})"), beep));            // 모르는 이름은 안전한 쪽(전부)
 }
+
+SRF_TEST(ai_inconsistent_rejects_steps_that_contradict_state) {
+  using srf_recycling_ws::ai::inconsistent;
+  srf::Json obs = srf::Json::object();
+  obs["near"] = "work_mat_approach";
+  const srf::Json holding_pet = J(R"([{"step":{"step":"pick","category":"pet","bbox":[0,0,10,700]},"ok":true}])");
+  // 쥐고 있는데 wait · pick · 다른 바구니 · 이동 없이 place → 모순
+  CHECK(inconsistent(J(R"({"step":"wait","seconds":0.5,"reason":"look_again"})"), holding_pet, obs).has_value());
+  CHECK(inconsistent(J(R"({"step":"pick","category":"can","bbox":[0,0,10,700]})"), holding_pet, obs).has_value());
+  CHECK(inconsistent(J(R"({"step":"place","bin":"bin_paper"})"), holding_pet, obs).has_value());
+  CHECK(inconsistent(J(R"({"step":"place","bin":"bin_pet"})"), holding_pet, obs).has_value());  // 바구니 앞이 아님
+  // 맞는 것: 바구니로 이동, 도착 뒤 같은 바구니 place
+  CHECK(!inconsistent(J(R"({"step":"navigate","marker":"bin_pet_approach"})"), holding_pet, obs).has_value());
+  obs["near"] = "bin_pet_approach";
+  CHECK(!inconsistent(J(R"({"step":"place","bin":"bin_pet"})"), holding_pet, obs).has_value());
+  // 안 쥐었는데 place → 모순, pick 은 괜찮다
+  const srf::Json empty = srf::Json::array();
+  CHECK(inconsistent(J(R"({"step":"place","bin":"bin_pet"})"), empty, obs).has_value());
+  CHECK(!inconsistent(J(R"({"step":"pick","category":"pet","bbox":[0,0,10,700]})"), empty, obs).has_value());
+}

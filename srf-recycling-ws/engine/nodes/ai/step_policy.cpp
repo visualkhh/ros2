@@ -236,6 +236,22 @@ std::optional<srf::Json> parse_steps(const std::string& answer, std::string& err
   return list;
 }
 
+std::optional<std::string> inconsistent(const srf::Json& first, const srf::Json& history, const srf::Json& observation) {
+  const std::string name = first["step"].as_string();
+  const std::string held = holding_of(history, observation);
+  if (!held.empty()) {
+    if (name == "pick" || name == "wait") return "쥐고 있는데(" + held + ") " + name;
+    if (name == "place") {
+      const std::string bin = "bin_" + held;
+      if (first["bin"].as_string() != bin) return "쥔 것(" + held + ")과 다른 바구니 " + first["bin"].as_string();
+      if (!arrived(history, observation, bin + "_approach")) return "바구니 앞에 가지 않고 place";
+    }
+  } else if (name == "place") {
+    return "쥔 것이 없는데 place";
+  }
+  return std::nullopt;
+}
+
 srf::Json rule_steps(const srf::Json& task, const srf::Json& history, const srf::Json& observation) {
   const std::string name = task["task"].as_string();
   if (name == "sort") return sort_steps(task, history, observation);
