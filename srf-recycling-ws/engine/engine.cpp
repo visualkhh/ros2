@@ -54,7 +54,7 @@
 #include "nodes/pick_place/pick_place_node.hpp"
 #include "nodes/prompt_input/prompt_input.hpp"
 #include "nodes/robot_status/robot_status.hpp"
-#include "nodes/resource_monitor/resource_monitor.hpp"
+#include "srf/nodes/resource_monitor.hpp"
 #include "nodes/vla/vla.hpp"
 #include "nodes/vlm/vlm.hpp"
 #include "sensors/lds03/lds03_sensor.hpp"
@@ -233,7 +233,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     status_ = std::make_unique<RobotStatus>(context_, opencr_, lidar_);
   }
   if (options_.enable_resource_monitor) {
-    resource_monitor_ = std::make_unique<ResourceMonitor>(context_, "diagnostics", options_.resource_period);
+    resource_monitor_ = std::make_unique<srf::nodes::ResourceMonitor>(context_, "diagnostics", options_.resource_period);
   }
   // 사람 문장 → prompt_input → coordinator → llm/plan(task 목록) → vlm/step(step) → vla/execute(행동) · Nav · map_marker
   if (options_.enable_llm) {

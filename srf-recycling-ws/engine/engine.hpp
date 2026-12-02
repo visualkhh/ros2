@@ -18,6 +18,7 @@ class SensorManager;
 namespace srf::nodes {
 class Cartographer;
 class Ekf;
+class ResourceMonitor;  // 장비 CPU·RAM·GPU → diagnostics
 class FrontierExplorer;
 class MapCatalog;
 class Scheduler;
@@ -54,7 +55,6 @@ class Lds03Sensor;
 class RealSenseSensor;
 class PiCameraSensor;
 class RobotStatus;
-class ResourceMonitor;
 class Llm;
 class Coordinator;
 class PromptInput;
@@ -191,7 +191,7 @@ class Engine {
   std::unique_ptr<RealSenseSensor> camera_sensor_;
   std::unique_ptr<PiCameraSensor> pi_camera_sensor_;
   std::unique_ptr<RobotStatus> status_;
-  std::unique_ptr<ResourceMonitor> resource_monitor_;
+  std::unique_ptr<srf::nodes::ResourceMonitor> resource_monitor_;
   std::unique_ptr<Llm> llm_;
   std::unique_ptr<Coordinator> coordinator_;
   std::unique_ptr<PromptInput> prompt_input_;

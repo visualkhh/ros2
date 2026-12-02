@@ -20,7 +20,6 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/main.cpp
   engine/engine.cpp
   engine/nodes/robot_status/robot_status.cpp
-  engine/nodes/resource_monitor/resource_monitor.cpp
   engine/nodes/llm/llm.cpp
   engine/nodes/coordinator/coordinator.cpp
   engine/nodes/prompt_input/prompt_input.cpp
@@ -276,8 +275,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     simulator/panels/cell_panel.cpp
     engine/engine.cpp
     engine/nodes/robot_status/robot_status.cpp
-    engine/nodes/resource_monitor/resource_monitor.cpp
-    engine/nodes/llm/llm.cpp
+      engine/nodes/llm/llm.cpp
   engine/nodes/coordinator/coordinator.cpp
   engine/nodes/prompt_input/prompt_input.cpp
     engine/nodes/llm/llm_client.cpp
@@ -369,9 +367,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_vlm_context.cpp
     tests/test_ai.cpp
     tests/test_pi_camera.cpp
-    tests/test_resource_monitor.cpp
-    engine/nodes/resource_monitor/resource_monitor.cpp
-    engine/hardwares/picamera/pi_camera.cpp
+      engine/hardwares/picamera/pi_camera.cpp
     engine/nodes/llm/llm.cpp
     engine/nodes/llm/llm_client.cpp
     engine/nodes/coordinator/coordinator.cpp
