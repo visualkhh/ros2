@@ -180,7 +180,7 @@ export function init(host) {
 
   // ---- VLM 검출 박스: vlm/objects 의 bbox(0~1000, 영상 가로세로를 1000 으로 본 값) ----
   const BOX_COLOR = { can: '#ff5a4e', pet: '#4ea8ff', paper: '#54d18c' };
-  const BOX_TTL_MS = 8000;  // 이보다 오래된 검출은 그리지 않는다 (vlm/objects 는 래치라 마지막 값이 남아 있다)
+  const BOX_TTL_MS = 2500;  // 검출은 몇 백 ms 걸리고 그동안 로봇이 움직여서, 오래된 박스는 지금 영상과 어긋난다 — 짧게만 보인다
   let detections = { image: COLOR_TOPIC, objects: [], received: 0 };
 
   function roundRect(ctx, x, y, w, h, r) {

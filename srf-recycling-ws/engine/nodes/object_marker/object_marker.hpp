@@ -33,6 +33,11 @@ class ObjectMarkers final : public srf::Node {
     std::string depth_topic = "camera/depth/image_rect_raw";
     double depth_hfov_deg = 87.0;
     double depth_vfov_deg = 58.0;
+    // "보여야 하는 자리를 봤는데 없다"를 판단하는 카메라 (VLM 이 보는 카메라). 기본은 D435 color.
+    std::string view_frame = "camera_color_optical_frame";
+    double view_slope_x = 0.55, view_slope_y = 0.27;  // tan(수평·수직 반화각)
+    double view_near = 0.3, view_far = 1.6;           // 믿고 "없다"고 셀 수 있는 거리 (m)
+    bool vision_removal_always = false;               // true 면 depth 가 있어도 영상으로 센다 (Pi 카메라 VLM)
   };
   explicit ObjectMarkers(srf::Context& context) : ObjectMarkers(context, Camera{}) {}
   ObjectMarkers(srf::Context& context, Camera camera, std::map<std::string, srf::ParamValue> parameters = {});

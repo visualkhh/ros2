@@ -105,7 +105,7 @@ SRF로 만드는 미션 워크스페이스. 로봇이 작업 영역의 캔·페�
 - 텍스처(UV)·픽셀 음영(부드러운 법선, 금속 광택)·투명(페트병·유리·비닐)·접지 그림자·2×2 슈퍼샘플링·멀티스레드·센서 잡음
 - 텍스처는 Qt로 절차 생성 (`simulator/render/textures.cpp`): 콘크리트·에폭시·골판·브랜드 라벨(한글)·표지판·형광 조끼·베일 등. 외부 이미지 없음, 같은 이름이면 같은 그림
 - 로봇은 URDF 메시를 관절 FK로 (팔·그리퍼가 카메라에 보인다). URDF의 `end_effector_link` 빨간 표시 상자는 실물에 없어서 뺀다
-- 카메라: `camera/color/image_raw`(RGB8), `camera/depth/image_rect_raw`(16UC1 mm), 기본 424×240 @ 5 Hz, 수평 69°, `--no-noise`가 아니면 깊이 σ 5 mm·영상 잡음
+- 카메라: `camera/color/image_raw`(RGB8), `camera/depth/image_rect_raw`(16UC1 mm), 기본 424×240 @ 10 Hz (depth 212×120), 수평 69°, `--no-noise`가 아니면 깊이 σ 5 mm·영상 잡음
 
 | 진실 화면 (`./run-simulator.sh`) | 팔을 내린 카메라 | 사람 눈높이 |
 |---|---|---|

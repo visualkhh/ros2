@@ -8,9 +8,13 @@
   GET  /health      {"ok":true,"model":...,"name":...,"models":[...]}
   GET  /models      {"ok":true,"models":[...],"name":...}
   POST /query       {"image_b64","encoding","width","height","question"} → {"ok":true,"answer":...}
+                    "List every object you can see ..." (detect) 질문은 작은 검출기(ml/detector, artifacts/models/detector/*)가 답한다 —
+                    VLM 이 글자로 내는 bbox 는 IoU 가 낮아서. 검출기가 없으면(또는 SRF_RECYCLING_WS_DETECTOR=0) VLM 이 답한다.
   POST /model       {"name":"v3-onnx"} → 그 폴더의 ONNX로 교체
 """
 import argparse
+import math
+import os
 import time
 import base64
 import io
@@ -39,6 +43,57 @@ def image_from(payload):
         return Image.open(io.BytesIO(raw)).convert("RGB")
     array = np.frombuffer(raw, dtype=np.uint8).reshape(int(payload["height"]), int(payload["width"]), 3)
     return Image.fromarray(array[:, :, ::-1] if encoding == "bgr8" else array, "RGB")
+
+
+class Detector:
+    """ml/detector/train.py 가 만든 CenterNet 식 검출기 (ONNX, CPU). detect 질문에 VLM 대신 같은 JSON 으로 답한다."""
+
+    def __init__(self, folder, threshold=0.4):
+        import onnxruntime as ort
+        meta = json.loads((Path(folder) / "classes.json").read_text())
+        self.classes, self.width, self.height = meta["classes"], int(meta["width"]), int(meta["height"])
+        self.threshold = threshold
+        self.session = ort.InferenceSession(str(Path(folder) / "detector.onnx"), providers=["CPUExecutionProvider"])
+        self.name = Path(folder).name
+
+    def answer(self, image):
+        x = np.asarray(image.resize((self.width, self.height), Image.BILINEAR), dtype=np.float32).transpose(2, 0, 1)[None] / 255.0
+        heat, size, offset = (t[0] for t in self.session.run(None, {"image": x}))
+        classes, gh, gw = heat.shape
+        pad = np.pad(heat, ((0, 0), (1, 1), (1, 1)), constant_values=0.0)
+        local_max = np.max([pad[:, dy:dy + gh, dx:dx + gw] for dy in range(3) for dx in range(3)], axis=0)
+        peaks = np.where(heat >= local_max, heat, 0.0)
+        flat = np.argsort(peaks.ravel())[::-1][:20]
+        found = []
+        for k in flat:
+            score = float(peaks.ravel()[k])
+            if score < self.threshold:
+                break
+            c, rem = divmod(int(k), gh * gw)
+            iy, ix = divmod(rem, gw)
+            w, h = float(size[0, iy, ix]), float(size[1, iy, ix])
+            cx, cy = (ix + float(offset[0, iy, ix])) / gw, (iy + float(offset[1, iy, ix])) / gh
+            box = [max(0.0, cx - w / 2), max(0.0, cy - h / 2), min(1.0, cx + w / 2), min(1.0, cy + h / 2)]
+            category, label = self.classes[c].split("/", 1)
+            found.append({"category": category, "label": label, "bbox": [int(math.floor(v * 1000 + 0.5)) for v in box]})
+        found.sort(key=lambda o: o["bbox"][0])
+        return json.dumps(found, separators=(",", ":"))
+
+
+def find_detector():
+    """artifacts/models/detector 아래 가장 최근 폴더 (SRF_RECYCLING_WS_DETECTOR=0 이면 끈다, ..._DETECTOR_DIR 로 지정)."""
+    if os.environ.get("SRF_RECYCLING_WS_DETECTOR", "1") == "0":
+        return None
+    explicit = os.environ.get("SRF_RECYCLING_WS_DETECTOR_DIR")
+    if explicit:
+        return Detector(explicit)
+    root = ROOT / "artifacts" / "models" / "detector"
+    folders = sorted((d for d in root.glob("*/") if (d / "detector.onnx").exists()), key=lambda d: d.stat().st_mtime, reverse=True) if root.exists() else []
+    return Detector(folders[0]) if folders else None
+
+
+def is_detect_question(question):
+    return "List every object you can see" in question
 
 
 def is_onnx(path):
@@ -169,6 +224,7 @@ refresh().catch(e => { status.textContent = `오류: ${e}`; });
 
 class Handler(BaseHTTPRequestHandler):
     state = None
+    detector = None
 
     def reply(self, status, body):
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -215,8 +271,12 @@ class Handler(BaseHTTPRequestHandler):
                 started = time.time()
                 server_log.log("vlm_server", "REQUEST", path=self.path, question=question,
                                image={"size": list(image.size), "encoding": payload.get("encoding")}, model=self.state.name)
-                text = self.state.generate(image, question)
-                server_log.log("vlm_server", "RESPONSE", path=self.path, answer=text, ms=round((time.time() - started) * 1000))
+                if self.detector is not None and is_detect_question(question):
+                    text = self.detector.answer(image)
+                else:
+                    text = self.state.generate(image, question)
+                server_log.log("vlm_server", "RESPONSE", path=self.path, answer=text, ms=round((time.time() - started) * 1000),
+                               by=self.detector.name if self.detector is not None and is_detect_question(question) else self.state.name)
                 self.reply(200, {"ok": True, "answer": text})
             elif self.path == "/model":
                 name = str(payload.get("name", "")).strip()
@@ -259,6 +319,8 @@ def main():
             device = "cpu"
     state = VlmModel(args.onnx or args.model, device=device, threads=args.threads)
     Handler.state = state
+    Handler.detector = find_detector()
+    print(f"[vlm serve] detector → {Handler.detector.name if Handler.detector else '없음 (VLM 이 detect 에도 답한다)'}", flush=True)
     print(f"[vlm serve] {state.label} → http://{args.host}:{args.port}/query  "
           f"(models: http://{args.host}:{args.port}/)", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()

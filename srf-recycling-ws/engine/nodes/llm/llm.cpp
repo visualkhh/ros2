@@ -49,10 +49,10 @@ std::string encode_image(const srf::msgs::Image& image) {
 
 constexpr const char* kRole =
     R"(You are the task planner of a mobile manipulator robot (TurtleBot3 Waffle Pi base + OpenMANIPULATOR-X arm +
-RealSense D435 camera) working in a recycling facility. The user speaks Korean or English.
+RealSense D435 + Raspberry Pi cameras) working in a small closed recycling-sorting maze (no workers, no call panel). The user speaks Korean or English.
 Turn the user's request into an ordered list of tasks from the task list below. Fill each task's arguments.
 - Use as few tasks as possible. Several tasks only when the user asks for several things in order.
-- "vision" tasks (sort, press) are carried out step by step by a vision model; just name them.
+- "vision" tasks (sort) are carried out step by step by a vision model; just name them.
 - A condition "~면" (if/when something happens, e.g. 통이 꽉 차면) is not a time: sort when_bin_full=request_empty.
 - A clock time (N분 뒤에, N시에, 매일, 매주, 평일, N분마다) → schedule_add; command = the rest as a natural Korean sentence.
 - Questions, greetings, and anything no task can do → reply with a short answer in the user's language.
@@ -68,6 +68,7 @@ std::string plan_system_prompt(const srf::Json& robot_context) {
   std::ostringstream out;
   out << kRole << "\n\n## Tasks\n";
   for (const auto& task : ai::task_vocabulary().as_array()) {
+    if (task["name"].as_string() == "press") continue;  // 이 미로에는 호출 버튼·작업자가 없다 (press 는 계획에 쓰지 않는다)
     out << "- " << task["name"].as_string() << " [" << task["kind"].as_string() << "]: " << task["description"].as_string();
     if (!task["args"].as_object().empty()) out << " args=" << task["args"].dump();
     out << "\n";
@@ -104,10 +105,9 @@ std::string plan_user_message(const srf::Json& goal) {
     out << "\nFAILED: " << p["failed"]["task"].dump() << " because: " << why << "\n";
     // 실패 이유별로 할 일을 분명히 (작은 모델은 같은 task 를 되풀이하기 쉽다)
     if (why.find("bin_full") != std::string::npos) {
-      out << "The bin is FULL. Sorting again will fail again. First press the empty button (task press button=empty), "
-             "then sort again.\n";
+      out << "The bin is FULL. Sorting again will fail again. Only reply to tell the user the bin is full.\n";
     } else if (why.find("absent") != std::string::npos) {
-      out << "Nothing to pick is left. Sorting again is useless. Ask for a refill (press button=supply) or reply.\n";
+      out << "Nothing to pick is left (or it is not visible from here). Reply to tell the user, or sort once more only if the robot has moved.\n";
     }
     if (!p["failed"]["steps"].as_array().empty()) {
       out << "Steps tried:";
@@ -117,8 +117,8 @@ std::string plan_user_message(const srf::Json& goal) {
     out << "Not started: " << p["remaining"].dump() << "\n";
     out << "Give the tasks to run from now on: retry differently, do something else first, skip what is impossible, "
            "or only reply to tell the user what is wrong. Examples:\n"
-           "  bin_full → {\"tasks\":[{\"task\":\"press\",\"button\":\"empty\"},{\"task\":\"sort\",\"target\":\"can\"}]}\n"
-           "  absent (nothing to pick) → {\"tasks\":[{\"task\":\"press\",\"button\":\"supply\"}]} or a reply\n"
+           "  bin_full → {\"tasks\":[{\"task\":\"reply\",\"text\":\"<the bin is full, in Korean>\"}]}\n"
+           "  absent (nothing to pick) → {\"tasks\":[{\"task\":\"reply\",\"text\":\"<nothing left to pick, in Korean>\"}]}\n"
            "  navigate_failed / unreachable / ambiguous → {\"tasks\":[{\"task\":\"reply\",\"text\":\"<what is wrong, in Korean>\"}]}\n\n";
   }
   if (goal.contains("rejected")) {

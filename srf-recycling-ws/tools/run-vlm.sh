@@ -15,8 +15,9 @@ models_root="$ws/artifacts/models/vlm"
 if [ -z "$vlm_onnx" ] && [ -n "$vlm_name" ]; then
   vlm_onnx="$models_root/$vlm_name"
 fi
-if [ -z "$vlm_onnx" ] && [ -f "$models_root/v3-onnx/decoder_model_merged.onnx" ]; then
-  vlm_onnx="$models_root/v3-onnx"
+if [ -z "$vlm_onnx" ]; then  # 이름을 안 주면 가장 최근에 넣은 ONNX 폴더
+  newest="$(ls -dt "$models_root"/*/ 2>/dev/null | while read -r d; do [ -f "$d/decoder_model_merged.onnx" ] && { echo "${d%/}"; break; }; done)"
+  [ -n "$newest" ] && vlm_onnx="$newest"
 fi
 if [ -z "$vlm_onnx" ] && [ -f "$(dirname "$vlm_model")/onnx/decoder_model_merged.onnx" ]; then
   vlm_onnx="$(dirname "$vlm_model")/onnx"

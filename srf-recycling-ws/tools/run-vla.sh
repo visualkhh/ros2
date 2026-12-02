@@ -16,8 +16,8 @@ models_root="$ws/artifacts/models/vla"
 if [ -z "$vla_onnx" ] && [ -n "$vla_name" ]; then
   vla_onnx="$models_root/$vla_name"
 fi
-if [ -z "$vla_onnx" ] && [ -f "$models_root/v3-onnx/vla_head.onnx" ]; then
-  vla_onnx="$models_root/v3-onnx"
+if [ -z "$vla_onnx" ] && newest="$(ls -dt "$models_root"/*/ 2>/dev/null | while read -r d; do [ -f "$d/vla_head.onnx" ] && { echo "${d%/}"; break; }; done)" && [ -n "$newest" ]; then
+  vla_onnx="$newest"
 fi
 if [ -z "$vla_onnx" ] && [ -f "$(dirname "$vla_head")/onnx/vla_head.onnx" ]; then
   vla_onnx="$(dirname "$vla_head")/onnx/vla_head.onnx"

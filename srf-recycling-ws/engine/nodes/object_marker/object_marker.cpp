@@ -109,10 +109,10 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
   // 시야 판단은 그 영상을 찍은 때의 TF 로 한다 (VLM 추론이 2~3 s 걸려 그 사이 로봇·팔이 움직인다). 그 시각 TF 가 없으면 최신.
   std::optional<srf::msgs::Transform> optical_from_map;
   try {
-    optical_from_map = tf_buffer_.lookup_transform("camera_color_optical_frame", "map", stamp > 0.0 ? stamp - 0.05 : now()).transform;
+    optical_from_map = tf_buffer_.lookup_transform(camera_.view_frame, "map", stamp > 0.0 ? stamp - 0.05 : now()).transform;
   } catch (const std::exception&) {
     try {
-      optical_from_map = tf_buffer_.lookup_transform("camera_color_optical_frame", "map", std::nullopt, 0.1).transform;
+      optical_from_map = tf_buffer_.lookup_transform(camera_.view_frame, "map", std::nullopt, 0.1).transform;
     } catch (const std::exception&) {
     }
   }
@@ -203,7 +203,7 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
       add_markers(changed, t);
     }
     // 보여야 하는 자리를 봤는데 없으면 센다
-    if (optical_from_map && !depth_seen_) {
+    if (optical_from_map && (!depth_seen_ || camera_.vision_removal_always)) {
       for (std::size_t i = 0; i < matched.size() && i < tracks_.size();) {
         Track& t = tracks_[i];
         if (!t.fixture.empty()) {  // 시설은 깊이로만 지운다
@@ -211,7 +211,7 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
           continue;
         }
         const auto p = srf::tfmath::apply(*optical_from_map, srf::msgs::Point{t.x, t.y, t.z});
-        const bool in_view = p.z > 0.3 && p.z < 1.6 && std::abs(p.x / p.z) < 0.55 && std::abs(p.y / p.z) < 0.27;
+        const bool in_view = p.z > camera_.view_near && p.z < camera_.view_far && std::abs(p.x / p.z) < camera_.view_slope_x && std::abs(p.y / p.z) < camera_.view_slope_y;
         if (!matched[i] && in_view) {
           ++t.missed;
         } else if (matched[i]) {

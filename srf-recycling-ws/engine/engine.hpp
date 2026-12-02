@@ -134,8 +134,8 @@ struct EngineOptions {
   double camera_color_hfov_deg = 69.0;
   double camera_depth_hfov_deg = 87.0;
   double camera_depth_vfov_deg = 58.0;
-  double camera_period = 0.2;        // color 5Hz
-  double camera_depth_period = 0.5;  // depth 2Hz (160x120)
+  double camera_period = 0.1;        // color 10Hz
+  double camera_depth_period = 0.1;  // depth 10Hz (212x120)
   // Pi CSI 카메라 (선택): 연결 여부(is_connected)에는 넣지 않는다 — 없어도 로봇은 대기하지 않는다
   std::string pi_camera_topic = "pi_camera/image_raw";
   std::string vlm_camera = "pi";  // VLM(물체 검출·위치)이 보는 카메라: pi = 라즈베리파이 카메라(바닥 투영), d435 = RealSense color + depth
