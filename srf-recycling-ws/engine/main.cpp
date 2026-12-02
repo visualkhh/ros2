@@ -114,7 +114,7 @@ void usage() {
                "                  [--pi-camera] [--pi-camera-width PX] [--pi-camera-height PX] [--pi-camera-fps N]\n"
                "                  [--executor-threads N]\n"
                "                  [--no-lidar] [--no-camera] [--slam] [--ros2] [--ros2-namespace NS]\n"
-               "  --pi-camera: Pi CSI 카메라를 켠다 (rpicam-apps 필요, 토픽 pi_camera/image_raw, 기본 640x480@15)\n"
+               "  --pi-camera: Pi CSI 카메라를 켠다 (rpicam-apps 필요, 토픽 pi_camera/image_raw, 기본 320x240@15)\n"
                "  --slam: SLAM(mapping)을 켠다 (없으면 idle). 원격 viz는 --fixed-frame map\n"
                "  --ros2: ROS 2 브리지를 프로세스 안에서 켠다 (SRF_RECYCLING_WS_WITH_ROS2=ON 빌드만).\n"
                "          ROS /cmd_vel은 cmd_vel_teleop으로 들어가 twist_mux·collision_monitor를 거친다\n"
@@ -152,8 +152,8 @@ int main(int argc, char** argv) {
   bool enable_lidar = true;
   bool enable_camera = true;
   bool enable_pi_camera = false;
-  int pi_camera_width = 640;
-  int pi_camera_height = 480;
+  int pi_camera_width = 320;
+  int pi_camera_height = 240;
   int pi_camera_fps = 15;
   bool slam = false;
   bool enable_ros2 = false;
