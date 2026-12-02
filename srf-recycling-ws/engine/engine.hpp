@@ -54,6 +54,7 @@ class Lds03Sensor;
 class RealSenseSensor;
 class PiCameraSensor;
 class RobotStatus;
+class ResourceMonitor;
 class Llm;
 class Coordinator;
 class PromptInput;
@@ -80,6 +81,8 @@ struct EngineOptions {
   bool enable_rl = true;
   bool enable_arm = true;
   bool enable_status = true;
+  bool enable_resource_monitor = true;  // 이 장비의 CPU·RAM·GPU 등을 diagnostics 로 (노드 resource_monitor)
+  double resource_period = 1.0;
   bool enable_robot_state_publisher = true;
   bool enable_camera = true;
   bool enable_llm = true;
@@ -188,6 +191,7 @@ class Engine {
   std::unique_ptr<RealSenseSensor> camera_sensor_;
   std::unique_ptr<PiCameraSensor> pi_camera_sensor_;
   std::unique_ptr<RobotStatus> status_;
+  std::unique_ptr<ResourceMonitor> resource_monitor_;
   std::unique_ptr<Llm> llm_;
   std::unique_ptr<Coordinator> coordinator_;
   std::unique_ptr<PromptInput> prompt_input_;
