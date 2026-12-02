@@ -111,10 +111,10 @@ void usage() {
                "                  [--camera-serial SERIAL] [--camera-rate HZ] [--camera-depth-rate HZ]\n"
                "                  [--camera-width PX] [--camera-height PX] [--camera-color-width PX] [--camera-color-height PX] [--camera-fps N]\n"
                "                  [--camera-quality N] [--camera-color-decimation N] [--camera-depth-decimation N]\n"
-               "                  [--pi-camera] [--pi-camera-width PX] [--pi-camera-height PX] [--pi-camera-fps N]\n"
+               "                  [--no-pi-camera] [--pi-camera-width PX] [--pi-camera-height PX] [--pi-camera-fps N]\n"
                "                  [--executor-threads N]\n"
                "                  [--no-lidar] [--no-camera] [--slam] [--ros2] [--ros2-namespace NS]\n"
-               "  --pi-camera: Pi CSI 카메라를 켠다 (rpicam-apps 필요, 토픽 pi_camera/image_raw, 기본 320x240@15)\n"
+               "  --no-pi-camera: Pi CSI 카메라를 끈다 (기본은 켬: rpicam-apps 로 토픽 pi_camera/image_raw, 320x240@15. 카메라·rpicam-vid 가 없으면 한 번 알리고 계속 다시 시도한다)\n"
                "  --slam: SLAM(mapping)을 켠다 (없으면 idle). 원격 viz는 --fixed-frame map\n"
                "  --ros2: ROS 2 브리지를 프로세스 안에서 켠다 (SRF_RECYCLING_WS_WITH_ROS2=ON 빌드만).\n"
                "          ROS /cmd_vel은 cmd_vel_teleop으로 들어가 twist_mux·collision_monitor를 거친다\n"
@@ -151,7 +151,7 @@ int main(int argc, char** argv) {
   int server_port = 9000;
   bool enable_lidar = true;
   bool enable_camera = true;
-  bool enable_pi_camera = false;
+  bool enable_pi_camera = true;
   int pi_camera_width = 320;
   int pi_camera_height = 240;
   int pi_camera_fps = 15;
@@ -186,7 +186,7 @@ int main(int argc, char** argv) {
     server_port = args.get("--port", srf::env::get("SRF_RECYCLING_WS_SERVER_PORT", 9000));
     enable_lidar = !args.flag("--no-lidar");
     enable_camera = srf::env::flag("SRF_RECYCLING_WS_CAMERA", true) && !args.flag("--no-camera");
-    enable_pi_camera = srf::env::flag("SRF_RECYCLING_WS_PI_CAMERA", false) || args.flag("--pi-camera");
+    enable_pi_camera = srf::env::flag("SRF_RECYCLING_WS_PI_CAMERA", true) && !args.flag("--no-pi-camera");
     pi_camera_width = args.get("--pi-camera-width", pi_camera_width);
     pi_camera_height = args.get("--pi-camera-height", pi_camera_height);
     pi_camera_fps = args.get("--pi-camera-fps", pi_camera_fps);

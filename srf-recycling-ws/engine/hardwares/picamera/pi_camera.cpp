@@ -58,6 +58,7 @@ struct RpicamCamera::Impl {
   Options options;
   std::atomic<bool> stopping{false};
   std::atomic<pid_t> child{-1};
+  bool warned = false;  // 실행 실패는 한 번만 알린다 (2 s 마다 다시 시도하므로)
   std::thread worker;
   mutable std::mutex mutex;
   std::optional<std::vector<std::uint8_t>> latest;  // 아직 take 하지 않은 것
@@ -92,7 +93,10 @@ struct RpicamCamera::Impl {
     close(fds[1]);
     if (rc != 0) {
       close(fds[0]);
-      std::fprintf(stderr, "[pi_camera] %s 를 실행하지 못했다 (rpicam-apps 설치?): %d\n", options.command.c_str(), rc);
+      if (!warned) {
+        warned = true;
+        std::fprintf(stderr, "[pi_camera] %s 를 실행하지 못했다 (rpicam-apps 설치?): %d — 2 s 마다 다시 시도한다\n", options.command.c_str(), rc);
+      }
       return -1;
     }
     child = pid;
