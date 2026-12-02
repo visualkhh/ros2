@@ -258,42 +258,7 @@ void Forklift::add_render(std::vector<render::Instance>& out, double time) const
 
 // ---- 배치 ----
 
-void RecyclingWorld::spawn_agents(const SceneConfig& config) {
-  std::mt19937 rng(config.seed * 31U + 7U);
-  std::uniform_real_distribution<double> u(0, 1);
-  // 걷는 작업자 경로 (통로·하역장·셀 점검·수거함 구역)
-  const std::array<std::vector<Waypoint>, 4> routes{{
-      {{0.8, 7.7, 1.0}, {23.0, 7.7, 2.0}},                                     // 보행자 통로 왕복
-      {{2.5, 10.3, 3.0}, {7.2, 10.35, 1.0}, {7.2, 7.9, 0.0}, {2.5, 7.9, 1.0}},  // 하역장 ↔ 통로
-      {{9.6, 7.6, 2.0}, {6.2, 7.3, 0.0}, {6.0, 2.0, 4.0}, {6.2, 7.3, 0.0}},      // 셀 점검: 매트와 바구니 사이를 지난다
-      {{11.0, 2.4, 2.0}, {17.2, 2.4, 1.0}, {17.2, 5.6, 2.0}, {11.0, 5.6, 1.0}},  // 수거함 구역
-  }};
-  for (int i = 0; i < std::clamp(config.people, 0, 4); ++i) {
-    auto worker = std::make_unique<Worker>();
-    dress_worker(*worker, rng);
-    worker->route = routes[static_cast<std::size_t>(i)];
-    worker->next = 1;
-    const auto& start = worker->route[0];
-    worker->pause_left = u(rng) * 3.0;  // 출발 시각을 흩는다
-    add(std::move(worker), srf::msgs::Pose2D{start.x, start.y, 0.0});
-  }
-  for (const double x : {10.0, 12.5, 15.0}) {  // 컨베이어 작업자 (항상)
-    auto worker = std::make_unique<Worker>();
-    dress_worker(*worker, rng);
-    worker->station = true;
-    worker->phase = u(rng) * 6.0;
-    add(std::move(worker), srf::msgs::Pose2D{x, 11.05, kPi / 2});
-  }
-  // 셀 담당 작업자 (항상): 셀 북서쪽 구석에서 대기하다가 공급·비우기를 한다
-  auto cell_worker = std::make_unique<Worker>();
-  dress_worker(*cell_worker, rng);
-  cell_worker->loop = false;
-  cell_worker->helmet = render::solid({0.2F, 0.45F, 0.9F}, 0.5F, 60);  // 파란 안전모: 셀 담당
-  const auto& idle = layout_.operator_idle;
-  operator_ = static_cast<Worker*>(add(std::move(cell_worker), srf::msgs::Pose2D{idle.x, idle.y, -kPi / 2}));
-  if (config.forklifts > 0) {
-    add(std::make_unique<Forklift>(), srf::msgs::Pose2D{3.0, 9.25, 0.0});
-  }
-}
+// 프로젝트 3 미로에는 사람·지게차가 없다 (SceneConfig::people·forklifts 는 쓰지 않는다)
+void RecyclingWorld::spawn_agents(const SceneConfig&) { operator_ = nullptr; }
 
 }  // namespace srf_recycling_ws::sim

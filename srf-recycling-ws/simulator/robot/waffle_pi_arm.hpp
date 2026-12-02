@@ -70,6 +70,7 @@ class WafflePiArm final : public srf::simulator::SimulatorRobot {
   static constexpr std::array<double, 5> kStow{0.0, -1.75, 1.3440, 0.9023, 0.0};
 
   static constexpr double kWheelRadius = 0.033;
+  static constexpr double kMaxJawOpening = 0.070;  // 그리퍼 손가락 최대 벌어짐 (m)
   static constexpr double kWheelSeparation = 0.288;
   // 바닥 퍽과의 물리 충돌은 실제 차체 상자(URDF base 0.266 x 0.266)의 내접원만 쓴다.
   // 0.22는 팔을 편 Nav2 footprint라 시뮬 물리에서 쓰면 퍽이 허공에서 밀린다.

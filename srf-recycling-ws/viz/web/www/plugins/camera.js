@@ -159,7 +159,15 @@ export function init(host) {
   particles.type = 'checkbox';
   particles.checked = true;
   particleLabel.append(particles, document.createTextNode(' particles'));
-  toolbar.append(title, colorStat, depthStat, piStat, linkStat, particleLabel);
+  const boxLabel = document.createElement('label');
+  boxLabel.className = 'stat';
+  const boxes = document.createElement('input');
+  boxes.type = 'checkbox';
+  boxes.checked = true;
+  boxLabel.title = 'VLM 이 찾은 물체(vlm/objects)를 영상 위에 둥근 박스로 표시';
+  boxLabel.append(boxes, document.createTextNode(' VLM 박스'));
+  const boxStat = element('div', 'stat', '');
+  toolbar.append(title, colorStat, depthStat, piStat, linkStat, particleLabel, boxLabel, boxStat);
   const grid = element('div', 'camera-grid');
   root.append(toolbar, grid);
   view.panel.append(root);
@@ -169,6 +177,56 @@ export function init(host) {
   const pi = makePane(grid, 'Pi Camera');
   const legend = element('div', 'camera-legend', 'depth: 0.2 m(파랑) → 3.0 m(빨강) · 정렬되지 않은 depth 센서 시점');
   depth.pane.append(legend);
+
+  // ---- VLM 검출 박스: vlm/objects 의 bbox(0~1000, 영상 가로세로를 1000 으로 본 값) ----
+  const BOX_COLOR = { can: '#ff5a4e', pet: '#4ea8ff', paper: '#54d18c' };
+  const BOX_TTL_MS = 8000;  // 이보다 오래된 검출은 그리지 않는다 (vlm/objects 는 래치라 마지막 값이 남아 있다)
+  let detections = { image: COLOR_TOPIC, objects: [], received: 0 };
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  // 영상을 그린 직후에 부른다. topic = 이 화면의 영상 토픽.
+  function drawBoxes(target, topic) {
+    if (!boxes.checked || detections.image !== topic) return;
+    if (performance.now() - detections.received > BOX_TTL_MS) return;
+    const ctx = target.context;
+    const width = target.canvas.width;
+    const height = target.canvas.height;
+    const line = Math.max(2, Math.round(width / 160));
+    ctx.save();
+    ctx.lineWidth = line;
+    ctx.font = `${Math.max(11, Math.round(width / 28))}px sans-serif`;
+    ctx.textBaseline = 'bottom';
+    for (const object of detections.objects) {
+      const b = object.bbox;
+      if (!Array.isArray(b) || b.length !== 4) continue;
+      const x = (b[0] / 1000) * width;
+      const y = (b[1] / 1000) * height;
+      const w = ((b[2] - b[0]) / 1000) * width;
+      const h = ((b[3] - b[1]) / 1000) * height;
+      const color = BOX_COLOR[object.category] || '#f0c060';
+      ctx.strokeStyle = color;
+      roundRect(ctx, x, y, w, h, Math.min(10, w / 4, h / 4));
+      ctx.stroke();
+      const text = object.label ? `${object.category} · ${object.label}` : object.category;
+      const tw = ctx.measureText(text).width + 8;
+      const th = Math.max(14, Math.round(width / 24));
+      const ty = y - th >= 0 ? y - th : y;  // 위에 자리가 없으면 박스 안쪽 위
+      ctx.fillStyle = color;
+      ctx.fillRect(x, ty, tw, th);
+      ctx.fillStyle = '#0b0f15';
+      ctx.fillText(text, x + 4, ty + th - 2);
+    }
+    ctx.restore();
+  }
 
   let colorFrames = 0;
   let depthFrames = 0;
@@ -217,6 +275,7 @@ export function init(host) {
     target.empty.style.display = 'none';
     target.info.textContent =
         `${width}×${height} · ${(message.data.length / 1024).toFixed(0)} KB`;
+    drawBoxes(target, COLOR_TOPIC);
     return true;
   }
 
@@ -247,6 +306,7 @@ export function init(host) {
       }
       target.context.drawImage(bitmap, 0, 0, message.width, message.height);
       bitmap.close();
+      drawBoxes(target, target === pi ? PI_TOPIC : COLOR_TOPIC);
       target.empty.style.display = 'none';
       target.info.textContent =
           `${message.width}×${message.height} · ${(message.data.length / 1024).toFixed(0)} KB`;
@@ -305,6 +365,12 @@ export function init(host) {
     setLink('연결', 'ok');
     drawColor(message);
   });
+  host.onTopic('vlm/objects', (message) => {
+    let data;
+    try { data = JSON.parse(message.data); } catch { return; }
+    detections = { image: data.image || COLOR_TOPIC, objects: Array.isArray(data.objects) ? data.objects : [], received: performance.now() };
+    boxStat.textContent = `VLM ${detections.objects.length}개`;
+  }, { kind: 2, qos: 'latched' });
   host.onTopic(PI_TOPIC, (message) => {
     piFrames += 1;
     drawJpeg(message, pi, 'pi');

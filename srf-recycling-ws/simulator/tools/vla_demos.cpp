@@ -35,6 +35,7 @@
 
 #include "hardwares/opencr/simulator_opencr.hpp"
 #include "hardwares/realsense/simulator_realsense.hpp"
+#include "robot/arm_collision.hpp"
 #include "robot/waffle_pi_arm.hpp"
 #include "srf/manipulation/arm_chain.hpp"
 #include "srf/urdf.hpp"
@@ -87,14 +88,24 @@ struct Action {
 
 struct Expert {
   const srf::manipulation::ArmChain& chain;
+  const srf_recycling_ws::sim::ArmCollision* collision = nullptr;
 
-  // TCP 목표(base_link) → 관절. 실패하면 여러 하향 각도로 다시.
+  // 이 관절 자세가 자기·바닥 충돌 없이 설 수 있나 (닿으면 시뮬레이터 팔이 그 자리에서 멈춘다 — 실제 서보처럼)
+  [[nodiscard]] bool free_of_collision(const std::array<double, 4>& q) const {
+    if (collision == nullptr) return true;
+    const std::map<std::string, double> joints{{"joint1", q[0]}, {"joint2", q[1]}, {"joint3", q[2]}, {"joint4", q[3]},
+                                               {"gripper_left_joint", 0.019}, {"gripper_right_joint", 0.019}};
+    return collision->contacts(joints).empty();
+  }
+
+  // TCP 목표(base_link) → 관절. 여러 하향 각도를 돌려 보고, 충돌 없는 해를 고른다 (없으면 nullopt).
   [[nodiscard]] std::optional<std::array<double, 4>> ik(double x, double y, double z, double pitch_deg,
                                                         const std::array<double, 4>& seed) const {
-    for (const double p : {pitch_deg, pitch_deg + 10.0, pitch_deg - 10.0, pitch_deg + 20.0, pitch_deg - 20.0}) {
+    for (const double p : {pitch_deg, pitch_deg + 10.0, pitch_deg - 10.0, pitch_deg + 20.0, pitch_deg - 20.0, pitch_deg + 30.0,
+                           pitch_deg - 30.0}) {
       std::array<double, 4> q{};
       std::string error;
-      if (chain.ik({x, y, z}, p * kPi / 180.0, seed, q, error)) return q;
+      if (chain.ik({x, y, z}, p * kPi / 180.0, seed, q, error) && free_of_collision(q)) return q;
     }
     return std::nullopt;
   }
@@ -133,6 +144,10 @@ struct TeacherConfig {
   double base_w_gain = 2.0;
   double base_align_angle = 0.30;
   double shoulder_offset = 0.08;
+  double grasp_min_z_lying = 0.0;  // 누운 물품 (지름이 작아 더 낮게 내려간다)
+  double grasp_min_z = 0.0;      // 집는 높이 하한 (base_link, m): 이보다 낮은 곳은 팔이 닿지 않는다
+  double align_tol_pos = 0.03;   // 누운 물품: 축 방향 standoff 지점 도착 허용 (m)
+  double align_tol_yaw = 0.04;   // 누운 물품: 축 방향 정렬 허용 (rad)
   double approach_tol_x = 0.025;
   double approach_tol_y = 0.02;
   double ready_tol = 0.05;
@@ -188,6 +203,10 @@ TeacherConfig load_teacher(const std::string& path) {
   t.base_w_gain = num("base_w_gain", t.base_w_gain);
   t.base_align_angle = num("base_align_angle", t.base_align_angle);
   t.shoulder_offset = num("shoulder_offset", t.shoulder_offset);
+  t.grasp_min_z_lying = num("grasp_min_z_lying", t.grasp_min_z_lying);
+  t.grasp_min_z = num("grasp_min_z", t.grasp_min_z);
+  t.align_tol_pos = num("align_tol_pos", t.align_tol_pos);
+  t.align_tol_yaw = num("align_tol_yaw", t.align_tol_yaw);
   t.approach_tol_x = num("approach_tol_x", t.approach_tol_x);
   t.approach_tol_y = num("approach_tol_y", t.approach_tol_y);
   t.ready_tol = num("ready_tol", t.ready_tol);
@@ -300,7 +319,8 @@ int main(int argc, char** argv) {
     std::cerr << "팔 체인 실패: " << chain_error << "\n";
     return 1;
   }
-  const Expert expert{*chain};
+  const srf_recycling_ws::sim::ArmCollision arm_collision(SRF_RECYCLING_WS_URDF_PATH, SRF_RECYCLING_WS_SRDF_PATH);
+  const Expert expert{*chain, &arm_collision};
 
   RecyclingWorld world;
   auto* robot = static_cast<WafflePiArm*>(world.add(
@@ -356,6 +376,24 @@ int main(int argc, char** argv) {
     return best;
   };
 
+  // 월드 점 (x,y) 가 벽·기둥·장애물 상자에서 margin 이상 떨어져 있나 (로봇 몸이 들어가는 자리)
+  const auto spot_ok = [&](double x, double y, double margin) {
+    if (world.layout().wall_clearance(x, y) < margin) return false;
+    for (const auto& o : world.obstacles()) {
+      const double dx = std::max(std::abs(x - o.x) - o.half_x(), 0.0), dy = std::max(std::abs(y - o.y) - o.half_y(), 0.0);
+      if (std::hypot(dx, dy) < margin) return false;
+    }
+    return true;
+  };
+  // 두 점을 잇는 직선 길이 장애물에 막히지 않나 (직선으로 다가가는 teacher 가 상자에 부딪혀 멈추지 않게)
+  const auto path_ok = [&](double x0, double y0, double x1, double y1, double margin) {
+    for (int i = 0; i <= 12; ++i) {
+      const double t = i / 12.0;
+      if (!spot_ok(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, margin)) return false;
+    }
+    return true;
+  };
+
   // 한 회차 실행 + 기록. kind: "pick" | "place" | "press" (button 필요). 반환: 성공 여부
   const auto run_episode = [&](const std::string& kind, const RecyclableItem& item, const std::string& instruction,
                                bool dart, const srf_recycling_ws::sim::CallButtonSpec* button = nullptr) -> bool {
@@ -389,7 +427,13 @@ int main(int argc, char** argv) {
     const int presses_before = press ? world.button_presses(button->action) : 0;
     const double button_z = world.button_top() - kBaseLinkZ;
     std::string reason = "timeout";
+    std::string fail_phase;  // stuck·ik 로 끝났을 때 어느 phase 에서였나 (teacher 점검용)
     bool success = false;
+    // 팔이 닿는 자리를 찾아 선다: 기본 standoff 에서 IK 가 안 풀리면 앞뒤로 2 cm 씩 옮겨 가며 풀리는 자리를 고른다
+    // ("안 닿으면 조금 이동해서 접근한다" — 로봇이 서는 거리가 시범마다 달라진다)
+    double chosen_standoff = -1.0;
+    bool progress_reset = false;  // 단계가 바뀐 스텝: 이번 스텝 진행도는 옛 목표 기준이라 버린다
+    int over_stage = 0, retreat_stage = 0;  // 바구니 위로 갈 때·접을 때 몸(라이다)에 그리퍼가 닿지 않게 먼저 높이 든 자세를 거친다
     int stuck = 0, settle = 0;
     double last_progress = 1e9;
     Phase last_phase = phase;
@@ -459,7 +503,35 @@ int main(int argc, char** argv) {
       a.buzzer = (k == 0 || (person < 1.5 && person_was >= 1.5)) ? 1 : 0;  // 시작 알림 · 사람이 다가오면
       person_was = person;
       // 대상을 이 거리 앞에 둔다. 버튼은 받침대(앞면이 버튼 5 cm 앞)에 몸이 닿지 않으면서 팔이 닿는 0.24 m
-      const double standoff = kind == "pick" ? teacher.standoff_pick : press ? teacher.standoff_press : teacher.standoff_place;
+      if (chosen_standoff < 0.0 && ((kind == "pick" && reach_ready) || kind == "place")) {
+        chosen_standoff = kind == "pick" ? teacher.standoff_pick : teacher.standoff_place;
+        bool found = false;
+        for (const double offset : {0.0, -0.02, 0.02, -0.04, 0.04, -0.06, 0.06, -0.08, 0.08, -0.10}) {
+          const double s = (kind == "pick" ? teacher.standoff_pick : teacher.standoff_place) + offset;
+          bool ok = false;
+          if (kind == "pick") {
+            const double z = std::max(item_center, item.lying ? teacher.grasp_min_z_lying : teacher.grasp_min_z);
+            ok = expert.ik(s, 0.0, z + teacher.pregrasp_dz, teacher.pregrasp_pitch, reach).has_value() &&
+                 expert.ik(s, 0.0, z + teacher.descend_dz, teacher.descend_pitch, reach).has_value() &&
+                 expert.ik(s, 0.0, z + teacher.lift_dz, teacher.lift_pitch, reach).has_value();
+          } else {
+            const double top = (bin ? bin->height : 0.1) + teacher.place_over_dz - kBaseLinkZ;
+            ok = expert.ik(s + teacher.place_drop_dx, 0.0, top, teacher.place_over_pitch, teacher.ready).has_value();
+          }
+          if (ok) {
+            chosen_standoff = s;
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          reason = "unreachable";
+          phase = Phase::Done;
+        }
+      }
+      const double standoff = (kind == "pick" || kind == "place") && chosen_standoff > 0.0
+                                  ? chosen_standoff
+                                  : press ? teacher.standoff_press : teacher.standoff_place;
       const double tx = kind == "pick" ? item_local[0] : bin_local[0];
       const double ty = kind == "pick" ? item_local[1] : bin_local[1];
       if (kind == "pick" && !reach_ready) {
@@ -467,6 +539,7 @@ int main(int argc, char** argv) {
         reach_ready = true;
       }
       const std::array<double, 4>& carry_pose = kind == "pick" ? reach : teacher.ready;
+      double align_metric = -1.0;  // 누운 물품 정렬 진행도 (stuck 판정용)
       switch (phase) {
         case Phase::Reach:
           goal = reach;
@@ -475,6 +548,43 @@ int main(int argc, char** argv) {
           break;
         case Phase::Approach: {
           goal = carry_pose;
+          if (kind == "pick" && item.lying) {
+            // 누운 물품: 긴 축과 나란한 방향으로 서서 (손가락이 닫히는 방향 = 지름) 팔을 뻗는다.
+            // 축 방향 두 쪽 중 가까운 쪽 standoff 지점 G 로 가서 제자리에서 축 방향으로 돈다.
+            const double axis = item.pose.theta - std::atan2(base.s, base.c);
+            double e = 0.0, gx = 0.0, gy = 0.0, gd = 1e9;
+            for (const double ang : {axis, axis + kPi}) {
+              const double x = item_local[0] - standoff * std::cos(ang), y = item_local[1] - standoff * std::sin(ang);
+              const double wx = base.x + base.c * x - base.s * y, wy = base.y + base.s * x + base.c * y;  // 월드 좌표
+              if (!spot_ok(wx, wy, 0.2) || !path_ok(base.x, base.y, wx, wy, 0.14)) continue;  // 벽·상자에 막힌 쪽은 쓰지 않는다
+              if (std::hypot(x, y) < gd) {
+                gd = std::hypot(x, y);
+                gx = x;
+                gy = y;
+                e = wrap(ang);
+              }
+            }
+            if (gd > 1e8) {  // 두 쪽 모두 막혔다
+              reason = "blocked";
+              fail_phase = "approach";
+              phase = Phase::Done;
+              break;
+            }
+            align_metric = gd + 0.1 * std::abs(e);
+            const double to_g = std::atan2(gy, gx);
+            if (gd > teacher.align_tol_pos) {
+              a.w = clampd(teacher.base_w_gain * to_g, -teacher.base_max_w, teacher.base_max_w);
+              a.v = std::abs(to_g) < teacher.base_align_angle ? clampd(teacher.base_v_gain * gd, 0.02, teacher.base_max_v) : 0.0;
+            } else {
+              a.w = clampd(teacher.base_w_gain * e, -teacher.base_max_w, teacher.base_max_w);
+              a.v = 0.0;
+            }
+            if (gd <= teacher.align_tol_pos && std::abs(e) < teacher.align_tol_yaw && reached(status.position, carry_pose, grip_goal, teacher.ready_tol)) {
+              a.v = a.w = 0.0;
+              phase = Phase::Pregrasp;
+            }
+            break;
+          }
           const double bearing = std::atan2(ty, tx + teacher.shoulder_offset);  // 팔 어깨 기준
           a.w = clampd(teacher.base_w_gain * bearing, -teacher.base_max_w, teacher.base_max_w);
           a.v = std::abs(bearing) < teacher.base_align_angle
@@ -494,7 +604,7 @@ int main(int argc, char** argv) {
                                                         : phase == Phase::Descend ? teacher.descend_dz : teacher.lift_dz;
           const double pitch = phase == Phase::Pregrasp ? teacher.pregrasp_pitch
                                                          : phase == Phase::Descend ? teacher.descend_pitch : teacher.lift_pitch;
-          if (phase != Phase::Lift) grasp = {item_local[0], item_local[1], item_center};
+          if (phase != Phase::Lift) grasp = {item_local[0], item_local[1], std::max(item_center, item.lying ? teacher.grasp_min_z_lying : teacher.grasp_min_z)};
           const auto q = expert.ik(grasp[0], grasp[1], grasp[2] + dz, pitch, q4);
           if (!q) {
             reason = "ik";
@@ -548,15 +658,33 @@ int main(int argc, char** argv) {
           break;
         case Phase::OverBin: {
           const double drop_x = bin_local[0] + teacher.place_drop_dx, drop_y = bin_local[1];  // 바구니 안쪽 가까운 절반
-          const auto q = expert.ik(drop_x, drop_y, (bin ? bin->height : 0.1) + teacher.place_over_dz - kBaseLinkZ,
+          const double lift = over_stage == 0 ? 0.10 : 0.0;  // 먼저 10 cm 높은 자세로 뻗고, 닿으면 내린다
+          const auto q = expert.ik(drop_x, drop_y, (bin ? bin->height : 0.1) + teacher.place_over_dz - kBaseLinkZ + lift,
                                     teacher.place_over_pitch, q4);
+          if (!q && over_stage == 0) {  // 높이 든 자세가 안 닿으면 그 단계는 건너뛴다
+            over_stage = 1;
+            last_progress = 1e9;
+            stuck = 0;
+            progress_reset = true;
+            break;
+          }
           if (!q) {
             reason = "ik";
+            fail_phase = "over_bin";
             phase = Phase::Done;
             break;
           }
           goal = *q;
-          if (reached(status.position, goal, grip_goal)) phase = Phase::Open;
+          if (reached(status.position, goal, grip_goal, over_stage == 0 ? 0.08 : 0.03)) {
+            if (over_stage == 0) {
+              over_stage = 1;
+              last_progress = 1e9;  // 목표가 바뀌었으니 진행 판정을 새로 시작한다
+              stuck = 0;
+              progress_reset = true;
+            } else {
+              phase = Phase::Open;
+            }
+          }
           break;
         }
         case Phase::Open:
@@ -565,6 +693,20 @@ int main(int argc, char** argv) {
           if (!robot->holding() && std::abs(status.position[4] - teacher.grip_open) < 0.002) phase = Phase::Retreat;
           break;
         case Phase::Retreat:
+          if (!press && retreat_stage == 0) {  // 접기 전에 바구니 위로 다시 높이 든다 (그리퍼가 라이다·몸에 닿지 않게)
+            if (const auto q = expert.ik(bin_local[0] + teacher.place_drop_dx, bin_local[1],
+                                         (bin ? bin->height : 0.1) + teacher.place_over_dz - kBaseLinkZ + 0.10, teacher.place_over_pitch, q4)) {
+              goal = *q;
+              if (reached(status.position, goal, grip_goal, 0.08)) {
+                retreat_stage = 1;
+                last_progress = 1e9;
+                stuck = 0;
+                progress_reset = true;
+              }
+              break;
+            }
+            retreat_stage = 1;
+          }
           goal = teacher.ready;
           if (press && reached(status.position, teacher.ready, grip_goal)) {
             success = world.button_presses(button->action) > presses_before;
@@ -612,13 +754,22 @@ int main(int argc, char** argv) {
         last_progress = 1e9;
         stuck = 0;
       }
-      double progress = phase == Phase::Approach ? std::abs(tx - standoff) + std::abs(ty) : 0.0;
+      double progress = phase == Phase::Approach ? (align_metric >= 0 ? align_metric : std::abs(tx - standoff) + std::abs(ty)) : 0.0;
       for (std::size_t i = 0; i < 4; ++i) progress += std::abs(status.position[i] - goal[i]);
       progress += std::abs(status.position[4] - grip_goal) * 10;
-      stuck = progress < last_progress - 0.005 ? 0 : stuck + 1;
-      last_progress = std::min(last_progress, progress);
+      if (progress_reset) {
+        progress_reset = false;
+        last_progress = 1e9;
+        stuck = 0;
+      } else {
+        stuck = progress < last_progress - 0.005 ? 0 : stuck + 1;
+        last_progress = std::min(last_progress, progress);
+      }
       if (stuck > 16 && phase != Phase::Done) {
         reason = "stuck";
+        fail_phase = phase_names[static_cast<int>(phase)];
+        if (std::getenv("VLA_DEBUG")) std::fprintf(stderr, "[stuck] %s phase=%s progress=%.3f last=%.3f stage=%d/%d k=%d\n", name, fail_phase.c_str(), progress, last_progress, over_stage, retreat_stage, k);
+        if (std::getenv("VLA_DEBUG")) std::fprintf(stderr, "   pos=%.3f,%.3f,%.3f,%.3f,%.4f goal=%.3f,%.3f,%.3f,%.3f grip_goal=%.4f settle=%d holding=%d\n", status.position[0], status.position[1], status.position[2], status.position[3], status.position[4], goal[0], goal[1], goal[2], goal[3], grip_goal, settle, robot->holding() ? 1 : 0);
         phase = Phase::Done;
       }
       if (phase == Phase::Done) a.v = a.w = 0.0;
@@ -705,6 +856,7 @@ int main(int argc, char** argv) {
     summary["success"] = success;
     summary["reason"] = reason;
     summary["dart"] = dart;
+    if (!fail_phase.empty()) summary["fail_phase"] = fail_phase;
     if (press) summary["button"] = button->name;
     index << summary.dump() << "\n";
     index.flush();
@@ -732,15 +884,23 @@ int main(int argc, char** argv) {
     }
     if (target == nullptr) continue;
 
+    // 로봇이 설 수 있는 자리: 벽·기둥에서 몸 반지름 이상, 장애물 상자·수거함·물품 위가 아니다
+    const auto free_spot = [&](const srf::msgs::Pose2D& p, bool near_bin_ok) {
+      if (!spot_ok(p.x, p.y, 0.22)) return false;
+      if (!near_bin_ok)
+        for (const auto& bin : world.layout().bins)
+          if (std::hypot(bin.x - p.x, bin.y - p.y) < 0.35) return false;
+      for (const auto* item : world.items())
+        if (std::hypot(item->pose.x - p.x, item->pose.y - p.y) < 0.2) return false;
+      return true;
+    };
     // ---- 로봇: 대상에서 0.45~0.85 m, 방향 ±35° 틀어진 곳 (Nav 가 데려다 놓은 자리 흉내) ----
     bool placed = false;
     for (int attempt = 0; attempt < 100 && !placed; ++attempt) {
       const double az = u(rng) * 2 * kPi, d = 0.45 + u(rng) * 0.4;
       srf::msgs::Pose2D p{target->pose.x - d * std::cos(az), target->pose.y - d * std::sin(az),
                           wrap(az + (u(rng) - 0.5) * 2 * 0.6)};
-      placed = true;
-      for (const auto* item : world.items())
-        if (std::hypot(item->pose.x - p.x, item->pose.y - p.y) < 0.2) placed = false;
+      placed = free_spot(p, false) && path_ok(p.x, p.y, target->pose.x, target->pose.y, 0.14);
       if (placed) robot->pose = p;
     }
     if (!placed) continue;
@@ -751,7 +911,7 @@ int main(int argc, char** argv) {
     for (int t = 0; t < 30; ++t) world.step(kDt);  // 카메라 첫 프레임
 
     // ---- press: 호출 버튼 패널 앞 (Nav 가 call_panel_approach 로 데려다 놓은 자리 흉내) ----
-    if (u(rng) < press_ratio) {
+    if (!world.layout().call_buttons.empty() && u(rng) < press_ratio) {  // 미로에는 호출 버튼이 없다
       const auto& buttons = world.layout().call_buttons;
       const auto& b = buttons[std::uniform_int_distribution<std::size_t>(0, buttons.size() - 1)(rng)];
       const auto& panel = world.layout().call_panel;
@@ -774,9 +934,15 @@ int main(int argc, char** argv) {
         if (b.category == target->category) return &b;
       return nullptr;
     }();
-    const double d = 0.5 + u(rng) * 0.3, heading = (u(rng) - 0.5) * 2 * 0.5;
-    robot->pose = {bin->x - d * std::cos(heading) - 0.0, bin->y - d * std::sin(heading) + (u(rng) - 0.5) * 0.2,
-                   wrap(heading + (u(rng) - 0.5) * 0.6)};
+    bool bin_placed = false;
+    for (int attempt = 0; attempt < 100 && !bin_placed; ++attempt) {
+      const double d = 0.5 + u(rng) * 0.3, heading = (u(rng) - 0.5) * 2 * 0.5;
+      const srf::msgs::Pose2D p{bin->x - d * std::cos(heading), bin->y - d * std::sin(heading) + (u(rng) - 0.5) * 0.2,
+                                wrap(heading + (u(rng) - 0.5) * 0.6)};
+      bin_placed = free_spot(p, true);
+      if (bin_placed) robot->pose = p;
+    }
+    if (!bin_placed) continue;
     // 실제 흐름처럼: pick 뒤 coordinator 가 MoveIt 으로 팔을 접고(stow, 그리퍼는 쥔 채) Nav 로 바구니 앞에 온다
     set_arm_now({WafflePiArm::kStow[0], WafflePiArm::kStow[1], WafflePiArm::kStow[2], WafflePiArm::kStow[3], teacher.grip_close});
     for (int t = 0; t < 30; ++t) world.step(kDt);

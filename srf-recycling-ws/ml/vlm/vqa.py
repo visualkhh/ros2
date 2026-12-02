@@ -81,22 +81,8 @@ def plain_samples(label, image, rng):
     detect = [{"category": o["category"], "label": short(o), "bbox": norm_box(o["bbox"], w, h)} for o in objects]
     yield {"image": image, "task": "detect", "question": "List every object you can see on the work mat in JSON.",
            "answer": json.dumps(detect, separators=(",", ":")), "expect": "detect", "scene": label["scene"]["type"]}
-    # 3) 바구니·매트 전부 (엔진 vlm/detect 의 fixtures — 지도 없이 탐사해도 회수통 위치를 알게, 자리가 바뀌어도 따라가게)
-    shown_fixtures = sorted(({"name": m["name"], "bbox": norm_box(m["bbox"], w, h)} for m in label["markers"]
-                             if m["name"] in BIN_WORDS and m["in_view"] and m["bbox"] and m["visible_ratio"] >= MIN_RATIO),
-                            key=lambda f: f["bbox"][0])
-    yield {"image": image, "task": "fixtures", "question": "List every bin and the work mat you can see in JSON.",
-           "answer": json.dumps(shown_fixtures, separators=(",", ":")), "expect": "fixtures", "scene": label["scene"]["type"]}
-    # 4) 지도 마커 위치: 바구니·매트 하나
-    markers = [m for m in label["markers"] if m["name"] in BIN_WORDS]
-    if markers:
-        m = rng.choice(markers)
-        shown = m["in_view"] and m["bbox"] and m["visible_ratio"] >= MIN_RATIO
-        answer = {"name": m["name"], "visible": bool(shown)}
-        if shown:
-            answer["bbox"] = norm_box(m["bbox"], w, h)
-        yield {"image": image, "task": "where", "question": f"Where is the {BIN_WORDS[m['name']]}? Reply in JSON.",
-               "answer": json.dumps(answer, separators=(",", ":")), "expect": "where", "scene": label["scene"]["type"]}
+    # 회수통(바구니)·매트는 위치가 바뀌지 않아 지도 마커로 기억한다 — fixtures · where 과제는 더 만들지 않는다.
+    # 박스(다이나믹 벽)는 detect 의 category "obstacle" 로 실시간 인지한다 (분리수거 대상은 아니다).
 
 
 def main():

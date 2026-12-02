@@ -401,6 +401,7 @@ void GpuRecyclingView::paintGL() {
     // 겹친 부분이 비쳐 보여 형상이 헷갈린다. 가려진 부분은 카메라를 돌려 본다.
     glDisable(GL_BLEND);
     glDepthMask(GL_TRUE);
+    std::vector<const render::Instance*> see_through;
     for (const auto& instance : instances_) {
       if (!instance.mesh || instance.material.blend == render::Blend::Multiply) {
         continue;
@@ -409,7 +410,26 @@ void GpuRecyclingView::paintGL() {
       if (meshes_.find(instance.mesh.get()) == meshes_.end()) {
         mesh_buffer(*instance.mesh);
       }
+      if (instance.material.see_through && instance.material.blend == render::Blend::Alpha) {
+        see_through.push_back(&instance);  // 불투명을 다 그린 뒤 먼 것부터 섞는다
+        continue;
+      }
       draw_instance(instance);
+    }
+    if (!see_through.empty()) {  // 투명 PET 병 (뒤가 비친다)
+      std::sort(see_through.begin(), see_through.end(), [&](const render::Instance* a, const render::Instance* b) {
+        const auto d2 = [&](const render::Instance* i) {
+          const double dx = i->pose.t.x - eye.x, dy = i->pose.t.y - eye.y, dz = i->pose.t.z - eye.z;
+          return dx * dx + dy * dy + dz * dz;
+        };
+        return d2(a) > d2(b);
+      });
+      glEnable(GL_BLEND);
+      glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+      glDepthMask(GL_FALSE);
+      for (const auto* instance : see_through) draw_instance(*instance);
+      glDepthMask(GL_TRUE);
+      glDisable(GL_BLEND);
     }
     program_->release();
   }
@@ -531,7 +551,7 @@ void GpuRecyclingView::keyPressEvent(QKeyEvent* event) {
       if (const auto snapshot = snapshots_.latest()) {
         target_ = {snapshot->robot_pose.x, snapshot->robot_pose.y, 0.0};
       }
-      distance_ = 12.0;
+      distance_ = 3.5;
       pitch_ = 0.9;
       break;
     case Qt::Key_Q: teleop_scale_ = std::min(4.0, teleop_scale_ * 1.25); break;

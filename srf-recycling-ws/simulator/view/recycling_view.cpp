@@ -213,7 +213,7 @@ void RecyclingView::keyPressEvent(QKeyEvent* event) {
       if (const auto snapshot = snapshots_.latest()) {
         target_ = {snapshot->robot_pose.x, snapshot->robot_pose.y, 0.0};
       }
-      distance_ = 12.0;
+      distance_ = 3.5;
       pitch_ = 0.9;
       break;
     case Qt::Key_Q: teleop_scale_ = std::min(4.0, teleop_scale_ * 1.25); break;

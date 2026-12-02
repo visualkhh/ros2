@@ -3,169 +3,99 @@ markers:
   - name: robot_home
     kind: home
     frame_id: map
-    position: [2.2, 3.9, 0]
+    position: [0.55, 0.55, 0]
     orientation: [0, 0, 0, 1]
     properties: {role: start}
   - name: work_mat
     kind: pick
     frame_id: map
-    position: [4, 3.9, 0.002]
+    position: [1.085, 1, 0.002]
     orientation: [0, 0, 0, 1]
-    scale: [0.8, 0.8, 0]
-    properties: {role: supply_drop, surface: rubber_mat}
+    scale: [1.93, 1.76, 0]
+    properties: {role: scatter_area}
   - name: work_mat_approach
     kind: waypoint
     frame_id: map
-    position: [3.3, 3.9, 0]
+    position: [0.9, 0.55, 0]
     orientation: [0, 0, 0, 1]
     properties: {for: work_mat}
   - name: bin_can
     kind: drop
     frame_id: map
-    position: [7.6, 2.9, 0.1]
+    position: [2.2, 0.5, 0.1]
     orientation: [0, 0, 0, 1]
-    scale: [0.24, 0.24, 0.1]
+    scale: [0.176, 0.221, 0.1]
     properties: {category: can, capacity: 5}
   - name: bin_can_approach
     kind: waypoint
     frame_id: map
-    position: [7.18, 2.9, 0]
+    position: [1.812, 0.5, 0]
     orientation: [0, 0, 0, 1]
     properties: {for: bin_can}
   - name: bin_pet
     kind: drop
     frame_id: map
-    position: [7.6, 3.9, 0.1]
+    position: [2.2, 1, 0.1]
     orientation: [0, 0, 0, 1]
-    scale: [0.24, 0.24, 0.1]
+    scale: [0.176, 0.221, 0.1]
     properties: {category: pet, capacity: 5}
   - name: bin_pet_approach
     kind: waypoint
     frame_id: map
-    position: [7.18, 3.9, 0]
+    position: [1.812, 1, 0]
     orientation: [0, 0, 0, 1]
     properties: {for: bin_pet}
   - name: bin_paper
     kind: drop
     frame_id: map
-    position: [7.6, 4.9, 0.1]
+    position: [2.2, 1.5, 0.1]
     orientation: [0, 0, 0, 1]
-    scale: [0.24, 0.24, 0.1]
+    scale: [0.176, 0.221, 0.1]
     properties: {category: paper, capacity: 5}
   - name: bin_paper_approach
     kind: waypoint
     frame_id: map
-    position: [7.18, 4.9, 0]
+    position: [1.812, 1.5, 0]
     orientation: [0, 0, 0, 1]
     properties: {for: bin_paper}
-  - name: operator_idle
-    kind: human
+  - name: tag_30
+    kind: tag
     frame_id: map
-    position: [0.7, 5.5, 0]
-    orientation: [0, 0, 0, 1]
-    properties: {role: cell_operator}
-  - name: supply_pickup
-    kind: human
+    position: [2.2875, 0.5, 0.062]
+    orientation: [0, 0, 1, 6.123233996e-17]
+    scale: [0.057, 0.057, 0]
+    properties: {family: tag36h11, id: 30}
+  - name: tag_31
+    kind: tag
     frame_id: map
-    position: [2.4, 10.3, 0]
-    orientation: [0, 0, 0, 1]
-    properties: {role: receiving}
-  - name: call_panel
-    kind: panel
+    position: [2.2875, 1, 0.062]
+    orientation: [0, 0, 1, 6.123233996e-17]
+    scale: [0.057, 0.057, 0]
+    properties: {family: tag36h11, id: 31}
+  - name: tag_32
+    kind: tag
     frame_id: map
-    position: [5.5, 6.45, 0.1]
-    orientation: [0, 0, 0, 1]
-    scale: [0.2, 0.1, 0.1]
-    properties: {buttons: "supply,empty"}
-  - name: call_panel_approach
-    kind: waypoint
-    frame_id: map
-    position: [5.5, 6.05, 0]
-    orientation: [0, 0, 0.7071067812, 0.7071067812]
-    properties: {for: call_panel}
-  - name: button_supply
-    kind: button
-    frame_id: map
-    position: [5.45, 6.45, 0.112]
-    orientation: [0, 0, 0, 1]
-    scale: [0.04, 0.04, 0.012]
-    properties: {action: supply, for: call_panel}
-  - name: button_empty
-    kind: button
-    frame_id: map
-    position: [5.55, 6.45, 0.112]
-    orientation: [0, 0, 0, 1]
-    scale: [0.04, 0.04, 0.012]
-    properties: {action: empty, for: call_panel}
-  - name: start
-    kind: home
-    frame_id: map
-    position: [4.012525425, 3.807314127, 0]
-    orientation: [0, 0, 0.2631123749, 0.9647651933]
-    properties: {source: user}
-  - name: seen_can_1
+    position: [2.2875, 1.5, 0.062]
+    orientation: [0, 0, 1, 6.123233996e-17]
+    scale: [0.057, 0.057, 0]
+    properties: {family: tag36h11, id: 32}
+  - name: seen_can_13
     kind: dynamic
     frame_id: map
-    position: [3.703688856, 3.87529487, 0.02572508429]
+    position: [1.347274822, 0.697757296, 0.06379117576]
     orientation: [0, 0, 0, 1]
     scale: [0.1, 0.1, 0.1]
-    properties: {category: can, label: beer, seen: 8, owner: object_marker}
-  - name: seen_other_2
-    kind: dynamic
-    frame_id: map
-    position: [4.315307137, 3.558758508, 0.07592577129]
-    orientation: [0, 0, 0, 1]
-    scale: [0.1, 0.1, 0.1]
-    properties: {category: other, label: styrofoam_tray, seen: 1, owner: object_marker}
-  - name: seen_pet_3
-    kind: dynamic
-    frame_id: map
-    position: [3.659494135, 3.573161766, 0.04375]
-    orientation: [0, 0, 0, 1]
-    scale: [0.1, 0.1, 0.1]
-    properties: {category: pet, label: tea, seen: 1, owner: object_marker}
+    properties: {category: can, label: cola, seen: 47, owner: object_marker}
 zones:
   - name: robot_cell
     kind: info
     frame_id: map
     shape: polygon
-    polygon: [[1, 1], [9, 1], [9, 6.8], [1, 6.8]]
+    polygon: [[0.1, 0.1], [0.75, 0.1], [0.75, 0.9], [0.1, 0.9]]
     properties: {owner: robot}
-  - name: work_area_slow
-    kind: speed
-    frame_id: map
-    shape: polygon
-    polygon: [[3.1, 3], [4.9, 3], [4.9, 4.8], [3.1, 4.8]]
-    properties: {speed_limit: 0.12}
   - name: bins_slow
     kind: speed
     frame_id: map
     shape: polygon
-    polygon: [[6.9, 2.4], [7.9, 2.4], [7.9, 5.4], [6.9, 5.4]]
+    polygon: [[1.75, 0.2], [2.3, 0.2], [2.3, 1.8], [1.75, 1.8]]
     properties: {speed_limit: 0.1}
-  - name: walkway
-    kind: keepout
-    frame_id: map
-    shape: polygon
-    polygon: [[0, 7.2], [24, 7.2], [24, 8.2], [0, 8.2]]
-    properties: {reason: 보행자 통로}
-  - name: forklift_lane
-    kind: keepout
-    frame_id: map
-    shape: polygon
-    polygon: [[0, 8.5], [24, 8.5], [24, 10], [0, 10]]
-    properties: {reason: 지게차 통로}
-  - name: operator_corner
-    kind: keepout
-    frame_id: map
-    shape: polygon
-    polygon: [[0.2, 5], [1.2, 5], [1.2, 6], [0.2, 6]]
-    properties: {reason: 작업자 대기}
-  - name: conveyor_space
-    kind: info
-    frame_id: map
-    shape: box
-    position: [13, 12, 1.2]
-    orientation: [0, 0, 0, 1]
-    size: [9.4, 0.8, 0.7]
-    properties: {line: sorting}

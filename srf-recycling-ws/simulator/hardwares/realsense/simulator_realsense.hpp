@@ -49,7 +49,7 @@ class SimulatorRealSense final : public RealSenseCamera {
   [[nodiscard]] std::optional<RealSenseImage> snapshot_color() const;
   [[nodiscard]] std::optional<RealSenseImage> snapshot_depth() const;
   [[nodiscard]] std::string noise_summary() const;
-  // 차체 Pi 카메라 (pi_camera_optical_frame, 수평 62.2°, 320x240): 같은 장면 복사본에서 렌더마다 한 번 더 그린다 (kPiEvery).
+  // 차체 Pi 카메라 (pi_camera_optical_frame, 수평 62.2°, 400x300 (4:3)): 같은 장면 복사본에서 렌더마다 한 번 더 그린다 (kPiEvery).
   // JPEG 로 인코딩해 PiCamera 인터페이스(SimulatorPiCamera)가 가져간다. URDF 에 그 링크가 없으면 꺼진다.
   [[nodiscard]] std::optional<std::vector<std::uint8_t>> take_pi_jpeg();
   [[nodiscard]] PiCameraStats pi_stats() const;
@@ -125,8 +125,8 @@ class SimulatorPiCamera final : public PiCamera {
   [[nodiscard]] bool is_connected() const override { return source_.is_connected(); }
   [[nodiscard]] std::optional<std::vector<std::uint8_t>> take() override { return source_.take_pi_jpeg(); }
   [[nodiscard]] PiCameraStats stats() const override { return source_.pi_stats(); }
-  [[nodiscard]] int width() const override { return 320; }
-  [[nodiscard]] int height() const override { return 240; }
+  [[nodiscard]] int width() const override { return 400; }
+  [[nodiscard]] int height() const override { return 300; }
 
  private:
   SimulatorRealSense& source_;

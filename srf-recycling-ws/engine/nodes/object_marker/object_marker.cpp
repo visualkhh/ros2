@@ -106,10 +106,15 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
   // 오래된 (래치로 다시 온) 관찰은 버린다
   const double stamp = message["stamp"].as_double(0.0);
   if (stamp > 0.0 && now() - stamp > 15.0) return;
+  // 시야 판단은 그 영상을 찍은 때의 TF 로 한다 (VLM 추론이 2~3 s 걸려 그 사이 로봇·팔이 움직인다). 그 시각 TF 가 없으면 최신.
   std::optional<srf::msgs::Transform> optical_from_map;
   try {
-    optical_from_map = tf_buffer_.lookup_transform("camera_color_optical_frame", "map", std::nullopt, 0.1).transform;
+    optical_from_map = tf_buffer_.lookup_transform("camera_color_optical_frame", "map", stamp > 0.0 ? stamp - 0.05 : now()).transform;
   } catch (const std::exception&) {
+    try {
+      optical_from_map = tf_buffer_.lookup_transform("camera_color_optical_frame", "map", std::nullopt, 0.1).transform;
+    } catch (const std::exception&) {
+    }
   }
   srf::msgs::MapMarkers changed;
   changed.header = srf::msgs::Header{now(), "map"};

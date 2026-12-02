@@ -19,7 +19,7 @@
 ### 엔진 노드
 
 `srf-recycling-ws/engine`: `hardwares/picamera/pi_camera.*`(Hardware) · `sensors/picamera/pi_camera_sensor.*`(Sensor).
-`srf_recycling_ws_real` 은 **기본으로** Pi 카메라를 켠다 (`--no-pi-camera` 또는 `SRF_RECYCLING_WS_PI_CAMERA=0` 으로 끈다. 카메라나 `rpicam-vid` 가 없으면 한 번 알리고 2 s 마다 다시 시도한다). 토픽 `pi_camera/image_raw` (Image, encoding=jpeg, 기본 320x240@15) 와 diagnostics `Pi Camera` 를 발행한다.
+`srf_recycling_ws_real` 은 **기본으로** Pi 카메라를 켠다 (`--no-pi-camera` 또는 `SRF_RECYCLING_WS_PI_CAMERA=0` 으로 끈다. 카메라나 `rpicam-vid` 가 없으면 한 번 알리고 2 s 마다 다시 시도한다). 토픽 `pi_camera/image_raw` (Image, encoding=jpeg, 기본 400x300@15 (4:3)) 와 diagnostics `Pi Camera` 를 발행한다.
 viz-web 의 Camera 탭에 `Pi Camera` pane 이 있다.
 
 ## 1. 결론 (처음 점검)

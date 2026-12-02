@@ -227,6 +227,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   # 텍스처 생성에 QImage/QPainter를 쓴다 (렌더러 자체는 Qt를 모른다)
   target_link_libraries(srf_recycling_ws_sim_world PUBLIC srf::core srf::simulator Qt6::Gui)
   target_compile_options(srf_recycling_ws_sim_world PRIVATE -Wall -Wextra -Wpedantic)
+  target_compile_definitions(srf_recycling_ws_sim_world PRIVATE SRF_RECYCLING_WS_PHOTO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/simulator/assets/photos")
 
   # 헤드리스 스냅샷: 시드·장면 → 카메라 RGB/깊이, 전경, 진실 JSON
   if(TARGET Qt6::Gui)

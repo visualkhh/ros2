@@ -26,6 +26,7 @@ Material metal(Color color) { return render::solid(color, 0.65F, 60.0F); }
 Material clear_plastic(Color tint, float opacity) {
   Material m = render::solid(tint, 0.7F, 80.0F);
   m.blend = render::Blend::Alpha;
+  m.see_through = true;
   m.opacity = opacity;
   return m;
 }
@@ -35,188 +36,101 @@ const T& pick(const std::vector<T>& list, std::mt19937& rng) {
   return list[std::uniform_int_distribution<std::size_t>(0, list.size() - 1)(rng)];
 }
 
+// 코카-콜라 250ml 캔 (이 시뮬레이터의 캔류는 이것 하나). 몸통 그림은 실제 제품 사진에서 만든 텍스처다
+// (simulator/assets/photos/coca-cola-250ml, 출처·이용 범위는 SOURCE.md). 치수는 사용자 실측: 지름 52.5 mm, 높이 133 mm (찌그러진 것은 110 mm).
 void can(RecyclableItem& item, std::mt19937& rng) {
-  static const std::vector<std::string> brands{"cola", "cider", "coffee", "beer", "energy"};
-  const std::string brand = pick(brands, rng);
   const bool crushed = std::bernoulli_distribution(0.25)(rng);
-  item.diameter = 0.053;
-  item.length = crushed ? 0.095 : 0.115;
+  item.diameter = 0.0525;
+  item.length = crushed ? 0.110 : 0.133;
   item.can_lie = true;
-  item.variant = std::string(crushed ? "can/crushed_" : "can/") + brand;
+  item.variant = crushed ? "can/crushed_coca_cola_250ml" : "can/coca_cola_250ml";
   const double r = item.diameter / 2;
   const Color alu{0.80F, 0.81F, 0.84F};
-  const double body = item.length - 0.018;
+  const double rim = 0.004;  // 사진에서 위·아래 알루미늄 테 약 3.7 mm
+  const double body = item.length - 2 * rim;
   auto body_mesh = crushed ? render::make_crushed_cylinder(r, body, 0.28, static_cast<std::uint32_t>(rng()))
                            : render::make_cylinder(r, body);
-  item.parts.push_back({render::make_frustum(r * 0.85, r, 0.008), up(0.004), metal(alu)});          // 바닥 테
-  item.parts.push_back({body_mesh, up(0.008 + body / 2), textured("label/can/" + brand, {1, 1, 1}, 0.55F, 50)});
-  item.parts.push_back({render::make_frustum(r, r * 0.84, 0.009), up(item.length - 0.0055), metal(alu)});  // 어깨
-  item.parts.push_back({render::make_cylinder(r * 0.82, 0.002), up(item.length - 0.001), metal(alu)});     // 뚜껑
+  item.parts.push_back({render::make_frustum(r * 0.9, r, rim), up(rim / 2), metal(alu)});                                  // 바닥 테
+  item.parts.push_back({body_mesh, up(rim + body / 2), textured("photo/coca-cola-250ml/can_wrap", {1, 1, 1}, 0.55F, 50)});
+  item.parts.push_back({render::make_frustum(r, r * 0.86, rim), up(item.length - rim / 2), metal(alu)});                  // 어깨
+  item.parts.push_back({render::make_cylinder(r * 0.84, 0.002), up(item.length - 0.001), metal(alu)});                     // 뚜껑
   item.parts.push_back({render::make_box(0.014, 0.008, 0.0015), Pose::translation(0.006, 0, item.length), metal({0.7F, 0.7F, 0.72F})});  // 따개
 }
 
-void food_can(RecyclableItem& item, std::mt19937& rng) {
-  (void)rng;
-  item.diameter = 0.066;
-  item.length = 0.042;
-  item.can_lie = false;
-  item.variant = "can/tuna";
-  const double r = item.diameter / 2;
-  item.parts.push_back({render::make_cylinder(r, item.length - 0.004), up(item.length / 2),
-                        textured("label/can/tuna", {1, 1, 1}, 0.4F, 40)});
-  item.parts.push_back({render::make_cylinder(r * 0.97, 0.004), up(item.length - 0.002), metal({0.78F, 0.79F, 0.80F})});
-}
-
+// 포켓몬 몬스터볼 소다맛 220ml PET (이 시뮬레이터의 페트병은 이것 하나). 치수는 사용자 실측:
+//   높이(뚜껑 포함) 170 mm, 몸통은 5각 기둥(외접원 지름 52.8 mm), 뚜껑 지름 23 mm.
+//   위쪽 몬스터볼(장난감 마개)은 뺀 일반 뚜껑이다.
+// 몸통 그림은 제품 사진에서 만든 텍스처다 (simulator/assets/photos/pokemon-monsterball-soda-220ml, 출처·이용 범위는 SOURCE.md).
 void bottle(RecyclableItem& item, std::mt19937& rng) {
-  static const std::vector<std::string> brands{"water", "soda", "tea", "juice"};
-  const std::string brand = pick(brands, rng);
-  const bool small = std::bernoulli_distribution(0.35)(rng);
-  item.diameter = small ? 0.050 : 0.058;
-  item.length = small ? 0.135 : 0.175;
+  item.diameter = 0.0528;
+  item.length = 0.170;
   item.can_lie = true;
-  item.variant = std::string(small ? "pet/small_" : "pet/") + brand;
-  const double r = item.diameter / 2;
-  const double body = item.length * 0.66;
-  const Color tint = brand == "soda" ? Color{0.75F, 0.92F, 0.80F} : Color{0.85F, 0.93F, 0.97F};
-  const Material plastic = clear_plastic(tint, 0.42F);
-  const Color caps[4] = {{0.95F, 0.95F, 0.95F}, {0.15F, 0.35F, 0.85F}, {0.85F, 0.15F, 0.15F}, {0.2F, 0.6F, 0.25F}};
-  const Color cap = caps[std::uniform_int_distribution<int>(0, 3)(rng)];
-  // 투명 몸통 안쪽에 물 (마시다 남은 양) — 투명해도 형태가 보이게
-  const double water = body * std::uniform_real_distribution<double>(0.0, 0.7)(rng);
-  if (water > 0.01) {
-    item.parts.push_back({render::make_cylinder(r * 0.92, water), up(0.004 + water / 2), clear_plastic({0.6F, 0.75F, 0.85F}, 0.35F)});
-  }
-  item.parts.push_back({render::make_frustum(r * 0.85, r, 0.012), up(0.006), plastic});                 // 바닥 굴곡
-  item.parts.push_back({render::make_cylinder(r, body - 0.012), up(0.012 + (body - 0.012) / 2), plastic});
-  item.parts.push_back({render::make_cylinder(r * 1.005, body * 0.38), up(body * 0.52), textured("label/pet/" + brand)});  // 라벨 띠
-  const double shoulder = item.length * 0.22;
-  item.parts.push_back({render::make_frustum(r, 0.0125, shoulder, 32, false), up(body + shoulder / 2), plastic});
-  item.parts.push_back({render::make_cylinder(0.0125, 0.012), up(body + shoulder + 0.006), plastic});      // 목
-  item.parts.push_back({render::make_cylinder(0.0145, 0.016), up(item.length - 0.008), render::solid(cap, 0.2F)});  // 뚜껑
+  // 30% 는 라벨을 뜯은 빈 병 (패널 홈이 있는 투명 몸통)
+  const bool bare = std::bernoulli_distribution(0.3)(rng);
+  item.variant = bare ? "pet/monster_ball_soda_220ml_bare" : "pet/monster_ball_soda_220ml";
+  const double r = item.diameter / 2;          // 5각형 외접 반지름
+  const double neck_r = 0.0105, cap_r = 0.0115;  // 뚜껑 지름 23 mm
+  const double base = 0.010;                   // 바닥 굴곡
+  const double shoulder_top = 0.150;           // 어깨가 목에 닿는 높이
+  const double shoulder = 0.036;               // 어깨 높이 (몸통은 base..shoulder_top - shoulder)
+  const double body_top = shoulder_top - shoulder;
+  const double body = body_top - base;
+  const Material plastic = clear_plastic({0.70F, 0.80F, 0.86F}, 0.26F);  // 투명 PET (뒤가 비친다)
+  const Color cap_color = Color{0.85F, 0.08F, 0.06F};  // 제품 사진의 빨간 뚜껑
+  // 투명 몸통 안쪽 음료: 25% 빈 병, 25% 가득, 나머지는 10~90% 아무 만큼 (병이 눕거나 서도 맞게 add_render 가 그린다)
+  const double pick_fill = std::uniform_real_distribution<double>(0.0, 1.0)(rng);
+  item.fill = pick_fill < 0.25 ? 0.0 : pick_fill < 0.5 ? 1.0 : std::uniform_real_distribution<double>(0.1, 0.9)(rng);
+  item.fill_radius = r * 0.85;
+  item.fill_start = base;
+  item.fill_length = body;
+  item.fill_material = clear_plastic({0.55F, 0.75F, 0.9F}, 0.4F);
+  item.parts.push_back({render::make_frustum(r * 0.85, r, base, 5), up(base / 2), plastic});                    // 바닥
+  // 5각 기둥 몸통 (제품 사진). 라벨이 없는 옆은 투명해서 뒤쪽 라벨·내용물이 비친다 (알파는 텍스처에 있다)
+  Material wrap = textured(bare ? "photo/pokemon-monsterball-soda-220ml/pet_bare_wrap" : "photo/pokemon-monsterball-soda-220ml/pet_wrap", {1, 1, 1}, 0.5F, 60);
+  wrap.blend = render::Blend::Alpha;
+  wrap.see_through = true;
+  item.parts.push_back({render::make_frustum(r, r, body, 5, false), up(base + body / 2), wrap});  // 뚜껑면 없이 (윗면에 라벨이 늘어나 보인다)
+  item.parts.push_back({render::make_frustum(r, neck_r, shoulder, 32, false), up(body_top + shoulder / 2), plastic});  // 어깨
+  item.parts.push_back({render::make_cylinder(neck_r, item.length - shoulder_top - 0.012 + 0.004), up(shoulder_top + 0.004), plastic});  // 목
+  item.parts.push_back({render::make_cylinder(cap_r, 0.014), up(item.length - 0.007), render::solid(cap_color, 0.2F)});  // 뚜껑
 }
 
+// 남양 에몽 190ml 카톤 (종이류의 우유팩): 초코에몽 · 말차에몽 두 가지 (반반). 면마다 실제 제품 사진에서 만든 그림을
+// 얇은 판 네 장으로 입힌다 (simulator/assets/photos/namyang-{choco,malcha}emong-190ml, 출처·이용 범위는 각 SOURCE.md).
+// 치수는 사용자 실측(초코에몽): 높이 118 mm (몸통 110 + 윗면 3 + 지붕 핀 5), 가로 50 mm, 세로 37 mm.
+// 말차에몽은 같은 T/P 190ml 포맷이라 같은 치수를 쓴다 (실측 아님).
+// 앞(+x) · 오른쪽(+y) · 뒤(-x) · 왼쪽(-y). 판 하나의 그림은 "바깥에서 본 모습" (렌더러 박스 UV 규약).
 void milk_carton(RecyclableItem& item, std::mt19937& rng) {
-  (void)rng;
-  item.diameter = 0.058;
-  item.length = 0.105;
-  item.variant = "paper/milk";
-  const double s = item.diameter;
-  item.parts.push_back({render::make_box(s, s, 0.080), up(0.040), textured("label/milk")});
-  // 박공 지붕 대신 사각뿔대(모서리 반지름 = 한 변/√2) + 위 접합 날개
-  item.parts.push_back({render::make_frustum(s * 0.7071, s * 0.18, 0.022, 4),
-                        up(0.091) * Pose::yaw(kPi / 4), textured("label/milk")});
-  item.parts.push_back({render::make_box(s * 0.5, 0.004, 0.012), up(0.106), render::solid({0.95F, 0.95F, 0.93F})});
-}
-
-void parcel_box(RecyclableItem& item, std::mt19937& rng) {
-  item.diameter = 0.07;
-  item.length = std::uniform_real_distribution<double>(0.045, 0.07)(rng);
-  item.variant = "paper/box";
-  item.parts.push_back({render::make_box(0.07, 0.07, item.length), up(item.length / 2), textured("label/box")});
-}
-
-void paper_cup(RecyclableItem& item, std::mt19937& rng) {
-  (void)rng;
-  item.diameter = 0.07;
-  item.length = 0.09;
-  item.can_lie = true;
-  item.variant = "paper/cup";
-  item.parts.push_back({render::make_frustum(0.024, 0.034, 0.088, 32, true), up(0.044), textured("label/cup")});
-  item.parts.push_back({render::make_frustum(0.035, 0.036, 0.004, 32, false), up(0.089), render::solid({0.97F, 0.97F, 0.96F})});  // 말린 입구
-}
-
-void paper_ball(RecyclableItem& item, std::mt19937& rng) {
-  const bool news = std::bernoulli_distribution(0.5)(rng);
-  item.diameter = 0.062;
-  item.length = 0.056;
-  item.variant = news ? "paper/crumpled_newspaper" : "paper/crumpled";
-  item.parts.push_back({render::make_lumpy_sphere(0.029, 0.30, static_cast<std::uint32_t>(rng())), up(0.028),
-                        news ? textured("newspaper") : render::solid({0.94F, 0.94F, 0.91F}, 0.02F)});
-}
-
-void rolled_newspaper(RecyclableItem& item, std::mt19937& rng) {
-  (void)rng;
-  item.diameter = 0.045;
-  item.length = 0.16;
-  item.can_lie = true;
-  item.variant = "paper/newspaper_roll";
-  item.parts.push_back({render::make_cylinder(0.0225, 0.16), up(0.08), textured("newspaper")});
-}
-
-// 불확실: 플라스틱 뚜껑 달린 종이컵, 알루미늄 포함 멸균팩 (분리 기준이 애매하다)
-void cup_with_lid(RecyclableItem& item, std::mt19937& rng) {
-  (void)rng;
-  item.diameter = 0.075;
-  item.length = 0.10;
-  item.variant = "unknown/cup_with_lid";
-  item.parts.push_back({render::make_frustum(0.025, 0.034, 0.088), up(0.044), textured("label/cup")});
-  item.parts.push_back({render::make_frustum(0.037, 0.030, 0.012), up(0.094), clear_plastic({0.92F, 0.94F, 0.95F}, 0.6F)});
-  item.parts.push_back({render::make_cylinder(0.003, 0.05), Pose::translation(0.01, 0, 0.11) * Pose::axis_angle({0, 1, 0}, 0.25),
-                        render::solid({0.15F, 0.6F, 0.3F})});  // 빨대
-}
-
-void tetra_pack(RecyclableItem& item, std::mt19937& rng) {
-  (void)rng;
-  item.diameter = 0.045;
-  item.length = 0.095;
-  item.variant = "unknown/tetra_pack";
-  item.parts.push_back({render::make_box(0.062, 0.040, 0.095), up(0.0475), textured("label/tetra")});
-}
-
-// 비대상
-void glass_bottle(RecyclableItem& item, std::mt19937& rng) {
-  const bool brown = std::bernoulli_distribution(0.5)(rng);
-  item.diameter = 0.056;
-  item.length = 0.18;
-  item.can_lie = true;
-  item.variant = brown ? "other/glass_bottle_brown" : "other/glass_bottle_green";
-  const Color tint = brown ? Color{0.45F, 0.25F, 0.10F} : Color{0.20F, 0.45F, 0.20F};
-  Material glass = render::solid(tint, 0.9F, 120.0F);
-  glass.blend = render::Blend::Alpha;
-  glass.opacity = 0.75F;
-  item.parts.push_back({render::make_cylinder(0.028, 0.11), up(0.055), glass});
-  item.parts.push_back({render::make_frustum(0.028, 0.011, 0.04, 32, false), up(0.13), glass});
-  item.parts.push_back({render::make_cylinder(0.011, 0.03), up(0.165), glass});
-  item.parts.push_back({render::make_cylinder(0.0125, 0.006), up(0.177), metal({0.75F, 0.65F, 0.2F})});  // 왕관 뚜껑
-}
-
-void vinyl_bag(RecyclableItem& item, std::mt19937& rng) {
-  item.diameter = 0.08;
-  item.length = 0.05;
-  item.variant = "other/vinyl";
-  Material m = textured("vinyl", {1, 1, 1}, 0.5F, 40);
-  m.blend = render::Blend::Alpha;
-  item.parts.push_back({render::make_lumpy_sphere(0.04, 0.4, static_cast<std::uint32_t>(rng())), up(0.025) * Pose::rpy({0, 0, 0}, {0, 0, 0}), m});
-}
-
-void styrofoam(RecyclableItem& item, std::mt19937& rng) {
-  (void)rng;
-  item.diameter = 0.09;
-  item.length = 0.025;
-  item.variant = "other/styrofoam_tray";
-  item.parts.push_back({render::make_box(0.12, 0.085, 0.022), up(0.011), textured("styrofoam", {1, 1, 1}, 0.02F)});
+  constexpr double W = 0.050, D = 0.037, H = 0.110, cap = 0.003, fin = 0.005, t = 0.0008;
+  const bool matcha = std::bernoulli_distribution(0.5)(rng);
+  const std::string folder = matcha ? "photo/namyang-malchaemong-190ml/" : "photo/namyang-chocoemong-190ml/";
+  item.diameter = W;
+  item.can_lie = true;  // 우유팩도 눕는다 (바닥에 닿는 면은 roll 로 정한다)
+  item.lay_thin = D;
+  item.lay_wide = W;
+  item.length = H + cap + fin;
+  item.variant = matcha ? "paper/matcha_emong_190ml" : "paper/choco_emong_190ml";
+  const auto face = [&](const char* name) { return textured(folder + name, {1, 1, 1}, 0.25F, 30); };
+  item.parts.push_back({render::make_box(t, W, H), Pose::translation(D / 2 - t / 2, 0, H / 2), face("front")});
+  item.parts.push_back({render::make_box(t, W, H), Pose::translation(-D / 2 + t / 2, 0, H / 2), face("back")});
+  item.parts.push_back({render::make_box(D, t, H), Pose::translation(0, W / 2 - t / 2, H / 2), face("right")});
+  item.parts.push_back({render::make_box(D, t, H), Pose::translation(0, -W / 2 + t / 2, H / 2), face("left")});
+  const Material top = render::solid(matcha ? Color{0.33F, 0.45F, 0.22F} : Color{0.42F, 0.19F, 0.14F}, 0.3F, 24.0F);
+  item.parts.push_back({render::make_box(D, W, cap), Pose::translation(0, 0, H + cap / 2), top});                    // 윗면
+  item.parts.push_back({render::make_box(0.004, W * 0.92, fin), Pose::translation(0, 0, H + cap + fin / 2), top});  // 지붕 접합 핀
 }
 
 }  // namespace
 
+// 물품은 이 세 가지뿐: 코카-콜라 캔 · 몬스터볼 소다 PET · 에몽 우유팩 (Unknown/Other 는 만들지 않는다)
 void build_item(RecyclableItem& item, std::mt19937& rng) {
-  std::uniform_real_distribution<double> u(0, 1);
   switch (item.category) {
-    case Category::Can: (u(rng) < 0.8 ? can : food_can)(item, rng); break;
+    case Category::Can: can(item, rng); break;
     case Category::Pet: bottle(item, rng); break;
-    case Category::Paper: {
-      const double p = u(rng);
-      (p < 0.3 ? milk_carton : p < 0.5 ? parcel_box : p < 0.7 ? paper_cup : p < 0.9 ? paper_ball : rolled_newspaper)(item, rng);
-      break;
-    }
-    case Category::Unknown: (u(rng) < 0.6 ? cup_with_lid : tetra_pack)(item, rng); break;
-    case Category::Other: {
-      const double p = u(rng);
-      (p < 0.45 ? glass_bottle : p < 0.75 ? vinyl_bag : styrofoam)(item, rng);
-      break;
-    }
+    case Category::Paper: milk_carton(item, rng); break;
+    case Category::Unknown:
+    case Category::Other: break;
   }
-  (void)kPi;
 }
 
 }  // namespace srf_recycling_ws::sim

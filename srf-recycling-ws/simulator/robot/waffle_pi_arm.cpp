@@ -15,6 +15,7 @@
 #include "srf/tf/math.hpp"
 
 #include "robot/arm_collision.hpp"
+#include "world/recycling_world.hpp"
 #include "robot/urdf_robot_visualizer.hpp"
 
 namespace srf_recycling_ws::sim {
@@ -261,6 +262,11 @@ void WafflePiArm::update_grasp() {
         continue;
       }
       if (tcp.z < object->z - 0.03 || tcp.z > object->z + object->height + 0.03) {
+        continue;
+      }
+      // 눕거나 모난 물품은 손가락이 닫히는 방향의 폭이 그리퍼 최대 열림(약 70 mm)보다 크면 못 문다 (팔 방향과 나란해야 한다)
+      if (const auto* item = dynamic_cast<const srf_recycling_ws::sim::RecyclableItem*>(object.get());
+          item != nullptr && item->jaw_width(tcp.yaw) > kMaxJawOpening) {
         continue;
       }
       held_ = object.get();

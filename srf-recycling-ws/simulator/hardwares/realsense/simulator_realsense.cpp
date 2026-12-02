@@ -19,7 +19,8 @@ using Clock = std::chrono::steady_clock;
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kHorizontalFov = 69.0 * kPi / 180.0;  // D435 color
 
-constexpr std::uint32_t kPiEvery = 1;  // 시뮬 카메라 렌더마다 Pi 시점도 그린다 (320x240, supersample 1 이라 가볍다). 부하가 크면 2~3으로
+constexpr std::uint32_t kDepthDecimation = 2;  // depth 발행 크기 = 렌더 크기 / 2 (실기 엔진 기본과 같다)
+constexpr std::uint32_t kPiEvery = 1;  // 시뮬 카메라 렌더마다 Pi 시점(400x300)도 그린다 (supersample 1 이라 가볍다). 부하가 크면 2~3으로
 
 double seconds_since(Clock::time_point time) {
   return std::chrono::duration<double>(Clock::now() - time).count();
@@ -108,8 +109,8 @@ void SimulatorRealSense::render(double time) {
   job.camera.world_from_optical = robot_mesh_->link_pose("camera_color_optical_frame", robot_.pose, joints);
   if (pi_enabled_ && (pi_counter_++ % kPiEvery) == 0) {
     try {
-      job.pi_camera.width = 320;
-      job.pi_camera.height = 240;
+      job.pi_camera.width = 400;
+      job.pi_camera.height = 300;
       job.pi_camera.set_fov(62.2 * 3.14159265358979 / 180.0);  // Pi 카메라 V2 (IMX219) 수평 화각
       job.pi_camera.world_from_optical = robot_mesh_->link_pose("pi_camera_optical_frame", robot_.pose, joints);
       job.render_pi = true;
@@ -172,12 +173,23 @@ void SimulatorRealSense::worker_loop() {
       depth.data[i * 2 + 0] = static_cast<std::uint8_t>(mm & 0xFFu);  // 16UC1 little-endian
       depth.data[i * 2 + 1] = static_cast<std::uint8_t>((mm >> 8) & 0xFFu);
     }
+    {  // 실기 엔진(--camera-depth-decimation 2)과 똑같이 한 칸 건너뛰어 절반 크기(212x120)로 내보낸다
+      RealSenseImage half;
+      half.width = width_ / kDepthDecimation;
+      half.height = height_ / kDepthDecimation;
+      half.encoding = "16UC1";
+      half.step = half.width * 2;
+      half.data.resize(static_cast<std::size_t>(half.width) * half.height * 2);
+      decimate_z16(depth.data.data(), static_cast<int>(width_), static_cast<int>(height_), static_cast<int>(depth.step),
+                   static_cast<int>(kDepthDecimation), half.data.data());
+      depth = std::move(half);
+    }
 
     Bytes pi_jpeg;
     if (job.render_pi) {
       render::Frame pi_frame;
       render::RenderOptions pi_options;
-      pi_options.supersample = 1;  // 320x240 은 작아서 충분하다
+      pi_options.supersample = 1;  // 400x300 은 작아서 충분하다
       pi_options.threads = 2;
       render::render(job.pi_camera, job.instances, job.lighting, pi_frame, pi_options);
       pi_jpeg = encode_jpeg_rgb(pi_frame.rgb.data(), job.pi_camera.width, job.pi_camera.height, job.pi_camera.width * 3, 70);

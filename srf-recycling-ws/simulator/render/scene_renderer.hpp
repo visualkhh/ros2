@@ -68,6 +68,7 @@ struct Material {
   Color color{1.0F, 1.0F, 1.0F};             // 텍스처에 곱한다
   std::shared_ptr<const Texture> texture;    // 없으면 color만
   float opacity = 1.0F;                      // Alpha: 텍스처 알파와 곱한다
+  bool see_through = false;                  // true 면 불투명 전용 뷰(truth·센서)에서도 알파로 섞어 뒤가 비친다 (투명 PET 병)
   Blend blend = Blend::Opaque;               // Multiply: 아래를 (1 - 알파×opacity)만큼 어둡게 (그림자 데칼)
   float specular = 0.04F;                    // 0..1 (금속·플라스틱 광택)
   float shininess = 24.0F;

@@ -6,7 +6,9 @@
 //   움직이는 것: 걷는 작업자, 지게차, 컨베이어 위 물품 — 라이다·카메라에 보인다 (장애물 시험).
 //   미션 물품(캔·페트·종이, 불확실·비대상)은 작업 매트 안 임의 위치·방향 (시드 재현).
 //   진실 판정: 물품마다 어디 있는지(작업 영역·들림·어느 바구니·바닥), 낙하 기록.
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -64,33 +66,74 @@ struct BinSpec {
   [[nodiscard]] Rect inner() const { return {x - inner_x / 2, y - inner_y / 2, x + inner_x / 2, y + inner_y / 2}; }
 };
 
-// 미션 배치. 공통 맵 추첨 뒤 실제 배치로 바꾼다.
+// 폐쇄형 분리수거 미로의 벽판 하나 (중심선 양 끝점, m).
+struct WallSeg {
+  double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+};
+
+// 수거함에 붙이는 AprilTag (tag36h11). 텍스처는 simulator/assets/photos/apriltag-36h11/tag<id>.png
+struct TagSpec {
+  int id = 0;
+  double x = 0.0, y = 0.0, z = 0.0;
+  double yaw = 0.0;      // 태그가 바라보는 방향 (법선)
+  double size = 0.10;    // 흰 여백까지 한 변
+};
+
+// 미션 배치: 프로젝트 3 폐쇄형 분리수거 미로 (2.4 x 2.0 m, 원점은 테이프 외곽 왼쪽 아래).
+// 바깥 벽 12장 + 안쪽 칸막이 2장(I1·I2) + 기둥 14개. 출발 구역에서 +X 로 출발하고, 동쪽 벽 앞에 캔·페트·종이 수거함 3개.
 struct RecyclingLayout {
-  double hall_x = 24.0;
-  double hall_y = 14.0;
-  double wall_height = 6.0;
-  Rect robot_cell{1.0, 1.0, 9.0, 6.8};
-  Rect work_area{3.6, 3.5, 4.4, 4.3};  // 고무 매트
-  srf::msgs::Pose2D robot_start{2.2, 3.9, 0.0};
+  double hall_x = 2.4;
+  double hall_y = 2.0;
+  double wall_height = 0.30;   // 벽판 높이 (가정 — 실제 판 높이를 알면 바꾼다)
+  double wall_thickness = 0.012;
+  double pillar_size = 0.04;
+  Rect robot_cell{0.10, 0.10, 0.75, 0.90};  // 출발 구역 (연두색 바닥)
+  Rect work_area{0.12, 0.12, 2.05, 1.88};   // 분리수거 물품이 흩뿌려지는 미로 안쪽 (출발 구역·벽 주변은 place_items 가 뺀다)
+  srf::msgs::Pose2D robot_start{0.55, 0.55, 0.0};
+  srf::msgs::Pose2D work_approach{0.90, 0.55, 0.0};  // 물품 찾으러 가는 첫 자리 (출발 구역 바로 앞)
+  std::vector<WallSeg> walls{
+      {0.075, 0.05, 0.82, 0.05}, {0.82, 0.05, 1.575, 0.05}, {1.575, 0.05, 2.325, 0.05},      // 남 S1~S3
+      {0.075, 1.95, 0.82, 1.95}, {0.82, 1.95, 1.575, 1.95}, {1.575, 1.95, 2.325, 1.95},      // 북 N1~N3
+      {0.075, 0.05, 0.075, 0.80}, {0.075, 0.80, 0.075, 1.20}, {0.075, 1.20, 0.075, 1.95},    // 서 W1~W3
+      {2.325, 0.05, 2.325, 0.80}, {2.325, 0.80, 2.325, 1.20}, {2.325, 1.20, 2.325, 1.95},    // 동 E1~E3
+      {0.82, 1.95, 0.82, 1.55},                                                                 // 안쪽 I2 (북쪽에서 내려온다)
+      {1.575, 0.05, 1.575, 0.455},                                                              // 안쪽 I1 (남쪽에서 올라온다)
+  };
+  std::vector<std::pair<double, double>> pillars{
+      {0.075, 0.05}, {0.82, 0.05}, {1.575, 0.05}, {2.325, 0.05}, {0.075, 1.95}, {0.82, 1.95}, {1.575, 1.95}, {2.325, 1.95},
+      {0.075, 0.80}, {0.075, 1.20}, {2.325, 0.80}, {2.325, 1.20}, {0.82, 1.55}, {1.575, 0.455},
+  };
+  // 수거함: 동쪽 벽 앞 (E1 캔 · E2 페트 · E3 종이), 바깥 200 x 245 mm 의 흰 상자. 종류는 안쪽 뒷벽의 AprilTag 로 구분한다.
   std::vector<BinSpec> bins{
-      {Category::Can, 7.6, 2.9, 0.24, 0.24, 0.10, 0.012, "crate_can", {0.80F, 0.18F, 0.16F}},
-      {Category::Pet, 7.6, 3.9, 0.24, 0.24, 0.10, 0.012, "crate_pet", {0.16F, 0.40F, 0.80F}},
-      {Category::Paper, 7.6, 4.9, 0.24, 0.24, 0.10, 0.012, "crate_paper", {0.18F, 0.58F, 0.28F}},
+      {Category::Can, 2.20, 0.50, 0.176, 0.221, 0.10, 0.012, "", {0.93F, 0.93F, 0.92F}},
+      {Category::Pet, 2.20, 1.00, 0.176, 0.221, 0.10, 0.012, "", {0.93F, 0.93F, 0.92F}},
+      {Category::Paper, 2.20, 1.50, 0.176, 0.221, 0.10, 0.012, "", {0.93F, 0.93F, 0.92F}},
   };
-  // 호출 버튼 패널: 받침대(충돌) 위에 버튼. 로봇은 남쪽(call_panel.y - 0.40)에서 북쪽을 보고 다가가 누른다.
-  srf::msgs::Pose2D call_panel{5.5, 6.45, 0.0};
-  double call_panel_height = 0.10;  // 받침대 윗면 (버튼은 그 위 1.2 cm)
-  std::vector<CallButtonSpec> call_buttons{
-      {"button_supply", "supply", 5.45, 6.45, {0.15F, 0.75F, 0.25F}},
-      {"button_empty", "empty", 5.55, 6.45, {0.95F, 0.75F, 0.10F}},
+  // AprilTag (tag36h11): 수거함 안쪽 뒷벽(동쪽) 가운데 위쪽, 서쪽(수거함 입구 쪽)을 본다. ID 30 캔 · 31 페트병 · 32 종이팩
+  std::vector<TagSpec> tags{
+      {30, 2.2875, 0.50, 0.062, 3.14159265358979323846, 0.057},
+      {31, 2.2875, 1.00, 0.062, 3.14159265358979323846, 0.057},
+      {32, 2.2875, 1.50, 0.062, 3.14159265358979323846, 0.057},
   };
-  // 셀 담당 작업자 동선
-  srf::msgs::Pose2D operator_idle{0.7, 5.5, 0.0};  // 대기 (셀 북서쪽 구석, 로봇 동선 밖)
-  srf::msgs::Pose2D supply_pickup{2.4, 10.3, 0.0};   // 하역장 마대 앞 (마대 벽에서 몸 반지름 이상 떨어져야 한다)
-  srf::msgs::Pose2D mat_drop{4.0, 4.75, 0.0};      // 매트 북쪽 가장자리 (여기서 붓는다)
-  // 종류별 대형 수거함 앞 (바구니를 비우는 곳)
-  std::map<Category, srf::msgs::Pose2D> wheelie_drop{
-      {Category::Pet, {11.6, 2.05, 0.0}}, {Category::Paper, {12.95, 2.05, 0.0}}, {Category::Can, {14.3, 2.05, 0.0}}};
+  // 이 맵에는 호출 버튼·작업자·지게차가 없다 (아래는 예전 홀 맵의 흔적이라 비워 둔다)
+  srf::msgs::Pose2D call_panel{0.0, 0.0, 0.0};
+  double call_panel_height = 0.10;
+  std::vector<CallButtonSpec> call_buttons{};
+  srf::msgs::Pose2D operator_idle{0.0, 0.0, 0.0};
+  srf::msgs::Pose2D supply_pickup{0.0, 0.0, 0.0};
+  srf::msgs::Pose2D mat_drop{0.0, 0.0, 0.0};
+  std::map<Category, srf::msgs::Pose2D> wheelie_drop{};
+
+  // 점 (x,y) 에서 벽판·기둥·바깥 경계까지 가장 가까운 거리 (m). 물품·로봇을 놓을 자리 검사에 쓴다.
+  [[nodiscard]] double wall_clearance(double x, double y) const {
+    double best = std::min({x, y, hall_x - x, hall_y - y});
+    for (const auto& w : walls) {
+      const double dx = w.x1 - w.x0, dy = w.y1 - w.y0;
+      const double t = std::clamp(((x - w.x0) * dx + (y - w.y0) * dy) / (dx * dx + dy * dy), 0.0, 1.0);
+      best = std::min(best, std::hypot(x - (w.x0 + t * dx), y - (w.y0 + t * dy)));
+    }
+    return best;
+  }
 };
 
 struct SceneConfig {
@@ -99,12 +142,13 @@ struct SceneConfig {
   int items = 4;                   // 미션 물품 수 (비대상 제외)
   std::uint32_t seed = 42;
   double lying_ratio = 0.5;        // 원기둥 물품이 누워 있을 확률
-  int distractors = 0;             // 비대상 물품(유리병·비닐·스티로폼) 수
-  int people = 4;                  // 걷는 작업자 (0~4). 컨베이어 작업자는 항상 있다
-  int forklifts = 1;               // 0~1
+  int distractors = 0;             // (쓰지 않는다) 비대상 물품은 없앴다
+  int people = 0;                  // (쓰지 않는다) 미로에는 사람이 없다
+  int forklifts = 0;               // (쓰지 않는다)
   // 협동 작업 (셀 담당 작업자)
-  bool auto_supply = true;         // 매트가 비면(물품이 있다가 다 치워지면) 하역장에서 새로 가져온다
-  bool auto_empty = true;          // 바구니가 차면 비운다
+  bool auto_supply = false;        // 매트가 비면(물품이 있다가 다 치워지면) 하역장에서 새로 가져온다
+  bool auto_empty = false;         // 바구니가 차면 비운다
+  int obstacles = -1;              // 임의로 놓이는 장애물(골판지 상자 벽) 수. -1 = seed 로 1~3개
   int supply_items = 4;            // 한 번에 가져오는 물품 수 (+ distractors 비율대로 비대상)
   int bin_capacity = 5;            // 바구니가 "꽉 참"이 되는 개수
 };
@@ -141,11 +185,20 @@ class RecyclableItem final : public VisualObject {
   int id = 0;
   Category category = Category::Can;
   bool lying = false;
-  bool can_lie = false;    // 원기둥 물품만 눕는다
+  bool can_lie = false;    // 원기둥·우유팩이 눕는다 (우유팩은 네 면 중 어느 면으로든)
+  double lay_thin = 0.0, lay_wide = 0.0;  // 모난 물품이 누울 때 바닥에 닿는 두께: roll 0·180° 면 lay_thin, 90·270° 면 lay_wide (0 이면 원기둥)
+  double lay_roll = 0.0;   // 누웠을 때 긴 축을 도는 각 (rad)
   double length = 0.1;     // 서 있을 때 높이 (누우면 바닥 길이)
   double diameter = 0.05;  // 굵기 (상자는 한 변)
-  std::string variant;     // 예: "can/cola", "pet/water", "paper/milk", "other/glass_bottle_brown"
+  std::string variant;     // 예: "can/coca_cola_250ml", "pet/water", "paper/choco_emong_190ml", "other/glass_bottle_brown"
   std::vector<Part> parts;
+
+  // 병 안의 액체 (0 = 빔, 1 = 몸통 가득). 서 있으면 바닥에서 쌓이고, 누우면 수평 수면이 월드 아래쪽에 고인다.
+  double fill = 0.0;
+  double fill_radius = 0.0;   // 액체가 차는 안쪽 반지름
+  double fill_start = 0.0;    // 몸통 아래 z (서 있을 때)
+  double fill_length = 0.0;   // 몸통 길이
+  render::Material fill_material;
 
   // 낙하 기록 (그리퍼에서 놓인 높이·위치)
   bool was_held = false;
@@ -158,6 +211,14 @@ class RecyclableItem final : public VisualObject {
   void tick(double time, double dt) override;
   void add_render(std::vector<render::Instance>& out, double time) const override;
   [[nodiscard]] render::Pose world_pose() const;
+  // 그리퍼가 heading(월드 yaw) 방향으로 팔을 뻗어 집을 때 손가락이 닫히는 (옆) 방향의 물품 폭.
+  // 누운 원기둥은 긴 축이 팔과 나란해야 지름만 문다 (직각이면 길이 전체).
+  [[nodiscard]] double jaw_width(double heading) const;
+
+ private:
+  mutable std::shared_ptr<const render::Mesh> fill_mesh_;  // add_render 가 처음 만든 액체 모양 (fill·눕힘은 바뀌지 않는다)
+
+ public:
 };
 
 // 물품 모양을 만든다 (종류에 맞는 여러 변형 중 하나). items.cpp
@@ -171,6 +232,18 @@ class RecyclingWorld final : public srf::simulator::World {
   void randomize(const SceneConfig& config);
 
   [[nodiscard]] const RecyclingLayout& layout() const { return layout_; }
+
+  // 다이나믹 벽: 20.5 x 20.5 cm, 두께 7 cm 골판지 상자를 세워 둔다 (충돌 판이 월드 축에 평행이라 가로·세로 두 방향만).
+  static constexpr double kObstacleWidth = 0.205, kObstacleThickness = 0.07, kObstacleHeight = 0.205;
+  struct Obstacle {
+    double x = 0.0, y = 0.0;
+    bool along_x = true;  // 넓은 면이 x 방향 (두께 7 cm 가 y 방향)이면 true
+    [[nodiscard]] double half_x() const { return (along_x ? kObstacleWidth : kObstacleThickness) / 2; }
+    [[nodiscard]] double half_y() const { return (along_x ? kObstacleThickness : kObstacleWidth) / 2; }
+  };
+  [[nodiscard]] const std::vector<Obstacle>& obstacles() const { return obstacles_; }
+  static constexpr int kObstacleIdBase = 10000;  // 렌더 물체 번호: 물품은 1.., 장애물 상자는 10000 + 순번 (학습 데이터가 정답 상자를 뽑는다)
+  void add_obstacle_instances(std::vector<render::Instance>& out) const;  // 골판지 상자 (물품과 따로 그려 가려짐 계산에 쓴다)
   [[nodiscard]] const SceneConfig& scene() const { return scene_; }
   [[nodiscard]] std::vector<const RecyclableItem*> items() const;
   [[nodiscard]] const BinSpec* bin_containing(const RecyclableItem& item) const;
@@ -222,6 +295,7 @@ class RecyclingWorld final : public srf::simulator::World {
  private:
   void build_facility();                                                // facility.cpp
   void add_conveyor_render(std::vector<render::Instance>& out) const;  // facility.cpp
+  void place_obstacles(const SceneConfig& config, std::mt19937& rng);  // recycling_world.cpp
   void spawn_agents(const SceneConfig& config);                         // agents.cpp
   void place_items(const std::vector<Category>& list, std::mt19937& rng);
   [[nodiscard]] int count_in(const BinSpec& bin) const;
@@ -252,6 +326,8 @@ class RecyclingWorld final : public srf::simulator::World {
   RecyclingLayout layout_;
   SceneConfig scene_;
   std::vector<render::Instance> static_instances_;
+  std::vector<Obstacle> obstacles_;      // randomize 가 seed 마다 다시 놓는다
+  std::size_t fixed_wall_count_ = 0;     // 고정 벽(미로·수거함) 수: 그 뒤는 장애물
   struct ConveyorItem {
     std::vector<RecyclableItem::Part> parts;
     double phase = 0.0;

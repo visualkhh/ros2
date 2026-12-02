@@ -77,7 +77,14 @@ render::Pose RecyclableItem::world_pose() const {
     return base;
   }
   // 옆으로 눕힘: 물품 +z 축이 월드 x로, 바닥에 닿도록 반지름만큼 올리고 길이 중심을 원점에.
-  return base * up(diameter / 2) * Pose::axis_angle({0, 1, 0}, kPi / 2) * up(-length / 2);
+  const double thickness = lay_thin > 0.0 ? (std::abs(std::sin(lay_roll)) < 0.5 ? lay_thin : lay_wide) : diameter;
+  return base * up(thickness / 2) * Pose::axis_angle({0, 1, 0}, kPi / 2) * Pose::axis_angle({0, 0, 1}, lay_roll) * up(-length / 2);
+}
+
+double RecyclableItem::jaw_width(double heading) const {
+  if (!lying) return diameter;
+  const double angle = heading - pose.theta;  // 긴 축은 월드 yaw = pose.theta 방향
+  return diameter * std::abs(std::cos(angle)) + length * std::abs(std::sin(angle));
 }
 
 void RecyclableItem::add_render(std::vector<render::Instance>& out, double time) const {
@@ -86,6 +93,23 @@ void RecyclableItem::add_render(std::vector<render::Instance>& out, double time)
   for (const auto& part : parts) {
     out.push_back({part.mesh, pose_world * part.offset, part.material, id});  // id: 학습 데이터 물체 번호
   }
+  if (fill <= 0.02) return;
+  const double level = fill * fill_length;  // 서 있을 때 액체 높이
+  const Pose base = Pose::translation(pose.x, pose.y, z) * Pose::yaw(pose.theta);
+  if (!lying) {
+    if (!fill_mesh_) fill_mesh_ = render::make_cylinder(fill_radius, level, 5);
+    out.push_back({fill_mesh_, pose_world * Pose::translation(0, 0, fill_start + level / 2), fill_material, id});
+    return;
+  }
+  // 누움: 단면 원 (반지름 R) 의 아래쪽 깊이 d 만큼 — 수면 너비 w 의 직육면체로 근사한다
+  const double depth = fill * 2 * fill_radius;
+  if (!fill_mesh_) {
+    const double w = 2 * std::sqrt(std::max(1e-8, fill_radius * fill_radius - (fill_radius - depth) * (fill_radius - depth)));
+    fill_mesh_ = render::make_box(fill_length, w, depth);
+  }
+  out.push_back({fill_mesh_,
+                 base * Pose::translation(fill_start + fill_length / 2 - length / 2, 0, diameter / 2 - fill_radius + depth / 2),
+                 fill_material, id});
 }
 
 void RecyclableItem::tick(double time, double dt) {
@@ -122,27 +146,30 @@ RecyclingWorld::RecyclingWorld(RecyclingLayout layout) : layout_(std::move(layou
   // 미션 수거 바구니: 벽 4개(충돌·라이다) + 라벨 텍스처 + 바닥
   for (const auto& bin : layout_.bins) {
     const double hx = bin.inner_x / 2, hy = bin.inner_y / 2, wt = bin.wall;
-    render::Material outside = render::solid({1, 1, 1}, 0.15F, 30);
-    outside.texture = textures::get(bin.texture);
-    const std::array<srf::simulator::Wall, 4> walls{{
+    render::Material outside = render::solid({bin.color[0], bin.color[1], bin.color[2]}, 0.15F, 30);  // 흰 3D 프린트 상자
+    if (!bin.texture.empty()) outside.texture = textures::get(bin.texture);
+    // 앞(서쪽, 로봇이 보는 쪽)은 열려 있다: 양옆 + 뒤(동쪽) 세 벽
+    const std::array<srf::simulator::Wall, 3> walls{{
         {bin.x, bin.y - hy - wt / 2, hx + wt, wt / 2, bin.height},
         {bin.x, bin.y + hy + wt / 2, hx + wt, wt / 2, bin.height},
-        {bin.x - hx - wt / 2, bin.y, wt / 2, hy, bin.height},
         {bin.x + hx + wt / 2, bin.y, wt / 2, hy, bin.height},
     }};
     for (const auto& wall : walls) {
       add_wall(wall);
       add_box(wall.center_x, wall.center_y, wall.height / 2, wall.half_x * 2, wall.half_y * 2, wall.height, outside);
     }
-    const render::Color dark{bin.color[0] * 0.55F, bin.color[1] * 0.55F, bin.color[2] * 0.55F};
+    const render::Color dark{bin.color[0] * 0.92F, bin.color[1] * 0.92F, bin.color[2] * 0.92F};
     add_box(bin.x, bin.y, 0.003, bin.inner_x, bin.inner_y, 0.006, render::solid(dark));
   }
   // 호출 버튼 받침대 (충돌·라이다에 보인다)
-  const auto& panel = layout_.call_panel;
-  add_box(panel.x, panel.y, layout_.call_panel_height / 2, 0.20, 0.10, layout_.call_panel_height,
-          render::solid({0.30F, 0.32F, 0.36F}, 0.2F, 30), true);
-  add_box(panel.x, panel.y, layout_.call_panel_height + 0.001, 0.20, 0.10, 0.002, render::solid({0.9F, 0.9F, 0.88F}));
+  if (!layout_.call_buttons.empty()) {
+    const auto& panel = layout_.call_panel;
+    add_box(panel.x, panel.y, layout_.call_panel_height / 2, 0.20, 0.10, layout_.call_panel_height,
+            render::solid({0.30F, 0.32F, 0.36F}, 0.2F, 30), true);
+    add_box(panel.x, panel.y, layout_.call_panel_height + 0.001, 0.20, 0.10, 0.002, render::solid({0.9F, 0.9F, 0.88F}));
+  }
   buttons_.resize(layout_.call_buttons.size());
+  fixed_wall_count_ = walls().size();
 }
 
 void RecyclingWorld::touch(double x, double y, double z) {
@@ -194,6 +221,7 @@ void RecyclingWorld::randomize(const SceneConfig& config) {
                            }),
             all.end());
   std::mt19937 rng(config.seed);
+  place_obstacles(config, rng);
 
   // 1) 종류 목록
   const std::array<Category, 3> kinds{Category::Can, Category::Pet, Category::Paper};
@@ -222,8 +250,7 @@ void RecyclingWorld::randomize(const SceneConfig& config) {
       while (static_cast<int>(list.size()) < std::max(count, 2)) list.push_back(random_kind({}));
       break;
     }
-    case Scene::Ambiguous:  // 분류가 불확실한 물품 하나 + 나머지
-      list.push_back(Category::Unknown);
+    case Scene::Ambiguous:  // 불확실 물품은 없앴다 (대상 지정이 없는 일반 배치와 같다)
       while (static_cast<int>(list.size()) < std::max(count, 1)) list.push_back(random_kind(config.target));
       break;
     case Scene::Absent:  // 대상이 없음 (대상 지정 없으면 작업 영역이 빈다)
@@ -231,9 +258,6 @@ void RecyclingWorld::randomize(const SceneConfig& config) {
         for (int i = 0; i < count; ++i) list.push_back(random_kind(config.target));
       }
       break;
-  }
-  for (int i = 0; i < config.distractors && !(config.scene == Scene::Absent && !config.target); ++i) {
-    list.push_back(Category::Other);
   }
   std::shuffle(list.begin(), list.end(), rng);
   next_item_id_ = 1;
@@ -247,6 +271,30 @@ void RecyclingWorld::randomize(const SceneConfig& config) {
   collected_.clear();
   supply_rng_.seed(config.seed * 7919U + 13U);
   spawn_agents(config);
+}
+
+// 다이나믹 벽(골판지 상자)을 seed 로 1~3개 놓는다: 벽·기둥·다른 상자·수거함 앞·출발 구역에서 떨어진 임의 자리.
+void RecyclingWorld::place_obstacles(const SceneConfig& config, std::mt19937& rng) {
+  truncate_walls(fixed_wall_count_);
+  obstacles_.clear();
+  std::uniform_real_distribution<double> unit(0.0, 1.0);
+  const int count = config.obstacles >= 0 ? config.obstacles : 1 + static_cast<int>(rng() % 3);
+  const auto& area = layout_.work_area;
+  for (int i = 0; i < count; ++i) {
+    for (int attempt = 0; attempt < 300; ++attempt) {
+      Obstacle o;
+      o.along_x = unit(rng) < 0.5;
+      o.x = area.min_x + unit(rng) * (area.max_x - area.min_x);
+      o.y = area.min_y + unit(rng) * (area.max_y - area.min_y);
+      bool ok = layout_.wall_clearance(o.x, o.y) > 0.30 && !layout_.robot_cell.contains(o.x, o.y, -0.25);
+      for (const auto& bin : layout_.bins) ok = ok && std::hypot(o.x - bin.x, o.y - bin.y) > 0.55;
+      for (const auto& other : obstacles_) ok = ok && std::hypot(o.x - other.x, o.y - other.y) > 0.45;
+      if (!ok) continue;
+      obstacles_.push_back(o);
+      add_wall({o.x, o.y, o.half_x(), o.half_y(), kObstacleHeight});
+      break;
+    }
+  }
 }
 
 void RecyclingWorld::place_items(const std::vector<Category>& list, std::mt19937& rng) {
@@ -267,8 +315,10 @@ void RecyclingWorld::place_items(const std::vector<Category>& list, std::mt19937
     item->category = category;
     build_item(*item, rng);
     item->lying = item->can_lie && unit(rng) < scene_.lying_ratio;
+    if (item->lying && item->lay_thin > 0.0) item->lay_roll = static_cast<int>(unit(rng) * 4.0) * kPi / 2;  // 우유팩: 네 면 중 아무 면으로
+    const double lying_thickness = item->lay_thin > 0.0 ? (std::abs(std::sin(item->lay_roll)) < 0.5 ? item->lay_thin : item->lay_wide) : item->diameter;
     item->radius = item->lying ? item->length / 2 : item->diameter / 2 * std::sqrt(2.0) * 0.85;
-    item->height = item->lying ? item->diameter : item->length;
+    item->height = item->lying ? lying_thickness : item->length;
     item->mass = 0.05;
     item->friction = 0.5;
     item->movable = true;
@@ -282,7 +332,15 @@ void RecyclingWorld::place_items(const std::vector<Category>& list, std::mt19937
       pose.x = area.min_x + item->radius + 0.02 + unit(rng) * (area.max_x - area.min_x - 2 * (item->radius + 0.02));
       pose.y = area.min_y + item->radius + 0.02 + unit(rng) * (area.max_y - area.min_y - 2 * (item->radius + 0.02));
       pose.theta = (unit(rng) * 2 - 1) * kPi;
-      ok = true;
+      // 벽·기둥에서 로봇 몸이 들어올 만큼 떨어지고, 출발 구역·수거함 앞은 비운다
+      ok = layout_.wall_clearance(pose.x, pose.y) > item->radius + 0.12 && !layout_.robot_cell.contains(pose.x, pose.y, -0.10);
+      for (const auto& bin : layout_.bins) {
+        ok = ok && std::hypot(pose.x - bin.x, pose.y - bin.y) > 0.35;
+      }
+      for (const auto& o : obstacles_) {  // 상자 가장자리에서 떨어진다
+        ok = ok && (std::abs(pose.x - o.x) > o.half_x() + item->radius + 0.08 || std::abs(pose.y - o.y) > o.half_y() + item->radius + 0.08);
+      }
+      if (!ok) continue;
       for (std::size_t i = 0; i < placed.size(); ++i) {
         if (std::hypot(pose.x - placed[i].first, pose.y - placed[i].second) < radii[i] + item->radius + 0.03) {
           ok = false;
@@ -404,9 +462,6 @@ void RecyclingWorld::update() {
         const std::array<Category, 3> kinds{Category::Can, Category::Pet, Category::Paper};
         for (int i = 0; i < scene_.supply_items; ++i) {
           list.push_back(kinds[std::uniform_int_distribution<std::size_t>(0, 2)(supply_rng_)]);
-        }
-        for (int i = 0; i < scene_.distractors; ++i) {
-          list.push_back(Category::Other);
         }
         place_items(list, supply_rng_);
         ++supplies_;
@@ -590,42 +645,51 @@ srf::msgs::MapMarkers RecyclingWorld::default_markers() const {
   marker("robot_home", "home", L.robot_start.x, L.robot_start.y, 0, L.robot_start.theta, {}, {{"role", "start"}});
   const auto& w = L.work_area;
   marker("work_mat", "pick", w.center_x(), w.center_y(), 0.002, 0, {w.max_x - w.min_x, w.max_y - w.min_y, 0},
-         {{"role", "supply_drop"}, {"surface", "rubber_mat"}});
-  marker("work_mat_approach", "waypoint", w.min_x - 0.30, w.center_y(), 0, 0, {}, {{"for", "work_mat"}});
+         {{"role", "scatter_area"}});
+  marker("work_mat_approach", "waypoint", L.work_approach.x, L.work_approach.y, 0, L.work_approach.theta, {}, {{"for", "work_mat"}});
   for (const auto& bin : L.bins) {
     const std::string c = category_name(bin.category);
     marker("bin_" + c, "drop", bin.x, bin.y, bin.height, 0, {bin.inner_x, bin.inner_y, bin.height},
            {{"category", c}, {"capacity", std::to_string(scene_.bin_capacity)}});
     marker("bin_" + c + "_approach", "waypoint", bin.x - bin.inner_x / 2 - 0.30, bin.y, 0, 0, {}, {{"for", "bin_" + c}});
   }
-  marker("operator_idle", "human", L.operator_idle.x, L.operator_idle.y, 0, 0, {}, {{"role", "cell_operator"}});
-  marker("supply_pickup", "human", L.supply_pickup.x, L.supply_pickup.y, 0, 0, {}, {{"role", "receiving"}});
-  // 호출 버튼: 패널·접근 자세(남쪽에서 북쪽을 본다)·버튼(윗면 높이까지)
-  marker("call_panel", "panel", L.call_panel.x, L.call_panel.y, L.call_panel_height, 0, {0.20, 0.10, L.call_panel_height},
-         {{"buttons", "supply,empty"}});
-  marker("call_panel_approach", "waypoint", L.call_panel.x, L.call_panel.y - 0.40, 0, kPi / 2, {}, {{"for", "call_panel"}});
-  for (const auto& b : L.call_buttons) {
-    marker(b.name, "button", b.x, b.y, button_top(), 0, {2 * kButtonRadius, 2 * kButtonRadius, kButtonCap},
-           {{"action", b.action}, {"for", "call_panel"}});
+  for (const auto& tag : L.tags) {  // AprilTag (tag36h11): 수거함 안쪽 뒷벽
+    marker("tag_" + std::to_string(tag.id), "tag", tag.x, tag.y, tag.z, tag.yaw,
+           {tag.size, tag.size, 0}, {{"family", "tag36h11"}, {"id", std::to_string(tag.id)}});
   }
   rect("robot_cell", "info", L.robot_cell, {{"owner", "robot"}});
-  rect("work_area_slow", "speed", {w.min_x - 0.5, w.min_y - 0.5, w.max_x + 0.5, w.max_y + 0.5}, {{"speed_limit", "0.12"}});
-  rect("bins_slow", "speed", {L.bins.front().x - 0.7, L.bins.front().y - 0.5, L.bins.back().x + 0.3, L.bins.back().y + 0.5},
+  rect("bins_slow", "speed", {L.bins.front().x - 0.45, L.bins.front().y - 0.3, L.bins.back().x + 0.1, L.bins.back().y + 0.3},
        {{"speed_limit", "0.10"}});
-  rect("walkway", "keepout", {0.0, 7.2, L.hall_x, 8.2}, {{"reason", "보행자 통로"}});
-  rect("forklift_lane", "keepout", {0.0, 8.5, L.hall_x, 10.0}, {{"reason", "지게차 통로"}});
-  rect("operator_corner", "keepout", {L.operator_idle.x - 0.5, L.operator_idle.y - 0.5, L.operator_idle.x + 0.5,
-                                      L.operator_idle.y + 0.5}, {{"reason", "작업자 대기"}});
-  MapZone conveyor;  // 3D: 컨베이어 위 작업 공간
-  conveyor.name = "conveyor_space";
-  conveyor.kind = "info";
-  conveyor.shape = "box";
-  conveyor.pose.position = {13.0, 12.0, 1.2};
-  conveyor.pose.orientation.w = 1.0;
-  conveyor.size = {9.4, 0.8, 0.7};
-  conveyor.properties = {{"line", "sorting"}};
-  m.zones.push_back(conveyor);
   return m;
+}
+
+// 다이나믹 벽: 골판지 상자 (큰 면 · 좁은 면 · 위아래 면은 실제 사진에서 만든 텍스처). 지역 좌표 x = 큰 면 방향.
+void RecyclingWorld::add_obstacle_instances(std::vector<render::Instance>& out) const {
+  {
+
+    const auto textured = [](const char* name) {
+      render::Material m = render::solid({1, 1, 1}, 0.04F, 12.0F);
+      m.texture = textures::get(name);
+      return m;
+    };
+    static const auto big = render::make_box(kObstacleWidth, 0.002, kObstacleHeight);
+    static const auto side = render::make_box(0.002, kObstacleThickness, kObstacleHeight);
+    static const auto cap = render::make_box(kObstacleWidth, kObstacleThickness, 0.002);
+    static const render::Material big_m = textured("photo/cardboard-obstacle/big"), side_m = textured("photo/cardboard-obstacle/side"),
+                                  cap_m = textured("photo/cardboard-obstacle/plain");
+    const double t = kObstacleThickness / 2, w = kObstacleWidth / 2;
+    int index = 0;
+    for (const auto& o : obstacles_) {
+      const int id = kObstacleIdBase + index++;
+      const Pose base = Pose::translation(o.x, o.y, 0.0) * Pose::yaw(o.along_x ? 0.0 : kPi / 2);
+      out.push_back({big, base * Pose::translation(0, t - 0.001, kObstacleHeight / 2), big_m, id});
+      out.push_back({big, base * Pose::translation(0, -t + 0.001, kObstacleHeight / 2), big_m, id});
+      out.push_back({side, base * Pose::translation(w - 0.001, 0, kObstacleHeight / 2), side_m, id});
+      out.push_back({side, base * Pose::translation(-w + 0.001, 0, kObstacleHeight / 2), side_m, id});
+      out.push_back({cap, base * Pose::translation(0, 0, kObstacleHeight - 0.001), cap_m, id});
+      out.push_back({cap, base * Pose::translation(0, 0, 0.001), cap_m, id});
+    }
+  }
 }
 
 void RecyclingWorld::add_render_instances(std::vector<render::Instance>& out, bool opaque) const {
@@ -655,6 +719,7 @@ void RecyclingWorld::add_render_instances(std::vector<render::Instance>& out, bo
     const double z = layout_.call_panel_height + kButtonCap / 2 - (buttons_[i].down ? 0.006 : 0.0);
     out.push_back({cap, Pose::translation(spec.x, spec.y, z), m});
   }
+  add_obstacle_instances(out);
   for (const auto& object : objects()) {
     if (const auto* visual = dynamic_cast<const VisualObject*>(object.get())) {
       visual->add_render(out, time());
@@ -663,6 +728,7 @@ void RecyclingWorld::add_render_instances(std::vector<render::Instance>& out, bo
   if (opaque) {
     // 3D truth 뷰: 유리·비닐 같은 투명 재질도 불투명하게 그려 뒤가 비쳐 보이지 않게 한다.
     for (auto& instance : out) {
+      if (instance.material.see_through) continue;  // 투명 PET 병은 비친다
       instance.material.blend = render::Blend::Opaque;
       instance.material.opacity = 1.0F;
     }

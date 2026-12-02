@@ -354,11 +354,50 @@ std::optional<std::string> Vlm::ask(const srf::msgs::Image& image, const std::st
   return (*reply)["answer"].as_string();
 }
 
+// Pi 카메라(depth 없음): bbox 아래 변 가운데가 물체가 바닥에 닿는 점이라고 보고, 그 화소의 광선이 바닥 평면과 만나는 곳을 구한다.
+// 물체 중심은 그 점에서 광선 방향으로 반 두께(bbox 폭 → 미터) 더 간 곳, 높이는 bbox 높이로 가늠한다. 카메라가 낮아(약 7 cm)
+// 거리 오차가 커서 1.5 m 밖은 믿지 않는다.
+std::optional<srf::msgs::Vector3> Vlm::locate_on_ground(const srf::msgs::Image& color, const std::array<double, 4>& bbox,
+                                                        bool half_width) {
+  constexpr double kPi = 3.14159265358979323846;
+  if (color.width == 0 || color.height == 0) return std::nullopt;
+  const double cw = color.width, ch = color.height;
+  const double fx = (cw * 0.5) / std::tan(camera_.color_hfov_deg * kPi / 360.0);
+  const double x0 = bbox[0] / 1000.0 * cw, y0 = bbox[1] / 1000.0 * ch, x1 = bbox[2] / 1000.0 * cw, y1 = bbox[3] / 1000.0 * ch;
+  const srf::msgs::Vector3 ray{((x0 + x1) * 0.5 - cw * 0.5) / fx, (y1 - ch * 0.5) / fx, 1.0};
+  try {
+    const auto transform = tf_buffer_.lookup_transform("base_link", camera_.color_frame,
+                                                       color.header.stamp > 0.0 ? color.header.stamp - 0.05 : now());
+    const auto origin = srf::tfmath::apply(transform.transform, srf::msgs::Vector3{0, 0, 0});
+    const auto tip = srf::tfmath::apply(transform.transform, ray);
+    const srf::msgs::Vector3 dir{tip.x - origin.x, tip.y - origin.y, tip.z - origin.z};
+    if (dir.z > -1e-3) return std::nullopt;  // 광선이 수평선 위를 본다
+    const double t = (camera_.floor_z - origin.z) / dir.z;
+    const double along = t * std::sqrt(1.0 + ray.x * ray.x + ray.y * ray.y);  // 카메라에서 바닥점까지 거리
+    srf::msgs::Vector3 point{origin.x + t * dir.x, origin.y + t * dir.y, camera_.floor_z};
+    const double reach = std::hypot(point.x - origin.x, point.y - origin.y);
+    if (reach > 1.5 || reach < 0.05) {
+      logger().info("Vlm: 바닥 투영 거리 %.2f m — 믿을 수 있는 범위(0.05~1.5 m) 밖", reach);
+      return std::nullopt;
+    }
+    const double width = (x1 - x0) * along / fx, height = (y1 - y0) * along / fx;
+    const double half = half_width ? std::clamp(width * 0.5, 0.01, 0.06) : 0.0;
+    point.x += half * (point.x - origin.x) / reach;
+    point.y += half * (point.y - origin.y) / reach;
+    point.z = camera_.floor_z + std::clamp(height * 0.5, 0.015, 0.09);
+    return point;
+  } catch (const std::exception& exception) {
+    logger().warn("Vlm: TF base_link<-%s 없음: %s", camera_.color_frame.c_str(), exception.what());
+    return std::nullopt;
+  }
+}
+
 bool Vlm::depth_mm_ok(const srf::msgs::Image& depth) const { return depth.encoding == "16UC1" && depth.width > 0 && depth.height > 0; }
 
 // blob=false: 솟은 덩어리 찾기를 건너뛰고 bbox 가운데 깊이만 쓴다 (매트처럼 평평한 것). half_width=false: 앞면 → 중심 보정을 뺀다 (매트)
 std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox, bool blob,
                                               bool half_width) {
+  if (camera_.ground_plane) return locate_on_ground(color, bbox, half_width);
   constexpr double kPi = 3.14159265358979323846;
   srf::msgs::Image depth;
   {
@@ -616,6 +655,7 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
   out["dropped"] = dropped;
   srf::Json seen = srf::Json::object();
   seen["stamp"] = now();
+  seen["image"] = camera_topic_;  // 이 bbox 가 그려진 영상 토픽 (viz 가 그 화면 위에 박스를 그린다)
   seen["objects"] = out["objects"];
   seen["dropped"] = dropped;
   if (with_fixtures) {

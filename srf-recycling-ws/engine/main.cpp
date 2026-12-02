@@ -114,7 +114,7 @@ void usage() {
                "                  [--no-pi-camera] [--pi-camera-width PX] [--pi-camera-height PX] [--pi-camera-fps N]\n"
                "                  [--executor-threads N]\n"
                "                  [--no-lidar] [--no-camera] [--slam] [--ros2] [--ros2-namespace NS]\n"
-               "  --no-pi-camera: Pi CSI 카메라를 끈다 (기본은 켬: rpicam-apps 로 토픽 pi_camera/image_raw, 320x240@15. 카메라·rpicam-vid 가 없으면 한 번 알리고 계속 다시 시도한다)\n"
+               "  --no-pi-camera: Pi CSI 카메라를 끈다 (기본은 켬: rpicam-apps 로 토픽 pi_camera/image_raw, 400x300@15 (4:3, IMX219 센서 전체 화각). 카메라·rpicam-vid 가 없으면 한 번 알리고 계속 다시 시도한다)\n"
                "  --slam: SLAM(mapping)을 켠다 (없으면 idle). 원격 viz는 --fixed-frame map\n"
                "  --ros2: ROS 2 브리지를 프로세스 안에서 켠다 (SRF_RECYCLING_WS_WITH_ROS2=ON 빌드만).\n"
                "          ROS /cmd_vel은 cmd_vel_teleop으로 들어가 twist_mux·collision_monitor를 거친다\n"
@@ -124,9 +124,9 @@ void usage() {
                "  --no-announce: UDP 9099로 위치를 알리지 않는다 (srf discover / --robot auto에 안 보임)\n"
                "  --camera-rate: color Image 발행 주기 (기본 5Hz)\n"
                "  --camera-depth-rate: depth Image 발행 주기 (기본 2Hz)\n"
-               "  --camera-width/height: D435 depth stream 크기 (기본 640x480), --camera-color-width/height: color stream 크기 (기본 320x240), --camera-fps: 두 stream 공통 (기본 6. color 320x240 은 6/30/60, depth 640x480 은 6/15/30/60/90)\n"
-               "  --camera-color-decimation: color 를 더 줄이는 배율 (기본 1: 320x240 그대로 JPEG)\n"
-               "  --camera-depth-decimation: depth 축소 배율 (기본 4 -> 160x120)\n"
+               "  --camera-width/height: D435 depth stream 크기 (기본 424x240), --camera-color-width/height: color stream 크기 (기본 424x240), --camera-fps: 두 stream 공통 (기본 15. 424x240 은 6/15/30/60/90)\n"
+               "  --camera-color-decimation: color 를 더 줄이는 배율 (기본 1: 424x240 그대로 JPEG)\n"
+               "  --camera-depth-decimation: depth 축소 배율 (기본 2 -> 424x240 이면 212x120)\n"
                "env: OPENCR_PORT (/dev/opencr), LIDAR_PORT (auto), SRF_RECYCLING_WS_SERVER_PORT (9000), SRF_RECYCLING_WS_MAPS_DIR,\n"
                "     SRF_RECYCLING_WS_SCAN_TOPIC (scan), SRF_RECYCLING_WS_IMU_TOPIC (imu), SRF_RECYCLING_WS_CAMERA (1), SRF_RECYCLING_WS_CAMERA_SERIAL,\n"
                "     SRF_RECYCLING_WS_CAMERA_RATE (5), SRF_RECYCLING_WS_CAMERA_DEPTH_RATE (2), SRF_RECYCLING_WS_EXECUTOR_THREADS (10),\n"
@@ -152,8 +152,8 @@ int main(int argc, char** argv) {
   bool enable_lidar = true;
   bool enable_camera = true;
   bool enable_pi_camera = true;
-  int pi_camera_width = 320;
-  int pi_camera_height = 240;
+  int pi_camera_width = 400;
+  int pi_camera_height = 300;
   int pi_camera_fps = 15;
   bool slam = false;
   bool enable_ros2 = false;
@@ -166,16 +166,16 @@ int main(int argc, char** argv) {
   std::string camera_serial;
   double scan_rate = 10.0;
   double imu_rate = 50.0;
-  double camera_rate = 5.0;
-  double camera_depth_rate = 2.0;
-  int camera_width = 640;
-  int camera_height = 480;
-  int camera_color_width = 320;
+  double camera_rate = 10.0;
+  double camera_depth_rate = 10.0;
+  int camera_width = 424;
+  int camera_height = 240;
+  int camera_color_width = 424;
   int camera_color_height = 240;
-  int camera_fps = 6;  // color 320x240 은 6/30/60 Hz 만 있다 (15 는 없다). 발행은 color 5 Hz · depth 2 Hz 라 6 이면 충분하다
+  int camera_fps = 15;  // D435 color·depth 424x240 모두 6/15/30/60/90 Hz 가 있다. 발행은 color 5 Hz · depth 2 Hz
   [[maybe_unused]] int camera_quality = 70;
   int camera_color_decimation = 1;
-  int camera_depth_decimation = 4;
+  int camera_depth_decimation = 2;  // 424x240 → 212x120 으로 보낸다 (VLA 는 depth 를 212x120 기준 32x24 격자로 쓴다: ml/vla/data.py · tools/vla_server.py 가 큰 영상을 같은 방식으로 줄인다)
   int executor_threads = 10;
   try {
     opencr_port = args.get("--opencr", srf::env::get("OPENCR_PORT", "/dev/opencr"));
@@ -378,6 +378,7 @@ int main(int argc, char** argv) {
   engine_options.llm_timeout = std::max(1.0, srf::env::get("SRF_RECYCLING_WS_LLM_TIMEOUT", engine_options.llm_timeout));
   engine_options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", engine_options.vla_url);
   engine_options.vlm_url = srf::env::get("SRF_RECYCLING_WS_VLM_URL", engine_options.vlm_url);
+  engine_options.vlm_camera = srf::env::get("SRF_RECYCLING_WS_VLM_CAMERA", engine_options.vlm_camera);  // pi | d435
   engine_options.vla_replan_steps = static_cast<std::size_t>(
       std::max(0, srf::env::get("SRF_RECYCLING_WS_VLA_REPLAN_STEPS", static_cast<int>(engine_options.vla_replan_steps))));
   engine_options.control_read_period = 0.02;

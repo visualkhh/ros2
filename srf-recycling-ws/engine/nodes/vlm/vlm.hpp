@@ -80,6 +80,9 @@ class Vlm final : public srf::Node {
     double color_hfov_deg = 69.0;  // D435 color
     double depth_hfov_deg = 87.0;  // D435 depth (시뮬레이터는 color 와 같은 렌더라 color 화각)
     double depth_vfov_deg = 58.0;
+    // true 면 depth 없이 바닥 평면으로 위치를 구한다 (Pi 카메라: bbox 아래 변이 바닥에 닿는 점의 광선 ∩ 바닥)
+    bool ground_plane = false;
+    double floor_z = -0.010;  // base_link 기준 바닥 높이 (base_link 는 base_footprint 보다 10 mm 위)
   };
 
   Vlm(srf::Context& context, std::string url, std::string camera_topic, double timeout_s, Camera camera);
@@ -105,6 +108,7 @@ class Vlm final : public srf::Node {
   std::string context_for(const srf::msgs::Image& image);
   // bbox(0~1000) → base_link 3D. 깊이·TF 가 없으면 nullopt
   bool depth_mm_ok(const srf::msgs::Image& depth) const;
+  std::optional<srf::msgs::Vector3> locate_on_ground(const srf::msgs::Image& color, const std::array<double, 4>& bbox, bool half_width);
   std::optional<srf::msgs::Vector3> locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox, bool blob = true,
                                                 bool half_width = true);
   void status(const std::string& stage, srf::Json fields);

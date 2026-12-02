@@ -138,6 +138,9 @@ struct EngineOptions {
   double camera_depth_period = 0.5;  // depth 2Hz (160x120)
   // Pi CSI 카메라 (선택): 연결 여부(is_connected)에는 넣지 않는다 — 없어도 로봇은 대기하지 않는다
   std::string pi_camera_topic = "pi_camera/image_raw";
+  std::string vlm_camera = "pi";  // VLM(물체 검출·위치)이 보는 카메라: pi = 라즈베리파이 카메라(바닥 투영), d435 = RealSense color + depth
+  double pi_camera_hfov_deg = 62.2;  // IMX219 V2, 4:3 전체 화각
+  std::string pi_camera_frame = "pi_camera_optical_frame";
   double pi_camera_period = 0.1;  // 최대 10Hz 로 발행 (카메라 fps 가 더 낮으면 그만큼)
   double control_read_period = 0.02;
   double control_write_period = 0.02;

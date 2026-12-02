@@ -258,8 +258,14 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     camera.color_hfov_deg = options_.camera_color_hfov_deg;
     camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
     camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
-    vlm_ = std::make_unique<Vlm>(context_, options_.vlm_url, options_.camera_color_topic, options_.vlm_timeout,
-                                     std::move(camera));
+    std::string vlm_topic = options_.camera_color_topic;
+    if (options_.vlm_camera == "pi" && pi_camera_ != nullptr) {  // Pi 카메라로 본다: depth 가 없어 바닥 투영으로 위치를 구한다
+      vlm_topic = options_.pi_camera_topic;
+      camera.color_frame = options_.pi_camera_frame;
+      camera.color_hfov_deg = options_.pi_camera_hfov_deg;
+      camera.ground_plane = true;
+    }
+    vlm_ = std::make_unique<Vlm>(context_, options_.vlm_url, vlm_topic, options_.vlm_timeout, std::move(camera));
     object_marker_ = std::make_unique<ObjectMarkers>(
         context_, ObjectMarkers::Camera{options_.camera_color_frame, options_.camera_depth_topic, options_.camera_depth_hfov_deg,
                                         options_.camera_depth_vfov_deg});  // 본 물체 → 마커 (탐사·위치 추정 모두)
@@ -431,9 +437,10 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           // keepout_filter·speed_filter: 지도 마커의 keepout·speed 구역 (Nav2 costmap filter 대응)
           {"plugins", std::vector<std::string>{"static_layer", "keepout_filter", "inflation_layer", "speed_filter"}},
           {"resolution", 0.05},
-          {"robot_radius", 0.22},
-          {"inflation_radius", 0.55},
-          {"cost_scaling_factor", 3.0}});
+          // 미로(2.4 x 2.0 m)가 작아 예전 값(반경 0.22 · 팽창 0.55)이면 통로가 다 막혀서, 몸 크기(0.11 m)와 아주 얇은 팽창만 둔다 (실제 반경 약 0.14 m 보다 작아 벽에 바짝 붙는다 — 충돌 중단이 잦으면 0.14 로)
+          {"robot_radius", 0.11},
+          {"inflation_radius", 0.12},
+          {"cost_scaling_factor", 15.0}});
   local_costmap_ = std::make_unique<srf::nodes::nav2::Costmap2DROS>(
       context_, "local_costmap",
       std::map<std::string, srf::ParamValue>{
@@ -451,9 +458,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"scan.topic", std::string("scan")},
           {"obstacle_max_range", 2.5},
           {"raytrace_max_range", 3.0},
-          {"robot_radius", 0.22},
-          {"inflation_radius", 0.35},
-          {"cost_scaling_factor", 3.0}});
+          {"robot_radius", 0.11},
+          {"inflation_radius", 0.12},
+          {"cost_scaling_factor", 15.0}});
 
   planner_ = std::make_unique<srf::nodes::nav2::PlannerServer>(
       context_, *global_costmap_, "planner_server",

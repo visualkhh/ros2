@@ -590,7 +590,20 @@ QImage sign(const QString& label, QColor bg, QColor fg) {
   return img;
 }
 
+// 실제 제품 사진에서 만든 텍스처: photo/<폴더>/<파일 이름(.png 제외)> -> simulator/assets/photos/<폴더>/<이름>.png
+// (사진과 만드는 스크립트는 그 폴더에 있다. 없으면 분홍으로 보여 바로 알아챈다.)
+QImage photo_texture(const std::string& relative) {
+  QImage image(QString::fromStdString(std::string(SRF_RECYCLING_WS_PHOTO_DIR) + "/" + relative + ".png"));
+  if (image.isNull()) {
+    QImage missing(8, 8, QImage::Format_RGBA8888);
+    missing.fill(QColor(255, 0, 255));
+    return missing;
+  }
+  return image.convertToFormat(QImage::Format_RGBA8888);
+}
+
 QImage make(const std::string& name) {
+  if (name.rfind("photo/", 0) == 0) return photo_texture(name.substr(6));
   const std::uint32_t seed = seed_of(name);
   const auto parts = split(name, '/');
   if (parts.size() >= 4 && parts[0] == "sign") {

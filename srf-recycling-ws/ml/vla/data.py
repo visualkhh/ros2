@@ -86,6 +86,8 @@ def depth_grid(path, size=(32, 24)):
     from PIL import Image
     depth = np.asarray(Image.open(path), dtype=np.float32) / 1000.0
     depth[depth <= 0] = 3.0
+    if depth.shape[1] >= 320:  # 실기 엔진은 424x240 을 2 칸 건너뛰어 212x120 으로 보낸다 (decimate_z16) — 같은 크기로 맞춘다
+        depth = depth[::2, ::2]
     h, w = depth.shape
     gw, gh = size
     depth = depth[: h - h % gh, : w - w % gw].reshape(gh, h // gh, gw, w // gw).min(axis=(1, 3))

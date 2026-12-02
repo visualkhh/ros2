@@ -42,8 +42,10 @@ SRF_TEST(sim_realsense_renders_color_and_depth) {
     CHECK_EQ(64u * 3u, color->step);
     CHECK_EQ(64u * 48u * 3u, color->data.size());
     CHECK_EQ(std::string("16UC1"), depth->encoding);
-    CHECK_EQ(64u * 2u, depth->step);
-    CHECK_EQ(64u * 48u * 2u, depth->data.size());
+    CHECK_EQ(32u, depth->width);  // depth 는 실기 엔진처럼 절반 크기로 나간다
+    CHECK_EQ(24u, depth->height);
+    CHECK_EQ(32u * 2u, depth->step);
+    CHECK_EQ(32u * 24u * 2u, depth->data.size());
     bool has_depth = false;
     for (std::size_t index = 0; index < depth->data.size(); index += 2) {
       const std::uint16_t millimeters =
@@ -72,8 +74,8 @@ SRF_TEST(sim_pi_camera_renders_jpeg_from_pi_camera_frame) {
   srf_recycling_ws::sim::SimulatorRealSense camera(*model, SRF_RECYCLING_WS_URDF_PATH, false, 42, 64, 48);
   srf_recycling_ws::sim::SimulatorPiCamera pi(camera);  // PiCamera 인터페이스 (엔진의 PiCameraSensor 가 쓴다)
   pi.start();
-  CHECK_EQ(320, pi.width());
-  CHECK_EQ(240, pi.height());
+  CHECK_EQ(400, pi.width());
+  CHECK_EQ(300, pi.height());
   for (int step = 0; step < 4; ++step) {
     world.step(0.05);
   }

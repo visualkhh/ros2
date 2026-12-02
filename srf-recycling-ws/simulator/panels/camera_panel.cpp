@@ -198,7 +198,7 @@ void CameraPanel::refresh() {
     }
   }
   char pi_text[96];
-  std::snprintf(pi_text, sizeof(pi_text), "320x240 JPEG · %llu 장 · age %.2fs", static_cast<unsigned long long>(pi_stats.frames), pi_stats.age);
+  std::snprintf(pi_text, sizeof(pi_text), "400x300 JPEG · %llu 장 · age %.2fs", static_cast<unsigned long long>(pi_stats.frames), pi_stats.age);
   pi_stats_->setText(QString::fromUtf8(pi_text));
 
   const RealSenseStats stats = camera_.stats();

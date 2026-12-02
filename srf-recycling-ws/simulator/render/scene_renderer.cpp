@@ -566,8 +566,9 @@ void render(const Camera& base_camera, const std::vector<Instance>& instances, c
     if (instance.material.blend == Blend::Multiply) {
       continue;
     }
-    const bool is_transparent = false;
-    auto& out = opaque;
+    // 알파 섞기는 see_through 재질(투명 PET)만. 나머지 Alpha 재질(유리·비닐…)은 불투명으로 그린다.
+    const bool is_transparent = instance.material.see_through && instance.material.blend == Blend::Alpha;
+    auto& out = is_transparent ? transparent : opaque;
     const bool has_normals = mesh->normals.size() == mesh->positions.size();
     const bool has_uvs = mesh->uvs.size() == mesh->positions.size();
     for (std::size_t t = 0; t < mesh->positions.size(); ++t) {

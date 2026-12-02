@@ -113,8 +113,7 @@ int main(int argc, char** argv) {
     world.update();
   }
   if (robot.x < 0) {  // 기본: 작업 영역 중심을 0.55 m 앞에서 본다
-    const auto& area = world.layout().work_area;
-    robot = {area.min_x - 0.20, area.center_y(), 0.0};
+    robot = world.layout().robot_start;
   }
 
   std::filesystem::create_directories(out_dir);
@@ -150,8 +149,8 @@ int main(int argc, char** argv) {
     render::render(view, instances, lighting, image, options);
     save_rgb(image, out_dir + "/" + file);
   };
-  save_view("overview.png", {layout.hall_x / 2, -0.8, 17.0}, {layout.hall_x / 2, layout.hall_y / 2 - 0.3, 0.0}, 72);
-  save_view("cell.png", {robot.x - 1.6, robot.y - 1.8, 1.6}, {layout.bins[1].x - 1.5, layout.bins[1].y, 0.2}, 70);
+  save_view("overview.png", {layout.hall_x / 2, -0.25, 3.4}, {layout.hall_x / 2, layout.hall_y / 2 - 0.1, 0.0}, 72);
+  save_view("cell.png", {layout.bins[1].x - 1.2, layout.bins[1].y - 0.9, 0.9}, {layout.bins[1].x, layout.bins[1].y, 0.1}, 65);
 
   // 4) 로봇 근접 (URDF 의 카메라·브라켓 위치 확인용): 앞쪽 비스듬히 · 옆에서. 로봇 앞 방향(yaw)을 따른다
   const double yaw_cos = std::cos(robot.theta), yaw_sin = std::sin(robot.theta);

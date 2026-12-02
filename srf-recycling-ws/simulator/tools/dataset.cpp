@@ -36,7 +36,8 @@ using namespace srf_recycling_ws::sim;
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kHorizontalFov = 69.0 * kPi / 180.0;  // D435 color
+constexpr double kPiFov = 62.2 * kPi / 180.0;  // 라즈베리파이 카메라 V2 (IMX219) 수평 화각, 4:3 전체
+constexpr double kD435Fov = 69.0 * kPi / 180.0;  // D435 color 수평 화각 (그리퍼 위 카메라, VLA 입력)
 
 std::string esc(const std::string& s) {
   std::string out;
@@ -156,7 +157,6 @@ srf::Json step_samples(const srf::msgs::MapMarkers& markers, const srf::msgs::Po
   };
   srf::Json task = step({{"task", "sort"}, {"target", u(rng) < 0.3 ? "all" : categories[rng() % 3]}});
   if (u(rng) < 0.2) task["where"] = "here";
-  if (u(rng) < 0.4) task["when_bin_full"] = "request_empty";
   const srf::Json to_mat = step({{"step", "navigate"}, {"marker", "work_mat_approach"}});
   srf::Json out = srf::Json::array();
   if (near == "work_mat_approach") {
@@ -206,10 +206,7 @@ srf::Json step_samples(const srf::msgs::MapMarkers& markers, const srf::msgs::Po
       out.push(sample(task, history, ""));
     }
   }
-  if (u(rng) < 0.1) {
-    out.push(sample(step({{"task", "press"}, {"button", u(rng) < 0.5 ? "supply" : "empty"}}), srf::Json::array(), ""));
-  }
-  return out;
+  return out;  // press 과제는 만들지 않는다 (미로에는 호출 버튼이 없다)
 }
 
 }  // namespace
@@ -223,7 +220,8 @@ int main(int argc, char** argv) {
   std::string out_dir = "dataset";
   int count = 100;
   std::uint32_t seed = 1;
-  int width = 640, height = 480;
+  // 카메라 두 대를 섞어 찍는다: Pi 카메라(400x300, 4:3, 낮은 앞 시점: 물체 검출·step) + D435(424x240, 16:9, 그리퍼 위: VLA 특징 추출·집기 확인)
+  double pi_ratio = 0.6;
   bool save_depth = false;
   std::string markers_path = SRF_RECYCLING_WS_MARKERS_PATH;
   int min_pixels = 40;  // 이보다 적게 보이면 visible=false
@@ -243,10 +241,7 @@ int main(int argc, char** argv) {
     out_dir = args.get("--out", out_dir);
     count = args.get("--count", count);
     seed = args.get("--seed", seed);
-    if (const auto v = args.numbers("--size"); v && v->size() >= 2) {
-      width = static_cast<int>((*v)[0]);
-      height = static_cast<int>((*v)[1]);
-    }
+    pi_ratio = args.get("--pi-ratio", pi_ratio);
     save_depth = args.flag("--depth");
     markers_path = args.get("--markers", markers_path);
     min_pixels = args.get("--min-pixels", min_pixels);
@@ -299,7 +294,7 @@ int main(int argc, char** argv) {
     scene.seed = seed * 100003U + static_cast<std::uint32_t>(sample);
     scene.auto_supply = false;
     world.randomize(scene);
-    const int warm = static_cast<int>(u(rng) * 15.0 / 0.05);  // 사람·지게차가 움직인 뒤
+    const int warm = 0;  // 움직이는 것이 없다
     for (int i = 0; i < warm; ++i) {
       world.step(0.05);
       world.update();
@@ -321,67 +316,115 @@ int main(int argc, char** argv) {
     for (int attempt = 0; attempt < 200 && !placed; ++attempt) {
       const double v = u(rng);
       const char* bins_approach[] = {"bin_can_approach", "bin_pet_approach", "bin_paper_approach"};
-      const auto at = v < 0.30 ? marker_pose("work_mat_approach")
-                    : v < 0.40 ? marker_pose(bins_approach[rng() % 3]) : std::nullopt;
-      if (at) {  // 접근 자세 ± Nav 오차
+      const auto at = v < 0.10 ? marker_pose("robot_home") : v < 0.25 ? marker_pose("work_mat_approach")
+                    : v < 0.35 ? marker_pose(bins_approach[rng() % 3]) : std::nullopt;
+      if (at) {  // 출발·접근 자세 ± Nav 오차
         robot = {at->x + (u(rng) - 0.5) * 0.16, at->y + (u(rng) - 0.5) * 0.16, at->theta + (u(rng) - 0.5) * 0.4};
-      } else if (v < 0.75) {
+      } else if (!items.empty()) {  // 미로 안 물품 하나를 보는 자리: 0.3~0.8 m 앞, ±25°
+        const auto* target = items[rng() % items.size()];
         const double azimuth = u(rng) * 2 * kPi;
-        const double distance = 0.45 + u(rng) * 0.9;
-        const double cx = L.work_area.center_x(), cy = L.work_area.center_y();
-        robot.x = cx - distance * std::cos(azimuth);
-        robot.y = cy - distance * std::sin(azimuth);
-        robot.theta = azimuth + (u(rng) - 0.5) * 0.9;  // ±25°
-      } else if (v < 0.9) {
-        const auto& bin = L.bins[static_cast<std::size_t>(rng() % L.bins.size())];
-        robot.x = bin.x - 0.45 - u(rng) * 0.9;
-        robot.y = bin.y + (u(rng) - 0.5) * 1.6;
-        robot.theta = std::atan2(bin.y - robot.y, bin.x - robot.x) + (u(rng) - 0.5) * 0.9;
+        const double distance = 0.3 + u(rng) * 0.5;
+        robot.x = target->pose.x - distance * std::cos(azimuth);
+        robot.y = target->pose.y - distance * std::sin(azimuth);
+        robot.theta = azimuth + (u(rng) - 0.5) * 0.9;
       } else {
-        robot.x = L.robot_cell.min_x + 0.4 + u(rng) * (L.robot_cell.max_x - L.robot_cell.min_x - 0.8);
-        robot.y = L.robot_cell.min_y + 0.4 + u(rng) * (L.robot_cell.max_y - L.robot_cell.min_y - 0.8);
-        robot.theta = u(rng) * 2 * kPi;
+        robot = {L.robot_start.x + (u(rng) - 0.5) * 0.3, L.robot_start.y + (u(rng) - 0.5) * 0.3, u(rng) * 2 * kPi};
       }
-      placed = L.robot_cell.contains(robot.x, robot.y, 0.25);
+      placed = L.wall_clearance(robot.x, robot.y) > 0.20;  // 로봇 몸이 벽·기둥에 닿지 않는 자리
       for (const auto* item : items) {
         placed = placed && std::hypot(item->pose.x - robot.x, item->pose.y - robot.y) > item->radius + 0.2;
       }
       for (const auto& bin : L.bins) {
         placed = placed && std::hypot(bin.x - robot.x, bin.y - robot.y) > 0.35;
       }
+      for (const auto& o : world.obstacles()) {  // 장애물 상자 위·바로 앞에 서지 않는다 (상자 가장자리에서 0.3 m)
+        const double dx = std::max(std::abs(robot.x - o.x) - o.half_x(), 0.0), dy = std::max(std::abs(robot.y - o.y) - o.half_y(), 0.0);
+        placed = placed && std::hypot(dx, dy) > 0.30;
+      }
     }
     if (!placed) continue;
     auto arm = arm_presets[static_cast<std::size_t>(rng() % arm_presets.size())];
-    for (int j = 0; j < 4; ++j) arm[static_cast<std::size_t>(j)] += (u(rng) - 0.5) * 0.25;
+    for (int j = 0; j < 4; ++j) arm[static_cast<std::size_t>(j)] += (u(rng) - 0.5) * 0.5;  // D435 시점이 팔 자세로 크게 달라진다 (±0.25 rad)
     const std::map<std::string, double> joints{{"joint1", arm[0]}, {"joint2", arm[1]}, {"joint3", arm[2]},
                                                {"joint4", arm[3]}, {"gripper_left_joint", arm[4]},
                                                {"gripper_right_joint", arm[4]}};
 
     // 3) 조명·잡음 무작위화
     render::Lighting lighting;
-    lighting.key = static_cast<float>(0.45 + u(rng) * 0.35);
-    lighting.key_direction = {-0.6 + u(rng) * 1.2, -0.6 + u(rng) * 1.2, -1.0};
-    const float ambient = static_cast<float>(0.8 + u(rng) * 0.4);
-    for (auto& c : lighting.sky) c *= ambient;
+    // 조명 환경을 넓게: 어두운 방 ~ 밝은 방, 빛 방향, 따뜻한/차가운 색 (실제 방 조명이 다양하므로)
+    const double dim = std::exp((u(rng) - 0.5) * 1.6);  // 0.45x ~ 2.2x (로그 균등)
+    lighting.key = static_cast<float>((0.30 + u(rng) * 0.55) * std::min(dim, 1.6));
+    lighting.key_direction = {-0.8 + u(rng) * 1.6, -0.8 + u(rng) * 1.6, -1.0};
+    const float ambient = static_cast<float>((0.55 + u(rng) * 0.9) * dim);
+    const double tint = (u(rng) - 0.5) * 0.3;  // -0.15(차가운 형광등) ~ +0.15(따뜻한 백열등)
+    lighting.sky = {static_cast<float>(lighting.sky[0] * ambient * (1.0 + tint)), static_cast<float>(lighting.sky[1] * ambient),
+                    static_cast<float>(lighting.sky[2] * ambient * (1.0 - tint))};
+    lighting.ground = {static_cast<float>(lighting.ground[0] * ambient * (1.0 + tint)), static_cast<float>(lighting.ground[1] * ambient),
+                       static_cast<float>(lighting.ground[2] * ambient * (1.0 - tint))};
     render::RenderOptions options;
     options.threads = 8;
     options.ids = true;
-    options.noise = static_cast<float>(u(rng) * 0.015);
+    options.noise = static_cast<float>(u(rng) * 0.03);
+    options.vignette = static_cast<float>(u(rng) * 0.25);
     options.seed = scene.seed + 1U;  // 화소 잡음도 분할(train/val/test)마다 다르게 (--seed 가 다르면 겹치지 않는다)
 
     // 4) 그린다: 전체(보이는 것) + 물품만(가리지 않았을 때 넓이)
+    const bool use_pi = u(rng) < pi_ratio;
     render::Camera camera;
-    camera.width = width;
-    camera.height = height;
-    camera.set_fov(kHorizontalFov);
-    camera.world_from_optical = robot_mesh.link_pose("camera_color_optical_frame", robot, joints);
+    camera.width = use_pi ? 400 : 424;
+    camera.height = use_pi ? 300 : 240;
+    camera.set_fov(use_pi ? kPiFov : kD435Fov);
+    if (use_pi) {
+      // Pi 카메라: 실물 장착 각도·높이를 정확히 모르므로 위아래 ±6° · 좌우 ±3° · 기울기 ±2° 흔들어 학습한다
+      camera.world_from_optical = robot_mesh.link_pose("pi_camera_optical_frame", robot, joints) *
+                                  render::Pose::axis_angle({1, 0, 0}, (u(rng) - 0.5) * 0.21) *   // 위아래 ±6°
+                                  render::Pose::axis_angle({0, 1, 0}, (u(rng) - 0.5) * 0.10) *   // 좌우 ±3°
+                                  render::Pose::axis_angle({0, 0, 1}, (u(rng) - 0.5) * 0.08);    // 기울기 ±2.3°
+    } else {
+      camera.world_from_optical = robot_mesh.link_pose("camera_color_optical_frame", robot, joints);
+    }
     std::vector<render::Instance> scene_instances;
     world.add_render_instances(scene_instances);
     robot_mesh.add_instances(robot, joints, scene_instances);
     render::Frame frame;
     render::render(camera, scene_instances, lighting, frame, options);
+    {  // 카메라 후처리 무작위화: 노출(밝기)·감마·화이트밸런스·채도·약한 흐림 (정답 좌표는 그대로)
+      const double gain = std::exp((u(rng) - 0.5) * 1.2);       // 0.55x ~ 1.8x
+      const double gamma = 0.8 + u(rng) * 0.5;                  // 0.8 ~ 1.3
+      const double wb_r = 0.9 + u(rng) * 0.2, wb_b = 0.9 + u(rng) * 0.2;
+      const double saturation = 0.75 + u(rng) * 0.45;
+      const bool blur = u(rng) < 0.25;
+      const std::vector<std::uint8_t> src = frame.rgb;
+      const auto at = [&](int x, int y, int k) {
+        return (static_cast<std::size_t>(std::clamp(y, 0, frame.height - 1)) * static_cast<std::size_t>(frame.width) +
+                static_cast<std::size_t>(std::clamp(x, 0, frame.width - 1))) * 3 + static_cast<std::size_t>(k);
+      };
+      for (int y = 0; y < frame.height; ++y) {
+        for (int x = 0; x < frame.width; ++x) {
+          double c[3];
+          for (int k = 0; k < 3; ++k) {
+            double sum = 0.0;
+            int n = 0;
+            for (int dy = blur ? -1 : 0; dy <= (blur ? 1 : 0); ++dy) {
+              for (int dx = blur ? -1 : 0; dx <= (blur ? 1 : 0); ++dx) {
+                sum += src[at(x + dx, y + dy, k)];
+                ++n;
+              }
+            }
+            c[k] = sum / n / 255.0;
+          }
+          const double luma = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+          const double wb[3] = {wb_r, 1.0, wb_b};
+          for (int k = 0; k < 3; ++k) {
+            const double v = std::pow(std::clamp((luma + (c[k] - luma) * saturation) * wb[k] * gain, 0.0, 1.0), gamma);
+            frame.rgb[at(x, y, k)] = static_cast<std::uint8_t>(std::lround(v * 255.0));
+          }
+        }
+      }
+    }
     std::vector<render::Instance> item_instances;
     for (const auto* item : items) item->add_render(item_instances, world.time());
+    world.add_obstacle_instances(item_instances);  // 골판지 상자도 물체다 (다이나믹 벽)
     render::RenderOptions alone = options;  // 같은 슈퍼샘플이어야 픽셀 수를 비교할 수 있다
     alone.noise = 0.0F;
     render::Frame isolated;
@@ -411,7 +454,7 @@ int main(int argc, char** argv) {
     }
     const render::Pose optical_from_world = camera.world_from_optical.inverse();
     std::ostringstream line;
-    line << "{\"image\":\"images/" << stem << ".png\"" << (save_depth ? ",\"depth\":\"depth/" + stem + ".png\"" : "")
+    line << "{\"image\":\"images/" << stem << ".png\",\"sensor\":\"" << (use_pi ? "pi" : "d435") << "\"" << (save_depth ? ",\"depth\":\"depth/" + stem + ".png\"" : "")
          << ",\"width\":" << frame.width << ",\"height\":" << frame.height << ",\"camera\":{\"fx\":" << num(camera.fx, 3)
          << ",\"fy\":" << num(camera.fy, 3) << ",\"cx\":" << num(camera.cx, 3) << ",\"cy\":" << num(camera.cy, 3)
          << ",\"world_from_optical\":{\"t\":[" << num(camera.world_from_optical.t.x) << ","
@@ -439,6 +482,24 @@ int main(int argc, char** argv) {
            << ",\"bbox_full\":" << all.json() << ",\"pixels\":" << vis.pixels << ",\"visible_ratio\":" << num(ratio, 3)
            << ",\"visible\":" << (vis.pixels >= min_pixels ? "true" : "false") << ",\"truncated\":"
            << (truncated ? "true" : "false") << "}";
+      first = false;
+    }
+
+    // 5-2) 장애물 상자(다이나믹 벽): 이것도 검출해야 하는 물체 (category "obstacle")
+    for (std::size_t n = 0; n < world.obstacles().size(); ++n) {
+      const auto& o = world.obstacles()[n];
+      const int id = RecyclingWorld::kObstacleIdBase + static_cast<int>(n);
+      const render::Vec3 c = optical_from_world.apply({o.x, o.y, RecyclingWorld::kObstacleHeight / 2});
+      const Box2 vis = visible.count(id) ? visible[id] : Box2{};
+      const Box2 all = full.count(id) ? full[id] : Box2{};
+      const double ratio = all.pixels > 0 ? std::min(1.0, static_cast<double>(vis.pixels) / all.pixels) : 0.0;
+      const bool truncated = all.valid() && (all.x0 == 0 || all.y0 == 0 || all.x1 == frame.width - 1 || all.y1 == frame.height - 1);
+      line << (first ? "" : ",") << "{\"id\":" << id << ",\"category\":\"obstacle\",\"variant\":\"obstacle/cardboard_box\",\"lying\":false"
+           << ",\"world\":[" << num(o.x) << "," << num(o.y) << ",0],\"yaw\":" << num(o.along_x ? 0.0 : kPi / 2) << ",\"camera_xyz\":["
+           << num(c.x) << "," << num(c.y) << "," << num(c.z) << "],\"distance\":" << num(std::sqrt(c.x * c.x + c.y * c.y + c.z * c.z))
+           << ",\"bbox\":" << vis.json() << ",\"bbox_full\":" << all.json() << ",\"pixels\":" << vis.pixels
+           << ",\"visible_ratio\":" << num(ratio, 3) << ",\"visible\":" << (vis.pixels >= min_pixels ? "true" : "false")
+           << ",\"truncated\":" << (truncated ? "true" : "false") << "}";
       first = false;
     }
 
