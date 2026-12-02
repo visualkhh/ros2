@@ -13,6 +13,8 @@ j8                                                                              
 | 저장 | SD 32GB (`/` 29G, 여유 12G) · swap 2GB (`/swapfile`) |
 | 바퀴 제어 | OpenCR 1.0 + DYNAMIXEL XM430-W210 ×2 (ID 2 왼쪽 · ID 1 오른쪽, 1 Mbps, Protocol 2.0) |
 | 라이다 | LDS-03 (USB2LDS · CP2102) — 360°, 0.05~12 m, ~10 Hz |
+| 카메라 (USB) | Intel RealSense D435 — Pi USB 에서 인식됨 (`/dev/video0~5`) · [D435](../realsense-D435/README.md) |
+| 카메라 (CSI) | Pi 카메라 + 리본 케이블 (2026-12-02 연결) — **아직 인식 안 됨** (CSI `disabled`, 센서 미감지) · [점검 기록](camera-csi-check.md) |
 | 바퀴 치수 | 반지름 0.033 m · 간격 0.287 m (Waffle Pi) |
 
 ### OS · 계정 · 네트워크

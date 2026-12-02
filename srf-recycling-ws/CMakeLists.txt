@@ -41,6 +41,8 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/sensors/lds03/lds03_sensor.cpp
   engine/sensors/opencr/opencr_imu.cpp
   engine/sensors/realsense/realsense_sensor.cpp
+  engine/hardwares/picamera/pi_camera.cpp
+  engine/sensors/picamera/pi_camera_sensor.cpp
   engine/hardwares/opencr/opencr_protocol.cpp
   engine/hardwares/opencr/opencr_serial.cpp
   engine/hardwares/serial.cpp
@@ -292,6 +294,8 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/sensors/lds03/lds03_sensor.cpp
     engine/sensors/opencr/opencr_imu.cpp
     engine/sensors/realsense/realsense_sensor.cpp
+    engine/hardwares/picamera/pi_camera.cpp
+    engine/sensors/picamera/pi_camera_sensor.cpp
     simulator/hardwares/realsense/simulator_realsense.cpp
   )
   target_include_directories(srf_recycling_ws_simulator PRIVATE
@@ -361,6 +365,8 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_coordinator.cpp
     tests/test_vlm_context.cpp
     tests/test_ai.cpp
+    tests/test_pi_camera.cpp
+    engine/hardwares/picamera/pi_camera.cpp
     engine/nodes/llm/llm.cpp
     engine/nodes/llm/llm_client.cpp
     engine/nodes/coordinator/coordinator.cpp

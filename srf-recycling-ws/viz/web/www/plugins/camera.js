@@ -2,6 +2,7 @@ import { element } from './util.js';
 
 const COLOR_TOPIC = 'camera/color/image_raw';
 const DEPTH_TOPIC = 'camera/depth/image_rect_raw';
+const PI_TOPIC = 'pi_camera/image_raw';  // Pi CSI 카메라 (engine --pi-camera)
 
 const STYLE = `
 .camera-view {
@@ -35,7 +36,7 @@ const STYLE = `
 .camera-grid {
   flex: 1;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   gap: 8px;
   padding: 8px;
   min-height: 0;
@@ -142,12 +143,15 @@ export function init(host) {
       .catch(() => {});
   host.registerTopic({ name: DEPTH_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
       .catch(() => {});
+  host.registerTopic({ name: PI_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
+      .catch(() => {});
   const view = host.addView({ id: 'camera', title: 'Camera' });
   const root = element('div', 'camera-view');
   const toolbar = element('div', 'camera-toolbar');
-  const title = element('div', 'title', 'RealSense D435');
+  const title = element('div', 'title', 'RealSense D435 · Pi Camera');
   const colorStat = element('div', 'stat', 'color -');
   const depthStat = element('div', 'stat', 'depth -');
+  const piStat = element('div', 'stat', 'pi -');
   const linkStat = element('div', 'stat', '대기');
   const particleLabel = document.createElement('label');
   particleLabel.className = 'stat';
@@ -155,13 +159,14 @@ export function init(host) {
   particles.type = 'checkbox';
   particles.checked = true;
   particleLabel.append(particles, document.createTextNode(' particles'));
-  toolbar.append(title, colorStat, depthStat, linkStat, particleLabel);
+  toolbar.append(title, colorStat, depthStat, piStat, linkStat, particleLabel);
   const grid = element('div', 'camera-grid');
   root.append(toolbar, grid);
   view.panel.append(root);
 
   const color = makePane(grid, 'Color');
   const depth = makePane(grid, 'Depth');
+  const pi = makePane(grid, 'Pi Camera');
   const legend = element('div', 'camera-legend', 'depth: 0.2 m(파랑) → 3.0 m(빨강) · 정렬되지 않은 depth 센서 시점');
   depth.pane.append(legend);
 
@@ -171,7 +176,8 @@ export function init(host) {
   let depthFps = 0;
   let lastColor = 0;
   let lastDepth = 0;
-  let colorPending = false;
+  let piFrames = 0;
+  const pending = {};  // 화면별로 디코드가 끝나기 전에 온 프레임은 버린다
 
   const fpsText = (value) => (value > 0 ? `${value} fps` : '-');
   const setLink = (text, level = '') => {
@@ -231,10 +237,8 @@ export function init(host) {
       target.info.textContent = message ? `지원하지 않는 ${message.encoding}` : '대기';
       return;
     }
-    if (label === 'color') {
-      if (colorPending) return;
-      colorPending = true;
-    }
+    if (pending[label]) return;
+    pending[label] = true;
     const blob = new Blob([message.data], { type: 'image/jpeg' });
     createImageBitmap(blob).then((bitmap) => {
       if (target.canvas.width !== message.width || target.canvas.height !== message.height) {
@@ -249,7 +253,7 @@ export function init(host) {
     }).catch(() => {
       target.info.textContent = 'JPEG 디코드 실패';
     }).finally(() => {
-      if (label === 'color') colorPending = false;
+      pending[label] = false;
     });
   }
 
@@ -301,6 +305,10 @@ export function init(host) {
     setLink('연결', 'ok');
     drawColor(message);
   });
+  host.onTopic(PI_TOPIC, (message) => {
+    piFrames += 1;
+    drawJpeg(message, pi, 'pi');
+  });
   host.onTopic(DEPTH_TOPIC, (message) => {
     depthFrames += 1;
     lastDepth = performance.now();
@@ -313,6 +321,8 @@ export function init(host) {
     depthFps = depthFrames;
     colorFrames = 0;
     depthFrames = 0;
+    piStat.innerHTML = `pi <b>${fpsText(piFrames)}</b>`;
+    piFrames = 0;
     colorStat.innerHTML = `color <b>${fpsText(colorFps)}</b>`;
     depthStat.innerHTML = `depth <b>${fpsText(depthFps)}</b>`;
     const now = performance.now();

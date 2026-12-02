@@ -47,10 +47,12 @@ namespace srf_recycling_ws {
 class OpenCrDevice;
 class LdsDevice;
 class RealSenseCamera;
+class PiCamera;
 class OpenCrControl;
 class OpenCrImu;
 class Lds03Sensor;
 class RealSenseSensor;
+class PiCameraSensor;
 class RobotStatus;
 class Llm;
 class Coordinator;
@@ -131,6 +133,9 @@ struct EngineOptions {
   double camera_depth_vfov_deg = 58.0;
   double camera_period = 0.2;        // color 5Hz
   double camera_depth_period = 0.5;  // depth 2Hz (160x120)
+  // Pi CSI 카메라 (선택): 연결 여부(is_connected)에는 넣지 않는다 — 없어도 로봇은 대기하지 않는다
+  std::string pi_camera_topic = "pi_camera/image_raw";
+  double pi_camera_period = 0.1;  // 최대 10Hz 로 발행 (카메라 fps 가 더 낮으면 그만큼)
   double control_read_period = 0.02;
   double control_write_period = 0.02;
   double control_period = 0.01;
@@ -142,7 +147,7 @@ struct EngineOptions {
 class Engine {
  public:
   Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
-         EngineOptions options, RealSenseCamera* camera = nullptr);
+         EngineOptions options, RealSenseCamera* camera = nullptr, PiCamera* pi_camera = nullptr);
   ~Engine();
 
   Engine(const Engine&) = delete;
@@ -173,6 +178,7 @@ class Engine {
   OpenCrDevice& opencr_;
   LdsDevice* lidar_;
   RealSenseCamera* camera_;
+  PiCamera* pi_camera_;
   EngineOptions options_;
   std::string urdf_;
 
@@ -180,6 +186,7 @@ class Engine {
   std::unique_ptr<OpenCrImu> imu_;
   std::unique_ptr<Lds03Sensor> lds_sensor_;
   std::unique_ptr<RealSenseSensor> camera_sensor_;
+  std::unique_ptr<PiCameraSensor> pi_camera_sensor_;
   std::unique_ptr<RobotStatus> status_;
   std::unique_ptr<Llm> llm_;
   std::unique_ptr<Coordinator> coordinator_;

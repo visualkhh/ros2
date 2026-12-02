@@ -56,6 +56,7 @@
 #ifdef SRF_RECYCLING_WS_HAS_REALSENSE
 #include "hardwares/realsense/realsense_device.hpp"
 #endif
+#include "hardwares/picamera/pi_camera.hpp"
 
 #ifdef SRF_RECYCLING_WS_ENABLE_RL_NAV
 #include "nodes/rl_nav/rl_nav_controller.hpp"
@@ -110,8 +111,10 @@ void usage() {
                "                  [--camera-serial SERIAL] [--camera-rate HZ] [--camera-depth-rate HZ]\n"
                "                  [--camera-width PX] [--camera-height PX] [--camera-fps N]\n"
                "                  [--camera-quality N] [--camera-color-decimation N] [--camera-depth-decimation N]\n"
+               "                  [--pi-camera] [--pi-camera-width PX] [--pi-camera-height PX] [--pi-camera-fps N]\n"
                "                  [--executor-threads N]\n"
                "                  [--no-lidar] [--no-camera] [--slam] [--ros2] [--ros2-namespace NS]\n"
+               "  --pi-camera: Pi CSI 카메라를 켠다 (rpicam-apps 필요, 토픽 pi_camera/image_raw, 기본 640x480@15)\n"
                "  --slam: SLAM(mapping)을 켠다 (없으면 idle). 원격 viz는 --fixed-frame map\n"
                "  --ros2: ROS 2 브리지를 프로세스 안에서 켠다 (SRF_RECYCLING_WS_WITH_ROS2=ON 빌드만).\n"
                "          ROS /cmd_vel은 cmd_vel_teleop으로 들어가 twist_mux·collision_monitor를 거친다\n"
@@ -148,6 +151,10 @@ int main(int argc, char** argv) {
   int server_port = 9000;
   bool enable_lidar = true;
   bool enable_camera = true;
+  bool enable_pi_camera = false;
+  int pi_camera_width = 640;
+  int pi_camera_height = 480;
+  int pi_camera_fps = 15;
   bool slam = false;
   bool enable_ros2 = false;
   std::string record_path;
@@ -177,6 +184,10 @@ int main(int argc, char** argv) {
     server_port = args.get("--port", srf::env::get("SRF_RECYCLING_WS_SERVER_PORT", 9000));
     enable_lidar = !args.flag("--no-lidar");
     enable_camera = srf::env::flag("SRF_RECYCLING_WS_CAMERA", true) && !args.flag("--no-camera");
+    enable_pi_camera = srf::env::flag("SRF_RECYCLING_WS_PI_CAMERA", false) || args.flag("--pi-camera");
+    pi_camera_width = args.get("--pi-camera-width", pi_camera_width);
+    pi_camera_height = args.get("--pi-camera-height", pi_camera_height);
+    pi_camera_fps = args.get("--pi-camera-fps", pi_camera_fps);
     slam = args.flag("--slam");
     enable_ros2 = srf::env::flag("SRF_RECYCLING_WS_ROS2", false) || args.flag("--ros2");
     record_path = args.get("--record", "");
@@ -317,6 +328,15 @@ int main(int argc, char** argv) {
   }
 #endif
 
+  std::unique_ptr<srf_recycling_ws::PiCamera> pi_camera;
+  if (enable_pi_camera) {
+    srf_recycling_ws::PiCamera::Options pi_options;
+    pi_options.width = pi_camera_width;
+    pi_options.height = pi_camera_height;
+    pi_options.fps = pi_camera_fps;
+    pi_camera = std::make_unique<srf_recycling_ws::PiCamera>(std::move(pi_options));
+  }
+
   srf_recycling_ws::EngineOptions engine_options;
   engine_options.urdf_path = urdf_path;
   engine_options.maps_dir = maps_dir;
@@ -358,7 +378,7 @@ int main(int argc, char** argv) {
   engine_options.control_write_period = 0.02;
   engine_options.control_period = 0.01;
 
-  srf_recycling_ws::Engine engine(context, opencr, lidar.get(), engine_options, camera);
+  srf_recycling_ws::Engine engine(context, opencr, lidar.get(), engine_options, camera, pi_camera.get());
   if (!engine.start()) {
     std::cerr << "[srf_recycling_ws] 엔진 시작 실패\n";
     return 1;
@@ -376,6 +396,7 @@ int main(int argc, char** argv) {
   } else {
     std::printf("[srf_recycling_ws] camera: off\n");
   }
+  std::printf("[srf_recycling_ws] pi camera: %s\n", pi_camera ? engine_options.pi_camera_topic.c_str() : "off");
   std::printf("[srf_recycling_ws] executor threads: %zu\n", executor_threads);
   std::printf("[srf_recycling_ws] SLAM: %s\n", slam ? "mapping" : "idle");
   std::printf("[srf_recycling_ws] maps: %s\n", maps_dir.c_str());
