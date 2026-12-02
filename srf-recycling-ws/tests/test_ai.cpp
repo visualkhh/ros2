@@ -183,6 +183,8 @@ SRF_TEST(ai_inconsistent_rejects_steps_that_contradict_state) {
   CHECK(!inconsistent(J(R"({"step":"navigate","marker":"bin_pet_approach"})"), holding_pet, obs).has_value());
   obs["near"] = "bin_pet_approach";
   CHECK(!inconsistent(J(R"({"step":"place","bin":"bin_pet"})"), holding_pet, obs).has_value());
+  // 안 쥐었는데 바구니로 이동 → 모순 (집은 뒤에만 바구니로 간다)
+  CHECK(inconsistent(J(R"({"step":"navigate","marker":"bin_can_approach"})"), srf::Json::array(), obs).has_value());
   // 안 쥐었는데 place → 모순, pick 은 괜찮다
   const srf::Json empty = srf::Json::array();
   CHECK(inconsistent(J(R"({"step":"place","bin":"bin_pet"})"), empty, obs).has_value());

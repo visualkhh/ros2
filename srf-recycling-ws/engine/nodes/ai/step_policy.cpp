@@ -250,6 +250,8 @@ std::optional<std::string> inconsistent(const srf::Json& first, const srf::Json&
     }
   } else if (name == "place") {
     return "쥔 것이 없는데 place";
+  } else if (name == "navigate" && first["marker"].as_string().rfind("bin_", 0) == 0) {
+    return "쥔 것이 없는데 바구니로 이동";  // 바구니 접근은 집은 뒤에만 한다
   }
   return std::nullopt;
 }

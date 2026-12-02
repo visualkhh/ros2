@@ -544,6 +544,12 @@ std::string RecyclingWorld::truth_json(double time) const {
   out << "{\"time\":" << fixed(time, 3) << ",\"seed\":" << scene_.seed << ",\"scene\":\"" << scene_name(scene_.scene)
       << "\",\"target\":" << (scene_.target ? std::string("\"") + category_name(*scene_.target) + "\"" : "null")
       << ",\"items\":[";
+  std::string robot_json = "null";
+  for (const auto& object : objects()) {  // 진단용: 로봇의 진짜 자세 (학습·검증에서 위치 추정 오차를 잴 때)
+    if (object && object->kind() == "waffle_pi_arm") {
+      robot_json = "{\"x\":" + fixed(object->pose.x, 4) + ",\"y\":" + fixed(object->pose.y, 4) + ",\"yaw\":" + fixed(object->pose.theta, 4) + "}";
+    }
+  }
   bool first = true;
   for (const auto* item : items()) {
     const BinSpec* bin = bin_containing(*item);
@@ -568,7 +574,7 @@ std::string RecyclingWorld::truth_json(double time) const {
         << ",\"dropped\":" << (item->dropped ? "true" : "false") << ",\"releases\":" << item->releases << "}";
     first = false;
   }
-  out << "],\"summary\":{\"total\":" << items().size() << ",\"correct\":" << correct << ",\"wrong\":" << wrong
+  out << "],\"robot\":" << robot_json << ",\"summary\":{\"total\":" << items().size() << ",\"correct\":" << correct << ",\"wrong\":" << wrong
       << ",\"dropped\":" << dropped << ",\"held\":" << held << ",\"remaining\":" << remaining << "}";
   // 협동 작업 상태: 바구니 채움, 셀 담당 작업자, 대기 작업, 수거 누계
   out << ",\"cell\":{\"operator\":\"" << cell_state_ << "\",\"queue\":" << jobs_.size() + (current_job_ ? 1 : 0)
