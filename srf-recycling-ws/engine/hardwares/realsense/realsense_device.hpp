@@ -16,11 +16,16 @@ class RealSenseDevice final : public RealSenseCamera {
   struct Options {
     // D435가 안정적으로 지원하는 스트림은 640x480이다.
     // 발행 전에 color/depth를 decimation해서 Pi 대역폭과 JPEG 비용을 줄인다.
+    // depth 스트림 크기. 4:3 모드는 640x480 뿐이라 화각(depth_hfov 등)을 그대로 두려면 바꾸지 않는다.
     int width = 640;
     int height = 480;
+    // color 스트림 크기: 처음부터 발행 크기(320x240)로 받는다 — librealsense 가 640x480 RGB 를 변환하고
+    // 우리가 다시 줄이는 일이 없다. color_decimation 은 이 크기에서 더 줄일 때만 쓴다 (기본 1).
+    int color_width = 320;
+    int color_height = 240;
     int fps = 15;
     int jpeg_quality = 70;
-    int color_decimation = 2;  // 640x480 -> 320x240 JPEG
+    int color_decimation = 1;  // 320x240 그대로 JPEG
     int depth_decimation = 4;  // 640x480 -> 160x120 16UC1
     bool enable_color = true;
     bool enable_depth = true;

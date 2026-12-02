@@ -74,7 +74,8 @@ if(SRF_RECYCLING_WS_BUILD_REALSENSE)
     find_package(JPEG QUIET)
     if(JPEG_FOUND)
       list(APPEND SRF_RECYCLING_WS_REAL_SOURCES
-        engine/hardwares/realsense/realsense_device.cpp)
+        engine/hardwares/realsense/realsense_device.cpp
+        engine/hardwares/realsense/frame_encode.cpp)
       set(SRF_RECYCLING_WS_REALSENSE_FOUND ON)
       message(STATUS "srf_recycling_ws: RealSense D435 활성 (librealsense2 + libjpeg)")
     else()
@@ -397,6 +398,11 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests
   )
   target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core)
+  find_package(JPEG QUIET)  # RealSense 프레임 가공(JPEG 인코딩·decimation)은 librealsense 없이 시험한다
+  if(JPEG_FOUND)
+    target_sources(srf_recycling_ws_tests PRIVATE tests/test_frame_encode.cpp engine/hardwares/realsense/frame_encode.cpp)
+    target_link_libraries(srf_recycling_ws_tests PRIVATE JPEG::JPEG)
+  endif()
   if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|armv.*)$"))
     target_sources(srf_recycling_ws_tests PRIVATE
       tests/test_sim_robot.cpp

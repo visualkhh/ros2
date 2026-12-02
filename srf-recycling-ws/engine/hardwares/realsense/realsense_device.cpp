@@ -1,6 +1,7 @@
 #include "realsense_device.hpp"
 
-#include <jpeglib.h>
+#include "frame_encode.hpp"
+
 #include <librealsense2/rs.hpp>
 
 #include <algorithm>
@@ -26,58 +27,6 @@ double seconds_since(Clock::time_point time) {
     return 0.0;
   }
   return std::chrono::duration<double>(Clock::now() - time).count();
-}
-
-struct JpegErrorManager {
-  jpeg_error_mgr pub;
-  std::jmp_buf jump;
-};
-
-void jpeg_error_exit(j_common_ptr info) {
-  auto* error = reinterpret_cast<JpegErrorManager*>(info->err);
-  std::longjmp(error->jump, 1);
-}
-
-std::vector<std::uint8_t> encode_jpeg(const std::uint8_t* bytes, int width, int height,
-                                      int stride, int quality) {
-  if (bytes == nullptr || width <= 0 || height <= 0 || stride < width * 3) {
-    return {};
-  }
-  jpeg_compress_struct compressor{};
-  JpegErrorManager error{};
-  compressor.err = jpeg_std_error(&error.pub);
-  error.pub.error_exit = jpeg_error_exit;
-  unsigned char* output = nullptr;
-  unsigned long output_size = 0;
-  bool created = false;
-  if (setjmp(error.jump) != 0) {
-    if (created) {
-      jpeg_destroy_compress(&compressor);
-    }
-    std::free(output);
-    return {};
-  }
-
-  jpeg_create_compress(&compressor);
-  created = true;
-  jpeg_mem_dest(&compressor, &output, &output_size);
-  compressor.image_width = static_cast<JDIMENSION>(width);
-  compressor.image_height = static_cast<JDIMENSION>(height);
-  compressor.input_components = 3;
-  compressor.in_color_space = JCS_RGB;
-  jpeg_set_defaults(&compressor);
-  jpeg_set_quality(&compressor, std::clamp(quality, 1, 100), TRUE);
-  jpeg_start_compress(&compressor, TRUE);
-  while (compressor.next_scanline < compressor.image_height) {
-    JSAMPROW row = const_cast<JSAMPROW>(
-        bytes + static_cast<std::size_t>(compressor.next_scanline) * static_cast<std::size_t>(stride));
-    jpeg_write_scanlines(&compressor, &row, 1);
-  }
-  jpeg_finish_compress(&compressor);
-  std::vector<std::uint8_t> result(output, output + output_size);
-  jpeg_destroy_compress(&compressor);
-  std::free(output);
-  return result;
 }
 
 std::string camera_info(const rs2::device& device, rs2_camera_info info) {
@@ -110,23 +59,15 @@ std::optional<RealSenseImage> make_color_image(const rs2::frame& stored, int dec
   if (output_width <= 0 || output_height <= 0) {
     return std::nullopt;
   }
-  std::vector<std::uint8_t> rgb(static_cast<std::size_t>(output_width) *
-                                static_cast<std::size_t>(output_height) * 3);
   const bool bgr = format == RS2_FORMAT_BGR8;
-  for (int y = 0; y < output_height; ++y) {
-    const auto* source =
-        bytes + static_cast<std::size_t>(y * factor) * static_cast<std::size_t>(stride);
-    auto* target =
-        rgb.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(output_width) * 3;
-    for (int x = 0; x < output_width; ++x) {
-      const std::size_t source_index = static_cast<std::size_t>(x * factor) * 3;
-      const std::size_t target_index = static_cast<std::size_t>(x) * 3;
-      target[target_index + 0] = source[source_index + (bgr ? 2 : 0)];
-      target[target_index + 1] = source[source_index + 1];
-      target[target_index + 2] = source[source_index + (bgr ? 0 : 2)];
-    }
+  std::vector<std::uint8_t> jpeg;
+  if (factor == 1 && !bgr) {
+    jpeg = encode_jpeg_rgb(bytes, width, height, stride, quality);  // 줄여 쓸 일이 없으면 복사 없이 바로 인코딩
+  } else {
+    std::vector<std::uint8_t> rgb(static_cast<std::size_t>(output_width) * static_cast<std::size_t>(output_height) * 3);
+    decimate_rgb(bytes, width, height, stride, factor, bgr, rgb.data());
+    jpeg = encode_jpeg_rgb(rgb.data(), output_width, output_height, output_width * 3, quality);
   }
-  auto jpeg = encode_jpeg(rgb.data(), output_width, output_height, output_width * 3, quality);
   if (jpeg.empty()) {
     return std::nullopt;
   }
@@ -165,17 +106,7 @@ std::optional<RealSenseImage> make_depth_image(const rs2::frame& stored, int dec
   image.encoding = "16UC1";
   image.step = static_cast<std::uint32_t>(output_row_bytes);
   image.data.resize(output_row_bytes * static_cast<std::size_t>(output_height));
-  for (int y = 0; y < output_height; ++y) {
-    const auto* source_row =
-        bytes + static_cast<std::size_t>(y * factor) * static_cast<std::size_t>(stride);
-    auto* target_row =
-        image.data.data() + static_cast<std::size_t>(y) * output_row_bytes;
-    for (int x = 0; x < output_width; ++x) {
-      const std::size_t source = static_cast<std::size_t>(x * factor) * 2;
-      target_row[static_cast<std::size_t>(x) * 2 + 0] = source_row[source + 0];
-      target_row[static_cast<std::size_t>(x) * 2 + 1] = source_row[source + 1];
-    }
-  }
+  decimate_z16(bytes, width, height, stride, factor, image.data.data());
   return image;
 }
 
@@ -261,7 +192,7 @@ void RealSenseDevice::start() {
       config.enable_device(impl_->serial);
     }
     if (impl_->options.enable_color) {
-      config.enable_stream(RS2_STREAM_COLOR, impl_->options.width, impl_->options.height,
+      config.enable_stream(RS2_STREAM_COLOR, impl_->options.color_width, impl_->options.color_height,
                            RS2_FORMAT_RGB8, impl_->options.fps);
     }
     if (impl_->options.enable_depth) {
@@ -346,10 +277,10 @@ void RealSenseDevice::start() {
         "[srf_recycling_ws] RealSense: %s serial=%s fw=%s stream color=%dx%d@%d depth=%dx%d@%d "
         "-> publish color=%dx%d depth=%dx%d\n",
         impl_->product.empty() ? "D400" : impl_->product.c_str(), impl_->serial.c_str(),
-        impl_->firmware.c_str(), impl_->options.width, impl_->options.height,
+        impl_->firmware.c_str(), impl_->options.color_width, impl_->options.color_height,
         impl_->options.fps, impl_->options.width, impl_->options.height, impl_->options.fps,
-        impl_->options.width / std::max(1, impl_->options.color_decimation),
-        impl_->options.height / std::max(1, impl_->options.color_decimation),
+        impl_->options.color_width / std::max(1, impl_->options.color_decimation),
+        impl_->options.color_height / std::max(1, impl_->options.color_decimation),
         impl_->options.width / std::max(1, impl_->options.depth_decimation),
         impl_->options.height / std::max(1, impl_->options.depth_decimation));
     std::fflush(stdout);
@@ -405,7 +336,7 @@ std::optional<RealSenseImage> RealSenseDevice::take_color() {
     return std::nullopt;
   }
   impl_->color_taken = impl_->color_seq;
-  return impl_->color_image;
+  return std::exchange(impl_->color_image, RealSenseImage{});
 }
 
 std::optional<RealSenseImage> RealSenseDevice::take_depth() {
@@ -414,7 +345,7 @@ std::optional<RealSenseImage> RealSenseDevice::take_depth() {
     return std::nullopt;
   }
   impl_->depth_taken = impl_->depth_seq;
-  return impl_->depth_image;
+  return std::exchange(impl_->depth_image, RealSenseImage{});
 }
 
 RealSenseStats RealSenseDevice::stats() const {

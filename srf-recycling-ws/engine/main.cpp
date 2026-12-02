@@ -109,7 +109,7 @@ void usage() {
   std::cout << "usage: srf_recycling_ws_real [--opencr PORT] [--lidar PORT] [--port PORT] [--urdf PATH] [--maps DIR] [--map NAME (기본: 마지막 지도)]\n"
                "                  [--scan-topic NAME] [--scan-rate HZ] [--imu-topic NAME] [--imu-rate HZ]\n"
                "                  [--camera-serial SERIAL] [--camera-rate HZ] [--camera-depth-rate HZ]\n"
-               "                  [--camera-width PX] [--camera-height PX] [--camera-fps N]\n"
+               "                  [--camera-width PX] [--camera-height PX] [--camera-color-width PX] [--camera-color-height PX] [--camera-fps N]\n"
                "                  [--camera-quality N] [--camera-color-decimation N] [--camera-depth-decimation N]\n"
                "                  [--pi-camera] [--pi-camera-width PX] [--pi-camera-height PX] [--pi-camera-fps N]\n"
                "                  [--executor-threads N]\n"
@@ -124,8 +124,8 @@ void usage() {
                "  --no-announce: UDP 9099로 위치를 알리지 않는다 (srf discover / --robot auto에 안 보임)\n"
                "  --camera-rate: color Image 발행 주기 (기본 5Hz)\n"
                "  --camera-depth-rate: depth Image 발행 주기 (기본 2Hz)\n"
-               "  --camera-width/height: D435 stream 크기 (기본 640x480@15)\n"
-               "  --camera-color-decimation: color 축소 배율 (기본 2 -> 320x240 JPEG)\n"
+               "  --camera-width/height: D435 depth stream 크기 (기본 640x480@15), --camera-color-width/height: color stream 크기 (기본 320x240)\n"
+               "  --camera-color-decimation: color 를 더 줄이는 배율 (기본 1: 320x240 그대로 JPEG)\n"
                "  --camera-depth-decimation: depth 축소 배율 (기본 4 -> 160x120)\n"
                "env: OPENCR_PORT (/dev/opencr), LIDAR_PORT (auto), SRF_RECYCLING_WS_SERVER_PORT (9000), SRF_RECYCLING_WS_MAPS_DIR,\n"
                "     SRF_RECYCLING_WS_SCAN_TOPIC (scan), SRF_RECYCLING_WS_IMU_TOPIC (imu), SRF_RECYCLING_WS_CAMERA (1), SRF_RECYCLING_WS_CAMERA_SERIAL,\n"
@@ -170,9 +170,11 @@ int main(int argc, char** argv) {
   double camera_depth_rate = 2.0;
   int camera_width = 640;
   int camera_height = 480;
+  int camera_color_width = 320;
+  int camera_color_height = 240;
   int camera_fps = 15;
   [[maybe_unused]] int camera_quality = 70;
-  int camera_color_decimation = 2;
+  int camera_color_decimation = 1;
   int camera_depth_decimation = 4;
   int executor_threads = 10;
   try {
@@ -203,6 +205,8 @@ int main(int argc, char** argv) {
     camera_depth_rate = args.get("--camera-depth-rate", srf::env::get("SRF_RECYCLING_WS_CAMERA_DEPTH_RATE", camera_depth_rate));
     camera_width = args.get("--camera-width", camera_width);
     camera_height = args.get("--camera-height", camera_height);
+    camera_color_width = args.get("--camera-color-width", camera_color_width);
+    camera_color_height = args.get("--camera-color-height", camera_color_height);
     camera_fps = args.get("--camera-fps", camera_fps);
     camera_quality = args.get("--camera-quality", camera_quality);
     camera_color_decimation = args.get("--camera-color-decimation", camera_color_decimation);
@@ -227,7 +231,7 @@ int main(int argc, char** argv) {
   if (!(scan_rate > 0.0) || !(imu_rate > 0.0) ||
       (enable_camera &&
        (!(camera_rate > 0.0) || !(camera_depth_rate > 0.0) || camera_width <= 0 ||
-        camera_height <= 0 || camera_fps <= 0 || camera_color_decimation <= 0 ||
+        camera_height <= 0 || camera_color_width <= 0 || camera_color_height <= 0 || camera_fps <= 0 || camera_color_decimation <= 0 ||
         camera_depth_decimation <= 0))) {
     std::cerr << "[srf_recycling_ws] scan/imu/camera rate·해상도·decimation은 0보다 커야 한다\n";
     return 2;
@@ -314,6 +318,8 @@ int main(int argc, char** argv) {
     camera_options.serial = camera_serial;
     camera_options.width = camera_width;
     camera_options.height = camera_height;
+    camera_options.color_width = camera_color_width;
+    camera_options.color_height = camera_color_height;
     camera_options.fps = camera_fps;
     camera_options.jpeg_quality = camera_quality;
     camera_options.color_decimation = camera_color_decimation;
@@ -388,8 +394,8 @@ int main(int argc, char** argv) {
   if (camera) {
     std::printf("[srf_recycling_ws] camera: color=%s %.1fHz %dx%d, depth=%s %.1fHz %dx%d\n",
                 engine_options.camera_color_topic.c_str(), camera_rate,
-                camera_width / std::max(1, camera_color_decimation),
-                camera_height / std::max(1, camera_color_decimation),
+                camera_color_width / std::max(1, camera_color_decimation),
+                camera_color_height / std::max(1, camera_color_decimation),
                 engine_options.camera_depth_topic.c_str(), camera_depth_rate,
                 camera_width / std::max(1, camera_depth_decimation),
                 camera_height / std::max(1, camera_depth_decimation));
