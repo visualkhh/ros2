@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- 차체 Pi 카메라: 순정 브라켓을 뒤집어 3층 윗면에 얹고(발이 3층 위, 판은 아래로 늘어짐), 브라켓의 맨 아래 구멍 2개에 카메라 윗구멍 2개를 체결했다.
+       카메라는 3층 앞쪽 끝에 매달려 **정면**을 보고, 렌즈 중심 z≈0.0558 (2층 윗면 0.0465 보다 조금 위).
+       뒤집은 브라켓·카메라 메시는 meshes/make_project3_pi_bracket.py 가 base.stl 에서 만든다 (mount/project3_pi_bracket.stl).
+       pi_camera_link 원점 기준 광학 중심은 (+0.003, +0.011, +0.009) — 순정과 같은 배치라 순정 값에서 렌즈 높이 차(93.0 → 55.8 mm = -0.0372)만큼 낮춘 것이다.
+       장착 뒤 실측해서 고친다. pitch: +는 앞쪽 아래로 숙임 (rad), 0 이면 수평 정면. -->
+  <xacro:property name="pi_mount_xyz" value="0.073 -0.011 0.0468"/>
+  <xacro:property name="pi_mount_pitch" value="0"/>
+  <xacro:macro name="project3_cameras" params="prefix nominal">
+    <joint name="${prefix}pi_mount_joint" type="fixed"><parent link="${prefix}base_link"/><child link="${prefix}pi_camera_link"/><origin xyz="${pi_mount_xyz}" rpy="0 ${pi_mount_pitch} 0"/></joint>
+    <joint name="${prefix}pi_bracket_joint" type="fixed"><parent link="${prefix}base_link"/><child link="${prefix}pi_camera_bracket"/><origin xyz="-0.064 0 0"/></joint>
+    <link name="${prefix}pi_camera_bracket">
+      <visual><geometry><mesh filename="package://turtlebot3_manipulation_description/meshes/mount/project3_pi_bracket.stl" scale="0.001 0.001 0.001"/></geometry><material name="light_black"/></visual>
+    </link>
+    <link name="${prefix}pi_camera_link">
+      <!-- 눈에 보이는 카메라·브라켓은 pi_camera_bracket 메시에 있다. 이 링크는 충돌 상자와 센서 좌표계만 가진다. -->
+      <collision><origin xyz="0.005 0.011 0.013"/><geometry><box size="0.015 0.030 0.027"/></geometry></collision>
+    </link>
+    <joint name="${prefix}pi_optical_joint" type="fixed"><parent link="${prefix}pi_camera_link"/><child link="${prefix}pi_camera_optical_frame"/><origin xyz="0.003 0.011 0.009" rpy="-1.5707963268 0 -1.5707963268"/></joint>
+    <link name="${prefix}pi_camera_optical_frame"/>
+    <joint name="${prefix}wrist_bracket_joint" type="fixed"><parent link="${prefix}link5"/><child link="${prefix}wrist_bracket"/></joint>
+    <link name="${prefix}wrist_bracket">
+      <visual><geometry><mesh filename="package://turtlebot3_manipulation_description/meshes/mount/project3_wrist.stl" scale="0.001 0.001 0.001"/></geometry></visual>
+      <collision><geometry><mesh filename="package://turtlebot3_manipulation_description/meshes/mount/project3_wrist.stl" scale="0.001 0.001 0.001"/></geometry></collision>
+      <visual><geometry><mesh filename="package://turtlebot3_manipulation_description/meshes/mount/project3_hardware.stl" scale="0.001 0.001 0.001"/></geometry></visual>
+      <collision><geometry><mesh filename="package://turtlebot3_manipulation_description/meshes/mount/project3_hardware.stl" scale="0.001 0.001 0.001"/></geometry></collision>
+      <inertial><origin xyz="0.02759856 0.00000000 0.06096450"/><mass value="0.0280990"/><inertia ixx="0.0000153277" ixy="-0.0000000000" ixz="0.0000007129" iyy="0.0000086246" iyz="-0.0000000000" izz="0.0000089612"/></inertial>
+    </link>
+    <xacro:sensor_d435 parent="${prefix}wrist_bracket" name="${prefix}camera" use_nominal_extrinsics="${nominal}">
+      <origin xyz="0.03254423 0 0.05809733" rpy="0 0.523598776 0"/>
+    </xacro:sensor_d435>
+  </xacro:macro>
+</robot>

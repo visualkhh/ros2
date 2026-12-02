@@ -153,8 +153,17 @@ int main(int argc, char** argv) {
   save_view("overview.png", {layout.hall_x / 2, -0.8, 17.0}, {layout.hall_x / 2, layout.hall_y / 2 - 0.3, 0.0}, 72);
   save_view("cell.png", {robot.x - 1.6, robot.y - 1.8, 1.6}, {layout.bins[1].x - 1.5, layout.bins[1].y, 0.2}, 70);
 
+  // 4) 로봇 근접 (URDF 의 카메라·브라켓 위치 확인용): 앞쪽 비스듬히 · 옆에서. 로봇 앞 방향(yaw)을 따른다
+  const double yaw_cos = std::cos(robot.theta), yaw_sin = std::sin(robot.theta);
+  const auto in_robot = [&](double forward, double left, double up) {
+    return render::Vec3{robot.x + yaw_cos * forward - yaw_sin * left, robot.y + yaw_sin * forward + yaw_cos * left, up};
+  };
+  save_view("closeup.png", in_robot(0.55, -0.55, 0.42), in_robot(0.0, 0.0, 0.14), 55);
+  save_view("side.png", in_robot(0.0, -0.80, 0.25), in_robot(0.0, 0.0, 0.16), 45);
+  save_view("front.png", in_robot(0.42, -0.22, 0.12), in_robot(0.075, 0.0, 0.07), 40);  // 차체 Pi 카메라·브라켓을 앞쪽 낮은 각도에서
+
   std::ofstream(out_dir + "/truth.json") << world.truth_json(0.0) << "\n";
-  std::printf("saved %s/{color.png,depth.png,overview.png,cell.png,truth.json}  robot=%.2f,%.2f,%.2f  triangles=%zu\n",
+  std::printf("saved %s/{color.png,depth.png,overview.png,cell.png,closeup.png,side.png,front.png,truth.json}  robot=%.2f,%.2f,%.2f  triangles=%zu\n",
               out_dir.c_str(), robot.x, robot.y, robot.theta, robot_mesh.triangle_count());
   return 0;
 }

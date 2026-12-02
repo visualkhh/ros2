@@ -21,8 +21,8 @@ bool PiCameraSensor::read(double time, double period) {
   if (auto jpeg = device_.take()) {
     srf::msgs::Image message;
     message.header = srf::msgs::Header{now(), frame_};
-    message.width = static_cast<std::uint32_t>(device_.options().width);
-    message.height = static_cast<std::uint32_t>(device_.options().height);
+    message.width = static_cast<std::uint32_t>(device_.width());
+    message.height = static_cast<std::uint32_t>(device_.height());
     message.encoding = "jpeg";
     message.data = std::move(*jpeg);
     context().topics().publish<srf::msgs::Image>(topic_, std::move(message), srf::QOS_SENSOR_DATA);

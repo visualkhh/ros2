@@ -54,7 +54,7 @@ std::optional<std::vector<std::uint8_t>> JpegFrameSplitter::pop() {
   return frame;
 }
 
-struct PiCamera::Impl {
+struct RpicamCamera::Impl {
   Options options;
   std::atomic<bool> stopping{false};
   std::atomic<pid_t> child{-1};
@@ -132,19 +132,19 @@ struct PiCamera::Impl {
   }
 };
 
-PiCamera::PiCamera() : PiCamera(Options{}) {}
+RpicamCamera::RpicamCamera() : RpicamCamera(Options{}) {}
 
-PiCamera::PiCamera(Options options) : impl_(std::make_unique<Impl>()) { impl_->options = std::move(options); }
+RpicamCamera::RpicamCamera(Options options) : impl_(std::make_unique<Impl>()) { impl_->options = std::move(options); }
 
-PiCamera::~PiCamera() { stop(); }
+RpicamCamera::~RpicamCamera() { stop(); }
 
-void PiCamera::start() {
+void RpicamCamera::start() {
   if (impl_->worker.joinable()) return;
   impl_->stopping = false;
   impl_->worker = std::thread([this] { impl_->run(); });
 }
 
-void PiCamera::stop() {
+void RpicamCamera::stop() {
   if (!impl_->worker.joinable()) return;
   impl_->stopping = true;
   if (const pid_t pid = impl_->child.load(); pid > 0) kill(pid, SIGTERM);  // 막힌 read 를 EOF 로 깨운다
@@ -152,16 +152,16 @@ void PiCamera::stop() {
   impl_->reap();
 }
 
-bool PiCamera::is_connected() const { return stats().running; }
+bool RpicamCamera::is_connected() const { return stats().running; }
 
-std::optional<std::vector<std::uint8_t>> PiCamera::take() {
+std::optional<std::vector<std::uint8_t>> RpicamCamera::take() {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   auto out = std::move(impl_->latest);
   impl_->latest.reset();
   return out;
 }
 
-PiCameraStats PiCamera::stats() const {
+PiCameraStats RpicamCamera::stats() const {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   PiCameraStats s;
   s.frames = impl_->frames;
@@ -170,6 +170,7 @@ PiCameraStats PiCamera::stats() const {
   return s;
 }
 
-const PiCamera::Options& PiCamera::options() const { return impl_->options; }
+int RpicamCamera::width() const { return impl_->options.width; }
+int RpicamCamera::height() const { return impl_->options.height; }
 
 }  // namespace srf_recycling_ws

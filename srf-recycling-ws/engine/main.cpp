@@ -334,13 +334,13 @@ int main(int argc, char** argv) {
   }
 #endif
 
-  std::unique_ptr<srf_recycling_ws::PiCamera> pi_camera;
+  std::unique_ptr<srf_recycling_ws::RpicamCamera> pi_camera;
   if (enable_pi_camera) {
-    srf_recycling_ws::PiCamera::Options pi_options;
+    srf_recycling_ws::RpicamCamera::Options pi_options;
     pi_options.width = pi_camera_width;
     pi_options.height = pi_camera_height;
     pi_options.fps = pi_camera_fps;
-    pi_camera = std::make_unique<srf_recycling_ws::PiCamera>(std::move(pi_options));
+    pi_camera = std::make_unique<srf_recycling_ws::RpicamCamera>(std::move(pi_options));
   }
 
   srf_recycling_ws::EngineOptions engine_options;

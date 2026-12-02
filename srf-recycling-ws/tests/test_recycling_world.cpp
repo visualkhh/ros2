@@ -137,8 +137,9 @@ SRF_TEST(recycling_camera_sees_items_and_bins) {
   camera.height = 120;
   camera.set_fov(69.0 * 3.14159265358979 / 180.0);
   camera.world_from_optical = robot.link_pose("camera_color_optical_frame", pose, joints);
-  // 광학축 +z는 차체 +x를 본다
-  CHECK(camera.world_from_optical.r[0][2] > 0.99);
+  // 손목 D435 (프로젝트 3): 그리퍼(link5)가 수평(joint2+3+4 = 0)이면 광학축은 차체 +x 쪽으로 30° 숙인다 → x 성분 cos30° = 0.866, z 성분 -0.5
+  CHECK(camera.world_from_optical.r[0][2] > 0.85);
+  CHECK(camera.world_from_optical.r[2][2] < -0.45);
   render::Frame frame;
   render::render(camera, instances, {}, frame);
   int near_pixels = 0;

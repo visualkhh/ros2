@@ -202,6 +202,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   add_subdirectory(../srf/simulator simulator_build)
   # 시뮬레이터 버저 소리: Qt Multimedia가 있으면 실제 스피커로 낸다.
   find_package(Qt6 QUIET COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets Multimedia)
+  find_package(JPEG REQUIRED)  # 시뮬레이터 Pi 카메라가 JPEG 로 인코딩한다 (실기 pi_camera/image_raw 와 같은 형식)
   # macOS SDK에는 AGL.framework가 없다. Qt가 WrapOpenGL에 다시 넣는 경우가 있어
   # Multimedia find 이후 한 번 더 걷어낸다 (srf/simulator 쪽 필터와 같은 처리).
   if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
@@ -252,7 +253,9 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     simulator/robot/urdf_robot_visualizer.cpp
     simulator/hardwares/opencr/simulator_opencr.cpp
     simulator/hardwares/opencr/simulator_buzzer.cpp
-    simulator/hardwares/realsense/simulator_realsense.cpp)
+    simulator/hardwares/realsense/simulator_realsense.cpp
+    engine/hardwares/realsense/frame_encode.cpp)
+  target_link_libraries(srf_recycling_ws_vla_demos PRIVATE JPEG::JPEG)
   target_include_directories(srf_recycling_ws_vla_demos PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/simulator)
   target_link_libraries(srf_recycling_ws_vla_demos PRIVATE srf::core srf::simulator srf::simulator_assets
@@ -298,7 +301,9 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/hardwares/picamera/pi_camera.cpp
     engine/sensors/picamera/pi_camera_sensor.cpp
     simulator/hardwares/realsense/simulator_realsense.cpp
+    engine/hardwares/realsense/frame_encode.cpp
   )
+  target_link_libraries(srf_recycling_ws_simulator PRIVATE JPEG::JPEG)
   target_include_directories(srf_recycling_ws_simulator PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine
     ${CMAKE_CURRENT_SOURCE_DIR}

@@ -30,10 +30,20 @@ struct PiCameraStats {
   double age = 0.0;  // 마지막 프레임 이후 s (프레임이 없었으면 0)
 };
 
-// Raspberry Pi CSI 카메라 (IMX219 등). libcamera 를 직접 쓰지 않고 `rpicam-vid --codec mjpeg` 를 자식 프로세스로 띄워
-// ISP·화이트밸런스가 된 JPEG 를 받는다 (Ubuntu 에서 apt 로 설치: rpicam-apps). 죽으면 2 s 뒤 다시 띄운다.
+// Pi CSI 카메라 장치 인터페이스. 실기 RpicamCamera 와 시뮬레이터 SimulatorPiCamera 가 같이 쓴다.
 // Hardware 는 물리 계층만, 토픽 발행은 PiCameraSensor 가 한다.
-class PiCamera final : public srf::hardware::Hardware {
+class PiCamera : public srf::hardware::Hardware {
+ public:
+  // 새 JPEG 가 있을 때만 (가져가면 비운다). 크기는 width() x height() — JPEG 헤더는 읽지 않는다.
+  [[nodiscard]] virtual std::optional<std::vector<std::uint8_t>> take() = 0;
+  [[nodiscard]] virtual PiCameraStats stats() const = 0;
+  [[nodiscard]] virtual int width() const = 0;
+  [[nodiscard]] virtual int height() const = 0;
+};
+
+// 실기: Raspberry Pi CSI 카메라 (IMX219 등). libcamera 를 직접 쓰지 않고 `rpicam-vid --codec mjpeg` 를 자식 프로세스로 띄워
+// ISP·화이트밸런스가 된 JPEG 를 받는다 (Ubuntu 에서 apt 로 설치: rpicam-apps). 죽으면 2 s 뒤 다시 띄운다.
+class RpicamCamera final : public PiCamera {
  public:
   struct Options {
     int width = 640;
@@ -43,12 +53,12 @@ class PiCamera final : public srf::hardware::Hardware {
     std::string command = "rpicam-vid";
   };
 
-  PiCamera();
-  explicit PiCamera(Options options);
-  ~PiCamera() override;
+  RpicamCamera();
+  explicit RpicamCamera(Options options);
+  ~RpicamCamera() override;
 
-  PiCamera(const PiCamera&) = delete;
-  PiCamera& operator=(const PiCamera&) = delete;
+  RpicamCamera(const RpicamCamera&) = delete;
+  RpicamCamera& operator=(const RpicamCamera&) = delete;
 
   void start() override;
   void stop() override;
@@ -56,10 +66,10 @@ class PiCamera final : public srf::hardware::Hardware {
   void disconnect() override {}
   [[nodiscard]] bool is_connected() const override;
 
-  // 새 JPEG 가 있을 때만 (가져가면 비운다). 크기는 요청한 해상도 — shortcut: JPEG 헤더는 읽지 않는다.
-  [[nodiscard]] std::optional<std::vector<std::uint8_t>> take();
-  [[nodiscard]] PiCameraStats stats() const;
-  [[nodiscard]] const Options& options() const;
+  [[nodiscard]] std::optional<std::vector<std::uint8_t>> take() override;
+  [[nodiscard]] PiCameraStats stats() const override;
+  [[nodiscard]] int width() const override;
+  [[nodiscard]] int height() const override;
 
  private:
   struct Impl;

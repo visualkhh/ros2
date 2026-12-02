@@ -24,7 +24,8 @@ https://github.com/ROBOTIS-GIT/turtlebot3/blob/kinetic-devel/turtlebot3_descript
     <visual>
       <origin xyz="-0.064 0 0.0" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="${meshes_file_direction}/base.stl" scale="0.001 0.001 0.001"/>
+        <!-- project3_cameras: 순정 Pi 카메라 브라켓·카메라를 뺀 메시 (뒤집은 브라켓은 project3_cameras.xacro 의 pi_camera_bracket 링크) -->
+        <mesh filename="${meshes_file_direction}/${'base_project3.stl' if '$(arg project3_cameras)'.lower() == 'true' else 'base.stl'}" scale="0.001 0.001 0.001"/>
       </geometry>
       <material name="light_black"/>
     </visual>

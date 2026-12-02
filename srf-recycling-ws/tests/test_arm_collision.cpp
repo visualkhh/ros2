@@ -47,29 +47,31 @@ SRF_TEST(arm_collision_working_poses_are_free) {
 
 SRF_TEST(arm_collision_detects_camera_body_and_floor) {
   const ArmCollision collision(SRF_RECYCLING_WS_URDF_PATH, SRF_RECYCLING_WS_SRDF_PATH);
-  // 앞으로 숙여 그리퍼가 RealSense에 닿음
-  CHECK((contacts_at(collision, {0.0, 0.85, 0.15, -0.30, 0.0}).find("camera_link↔link5") != std::string::npos));
-  // 더 숙이면 D435 마운트까지
-  CHECK((contacts_at(collision, {0.0, 1.0, 0.3, -0.7, 0.0}).find("d435_mount↔link5") != std::string::npos));
-  // 위로 꺾어 link4 가 카메라 위로 내려옴
-  CHECK((contacts_at(collision, {0.0, 1.45, -0.75, -1.3, 0.0}).find("camera_link↔link4") != std::string::npos));
-  // 옆으로 내려 그리퍼가 차체 옆면·바닥에 닿음
-  const std::string side = contacts_at(collision, {1.57, 0.7, 0.6, 0.3, 0.0});
-  CHECK((side.find("base_link↔gripper_left_link") != std::string::npos));
-  CHECK((side.find("gripper_left_link↔floor") != std::string::npos));
+  // 프로젝트 3: 차체 Pi 카메라는 3층 앞쪽 끝에 매달려 정면을 본다 (2층 윗면보다 조금 위). 팔이 앞으로 많이 기울면 link4·link5 가 닿는다 (관절 한계 안의 자세)
+  CHECK((contacts_at(collision, {0.0, 1.11, 0.06, -1.30, 0.0}).find("pi_camera_link↔link4") != std::string::npos));
+  CHECK((contacts_at(collision, {0.0, 0.91, 0.16, 0.30, 0.0}).find("pi_camera_link↔link5") != std::string::npos));
+  // 손목 D435·브라켓은 한계 안의 어떤 자세에서도 팔·차체와 닿지 않는다 (아래 자세들은 모두 접촉 없음)
+  for (const auto& q : std::array<std::array<double, 5>, 3>{{{0.0, 0.5, -0.2, -0.3, 0.0}, {0.0, -1.0, 0.25, -1.3, 0.0}, {1.57, 0.2, -0.5, 0.35, 0.0}}}) {
+    const std::string contacts = contacts_at(collision, q);
+    CHECK(contacts.find("wrist_bracket") == std::string::npos);
+    CHECK(contacts.find("camera_link↔") == std::string::npos || contacts.find("pi_camera_link") != std::string::npos);
+  }
+  // 앞으로 숙여 그리퍼가 바닥에 닿는다
+  const std::string floor = contacts_at(collision, {0.0, 0.91, 0.06, 0.20, 0.0});
+  CHECK((floor.find("gripper_left_link↔floor") != std::string::npos));
 }
 
-SRF_TEST(arm_collision_simulated_arm_stops_before_camera) {
+SRF_TEST(arm_collision_simulated_arm_stops_before_pi_camera) {
   srf_recycling_ws::sim::WafflePiArm robot(false, 3, SRF_RECYCLING_WS_URDF_PATH, SRF_RECYCLING_WS_SRDF_PATH);
   const ArmCollision collision(SRF_RECYCLING_WS_URDF_PATH, SRF_RECYCLING_WS_SRDF_PATH);
-  const std::array<double, 5> into_camera{0.0, 1.0, 0.3, -0.7, 0.0};  // 카메라·마운트 깊숙이
+  const std::array<double, 5> into_camera{0.0, 1.11, 0.06, -1.3, 0.0};  // 차체 Pi 카메라 속으로 (link4)
   robot.set_arm_target(into_camera);
   for (int step = 0; step < 300; ++step) {
     robot.tick(step * 0.01, 0.01);
   }
   const auto position = robot.arm_status().position;
   CHECK_EQ(contacts_at(collision, position), std::string{});  // 뚫고 들어가지 않는다
-  CHECK((robot.arm_blocked_by().find("camera_link") != std::string::npos));
+  CHECK((robot.arm_blocked_by().find("pi_camera_link") != std::string::npos));
   double gap = 0.0;  // 목표(닿는 자세)까지 못 간다
   for (std::size_t i = 0; i < 5; ++i) {
     gap = std::max(gap, std::abs(position[i] - into_camera[i]));
@@ -78,10 +80,10 @@ SRF_TEST(arm_collision_simulated_arm_stops_before_camera) {
 
   // 컨트롤러(MoveIt/궤적) 경로도 같다: 한 번에 큰 목표를 줘도 중간에서 멈춘다
   robot.set_manual_arm(false);
-  robot.set_controller_arm_target({0.0, 1.45, -0.75, -1.3, 0.0});
+  robot.set_controller_arm_target({0.0, 1.11, 0.06, -1.3, 0.0});
   robot.tick(3.01, 0.01);
   CHECK_EQ(contacts_at(collision, robot.arm_status().position), std::string{});
-  CHECK((robot.arm_blocked_by().find("camera_link") != std::string::npos));
+  CHECK((robot.arm_blocked_by().find("pi_camera_link") != std::string::npos));
 }
 
 

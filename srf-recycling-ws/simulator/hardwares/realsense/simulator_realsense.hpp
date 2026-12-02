@@ -12,11 +12,14 @@
 #include <thread>
 #include <vector>
 
+#include "hardwares/picamera/pi_camera.hpp"
 #include "hardwares/realsense/realsense_camera.hpp"
 #include "render/scene_renderer.hpp"
 #include "robot/waffle_pi_arm.hpp"
 
 namespace srf_recycling_ws::sim {
+
+using Bytes = std::vector<std::uint8_t>;
 
 // 시뮬레이터의 D435 스텁. URDF 로봇 메시(관절 FK)와 월드(재활용 월드면 방·수거함·물품)를
 // 3D 소프트웨어 렌더러로 camera_color_optical_frame에서 그려 color(RGB8)/depth(16UC1, mm)를 만든다.
@@ -46,6 +49,12 @@ class SimulatorRealSense final : public RealSenseCamera {
   [[nodiscard]] std::optional<RealSenseImage> snapshot_color() const;
   [[nodiscard]] std::optional<RealSenseImage> snapshot_depth() const;
   [[nodiscard]] std::string noise_summary() const;
+  // 차체 Pi 카메라 (pi_camera_optical_frame, 수평 62.2°, 320x240): 같은 장면 복사본에서 렌더마다 한 번 더 그린다 (kPiEvery).
+  // JPEG 로 인코딩해 PiCamera 인터페이스(SimulatorPiCamera)가 가져간다. URDF 에 그 링크가 없으면 꺼진다.
+  [[nodiscard]] std::optional<std::vector<std::uint8_t>> take_pi_jpeg();
+  [[nodiscard]] PiCameraStats pi_stats() const;
+  // Qt 패널용: 가져가기(take)와 무관하게 마지막 JPEG 복사본
+  [[nodiscard]] std::optional<std::vector<std::uint8_t>> snapshot_pi_jpeg() const;
   // 진실 화면이 같은 로봇 메시를 쓴다 (한 번만 읽는다).
   [[nodiscard]] const render::RobotMesh& robot_mesh() const { return *robot_mesh_; }
 
@@ -55,6 +64,8 @@ class SimulatorRealSense final : public RealSenseCamera {
     render::Camera camera;
     render::Lighting lighting;
     render::RenderOptions options;
+    bool render_pi = false;
+    render::Camera pi_camera;
   };
 
   void render(double time);  // 시뮬레이션 스레드: 장면을 복사해 큐에 넣는다
@@ -89,9 +100,36 @@ class SimulatorRealSense final : public RealSenseCamera {
 
   double depth_sigma_ = 0.005;
 
+  bool pi_enabled_ = true;
+  std::uint32_t pi_counter_ = 0;
+  Bytes pi_jpeg_;   // 아직 take 하지 않은 것
+  Bytes pi_last_;   // 마지막 프레임 (패널용, take 와 무관)
+  std::uint64_t pi_seq_ = 0;
+  std::uint64_t pi_taken_ = 0;
+  std::uint64_t pi_frames_ = 0;
+  std::chrono::steady_clock::time_point pi_time_{};
+
   std::unique_ptr<render::RobotMesh> robot_mesh_;
   std::vector<render::Instance> instances_;
   render::Lighting lighting_;
+};
+
+// PiCamera 인터페이스 어댑터: 렌더는 SimulatorRealSense 가 하고, 이쪽은 가져가기만 한다 (엔진은 실기와 같은 PiCameraSensor 를 쓴다).
+class SimulatorPiCamera final : public PiCamera {
+ public:
+  explicit SimulatorPiCamera(SimulatorRealSense& source) : source_(source) {}
+  void start() override { source_.start(); }
+  void stop() override {}  // 렌더 워커는 SimulatorRealSense 의 수명이다
+  void connect() override {}
+  void disconnect() override {}
+  [[nodiscard]] bool is_connected() const override { return source_.is_connected(); }
+  [[nodiscard]] std::optional<std::vector<std::uint8_t>> take() override { return source_.take_pi_jpeg(); }
+  [[nodiscard]] PiCameraStats stats() const override { return source_.pi_stats(); }
+  [[nodiscard]] int width() const override { return 320; }
+  [[nodiscard]] int height() const override { return 240; }
+
+ private:
+  SimulatorRealSense& source_;
 };
 
 }  // namespace srf_recycling_ws::sim
