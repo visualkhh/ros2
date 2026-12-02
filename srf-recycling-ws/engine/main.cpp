@@ -124,7 +124,7 @@ void usage() {
                "  --no-announce: UDP 9099로 위치를 알리지 않는다 (srf discover / --robot auto에 안 보임)\n"
                "  --camera-rate: color Image 발행 주기 (기본 5Hz)\n"
                "  --camera-depth-rate: depth Image 발행 주기 (기본 2Hz)\n"
-               "  --camera-width/height: D435 depth stream 크기 (기본 640x480@15), --camera-color-width/height: color stream 크기 (기본 320x240)\n"
+               "  --camera-width/height: D435 depth stream 크기 (기본 640x480), --camera-color-width/height: color stream 크기 (기본 320x240), --camera-fps: 두 stream 공통 (기본 6. color 320x240 은 6/30/60, depth 640x480 은 6/15/30/60/90)\n"
                "  --camera-color-decimation: color 를 더 줄이는 배율 (기본 1: 320x240 그대로 JPEG)\n"
                "  --camera-depth-decimation: depth 축소 배율 (기본 4 -> 160x120)\n"
                "env: OPENCR_PORT (/dev/opencr), LIDAR_PORT (auto), SRF_RECYCLING_WS_SERVER_PORT (9000), SRF_RECYCLING_WS_MAPS_DIR,\n"
@@ -172,7 +172,7 @@ int main(int argc, char** argv) {
   int camera_height = 480;
   int camera_color_width = 320;
   int camera_color_height = 240;
-  int camera_fps = 15;
+  int camera_fps = 6;  // color 320x240 은 6/30/60 Hz 만 있다 (15 는 없다). 발행은 color 5 Hz · depth 2 Hz 라 6 이면 충분하다
   [[maybe_unused]] int camera_quality = 70;
   int camera_color_decimation = 1;
   int camera_depth_decimation = 4;
