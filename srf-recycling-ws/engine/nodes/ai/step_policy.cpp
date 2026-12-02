@@ -105,6 +105,8 @@ srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf:
   }
   if (best == nullptr) {
     if (trailing_looks(history) < 2) return one(make({{"step", "wait"}, {"seconds", 0.5}, {"reason", "look_again"}}));
+    // 미로에서는 물체가 흩어져 있어 시야 밖일 수 있다: 제자리에서 72° 씩 돌며 (다섯 번 = 한 바퀴) 찾아보고 나서야 "없다"
+    if (observation["explore"].as_bool(false) && successes(history, "turn") < 5) return one(make({{"step", "turn"}, {"degrees", 72}}));
     // 매트 앞인데 안 보인다: 서 있는 자리·방향이 어긋났을 수 있다 → 접근 자세로 다시 가서 (방향도 맞춘다) 한 번 더 본다.
     // 이 task 에서 매트로 간 적이 없으면 (처음부터 근처에 있었다) 한 번 가 본다.
     bool went_to_mat = false;

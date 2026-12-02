@@ -111,6 +111,17 @@ SRF_TEST(ai_rule_sort_absent_bin_full_and_retries) {
   went.push(looked.as_array()[0]);
   went.push(looked.as_array()[1]);
   steps = rule_steps(task, went, obs);
+  CHECK_EQ(std::string("absent"), steps.as_array()[0]["reason"].as_string());  // explore 가 없으면 바로 없다
+  obs["explore"] = true;
+  steps = rule_steps(task, went, obs);
+  CHECK_EQ(std::string("turn"), first_step(steps));  // 시야에 없으면 제자리에서 돌며 찾는다 (72° x 5)
+  srf::Json turned = went;
+  for (int i = 0; i < 5; ++i) {
+    turned.push(J(R"({"step":{"step":"turn","degrees":72},"ok":true})"));
+    turned.push(looked.as_array()[0]);
+    turned.push(looked.as_array()[1]);
+  }
+  steps = rule_steps(task, turned, obs);
   CHECK_EQ(std::string("absent"), steps.as_array()[0]["reason"].as_string());
   // 바구니가 차면: 기본은 실패(bin_full), request_empty 면 호출 패널로
   obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,700]}])");

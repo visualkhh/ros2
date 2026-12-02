@@ -134,7 +134,7 @@ int main(int argc, char** argv) {
   if (args.help()) {
     std::cout << "usage: srf_recycling_ws_simulator [--port 9000] [--duration SEC] [--seed N]\n"
                  "         [--scene normal|multi|ambiguous|absent] [--target can|pet|paper] [--items N]\n"
-                 "         [--distractors N] [--people 0-4] [--forklifts 0-1]\n"
+                 "         [--distractors N] [--people 0-4] [--forklifts 0-1] [--lying-ratio 0~1] [--obstacles N]\n"
                  "         [--no-auto-supply] [--no-auto-empty] [--bin-capacity 5] [--supply-items 4]\n"
                  "  협동 작업: recycling/request 서비스 (String JSON {\"action\":\"supply\"} | {\"action\":\"empty\",\"bin\":\"can\"})\n"
                  "         [--camera 424x240] [--no-noise] [--slam] [--arm] [--screenshot PATH] [--headless]\n"
@@ -178,6 +178,8 @@ int main(int argc, char** argv) {
     if (const auto text = args.value("--target")) scene.target = srf_recycling_ws::sim::parse_category(*text);
     scene.items = args.get("--items", scene.items);
     scene.distractors = args.get("--distractors", scene.distractors);
+    scene.lying_ratio = args.get("--lying-ratio", scene.lying_ratio);  // 누워 있을 확률 (0 = 전부 서 있다)
+    scene.obstacles = args.get("--obstacles", scene.obstacles);        // 장애물 상자 수 (-1 = seed 로 1~3)
     scene.people = args.get("--people", scene.people);
     scene.forklifts = args.get("--forklifts", scene.forklifts);
     scene.auto_supply = !args.flag("--no-auto-supply");

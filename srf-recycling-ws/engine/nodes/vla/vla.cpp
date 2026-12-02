@@ -323,7 +323,7 @@ bool Vla::scripted_grasp(const srf::Json& state, double period, bool& buzzer_on,
   }
   const double tx = target[0].as_double();
   const double ty = target[1].as_double();
-  const double tz = std::max(0.02, target[2].as_double());
+  const double tz = std::max(0.045, target[2].as_double());  // 팔이 닿는 최소 높이 (teacher grasp_min_z 0.055 서기 · 0.04 누움 사이)
   std::array<double, 4> q4{};
   double grip_now = 0.0;
   {
@@ -346,7 +346,7 @@ bool Vla::scripted_grasp(const srf::Json& state, double period, bool& buzzer_on,
     std::string ik_error;
     if (!chain_->ik({kReach[0], 0.0, kReach[1]}, kReach[2] * kPi / 180.0, q4, reach, ik_error, false)) reach = q4;
   }
-  if (!solve(0.07, 35.0, pregrasp) || !solve(0.015, 45.0, descend) || !solve(0.12, 20.0, lift)) {
+  if (!solve(0.07, 35.0, pregrasp) || !solve(0.03, 45.0, descend) || !solve(0.12, 20.0, lift)) {  // dz: teacher.json pregrasp 0.07 · descend 0.03 · lift 0.12
     error = "scripted grasp: IK 실패 (목표가 팔 범위 밖)";
     return false;
   }
@@ -617,7 +617,9 @@ srf::msgs::String Vla::execute(Handle& handle) {
     const double target_x = target_state.size() == 3 ? target_state[0].as_double() : 1.0;
     const double target_y = target_state.size() == 3 ? target_state[1].as_double() : 0.0;
     const double standoff = kind == "place" ? kPlaceStop : kPickStop;
-    const bool in_reach = target_x < standoff + 0.04 && std::abs(target_y) < 0.08;
+    // pick: 팔 닿는 거리 안(≤ standoff+5 mm)까지 바퀴로 다가가야 마지막 grasp(target_x<0.25)가 시작된다.
+    // 예전 +4 cm 는 바닥 투영 위치 오차(±3 cm)에 걸려 0.275 m 에서 멈춘 채 아무 일도 안 했다.
+    const bool in_reach = target_x < standoff + (kind == "pick" ? 0.005 : 0.04) && std::abs(target_y) < 0.08;
     if (kind == "place" && in_reach) {
       stop_motion();
       std::string place_error;

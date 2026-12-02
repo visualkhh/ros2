@@ -250,10 +250,10 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic, doubl
       camera_(std::move(camera)),
       camera_topic_(std::move(camera_topic)),
       timeout_s_(timeout_s > 0.0 ? timeout_s : 60.0) {
-  // 학습한 step 모델이 생기기 전에는 rule (ml/vlm 에서 step 과제로 학습 → model)
-  // 환경변수 SRF_RECYCLING_WS_STEP_POLICY=model 로도 바꾼다 (시험·비교용). 기본 rule.
+  // 기본은 model (VLM 이 step 을 추론한다: v9 test 96 %). 모델과 모순되는 step 은 inconsistent() 가 규칙으로 대신한다.
+  // 환경변수 SRF_RECYCLING_WS_STEP_POLICY=rule 로 규칙 정책으로 되돌린다 (비교·VLM 서버가 없을 때).
   const char* policy_env = std::getenv("SRF_RECYCLING_WS_STEP_POLICY");
-  step_policy_ = declare_parameter<std::string>("step_policy", policy_env != nullptr ? policy_env : "rule",
+  step_policy_ = declare_parameter<std::string>("step_policy", policy_env != nullptr ? policy_env : "model",
                                                 [](const std::string& v) { return v == "rule" || v == "model"; });
   observe_period_ = declare_parameter<double>("observe_period", 5.0, [](double v) { return v >= 0.0; });
   markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
@@ -527,6 +527,7 @@ srf::Json Vlm::observation(const srf::msgs::Image& image) {
     }
   }
   out["bins"] = bins;
+  out["explore"] = true;  // 실제 로봇은 제자리에서 돌며 찾을 수 있다 (규칙 정책이 turn 을 쓴다. 프롬프트에는 들어가지 않는다)
   (void)image;  // 화면 마커 맥락은 ask() 가 질문 앞에 붙인다
   return out;
 }
@@ -556,6 +557,28 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
         } else {
           steps = *parsed;
           source = "model";
+          // 모델은 "무슨 step 인가"를 고르고, 물체 위치는 검출기가 안다: 모델이 pick 이면 bbox 를 검출 결과로 바로잡고,
+          // 보이는 물체가 있는데 wait(look_again) 만 반복하면 (모델이 bbox 를 못 내서 망설인다) 규칙의 선택으로 대신한다.
+          const std::string first = steps.as_array().front()["step"].as_string();
+          const std::string first_reason = steps.as_array().front()["reason"].as_string();
+          const bool looking = (first == "wait" && first_reason == "look_again") || (first == "done" && first_reason == "absent");
+          if (first == "pick" || looking) {  // looking: 모델이 망설이거나 "없다"고 한 경우 — 검출기가 본 것으로 다시 정한다
+            const srf::Json seen = detect(*image, false);
+            if (!seen.contains("error")) {
+              srf::Json with_objects = obs;
+              with_objects["objects"] = seen["objects"];
+              const srf::Json by_rule = ai::rule_steps(task, history, with_objects);
+              const std::string rule_first = by_rule.as_array().front()["step"].as_string();
+              if (first == "pick" && rule_first == "pick") {
+                steps = by_rule;
+                source = "model+detector";
+              } else if (looking && rule_first != "wait" && !(first == "done" && rule_first == "done")) {
+                steps = by_rule;
+                source = "rule(detector)";
+              }
+              obs = with_objects;
+            }
+          }
         }
       }
     }

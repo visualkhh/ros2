@@ -105,3 +105,13 @@ train·val·test 는 시드를 달리해 장면이 안 겹친다. 위치: `artif
 - **깊이로 직접 확인** (2 Hz): 마커가 화면 안(0.3~1.6 m)이면 그 자리를 깊이 이미지에서 본다. 솟은 덩어리가 12 cm 안에 있으면 확인하고 위치를 절반쯤 덩어리 쪽으로 옮긴다. 없으면 `depth_missed++`, **4번 연속이면 지운다**. 깊이값이 절반 이상 비면(가림·반사) 판단을 보류한다.
 - 깊이가 한 번도 안 들어오면 VLM 이 3번 못 잡을 때 지운다 (대체 경로).
 - 알려진 문제: 시뮬레이터 시험에서 마커 위치가 `recycling/truth` 와 많이 달랐다 (실제 물체인지 좌표계 어긋남인지 아직 모른다).
+
+## 물체 검출은 검출기가 한다 (2026-12-02, v9/v10)
+
+VLM(SmolVLM2-256M)이 글자로 내는 bbox 는 v9 평가에서 검출 정밀도 4 % · 재현율 6 % · pick IoU 0 % 였다 (종류는 맞히고 위치가 엉뚱하다).
+Pi 카메라에는 depth 가 없어 bbox 가 곧 위치라서 못 쓴다. 그래서 같은 데이터셋으로 작은 CenterNet 검출기(`ml/detector/train.py`, 3.3 M)를 학습했다:
+test 정밀도 88 % · 재현율 85 % (IoU≥0.5, 종류까지). `tools/vlm_server.py` 가 "List every object you can see…" 질문에만 검출기(`artifacts/models/detector/<최신>`)로 답하고,
+나머지(step)는 VLM 이 한다 (다음 step v9 test 96 %). 엔진은 모델이 고른 step 이 pick 이면 bbox 를 검출 결과로 바로잡고(`model+detector`),
+모델이 wait(look_again)/done(absent)만 하는데 검출기가 물체를 보면 규칙의 선택으로 대신한다. 아무것도 안 보이면 규칙이 제자리에서 72° 씩 돌며(5번) 찾는다.
+- 학습: `ml/.venv/bin/python ml/detector/train.py --data artifacts/datasets/vlm/vN --out artifacts/ml/detector/runs/vN` → ONNX 를 `artifacts/models/detector/vN` 에 복사.
+- 끄기: `SRF_RECYCLING_WS_DETECTOR=0` (VLM 이 detect 에도 답한다).

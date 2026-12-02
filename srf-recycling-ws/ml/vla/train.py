@@ -70,7 +70,9 @@ def load_arrays(demos):
 
 def loss_fn(pred, target, mask):
     # 0-6: v,w,j1-4,gripper / 7: buzzer(logit) / 8: arm_speed
-    cont = nn.functional.smooth_l1_loss(pred[..., :7], target[..., :7], reduction="none").mean(-1)
+    # 바퀴 속도 v·w 는 가끔만 크게 나오는 값(접근·정렬 구간)이라 평균으로 쏠려 "거의 안 움직인다"가 되기 쉽다 → 무게 6
+    weights = pred.new_tensor([6.0, 6.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+    cont = (nn.functional.smooth_l1_loss(pred[..., :7], target[..., :7], reduction="none") * weights).sum(-1) / weights.sum()
     speed = nn.functional.smooth_l1_loss(pred[..., 8], target[..., 8], reduction="none")
     buzz = nn.functional.binary_cross_entropy_with_logits(pred[..., 7], target[..., 7], reduction="none")
     # 속도는 보조 출력이라 0.2 무게. 위치/그리퍼 정확도를 우선한다.
