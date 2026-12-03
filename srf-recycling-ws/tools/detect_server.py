@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import server_log  # noqa: E402  (tools/server_log.py)
 from detector import MODELS_ROOT, Detector, devices, find_detector, image_from, list_models  # noqa: E402  (tools/detector.py; devices = ml/common/devices.py)
@@ -118,7 +119,11 @@ def main():
     parser.add_argument("--port", type=int, default=8768)
     parser.add_argument("--device", default=os.environ.get("SRF_RECYCLING_WS_AI_DEVICE", "auto"), choices=devices.CHOICES,
                         help="추론 장치 (auto: cuda → gpu(mps 등) → cpu 순서로 있는 것을 쓴다)")
+    parser.add_argument("--onnx", help="시작할 검출기: detector.onnx 가 든 폴더 (또는 그 detector.onnx). 없으면 artifacts/models/detector 의 가장 최근 폴더")
     args = parser.parse_args()
+    if args.onnx:  # VLM·VLA 서버와 같은 --onnx. find_detector 가 읽는 환경변수로 넘긴다
+        path = Path(args.onnx).resolve()
+        os.environ["SRF_RECYCLING_WS_DETECTOR_DIR"] = str(path.parent if path.is_file() else path)
     detector = find_detector(device=args.device)
     if detector is None:
         sys.exit("검출기가 없다: artifacts/models/detector/<버전>/detector.onnx")
