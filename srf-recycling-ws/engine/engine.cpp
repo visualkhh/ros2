@@ -316,6 +316,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     ai_servers.vlm_url = options_.vlm_url;
     ai_servers.vla_enabled = options_.enable_vla;
     ai_servers.vla_url = options_.vla_url;
+    ai_servers.detect_enabled = options_.enable_vlm;  // 검출기는 vlm 노드가 쓴다
+    ai_servers.detect_url = options_.detect_url;
     ai_context_ = std::make_unique<AiContextNode>(
         context_, options_.scan_topic, options_.camera_color_topic,
         options_.camera_depth_topic, measure_robot_geometry(urdf_),
@@ -651,11 +653,14 @@ void Engine::publish_ai_info() {
       << "\"vla\":{\"enabled\":" << (options_.enable_vla ? "true" : "false")
       << ",\"url\":\"" << options_.vla_url << "\",\"model\":\""
       << options_.vla_model << "\"},"
+      << "\"detect\":{\"enabled\":" << (options_.enable_vlm ? "true" : "false")
+      << ",\"url\":\"" << options_.detect_url << "\",\"model\":\""
+      << options_.detect_model << "\"},"
       << "\"grasp\":{\"enabled\":" << (options_.enable_grasp_detector ? "true" : "false")
       << ",\"source\":\"camera/color+depth\"},"
       << "\"services\":{\"prompt\":\"prompt/submit\",\"coordinator\":\"coordinator/task (action)\","
       << "\"llm\":\"llm/plan (action)\",\"pick\":\"pick/command\",\"nav\":\"nav/hide|nav/approach\","
-      << "\"vlm\":\"vlm/step|vlm/detect (action)\",\"vla\":\"vla/execute (action)\"}}";
+      << "\"vlm\":\"vlm/step|vlm/detect (action)\",\"detect\":\"detect/models|detect/model\",\"vla\":\"vla/execute (action)\"}}";
   context_.topics().publish<srf::msgs::String>(
       "ai_info", srf::msgs::String{out.str()}, srf::QOS_LATCHED);
 }

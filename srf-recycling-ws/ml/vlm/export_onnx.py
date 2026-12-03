@@ -126,9 +126,7 @@ class OnnxVlm:
         options = ort.SessionOptions()
         if threads > 0:
             options.intra_op_num_threads = threads
-        providers = ["CPUExecutionProvider"]
-        if str(device).startswith("cuda") and "CUDAExecutionProvider" in ort.get_available_providers():
-            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        providers = devices.ort_providers(device)  # cuda → gpu(mps·rocm·directml) → cpu
 
         def session(name):
             try:

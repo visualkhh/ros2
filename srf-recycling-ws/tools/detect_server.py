@@ -3,23 +3,62 @@
 
   tools/.venv/bin/python tools/detect_server.py [--host 0.0.0.0] [--port 8768]
 
-  GET  /health   {"ok":true,"name":<검출기 폴더>}
-  POST /detect   {"image_b64","encoding","width","height"} → {"ok":true,"objects":[{"category","label","bbox"(0~1000)}],"answer":"<objects JSON 글자>"}
-                 (answer 는 vlm_server /query 의 detect 답과 같은 형식 — 엔진이 같은 코드로 읽는다)
-검출기: artifacts/models/detector 아래 가장 최근 폴더 (SRF_RECYCLING_WS_DETECTOR_DIR 로 지정).
+  GET  /            모델 선택 페이지 (artifacts/models/detector/* 폴더 목록)
+  GET  /health      {"ok":true,"model":...,"name":...,"models":[...]}
+  GET  /models      {"ok":true,"models":[...],"name":...}
+  POST /detect      {"image_b64","encoding","width","height"} → {"ok":true,"objects":[{"category","label","bbox"(0~1000)}],"answer":"<objects JSON 글자>"}
+                    (answer 는 vlm_server /query 의 detect 답과 같은 형식 — 엔진이 같은 코드로 읽는다)
+  POST /model       {"name":"v11"} → 그 폴더의 검출기로 교체 (vlm_server·vla_server 와 같은 방식)
+검출기: artifacts/models/detector 아래 가장 최근 폴더 (SRF_RECYCLING_WS_DETECTOR_DIR 로 지정). 장치: --device auto|cuda|gpu|mps|cpu (cuda → gpu → cpu 폴백)
 """
 import argparse
 import json
+import os
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import server_log  # noqa: E402  (tools/server_log.py)
-from detector import find_detector, image_from  # noqa: E402  (tools/detector.py)
+from detector import MODELS_ROOT, Detector, devices, find_detector, image_from, list_models  # noqa: E402  (tools/detector.py; devices = ml/common/devices.py)
+
+PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>detect_server</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font:14px system-ui;margin:24px;background:#0b0f15;color:#cdd6e4}select,button{font:inherit;padding:6px 10px;background:#121821;color:#e8eef8;border:1px solid #263041;border-radius:6px}
+button{cursor:pointer;background:#2563eb;border-color:#2563eb;margin-left:8px}.muted{color:#8493a8}</style></head><body><main>
+<h2>detect_server · 물체 검출기</h2><div class="muted">artifacts/models/detector 아래 ONNX 폴더를 고른다.</div><p>
+<select id="m"></select><button id="b">교체</button></p><div id="s" class="muted"></div>
+<script>
+const m=document.getElementById('m'),s=document.getElementById('s');
+async function refresh(){const r=await (await fetch('/models')).json();m.replaceChildren(...r.models.map(n=>{const o=document.createElement('option');o.value=o.textContent=n;return o}));if(r.name)m.value=r.name;s.textContent='현재: '+(r.name||'-')}
+document.getElementById('b').onclick=async()=>{s.textContent='교체 중…';const r=await (await fetch('/model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:m.value})})).json();s.textContent=r.ok?'교체됨: '+r.name:'실패: '+r.error;refresh()};
+refresh().catch(e=>{s.textContent='오류: '+e});
+</script></main></body></html>"""
+
+
+class Model:
+    """검출기 하나를 들고 있다가 /model 요청에서 원자적으로 교체한다 (vlm_server 의 VlmModel 과 같은 역할)."""
+
+    def __init__(self, detector):
+        self.detector = detector
+        self.lock = threading.Lock()
+
+    @property
+    def name(self):
+        return self.detector.name
+
+    def select(self, name):
+        folder = MODELS_ROOT / name
+        if not (folder / "detector.onnx").exists():
+            raise ValueError(f"검출기 없음: {name} (있는 것: {', '.join(list_models()) or '없음'})")
+        new = Detector(folder, device=self.detector.device)  # 로드가 실패하면 지금 것을 그대로 쓴다
+        with self.lock:
+            self.detector = new
+        return new.name
 
 
 class Handler(BaseHTTPRequestHandler):
-    detector = None
+    state = None  # Model
 
     def reply(self, status, body):
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -32,20 +71,37 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self.reply(200, {"ok": True, "name": self.detector.name})
+            d = self.state.detector
+            self.reply(200, {"ok": True, "model": f"{d.name} ({d.provider})", "name": d.name, "models": list_models()})
+        elif self.path == "/models":
+            self.reply(200, {"ok": True, "models": list_models(), "name": self.state.name})
+        elif self.path in ("/", "/index.html"):
+            data = PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         else:
             self.reply(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
         try:
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            if self.path == "/model":
+                name = str(payload.get("name", "")).strip()
+                server_log.log("detect_server", "REQUEST", path=self.path, name=name)
+                chosen = self.state.select(name)
+                server_log.log("detect_server", "RESPONSE", path=self.path, name=chosen)
+                self.reply(200, {"ok": True, "model": chosen, "name": chosen})
+                return
             if self.path != "/detect":
                 self.reply(404, {"ok": False, "error": "not found"})
                 return
-            length = int(self.headers.get("Content-Length", "0"))
-            payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
             image = image_from(payload)
             started = time.time()
-            answer = self.detector.answer(image)
+            answer = self.state.detector.answer(image)
             server_log.log("detect_server", "RESPONSE", size=list(image.size), n=len(json.loads(answer)), ms=round((time.time() - started) * 1000))
             self.reply(200, {"ok": True, "objects": json.loads(answer), "answer": answer})
         except Exception as error:  # noqa: BLE001 - 노드에 그대로 알린다
@@ -60,11 +116,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8768)
+    parser.add_argument("--device", default=os.environ.get("SRF_RECYCLING_WS_AI_DEVICE", "auto"), choices=devices.CHOICES,
+                        help="추론 장치 (auto: cuda → gpu(mps 등) → cpu 순서로 있는 것을 쓴다)")
     args = parser.parse_args()
-    Handler.detector = find_detector()
-    if Handler.detector is None:
+    detector = find_detector(device=args.device)
+    if detector is None:
         sys.exit("검출기가 없다: artifacts/models/detector/<버전>/detector.onnx")
-    print(f"[detect_server] {Handler.detector.name} http://{args.host}:{args.port}/detect", flush=True)
+    Handler.state = Model(detector)
+    print(f"[detect_server] {detector.name} ({detector.provider}) http://{args.host}:{args.port}/detect", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 
 

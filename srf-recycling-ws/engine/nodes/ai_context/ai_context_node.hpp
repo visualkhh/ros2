@@ -34,6 +34,8 @@ struct AiServerConfig {
   std::string vlm_url;
   bool vla_enabled = false;
   std::string vla_url;
+  bool detect_enabled = false;  // 물체 검출기 서버 (tools/detect_server.py)
+  std::string detect_url;
 };
 
 struct AiServerHealth {
@@ -77,6 +79,7 @@ class AiContextNode final : public srf::Node {
   AiServerHealth llm_health_;
   AiServerHealth vlm_health_;
   AiServerHealth vla_health_;
+  AiServerHealth detect_health_;
 
   mutable std::mutex state_mutex_;
   bool odom_seen_ = false;

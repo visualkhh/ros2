@@ -378,7 +378,7 @@ export function init(host) {
   subRow.classList.add('nowrap');
   const vlmRow = row(body, 'vlm');
   vlmRow.classList.add('nowrap');
-  const servers = { llm: row(body, 'LLM'), vlm: row(body, 'VLM'), vla: row(body, 'VLA') };
+  const servers = { llm: row(body, 'LLM'), vlm: row(body, 'VLM'), vla: row(body, 'VLA'), detect: row(body, 'Detect') };
   for (const node of Object.values(servers)) node.classList.add('nowrap');
   const vlmPick = element('a', 'muted', 'VLM 모델 선택');
   vlmPick.href = `http://${location.hostname}:8766/`;
@@ -393,6 +393,13 @@ export function init(host) {
   vlaPick.style.fontSize = '12px';
   vlaPick.style.marginLeft = '12px';
   body.append(vlaPick);
+  const detectPick = element('a', 'muted', 'Detect 모델 선택');
+  detectPick.href = `http://${location.hostname}:8768/`;
+  detectPick.target = '_blank';
+  detectPick.rel = 'noopener';
+  detectPick.style.fontSize = '12px';
+  detectPick.style.marginLeft = '12px';
+  body.append(detectPick);
 
   const bindModelPicker = async (picker, listRpc, setRpc, label) => {
     const refresh = async () => {
@@ -426,6 +433,7 @@ export function init(host) {
   bindModelPicker(select(row(body, 'LLM model')), 'llm/models', 'llm/model', 'LLM');
   bindModelPicker(select(row(body, 'VLM model')), 'vlm/models', 'vlm/model', 'VLM');
   bindModelPicker(select(row(body, 'VLA model')), 'vla/models', 'vla/model', 'VLA');
+  bindModelPicker(select(row(body, 'Detect model')), 'detect/models', 'detect/model', 'Detect');
 
   // ---- 스킬 (접기) ----
   const skillsBox = element('details');
@@ -619,6 +627,12 @@ export function init(host) {
           const url = new URL(info.url);
           vlmPick.href = `${url.protocol}//${url.host}/`;
         } catch { /* 기본 8766 링크 유지 */ }
+      }
+      if (key === 'detect' && info.url) {
+        try {
+          const url = new URL(info.url);
+          detectPick.href = `${url.protocol}//${url.host}/`;
+        } catch { /* 기본 8768 링크 유지 */ }
       }
       if (key === 'vla' && info.url) {
         try {

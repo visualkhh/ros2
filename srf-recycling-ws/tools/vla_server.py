@@ -33,6 +33,8 @@ sys.path.insert(0, str(ROOT / "ml" / "vla"))  # data.py, features.py, train.py (
 import data  # noqa: E402
 import features  # noqa: E402
 import smol  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parents[1] / "ml" / "common"))
+import devices  # noqa: E402  (ml/common/devices.py)
 import torch  # noqa: E402
 import train  # noqa: E402
 
@@ -93,14 +95,12 @@ class HeadModel:
         if (path.is_dir() and is_head_dir(path)) or (path.is_file() and path.suffix == ".onnx"):
             import onnxruntime as ort
             model_file = path / "vla_head.onnx" if path.is_dir() else path
-            providers = ["CPUExecutionProvider"]
-            if self.device == "cuda" and "CUDAExecutionProvider" in ort.get_available_providers():
-                providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            providers = devices.ort_providers(self.device)  # cuda → gpu(mps·rocm·directml) → cpu
             try:
                 session = ort.InferenceSession(str(model_file), providers=providers)
             except Exception:
                 session = ort.InferenceSession(str(model_file), providers=["CPUExecutionProvider"])
-            return session, None, f"onnx:{model_file} ({self.device})"
+            return session, None, f"onnx:{model_file} ({session.get_providers()[0]})"
         saved = torch.load(path, map_location="cpu", weights_only=False)
         head = train.Head(vlm_dim=saved["vlm_dim"], depth_dim=saved["depth_dim"],
                           n_act=len(saved.get("config", {}).get("action_names", data.ACTION_NAMES)))
@@ -304,16 +304,14 @@ def main():
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--threads", type=int, default=0)
-    parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"],
-                        help="VLM 특징 추출 장치 (auto: CUDA 있으면 GPU, 없으면 CPU)")
+    parser.add_argument("--device", default="auto", choices=devices.CHOICES,
+                        help="VLM 특징 추출 장치 (auto: cuda → gpu(mps 등) → cpu 순서로 있는 것을 쓴다)")
     args = parser.parse_args()
     if not args.head and not args.onnx:
         parser.error("--head 또는 --onnx 하나")
     if args.threads > 0:
         torch.set_num_threads(args.threads)
-    device = args.device
-    if device == "auto":
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = smol.resolve_device("auto" if args.device == "gpu" else args.device)  # torch: cuda → mps → cpu (없는 장치는 cpu 로 내려간다)
     MODELS_ROOT = Path(args.models_root).resolve()
     initial = args.onnx or args.head
     if Path(initial).is_dir():

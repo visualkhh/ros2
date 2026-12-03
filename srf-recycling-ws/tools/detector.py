@@ -6,10 +6,14 @@ import math
 import os
 from pathlib import Path
 
+import sys
+
 import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "ml" / "common"))
+import devices  # noqa: E402  (ml/common/devices.py: cuda → gpu → cpu 폴백)
 
 
 def image_from(payload):
@@ -24,16 +28,19 @@ def image_from(payload):
 class Detector:
     """ml/detector/train.py 가 만든 CenterNet 식 검출기 (ONNX, CPU). 이미지 한 장 → 물체 목록 JSON 글자 ([{"category","label","bbox"(0~1000)}])."""
 
-    def __init__(self, folder, threshold=0.4):
+    def __init__(self, folder, threshold=0.4, device=None):
         import onnxruntime as ort
         meta = json.loads((Path(folder) / "classes.json").read_text())
         self.classes, self.width, self.height = meta["classes"], int(meta["width"]), int(meta["height"])
         self.threshold = threshold
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = int(os.environ.get("SRF_RECYCLING_WS_DETECTOR_THREADS", "2"))  # 기본은 전 코어를 써서 2 Hz 요청에도 CPU 가 가득 찬다
+        # 기본은 전 코어를 써서 2 Hz 요청에도 CPU 가 가득 찬다 → 스레드를 줄이고 일이 없을 때 스핀 대기를 끈다
+        options = devices.session_options(int(os.environ.get("SRF_RECYCLING_WS_DETECTOR_THREADS", "2")), spin=False)
         options.inter_op_num_threads = 1
-        options.add_session_config_entry("session.intra_op.allow_spinning", "0")  # 일이 없을 때 스레드가 돌며 기다리지 않는다
-        self.session = ort.InferenceSession(str(Path(folder) / "detector.onnx"), sess_options=options, providers=["CPUExecutionProvider"])
+        # cuda → gpu(mps·rocm·directml) → cpu 순서로 쓴다 (SRF_RECYCLING_WS_AI_DEVICE=cuda|gpu|mps|cpu 로 지정). 모델이 작아 GPU 메모리는 수십 MB
+        self.device = device or os.environ.get("SRF_RECYCLING_WS_AI_DEVICE", "auto")
+        providers = devices.ort_providers(self.device)
+        self.session = ort.InferenceSession(str(Path(folder) / "detector.onnx"), sess_options=options, providers=providers)
+        self.provider = self.session.get_providers()[0]
         self.name = Path(folder).name
 
     def answer(self, image):
@@ -60,15 +67,23 @@ class Detector:
         return json.dumps(found, separators=(",", ":"))
 
 
-def find_detector():
+MODELS_ROOT = ROOT / "artifacts" / "models" / "detector"
+
+
+def list_models():
+    """artifacts/models/detector 아래 detector.onnx 를 가진 폴더 이름 (이름순)."""
+    return sorted(d.name for d in MODELS_ROOT.iterdir() if (d / "detector.onnx").exists()) if MODELS_ROOT.exists() else []
+
+
+def find_detector(device=None):
     """artifacts/models/detector 아래 가장 최근 폴더 (SRF_RECYCLING_WS_DETECTOR=0 이면 끈다, ..._DETECTOR_DIR 로 지정)."""
     if os.environ.get("SRF_RECYCLING_WS_DETECTOR", "1") == "0":
         return None
     explicit = os.environ.get("SRF_RECYCLING_WS_DETECTOR_DIR")
     if explicit:
-        return Detector(explicit)
+        return Detector(explicit, device=device)
     root = ROOT / "artifacts" / "models" / "detector"
     folders = sorted((d for d in root.glob("*/") if (d / "detector.onnx").exists()), key=lambda d: d.stat().st_mtime, reverse=True) if root.exists() else []
-    return Detector(folders[0]) if folders else None
+    return Detector(folders[0], device=device) if folders else None
 
 

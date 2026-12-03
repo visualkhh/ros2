@@ -425,10 +425,22 @@ void AiContextNode::probe_servers() {
   }
   vla.checked_at = now();
 
+  AiServerHealth detect;
+  detect.enabled = servers_.detect_enabled && !servers_.detect_url.empty();
+  if (detect.enabled) {
+    const srf::http::Response response = srf::http::get(health_url(servers_.detect_url), 0.8);
+    detect.ok = response.ok;
+    detect.detail = health_detail(response);
+  } else {
+    detect.detail = "disabled";
+  }
+  detect.checked_at = now();
+
   std::lock_guard<std::mutex> lock(health_mutex_);
   llm_health_ = std::move(llm);
   vlm_health_ = std::move(vlm);
   vla_health_ = std::move(vla);
+  detect_health_ = std::move(detect);
 }
 
 void AiContextNode::update() {
@@ -576,6 +588,7 @@ void AiContextNode::update() {
       out["servers"]["llm"] = health_json(llm_health_);
       out["servers"]["vlm"] = health_json(vlm_health_);
       out["servers"]["vla"] = health_json(vla_health_);
+      out["servers"]["detect"] = health_json(detect_health_);
     }
     // 지도
     if (map_seen_) {

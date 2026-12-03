@@ -30,6 +30,8 @@ from detector import Detector, find_detector, image_from  # noqa: E402,F401  (to
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT / "ml" / "vlm"))  # smol.py, export_onnx.py
 import smol  # noqa: E402
+sys.path.append(str(ROOT / "ml" / "common"))
+import devices  # noqa: E402  (ml/common/devices.py)
 
 MODELS_ROOT = ROOT / "artifacts" / "models" / "vlm"
 
@@ -244,8 +246,8 @@ def main():
     group.add_argument("--onnx", help="export_onnx.py 결과 폴더")
     parser.add_argument("--models-root", default=str(ROOT / "artifacts" / "models" / "vlm"),
                         help="선택 가능한 ONNX 모델 폴더 루트")
-    parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"],
-                        help="torch/ONNX 추론 장치 (auto: CUDA 있으면 GPU, 없으면 CPU)")
+    parser.add_argument("--device", default="auto", choices=devices.CHOICES,
+                        help="torch/ONNX 추론 장치 (auto: cuda → gpu(mps 등) → cpu 순서로 있는 것을 쓴다)")
     parser.add_argument("--host", default="0.0.0.0")  # 로봇(Pi)이 LAN 으로 붙는다
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--threads", type=int, default=0)
@@ -253,12 +255,10 @@ def main():
 
     MODELS_ROOT = Path(args.models_root).resolve()
     device = args.device
-    if device == "auto":
-        try:
-            import torch
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-        except ImportError:
-            device = "cpu"
+    try:
+        device = smol.resolve_device("auto" if device == "gpu" else device)  # torch: cuda → mps → cpu (없는 장치는 cpu 로 내려간다)
+    except Exception:  # torch 가 없다: ONNX 만 쓴다 (장치는 onnxruntime 제공자가 고른다)
+        device = "cpu" if device == "auto" else device
     state = VlmModel(args.onnx or args.model, device=device, threads=args.threads)
     Handler.state = state
     Handler.detector = find_detector()

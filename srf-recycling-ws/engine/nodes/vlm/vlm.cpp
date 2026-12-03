@@ -303,6 +303,19 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic, doubl
     const auto response = srf::http::post_json(sidecar_base(url_) + "/model", body.dump(), timeout_s_);
     return response.ok ? srf::msgs::String{response.body} : http_error(response);
   });
+  // 검출기 서버(detect_server)의 모델 목록·교체: vlm/models · vlm/model 과 같은 방식 (viz AI 패널의 Detect model 드롭다운)
+  create_service<srf::msgs::String, srf::msgs::String>("detect/models", [this](const srf::msgs::String&) {
+    if (camera_.detect_url.empty()) return srf::msgs::String{R"({"ok":false,"error":"검출기 서버 주소가 없다"})"};
+    const auto response = srf::http::get(sidecar_base(camera_.detect_url) + "/models", timeout_s_);
+    return response.ok ? srf::msgs::String{response.body} : http_error(response);
+  });
+  create_service<srf::msgs::String, srf::msgs::String>("detect/model", [this](const srf::msgs::String& request) {
+    if (camera_.detect_url.empty()) return srf::msgs::String{R"({"ok":false,"error":"검출기 서버 주소가 없다"})"};
+    srf::Json body = srf::Json::parse(request.data).value_or(srf::Json::object());
+    if (!body.contains("name")) body["name"] = request.data;
+    const auto response = srf::http::post_json(sidecar_base(camera_.detect_url) + "/model", body.dump(), timeout_s_);
+    return response.ok ? srf::msgs::String{response.body} : http_error(response);
+  });
   observe_thread_ = std::thread([this] { observe_loop(); });
   boxes_thread_ = std::thread([this] { boxes_loop(); });
   logger().info("Vlm: ready action=vlm/step|detect policy=%s observe=%.1fs sidecar=%s", step_policy_.value().c_str(),
