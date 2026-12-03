@@ -65,6 +65,7 @@ class NavBehaviorNode;
 class GraspDetectorNode;
 class AiContextNode;
 class ObjectMarkers;
+class ScanObjectFilter;
 
 struct EngineOptions {
   std::string urdf_path;
@@ -207,6 +208,7 @@ class Engine {
   std::unique_ptr<GraspDetectorNode> grasp_detector_;
   std::unique_ptr<AiContextNode> ai_context_;
   std::unique_ptr<ObjectMarkers> object_marker_;
+  std::unique_ptr<ScanObjectFilter> scan_object_filter_;  // scan → scan_localcostmap (대상 물체 근처 점을 지운다)
   std::unique_ptr<srf::sensor::SensorManager> sensors_;
   std::unique_ptr<srf::control::ControlManager> controls_;
   std::unique_ptr<srf::control::ControllerManager> controller_manager_;

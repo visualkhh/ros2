@@ -35,6 +35,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/grasp_detector/grasp_detector_node.cpp
   engine/nodes/ai_context/ai_context_node.cpp
   engine/nodes/object_marker/object_marker.cpp
+  engine/nodes/scan_object_filter/scan_object_filter.cpp
   engine/nodes/ai_context/ai_prompt.cpp
   engine/controls/opencr/opencr_control.cpp
   engine/hardwares/lds03/lds03_device.cpp
@@ -294,6 +295,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/grasp_detector/grasp_detector_node.cpp
     engine/nodes/ai_context/ai_context_node.cpp
     engine/nodes/object_marker/object_marker.cpp
+    engine/nodes/scan_object_filter/scan_object_filter.cpp
     engine/nodes/ai_context/ai_prompt.cpp
     engine/controls/opencr/opencr_control.cpp
     engine/sensors/lds03/lds03_sensor.cpp
@@ -384,6 +386,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     engine/nodes/ai/step_policy.cpp
     engine/nodes/ai_context/ai_context_node.cpp
     engine/nodes/object_marker/object_marker.cpp
+    engine/nodes/scan_object_filter/scan_object_filter.cpp
     engine/nodes/ai_context/ai_prompt.cpp
     engine/nodes/vlm/vlm.cpp
     engine/ml/onnx_policy.cpp
@@ -411,6 +414,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
       tests/test_sim_realsense.cpp
       tests/test_recycling_world.cpp
       tests/test_scene_edit.cpp
+      tests/test_scan_object_filter.cpp
       tests/test_arm_collision.cpp
       simulator/robot/waffle_pi_arm.cpp
       simulator/robot/urdf_robot_visualizer.cpp

@@ -49,6 +49,7 @@
 #include "nodes/grasp_detector/grasp_detector_node.hpp"
 #include "nodes/coordinator/coordinator.hpp"
 #include "nodes/object_marker/object_marker.hpp"
+#include "nodes/scan_object_filter/scan_object_filter.hpp"
 #include "nodes/llm/llm.hpp"
 #include "nodes/nav_behavior/nav_behavior_node.hpp"
 #include "nodes/pick_place/pick_place_node.hpp"
@@ -296,7 +297,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       marker_camera.view_far = 1.2;       // 바닥 투영은 멀수록 오차가 커서 1.2 m 밖은 세지 않는다
       marker_params["merge_radius"] = 0.22;  // 바닥 투영 위치 오차 (거리 1 m 에서 수 cm~20 cm) 를 같은 물체로 합친다
     }
-    object_marker_ = std::make_unique<ObjectMarkers>(context_, marker_camera, marker_params);  // 본 물체 → 마커 (탐사·위치 추정 모두)
+    object_marker_ = std::make_unique<ObjectMarkers>(context_, marker_camera, marker_params);
+    scan_object_filter_ = std::make_unique<ScanObjectFilter>(context_);  // scan → scan_localcostmap: 대상 물체 (object_marker 가 추적) 근처 점을 지운다  // 본 물체 → 마커 (탐사·위치 추정 모두)
   }
   if (options_.enable_coordinator) {
     coordinator_ = std::make_unique<Coordinator>(context_);
@@ -476,8 +478,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       std::map<std::string, srf::ParamValue>{
           {"global_frame", std::string("odom")},
           {"robot_base_frame", std::string("base_footprint")},
-          // 로컬 costmap은 센서(라이다) 장애물만 본다. 지도 마커의 keepout/speed 구역은
-          // 전역 costmap(계획)에만 적용해, 마커와 로컬 costmap이 섞여 보이지 않게 한다.
+          // 로컬 costmap 은 라이다 장애물만 본다 (벽·상자·사람). 지도 마커의 keepout/speed 구역은 전역 costmap (계획) 에만 적용한다.
+          // 라이다 입력은 scan 이 아니라 scan_object_filter 가 대상 물체 (캔·페트·종이) 근처 점을 지운 scan_localcostmap 이다:
+          // 치우러 가는 대상이 장애물이 되어 "앞 경로가 벽에 닿는다"로 서 버리는 것을 막고, 상자는 계속 장애물로 남는다.
           {"plugins", std::vector<std::string>{"obstacle_layer", "inflation_layer"}},
           {"rolling_window", true},
           {"width", 3.0},
@@ -485,7 +488,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"resolution", 0.05},
           {"update_frequency", 10.0},
           {"observation_sources", std::vector<std::string>{"scan"}},
-          {"scan.topic", std::string("scan")},
+          {"scan.topic", std::string("scan_localcostmap")},
           {"obstacle_max_range", 2.5},
           {"raytrace_max_range", 3.0},
           {"robot_radius", 0.11},
@@ -575,6 +578,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       std::map<std::string, srf::ParamValue>{
           {"cmd_vel_in_topic", std::string("cmd_vel_smoothed")},
           {"cmd_vel_out_topic", std::string("cmd_vel")},
+          {"scan.topic", std::string("scan_localcostmap")},  // 대상 물체 근처 점을 지운 스캔: 치우러 가는 물체 앞에서 서지 않는다
           {"PolygonSlow.slowdown_ratio", 0.6},
           {"ignore_collision_during_teleop", true},
           // VLA 의 마지막 접근 (집기·놓기·버튼): 팔 작업은 일부러 물체·바구니 가까이 간다 (속도 ≤0.06 m/s).
