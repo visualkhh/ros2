@@ -370,7 +370,7 @@ int main(int argc, char** argv) {
     }
     truth.next_time = current.time() + 0.5;
     srf::msgs::Path items;
-    items.header = srf::msgs::Header{context.now(), "odom"};
+    items.header = srf::msgs::Header{context.now(), "map"};  // 월드 좌표 = map 좌표 (odom 은 로봇 시작 위치가 원점이라 다르다 — "odom" 으로 내면 viz 가 map→odom 만큼 밀어서 그린다)
     for (const auto* item : recycling.items()) {
       srf::msgs::PoseStamped pose;
       pose.header = items.header;

@@ -256,6 +256,7 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic, doubl
   step_policy_ = declare_parameter<std::string>("step_policy", policy_env != nullptr ? policy_env : "model",
                                                 [](const std::string& v) { return v == "rule" || v == "model"; });
   observe_period_ = declare_parameter<double>("observe_period", 5.0, [](double v) { return v >= 0.0; });
+  boxes_period_ = declare_parameter<double>("boxes_period", 0.5, [](double v) { return v >= 0.0; });
   markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
     std::lock_guard<std::mutex> lock(mutex_);
     markers_ = m;
@@ -303,6 +304,7 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic, doubl
     return response.ok ? srf::msgs::String{response.body} : http_error(response);
   });
   observe_thread_ = std::thread([this] { observe_loop(); });
+  boxes_thread_ = std::thread([this] { boxes_loop(); });
   logger().info("Vlm: ready action=vlm/step|detect policy=%s observe=%.1fs sidecar=%s", step_policy_.value().c_str(),
                 observe_period_.value(), url_.c_str());
 }
@@ -310,6 +312,7 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic, doubl
 Vlm::~Vlm() {
   stop_.store(true);
   if (observe_thread_.joinable()) observe_thread_.join();
+  if (boxes_thread_.joinable()) boxes_thread_.join();
   if (object_markers_call_.valid()) object_markers_call_.wait();
   servers_.clear();
   shutdown();
@@ -338,22 +341,62 @@ void Vlm::observe_loop() {
     waited = 0.0;
     if (busy_.load() > 0) continue;  // step·detect 가 sidecar 를 쓰는 중
     if (const auto image = latest_image()) (void)detect(*image);
-    if (!camera_.extra_image_topic.empty()) {
-      std::optional<srf::msgs::Image> extra;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (extra_seen_) extra = extra_image_;
-      }
-      if (extra && busy_.load() == 0) detect_boxes(*extra, camera_.extra_objects_topic, camera_.extra_image_topic);
+  }
+}
+
+// 카메라 방향·화각 (viz 가 TF·URDF 로 구한 카메라 위치에서 부채꼴·사각뿔로 그린다). 세로 화각 = 가로 화각과 영상 비율 (정사각 화소).
+void Vlm::publish_fov(const std::optional<srf::msgs::Image>& primary, const std::optional<srf::msgs::Image>& extra) {
+  const auto entry = [](const std::string& name, const std::string& frame, const std::string& image_topic, double hfov_deg,
+                        const srf::msgs::Image& image, double range_m) {
+    srf::Json item = srf::Json::object();
+    item["name"] = name;
+    item["frame"] = frame;
+    item["image"] = image_topic;
+    item["hfov_deg"] = hfov_deg;
+    item["vfov_deg"] = 2.0 * std::atan(std::tan(hfov_deg * M_PI / 360.0) * image.height / std::max<double>(image.width, 1.0)) * 180.0 / M_PI;
+    item["range_m"] = range_m;
+    return item;
+  };
+  srf::Json out = srf::Json::object();
+  out["cameras"] = srf::Json::array();
+  if (primary) out["cameras"].push(entry(camera_.name, camera_.color_frame, camera_topic_, camera_.color_hfov_deg, *primary, camera_.fov_range_m));
+  if (extra && camera_.extra_hfov_deg > 0.0) {
+    out["cameras"].push(entry(camera_.extra_name, camera_.extra_frame, camera_.extra_image_topic, camera_.extra_hfov_deg, *extra, camera_.extra_fov_range_m));
+  }
+  publish<srf::msgs::String>("camera/fov", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);
+}
+
+// 새 영상이 올 때마다 (boxes_period 초 이내는 건너뜀) 검출기에 물어 카메라별 토픽으로 상자를 낸다. 마커·위치와 무관 (viz 박스용)
+void Vlm::boxes_loop() {
+  double last_primary = -1.0, last_extra = -1.0, last_fov = -1e9;
+  while (!stop_.load()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<int>(std::max(0.05, boxes_period_.value()) * 1000.0)));
+    std::optional<srf::msgs::Image> primary, extra;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (image_seen_) primary = image_;
+      if (extra_seen_) extra = extra_image_;
+    }
+    if ((primary || extra) && now() - last_fov > 5.0) {  // 5 초마다 (latched 만으로는 gateway 재접속 후 못 받을 수 있다)
+      last_fov = now();
+      publish_fov(primary, extra);
+    }
+    if (boxes_period_.value() <= 0.0 || camera_.detect_url.empty()) continue;
+    if (primary && primary->header.stamp != last_primary) {
+      last_primary = primary->header.stamp;
+      detect_boxes(*primary, camera_.objects_topic, camera_topic_);
+    }
+    if (extra && extra->header.stamp != last_extra) {
+      last_extra = extra->header.stamp;
+      detect_boxes(*extra, camera_.extra_objects_topic, camera_.extra_image_topic);
     }
   }
 }
 
 // 다른 카메라 영상의 물체 상자만 낸다 (영상에 직접 그리는 용도). 위치·마커는 만들지 않는다. 맥락은 detect 와 같이 항상 "none"
 void Vlm::detect_boxes(const srf::msgs::Image& image, const std::string& objects_topic, const std::string& image_topic) {
-  std::string error;
-  const auto answer = ask_detect(image, "List every object you can see on the work mat in JSON.", error, "Map markers in view: none.");
-  if (!answer) return;
+  const auto answer = ask_detector(image);
+  if (!answer) return;  // 검출기 서버가 없으면 상자는 없다 (VLM 에 자주 묻지 않는다)
   const srf::Json reply = srf::Json::parse(*answer).value_or(srf::Json());
   if (!reply.is_array()) return;
   srf::Json seen = srf::Json::object();
@@ -393,16 +436,18 @@ std::optional<std::string> Vlm::ask(const srf::msgs::Image& image, const std::st
   return (*reply)["answer"].as_string();
 }
 
+std::optional<std::string> Vlm::ask_detector(const srf::msgs::Image& image) {
+  if (camera_.detect_url.empty()) return std::nullopt;
+  const srf::http::Response response = srf::http::post_json(camera_.detect_url, query_body(image, ""), timeout_s_);
+  if (!response.ok) return std::nullopt;
+  const auto reply = srf::Json::parse(response.body);
+  if (!reply || !(*reply)["answer"].is_string()) return std::nullopt;
+  return (*reply)["answer"].as_string();
+}
+
 std::optional<std::string> Vlm::ask_detect(const srf::msgs::Image& image, const std::string& question, std::string& error,
                                            const std::string& context) {
-  if (!camera_.detect_url.empty()) {
-    const srf::http::Response response = srf::http::post_json(camera_.detect_url, query_body(image, ""), timeout_s_);
-    if (response.ok) {
-      const auto reply = srf::Json::parse(response.body);
-      if (reply && (*reply)["answer"].is_string()) return (*reply)["answer"].as_string();
-    }
-    // 검출기 서버가 없다 (다른 구성) — 아래 VLM 서버로 넘어간다
-  }
+  if (const auto answer = ask_detector(image)) return answer;  // 검출기 서버가 없다 (다른 구성) 면 아래 VLM 서버로
   return ask(image, question, error, context);
 }
 
@@ -697,10 +742,6 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
     return out;
   }
   int dropped = 0;
-  srf::Json boxes = srf::Json::object();  // 위치를 못 구한 것까지 전부 (영상에 직접 그리는 용도)
-  boxes["stamp"] = now();
-  boxes["image"] = camera_topic_;
-  boxes["objects"] = srf::Json::array();
   for (const auto& item : reply.as_array()) {
     const auto& box = item["bbox"].as_array();
     if (box.size() != 4 || !(box[2].as_double() > box[0].as_double()) || !(box[3].as_double() > box[1].as_double())) continue;
@@ -708,7 +749,6 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
     object["category"] = item["category"].as_string("unknown");
     object["label"] = item["label"].as_string();
     object["bbox"] = item["bbox"];
-    boxes["objects"].push(object);
     const std::array<double, 4> bbox{box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()};
     const auto base = locate(image, bbox);
     if (!base) {
@@ -733,7 +773,6 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
     out["objects"].push(std::move(object));
   }
   out["dropped"] = dropped;
-  publish<srf::msgs::String>(camera_.objects_topic, srf::msgs::String{boxes.dump()}, srf::QOS_LATCHED);
   srf::Json seen = srf::Json::object();
   seen["stamp"] = now();
   seen["image"] = camera_topic_;  // 이 bbox 가 그려진 영상 토픽 (viz 가 그 화면 위에 박스를 그린다)

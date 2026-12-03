@@ -816,6 +816,39 @@ SRF_TEST(coordinator_explore_removes_marker_when_object_is_gone) {
   CHECK(srf::nodes::find_marker(markers.markers(), "seen_can_1") == nullptr);  // 찍었다가 지웠다
 }
 
+// 화각 콘 동기화: camera/fov 가 있으면 콘 안의 마커는 이번 관찰에 없을 때 바로 지우고, 콘 밖은 건드리지 않는다
+SRF_TEST(object_marker_syncs_markers_inside_the_view_cone) {
+  srf::Context context;
+  srf::Node world(context, "world");
+  srf::msgs::TFMessage tf;  // 카메라가 (2,1,0.05) 를 1 m 앞에서 본다 (광학 z = map z)
+  srf::msgs::TransformStamped t;
+  t.header = srf::msgs::Header{0.0, "map"};
+  t.child_frame_id = "camera_color_optical_frame";
+  t.transform.translation = {2.0, 1.0, -0.95};
+  t.transform.rotation.w = 1.0;
+  tf.transforms.push_back(t);
+  world.publish("tf_static", tf, srf::QOS_LATCHED);
+  world.publish<srf::msgs::String>(
+      "camera/fov",
+      srf::msgs::String{R"({"cameras":[{"name":"RealSense","frame":"camera_color_optical_frame","hfov_deg":69,"vfov_deg":42,"range_m":1.6}]})"},
+      srf::QOS_LATCHED);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::ObjectMarkers object_markers(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const auto see = [&](const std::vector<std::string>& spots) {
+    srf::Json seen = srf::Json::object();
+    seen["stamp"] = world.now();
+    seen["objects"] = srf::Json::array();
+    for (const auto& xyz : spots) seen["objects"].push(J(R"({"category":"can","label":"cola","map_xyz":[)" + xyz + "]}"));
+    observe(context, seen);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  };
+  see({"2.0,1.0,0.05", "3.0,2.0,-1.95"});  // 하나는 콘 안, 하나는 카메라 뒤 (콘 밖). x,y 가 다르면 한 마커로 합쳐지지 않는다
+  CHECK_EQ(std::size_t{2}, markers.markers().markers.size());
+  see({});  // 이번에 아무것도 안 보인다: 콘 안의 것만 바로 지워진다
+  CHECK_EQ(std::size_t{1}, markers.markers().markers.size());
+}
+
 // 같은 자리를 VLM 이 캔·기타·불명으로 오가며 말해도 마커는 하나, 종류는 많이 본 쪽
 SRF_TEST(object_marker_merges_same_spot_across_categories) {
   srf::Context context;
@@ -1079,6 +1112,7 @@ SRF_TEST(coordinator_job_that_needs_the_same_resources_preempts_the_running_one)
   // 또 탐사 = 같은 바퀴·팔 → 하던 것을 멈추고 새것을 한다 (예전의 선점과 같다)
   (void)context.services().call<srf::msgs::String, srf::msgs::String>("prompt/submit", srf::msgs::String{"다시 탐사해"});
   CHECK(history_state(context, 0, "cancelled"));
+  for (int i = 0; i < 60 && !explorer.cancelled.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));  // 취소는 다른 스레드에서 도착한다
   CHECK(explorer.cancelled.load());
   CHECK(history_state(context, 1, "running"));
   // 전부 취소

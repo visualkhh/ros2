@@ -264,19 +264,29 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     if (pi_camera_ != nullptr) {  // 다른 카메라 영상도 상자만 detect 한다 (마커는 위 카메라 검출로만)
       camera.extra_image_topic = options_.pi_camera_topic;
       camera.extra_objects_topic = "vlm/pi_objects";
+      camera.extra_name = "Pi";
+      camera.extra_frame = options_.pi_camera_frame;
+      camera.extra_hfov_deg = options_.pi_camera_hfov_deg;
+      camera.extra_fov_range_m = 1.2;  // 바닥 투영은 멀수록 오차가 커서 (object_marker view_far 와 같다)
     }
     if (options_.vlm_camera == "pi" && pi_camera_ != nullptr) {  // Pi 카메라로 본다: depth 가 없어 바닥 투영으로 위치를 구한다
       vlm_topic = options_.pi_camera_topic;
       camera.objects_topic = "vlm/pi_objects";
       camera.extra_image_topic = options_.camera_color_topic;
       camera.extra_objects_topic = "vlm/rs_objects";
+      camera.name = "Pi";
+      camera.fov_range_m = 1.2;
+      camera.extra_name = "RealSense";
+      camera.extra_frame = options_.camera_color_frame;
+      camera.extra_hfov_deg = options_.camera_color_hfov_deg;
+      camera.extra_fov_range_m = 1.6;
       camera.color_frame = options_.pi_camera_frame;
       camera.color_hfov_deg = options_.pi_camera_hfov_deg;
       camera.ground_plane = true;
     }
     vlm_ = std::make_unique<Vlm>(context_, options_.vlm_url, vlm_topic, options_.vlm_timeout, std::move(camera));
-    ObjectMarkers::Camera marker_camera{options_.camera_color_frame, options_.camera_depth_topic, options_.camera_depth_hfov_deg,
-                                        options_.camera_depth_vfov_deg};
+    ObjectMarkers::Camera marker_camera;
+    marker_camera.view_frame = options_.camera_color_frame;
     std::map<std::string, srf::ParamValue> marker_params;
     if (options_.vlm_camera == "pi" && pi_camera_ != nullptr) {  // VLM 이 Pi 카메라로 본다: 그 화각·거리로 "있어야 하는데 없다"를 센다
       marker_camera.view_frame = options_.pi_camera_frame;
@@ -284,7 +294,6 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       marker_camera.view_slope_y = 0.40;  // tan(24.4°)=0.45
       marker_camera.view_near = 0.2;
       marker_camera.view_far = 1.2;       // 바닥 투영은 멀수록 오차가 커서 1.2 m 밖은 세지 않는다
-      marker_camera.vision_removal_always = true;
       marker_params["merge_radius"] = 0.22;  // 바닥 투영 위치 오차 (거리 1 m 에서 수 cm~20 cm) 를 같은 물체로 합친다
     }
     object_marker_ = std::make_unique<ObjectMarkers>(context_, marker_camera, marker_params);  // 본 물체 → 마커 (탐사·위치 추정 모두)

@@ -87,6 +87,11 @@ class Vlm final : public srf::Node {
     double floor_z = -0.010;  // base_link 기준 바닥 높이 (base_link 는 base_footprint 보다 10 mm 위)
     // 검출 상자(bbox)를 카메라별 토픽으로 낸다: 이 카메라 → objects_topic. 다른 카메라(있으면)는 영상만 detect 해서 상자만 낸다
     // (위치·마커는 만들지 않는다 — 마커는 이 카메라 검출로만 만든다).
+    // 카메라 방향·화각 토픽(camera/fov, latched) 에 낼 정보. 이 카메라(color_frame·color_hfov_deg)와 다른 카메라(extra_*)
+    std::string name = "RealSense";
+    double fov_range_m = 1.6;  // 화각을 그리는 거리 (RealSense: VLM 이 깊이로 위치를 믿는 한계, Pi: 바닥 투영 한계)
+    std::string extra_name, extra_frame;
+    double extra_hfov_deg = 0.0, extra_fov_range_m = 0.0;
     std::string detect_url;  // 물체 검출기 서버 (tools/detect_server.py /detect). 비었거나 실패하면 VLM 서버 /query 에 같은 질문을 한다
     std::string objects_topic = "vlm/rs_objects";
     std::string extra_image_topic;
@@ -107,11 +112,14 @@ class Vlm final : public srf::Node {
   srf::Json fixtures(const srf::msgs::Image& image);
   srf::Json observation(const srf::msgs::Image& image);
   void observe_loop();
+  void publish_fov(const std::optional<srf::msgs::Image>& primary, const std::optional<srf::msgs::Image>& extra);  // camera/fov (latched)
+  void boxes_loop();  // 두 카메라 영상의 물체 상자를 검출기 서버로 자주 낸다 (화면에 그리는 용도)
   std::optional<srf::msgs::Image> latest_image();
   // detect 질문: 검출기 서버가 먼저 답한다 (문맥과 무관한 영상 → bbox). 못 하면 VLM 서버(ask)로.
   std::optional<std::string> ask_detect(const srf::msgs::Image& image, const std::string& question, std::string& error,
                                         const std::string& context = "");
-  void detect_boxes(const srf::msgs::Image& image, const std::string& objects_topic, const std::string& image_topic);  // 위치 없이 상자만
+  void detect_boxes(const srf::msgs::Image& image, const std::string& objects_topic, const std::string& image_topic);  // 위치 없이 상자만 (검출기 서버만 쓴다)
+  std::optional<std::string> ask_detector(const srf::msgs::Image& image);  // detect_url 의 검출기 서버. 없거나 실패하면 nullopt
   // sidecar 에 이 영상으로 묻는다 (앞에 마커 맥락 한 줄). 실패면 nullopt + error
   // context: 질문 앞 맥락 한 줄. 비우면 지도 마커로 만든다 (context_for)
   std::optional<std::string> ask(const srf::msgs::Image& image, const std::string& question, std::string& error,
@@ -134,6 +142,8 @@ class Vlm final : public srf::Node {
   std::atomic<int> busy_{0};  // 진행 중인 sidecar 요청 수 (주기 관찰은 비어 있을 때만)
   std::atomic<bool> stop_{false};
   std::thread observe_thread_;
+  std::thread boxes_thread_;
+  srf::Parameter<double> boxes_period_;
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
   std::string camera_topic_;
