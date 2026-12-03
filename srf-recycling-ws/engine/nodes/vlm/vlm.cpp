@@ -786,27 +786,29 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
     out["objects"].push(std::move(object));
   }
   out["dropped"] = dropped;
-  srf::Json seen = srf::Json::object();
-  seen["stamp"] = now();
-  seen["image"] = camera_topic_;  // 이 bbox 가 그려진 영상 토픽 (viz 가 그 화면 위에 박스를 그린다)
-  seen["objects"] = out["objects"];
-  seen["dropped"] = dropped;
+  // 마커는 물체 검출만으로 바로 만든다 — 느린 fixtures(VLM 서버) 를 기다리지 않는다. fixtures 는 끝나는 대로 한 번 더 낸다.
+  const auto emit = [&](bool with_fix) {
+    srf::Json seen = srf::Json::object();
+    seen["stamp"] = now();
+    seen["image"] = camera_topic_;  // 이 bbox 가 그려진 영상 토픽 (viz 가 그 화면 위에 박스를 그린다)
+    seen["objects"] = out["objects"];
+    seen["dropped"] = dropped;
+    if (with_fix) seen["fixtures"] = out["fixtures"];
+    const srf::msgs::String seen_message{seen.dump()};
+    publish<srf::msgs::String>("vlm/objects", seen_message, srf::QOS_LATCHED);
+    std::lock_guard<std::mutex> lock(object_markers_mutex_);
+    if (object_markers_call_.valid()) object_markers_call_.wait();  // 앞 호출이 끝난 뒤 (순서 유지)
+    object_markers_call_ = std::async(std::launch::async, [this, seen_message] {
+      try {
+        (void)context().services().call<srf::msgs::String, srf::msgs::Bool>("object_marker/observe", seen_message);
+      } catch (const std::exception&) {  // object_marker 가 없으면(다른 구성) 그냥 넘어간다
+      }
+    });
+  };
+  emit(false);
   if (with_fixtures) {
     out["fixtures"] = fixtures(image);
-    seen["fixtures"] = out["fixtures"];
-  }
-  const srf::msgs::String seen_message{seen.dump()};
-  publish<srf::msgs::String>("vlm/objects", seen_message, srf::QOS_LATCHED);
-  {
-    std::lock_guard<std::mutex> lock(object_markers_mutex_);
-    if (!object_markers_call_.valid() || object_markers_call_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-      object_markers_call_ = std::async(std::launch::async, [this, seen_message] {
-        try {
-          (void)context().services().call<srf::msgs::String, srf::msgs::Bool>("object_marker/observe", seen_message);
-        } catch (const std::exception&) {  // object_marker 가 없으면(다른 구성) 그냥 넘어간다
-        }
-      });
-    }
+    emit(true);
   }
   return out;
 }
