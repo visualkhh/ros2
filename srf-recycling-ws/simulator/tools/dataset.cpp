@@ -507,7 +507,11 @@ int main(int argc, char** argv) {
     line << "],\"markers\":[";
     first = true;
     for (const auto& m : markers.markers) {
-      const double sx = std::max(m.scale.x, 0.06), sy = std::max(m.scale.y, 0.06), sz = std::max(m.scale.z, 0.06);
+      // 태그는 납작한 판이다: 법선(국소 x)은 얇게, 폭(y)·높이(z)는 scale.x·scale.y (정육면체로 부풀리면 bbox 가 커진다)
+      const bool flat_tag = m.kind == "tag";
+      const double sx = flat_tag ? 0.004 : std::max(m.scale.x, 0.06);
+      const double sy = flat_tag ? m.scale.x : std::max(m.scale.y, 0.06);
+      const double sz = flat_tag ? m.scale.y : std::max(m.scale.z, 0.06);
       const auto& q = m.pose.orientation;
       const double yaw = std::atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
       Box2 box;

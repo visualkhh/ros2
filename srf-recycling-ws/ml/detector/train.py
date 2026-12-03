@@ -23,7 +23,11 @@ from PIL import Image
 CLASSES = [
     "can/coca_cola_250ml", "can/crushed_coca_cola_250ml", "pet/monster_ball_soda_220ml", "pet/monster_ball_soda_220ml_bare",
     "paper/choco_emong_190ml", "paper/matcha_emong_190ml", "obstacle/cardboard_box",
+    # 회수통(바구니)과 그 안쪽 뒷벽의 AprilTag: 지도 마커 bin_<종류>·tag_<번호> 의 3D 상자를 투영한 bbox 가 정답이다
+    "bin/can", "bin/pet", "bin/paper", "tag/30", "tag/31", "tag/32",
 ]
+MARKER_CLASS = {"bin": "bin/", "tag": "tag/"}  # 마커 이름 접두사 → 클래스 접두사 (bin_can → bin/can, tag_30 → tag/30)
+MIN_PIXELS = 6  # 마커 상자가 이보다 작으면 정답에서 뺀다 (태그는 멀면 아주 작다)
 W, H = 384, 288
 STRIDE = 4
 MIN_RATIO = 0.3  # vqa.py 와 같은 기준: 이보다 많이 가려진 물체는 정답에서 뺀다
@@ -84,6 +88,13 @@ def load_rows(dirs):
                 if o["visible"] and o["bbox"] and o["visible_ratio"] >= MIN_RATIO and o["variant"] in CLASSES:
                     x0, y0, x1, y1 = o["bbox"]
                     boxes.append((CLASSES.index(o["variant"]), x0 / w, y0 / h, x1 / w, y1 / h))
+            for m in lab.get("markers", []):  # 회수통·태그: 화면에 보이고 가려지지 않은 것만
+                prefix, _, rest = m["name"].partition("_")
+                name = MARKER_CLASS.get(prefix, "") + rest
+                if prefix in MARKER_CLASS and name in CLASSES and m.get("in_view") and m.get("bbox") and m["visible_ratio"] >= MIN_RATIO:
+                    x0, y0, x1, y1 = m["bbox"]
+                    if x1 - x0 >= MIN_PIXELS and y1 - y0 >= MIN_PIXELS:
+                        boxes.append((CLASSES.index(name), x0 / w, y0 / h, x1 / w, y1 / h))
             rows.append((str(d / lab["image"]), boxes))
     return rows
 
@@ -100,7 +111,8 @@ class Data(torch.utils.data.Dataset):
         image = Image.open(path).convert("RGB").resize((W, H), Image.BILINEAR)
         x = torch.from_numpy(np.asarray(image).copy()).permute(2, 0, 1).float() / 255.0
         boxes = list(boxes)
-        if self.train and random.random() < 0.5:  # 좌우 뒤집기
+        has_tag = any(CLASSES[c].startswith("tag/") for c, *_ in boxes)  # 뒤집으면 태그 무늬가 거울상이 되어 번호를 못 가린다
+        if self.train and not has_tag and random.random() < 0.5:  # 좌우 뒤집기
             x = x.flip(-1)
             boxes = [(c, 1 - x1, y0, 1 - x0, y1) for c, x0, y0, x1, y1 in boxes]
         heat = torch.zeros(len(CLASSES), H // STRIDE, W // STRIDE)

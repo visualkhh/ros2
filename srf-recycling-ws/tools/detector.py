@@ -29,7 +29,11 @@ class Detector:
         meta = json.loads((Path(folder) / "classes.json").read_text())
         self.classes, self.width, self.height = meta["classes"], int(meta["width"]), int(meta["height"])
         self.threshold = threshold
-        self.session = ort.InferenceSession(str(Path(folder) / "detector.onnx"), providers=["CPUExecutionProvider"])
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = int(os.environ.get("SRF_RECYCLING_WS_DETECTOR_THREADS", "2"))  # 기본은 전 코어를 써서 2 Hz 요청에도 CPU 가 가득 찬다
+        options.inter_op_num_threads = 1
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")  # 일이 없을 때 스레드가 돌며 기다리지 않는다
+        self.session = ort.InferenceSession(str(Path(folder) / "detector.onnx"), sess_options=options, providers=["CPUExecutionProvider"])
         self.name = Path(folder).name
 
     def answer(self, image):
