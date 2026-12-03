@@ -9,7 +9,7 @@ import torch  # noqa: E402
 from PIL import Image  # noqa: E402
 from transformers import AutoModelForImageTextToText, AutoProcessor  # noqa: E402
 
-BASE_MODEL = "HuggingFaceTB/SmolVLM2-256M-Video-Instruct"
+BASE_MODEL = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
 
 
 def resolve_device(device="auto"):

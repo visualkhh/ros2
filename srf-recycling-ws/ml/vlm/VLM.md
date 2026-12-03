@@ -1,6 +1,6 @@
 # VLM — 영상 + 상황 → 다음 step · 보이는 물체
 
-SmolVLM2-256M(`HuggingFaceTB/SmolVLM2-256M-Video-Instruct`)을 시뮬레이터가 자동으로 만든 라벨로 LoRA 미세조정한다.
+SmolVLM2-500M(`HuggingFaceTB/SmolVLM2-256M-Video-Instruct`)을 시뮬레이터가 자동으로 만든 라벨로 LoRA 미세조정한다.
 입력은 **이미지 한 장 + 글**, 출력은 **글(JSON)** 이다. 로봇 센서 원본은 넣지 않고 엔진이 요약한 글만 넣는다.
 
 ## 1. 엔진에서 하는 일
@@ -108,7 +108,7 @@ train·val·test 는 시드를 달리해 장면이 안 겹친다. 위치: `artif
 
 ## 물체 검출은 검출기가 한다 (2026-12-02, v9/v10)
 
-VLM(SmolVLM2-256M)이 글자로 내는 bbox 는 v9 평가에서 검출 정밀도 4 % · 재현율 6 % · pick IoU 0 % 였다 (종류는 맞히고 위치가 엉뚱하다).
+VLM(SmolVLM2-500M)이 글자로 내는 bbox 는 v9 평가에서 검출 정밀도 4 % · 재현율 6 % · pick IoU 0 % 였다 (종류는 맞히고 위치가 엉뚱하다).
 Pi 카메라에는 depth 가 없어 bbox 가 곧 위치라서 못 쓴다. 그래서 같은 데이터셋으로 작은 CenterNet 검출기(`ml/detector/train.py`, 3.3 M)를 학습했다:
 test 정밀도 88 % · 재현율 85 % (IoU≥0.5, 종류까지). `tools/vlm_server.py` 가 "List every object you can see…" 질문에만 검출기(`artifacts/models/detector/<최신>`)로 답하고,
 나머지(step)는 VLM 이 한다 (다음 step v9 test 96 %). 엔진은 모델이 고른 step 이 pick 이면 bbox 를 검출 결과로 바로잡고(`model+detector`),

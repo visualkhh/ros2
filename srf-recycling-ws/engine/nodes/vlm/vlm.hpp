@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <atomic>
+#include <future>
 #include <thread>
 #include <memory>
 #include <mutex>
@@ -31,7 +32,8 @@ namespace srf_recycling_ws {
 //                      {"ok","source":"model|rule|rule_fallback","steps":[...],"observation":{...},"answer"?})
 //            steps[0] 이 pick 이면 target_xyz (base_link, m) 를 붙인다 (깊이로 못 구하면 없음).
 //          vlm/detect (goal String "{}" → result {"objects":[{"category","label","bbox","base_xyz","map_xyz"}],"answer"})
-// topic:   vlm/objects (String JSON, 래치) — detect 할 때마다. ai_context 가 모아 LLM 에 준다.
+// topic:   vlm/objects (String JSON, 래치) — detect 할 때마다. ai_context 가 모아 LLM 에 주고 viz 가 박스를 그린다.
+// service: object_marker/observe 를 async 로 호출해 같은 JSON 을 마커로 반영해 달라고 요청한다 (object_marker 는 토픽을 받지 않는다).
 //          vlm/status  (String JSON) — 화면용
 // service: vlm/models · vlm/model — sidecar 모델 목록·교체
 // param:   step_policy ("rule" | "model"), observe_period (s, 0=끔) — 이 간격으로 스스로 detect
@@ -83,6 +85,12 @@ class Vlm final : public srf::Node {
     // true 면 depth 없이 바닥 평면으로 위치를 구한다 (Pi 카메라: bbox 아래 변이 바닥에 닿는 점의 광선 ∩ 바닥)
     bool ground_plane = false;
     double floor_z = -0.010;  // base_link 기준 바닥 높이 (base_link 는 base_footprint 보다 10 mm 위)
+    // 검출 상자(bbox)를 카메라별 토픽으로 낸다: 이 카메라 → objects_topic. 다른 카메라(있으면)는 영상만 detect 해서 상자만 낸다
+    // (위치·마커는 만들지 않는다 — 마커는 이 카메라 검출로만 만든다).
+    std::string detect_url;  // 물체 검출기 서버 (tools/detect_server.py /detect). 비었거나 실패하면 VLM 서버 /query 에 같은 질문을 한다
+    std::string objects_topic = "vlm/rs_objects";
+    std::string extra_image_topic;
+    std::string extra_objects_topic;
   };
 
   Vlm(srf::Context& context, std::string url, std::string camera_topic, double timeout_s, Camera camera);
@@ -100,6 +108,10 @@ class Vlm final : public srf::Node {
   srf::Json observation(const srf::msgs::Image& image);
   void observe_loop();
   std::optional<srf::msgs::Image> latest_image();
+  // detect 질문: 검출기 서버가 먼저 답한다 (문맥과 무관한 영상 → bbox). 못 하면 VLM 서버(ask)로.
+  std::optional<std::string> ask_detect(const srf::msgs::Image& image, const std::string& question, std::string& error,
+                                        const std::string& context = "");
+  void detect_boxes(const srf::msgs::Image& image, const std::string& objects_topic, const std::string& image_topic);  // 위치 없이 상자만
   // sidecar 에 이 영상으로 묻는다 (앞에 마커 맥락 한 줄). 실패면 nullopt + error
   // context: 질문 앞 맥락 한 줄. 비우면 지도 마커로 만든다 (context_for)
   std::optional<std::string> ask(const srf::msgs::Image& image, const std::string& question, std::string& error,
@@ -130,6 +142,9 @@ class Vlm final : public srf::Node {
   std::mutex mutex_;
   srf::msgs::Image image_;
   bool image_seen_ = false;
+  srf::msgs::Image extra_image_;  // camera_.extra_image_topic 의 최신 영상
+  bool extra_seen_ = false;
+  srf::Subscription<srf::msgs::Image> extra_subscription_;
   srf::msgs::Image depth_;
   bool depth_seen_ = false;
   srf::msgs::MapMarkers markers_;
@@ -139,6 +154,8 @@ class Vlm final : public srf::Node {
   srf::Subscription<srf::msgs::Image> camera_subscription_;
   srf::Subscription<srf::msgs::Image> depth_subscription_;
   srf::Subscription<srf::msgs::String> truth_subscription_;
+  std::mutex object_markers_mutex_;
+  std::future<void> object_markers_call_;  // object_marker/observe async 호출 (진행 중이면 이번 것은 건너뛴다 — 다음 관찰이 최신이다)
 };
 
 }  // namespace srf_recycling_ws

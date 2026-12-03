@@ -131,7 +131,7 @@ void usage() {
                "     SRF_RECYCLING_WS_SCAN_TOPIC (scan), SRF_RECYCLING_WS_IMU_TOPIC (imu), SRF_RECYCLING_WS_CAMERA (1), SRF_RECYCLING_WS_CAMERA_SERIAL,\n"
                "     SRF_RECYCLING_WS_CAMERA_RATE (5), SRF_RECYCLING_WS_CAMERA_DEPTH_RATE (2), SRF_RECYCLING_WS_EXECUTOR_THREADS (10),\n"
                "     SRF_RECYCLING_WS_GRASP_DETECTOR (1), SRF_RECYCLING_WS_OLLAMA_URL, SRF_RECYCLING_WS_OLLAMA_MODEL,\n"
-               "     SRF_RECYCLING_WS_VLA_URL (http://127.0.0.1:8765/act), SRF_RECYCLING_WS_VLM_URL (http://127.0.0.1:8766/query)\n";
+               "     SRF_RECYCLING_WS_VLA_URL (http://127.0.0.1:8765/act), SRF_RECYCLING_WS_VLM_URL (http://127.0.0.1:8766/query), SRF_RECYCLING_WS_DETECT_URL (http://127.0.0.1:8768/detect, 물체 검출기)\n";
 }
 
 }  // namespace
@@ -378,6 +378,7 @@ int main(int argc, char** argv) {
   engine_options.llm_timeout = std::max(1.0, srf::env::get("SRF_RECYCLING_WS_LLM_TIMEOUT", engine_options.llm_timeout));
   engine_options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", engine_options.vla_url);
   engine_options.vlm_url = srf::env::get("SRF_RECYCLING_WS_VLM_URL", engine_options.vlm_url);
+  engine_options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", engine_options.detect_url);
   engine_options.vlm_camera = srf::env::get("SRF_RECYCLING_WS_VLM_CAMERA", engine_options.vlm_camera);  // pi | d435
   engine_options.vla_replan_steps = static_cast<std::size_t>(
       std::max(0, srf::env::get("SRF_RECYCLING_WS_VLA_REPLAN_STEPS", static_cast<int>(engine_options.vla_replan_steps))));

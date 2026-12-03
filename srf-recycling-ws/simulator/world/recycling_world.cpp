@@ -158,6 +158,9 @@ RecyclingWorld::RecyclingWorld(RecyclingLayout layout) : layout_(std::move(layou
       add_wall(wall);
       add_box(wall.center_x, wall.center_y, wall.height / 2, wall.half_x * 2, wall.half_y * 2, wall.height, outside);
     }
+    const srf::simulator::Wall lip{bin.x - hx - wt / 2, bin.y, wt / 2, hy, bin.lip};  // 입구(앞) 낮은 턱
+    add_wall(lip);
+    add_box(lip.center_x, lip.center_y, lip.height / 2, lip.half_x * 2, lip.half_y * 2, lip.height, outside);
     const render::Color dark{bin.color[0] * 0.92F, bin.color[1] * 0.92F, bin.color[2] * 0.92F};
     add_box(bin.x, bin.y, 0.003, bin.inner_x, bin.inner_y, 0.006, render::solid(dark));
   }
@@ -663,7 +666,8 @@ srf::msgs::MapMarkers RecyclingWorld::default_markers() const {
     marker("tag_" + std::to_string(tag.id), "tag", tag.x, tag.y, tag.z, tag.yaw,
            {tag.size, tag.size, 0}, {{"family", "tag36h11"}, {"id", std::to_string(tag.id)}});
   }
-  rect("robot_cell", "info", L.robot_cell, {{"owner", "robot"}});
+  rect("robot_cell", "info", L.robot_cell, {});
+  m.zones.back().owner = "robot";
   rect("bins_slow", "speed", {L.bins.front().x - 0.45, L.bins.front().y - 0.3, L.bins.back().x + 0.1, L.bins.back().y + 0.3},
        {{"speed_limit", "0.10"}});
   return m;

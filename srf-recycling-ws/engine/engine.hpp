@@ -106,6 +106,7 @@ struct EngineOptions {
   bool enable_ai_context = true;
   std::string vla_url = "http://127.0.0.1:8765/act";  // ml/vla/serve.py
   std::string vlm_url = "http://127.0.0.1:8766/query";  // ml/vlm/serve.py
+  std::string detect_url = "http://127.0.0.1:8768/detect";  // tools/detect_server.py (물체 검출기 — VLM 서버와 따로)
   std::string vla_model = "srf-recycling-vla";
   std::string vlm_model = "SmolVLM2-256M (ml/vlm 미세조정)";
   std::string pick_objects_topic = "sim_graspable";

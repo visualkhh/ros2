@@ -164,7 +164,7 @@ export function init(host) {
   const boxes = document.createElement('input');
   boxes.type = 'checkbox';
   boxes.checked = true;
-  boxLabel.title = 'VLM 이 찾은 물체(vlm/objects)를 영상 위에 둥근 박스로 표시';
+  boxLabel.title = 'VLM 이 찾은 물체(vlm/pi_objects · vlm/rs_objects)를 그 카메라 영상 위에 둥근 박스로 표시';
   boxLabel.append(boxes, document.createTextNode(' VLM 박스'));
   const boxStat = element('div', 'stat', '');
   toolbar.append(title, colorStat, depthStat, piStat, linkStat, particleLabel, boxLabel, boxStat);
@@ -178,10 +178,10 @@ export function init(host) {
   const legend = element('div', 'camera-legend', 'depth: 0.2 m(파랑) → 3.0 m(빨강) · 정렬되지 않은 depth 센서 시점');
   depth.pane.append(legend);
 
-  // ---- VLM 검출 박스: vlm/objects 의 bbox(0~1000, 영상 가로세로를 1000 으로 본 값) ----
-  const BOX_COLOR = { can: '#ff5a4e', pet: '#4ea8ff', paper: '#54d18c' };
-  const BOX_TTL_MS = 2500;  // 검출은 몇 백 ms 걸리고 그동안 로봇이 움직여서, 오래된 박스는 지금 영상과 어긋난다 — 짧게만 보인다
-  let detections = { image: COLOR_TOPIC, objects: [], received: 0 };
+  // ---- VLM 검출 박스: 카메라별 토픽 vlm/pi_objects · vlm/rs_objects 의 bbox(0~1000, 영상 가로세로를 1000 으로 본 값) 를 그 카메라 화면에 직접 그린다 ----
+  const BOX_COLOR = { can: '#ff5a4e', pet: '#4ea8ff', paper: '#54d18c', obstacle: '#f0c060' };
+  const BOX_TTL_MS = 6000;  // 관찰은 5 초마다(탐사 중엔 더 자주) 오고 로봇이 움직이면 어긋나므로 다음 관찰까지만 보인다
+  const detections = {};  // 영상 토픽 → { objects, received }
 
   function roundRect(ctx, x, y, w, h, r) {
     ctx.beginPath();
@@ -195,8 +195,8 @@ export function init(host) {
 
   // 영상을 그린 직후에 부른다. topic = 이 화면의 영상 토픽.
   function drawBoxes(target, topic) {
-    if (!boxes.checked || detections.image !== topic) return;
-    if (performance.now() - detections.received > BOX_TTL_MS) return;
+    const found = detections[topic];
+    if (!boxes.checked || !found || performance.now() - found.received > BOX_TTL_MS) return;
     const ctx = target.context;
     const width = target.canvas.width;
     const height = target.canvas.height;
@@ -205,7 +205,7 @@ export function init(host) {
     ctx.lineWidth = line;
     ctx.font = `${Math.max(11, Math.round(width / 28))}px sans-serif`;
     ctx.textBaseline = 'bottom';
-    for (const object of detections.objects) {
+    for (const object of found.objects) {
       const b = object.bbox;
       if (!Array.isArray(b) || b.length !== 4) continue;
       const x = (b[0] / 1000) * width;
@@ -365,12 +365,15 @@ export function init(host) {
     setLink('연결', 'ok');
     drawColor(message);
   });
-  host.onTopic('vlm/objects', (message) => {
-    let data;
-    try { data = JSON.parse(message.data); } catch { return; }
-    detections = { image: data.image || COLOR_TOPIC, objects: Array.isArray(data.objects) ? data.objects : [], received: performance.now() };
-    boxStat.textContent = `VLM ${detections.objects.length}개`;
-  }, { kind: 2, qos: 'latched' });
+  for (const topicName of ['vlm/pi_objects', 'vlm/rs_objects']) {
+    host.onTopic(topicName, (message) => {
+      let data;
+      try { data = JSON.parse(message.data); } catch { return; }
+      if (!data.image) return;
+      detections[data.image] = { objects: Array.isArray(data.objects) ? data.objects : [], received: performance.now() };
+      boxStat.textContent = `VLM pi ${(detections[PI_TOPIC] || { objects: [] }).objects.length} · rs ${(detections[COLOR_TOPIC] || { objects: [] }).objects.length}`;
+    }, { kind: 2, qos: 'latched' });
+  }
   host.onTopic(PI_TOPIC, (message) => {
     piFrames += 1;
     drawJpeg(message, pi, 'pi');

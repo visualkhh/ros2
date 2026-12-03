@@ -40,7 +40,7 @@
 | | 방식 | 라이브러리 | 학습하는 것 |
 |---|---|---|---|
 | LLM | 학습 안 함 (어휘 + 예시 + JSON 스키마 강제) | Ollama | — |
-| VLM | 사전학습된 SmolVLM2-256M 을 **LoRA 미세조정** | Hugging Face `transformers` + `peft` + `torch` (`ml/vlm/train.py`) | 전체 2.6억 중 약 490만(1.9 %) — 언어 모델 attention(q/k/v/o)의 LoRA 어댑터. 비전 인코더는 얼림. 손실은 답 글자(토큰)에만 |
+| VLM | 사전학습된 SmolVLM2-500M 을 **LoRA 미세조정** | Hugging Face `transformers` + `peft` + `torch` (`ml/vlm/train.py`) | 전체 2.6억 중 약 490만(1.9 %) — 언어 모델 attention(q/k/v/o)의 LoRA 어댑터. 비전 인코더는 얼림. 손실은 답 글자(토큰)에만 |
 | VLA | **모방학습** — VLM 은 얼리고 그 위의 작은 헤드만 새로 학습 | 순수 `torch` (`ml/vla/train.py`), 강화학습 라이브러리 없음 | 헤드 (입력: VLM 벡터 576 + 깊이 격자 + 상태 29 → 행동 8×9) |
 
 **Isaac Sim 을 쓰나 안 쓰나 학습 방법은 같다.** 시뮬레이터는 학습 방법이 아니라 **데이터 공장**(이미지 + 정답을 만든다)이고, 학습 코드는 데이터가 어디서 왔든 같다. 우리는 자체 시뮬레이터(`dataset.cpp`, `vla_demos.cpp`)로 만든다.

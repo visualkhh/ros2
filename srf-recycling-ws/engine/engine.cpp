@@ -259,8 +259,17 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
     camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
     std::string vlm_topic = options_.camera_color_topic;
+    camera.detect_url = options_.detect_url;
+    camera.objects_topic = "vlm/rs_objects";
+    if (pi_camera_ != nullptr) {  // 다른 카메라 영상도 상자만 detect 한다 (마커는 위 카메라 검출로만)
+      camera.extra_image_topic = options_.pi_camera_topic;
+      camera.extra_objects_topic = "vlm/pi_objects";
+    }
     if (options_.vlm_camera == "pi" && pi_camera_ != nullptr) {  // Pi 카메라로 본다: depth 가 없어 바닥 투영으로 위치를 구한다
       vlm_topic = options_.pi_camera_topic;
+      camera.objects_topic = "vlm/pi_objects";
+      camera.extra_image_topic = options_.camera_color_topic;
+      camera.extra_objects_topic = "vlm/rs_objects";
       camera.color_frame = options_.pi_camera_frame;
       camera.color_hfov_deg = options_.pi_camera_hfov_deg;
       camera.ground_plane = true;

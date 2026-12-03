@@ -79,34 +79,20 @@ markers:
     orientation: [0, 0, 1, 6.123233996e-17]
     scale: [0.057, 0.057, 0]
     properties: {family: tag36h11, id: 32}
-  - name: seen_paper_182
+  - name: seen_paper_208
     kind: dynamic
     frame_id: map
-    position: [0.820297648, 1.072745791, 0.0579129626]
+    position: [1.526019724, 0.02010694031, 0.07053621179]
     orientation: [0, 0, 0, 1]
     scale: [0.1, 0.1, 0.1]
     properties: {category: paper, label: matcha_emong_190ml, seen: 4, owner: object_marker}
-  - name: seen_obstacle_187
+  - name: seen_paper_209
     kind: dynamic
     frame_id: map
-    position: [0.3538622385, 1.401157431, 0.09865644462]
+    position: [1.345227682, -0.05756580096, 0.09]
     orientation: [0, 0, 0, 1]
     scale: [0.1, 0.1, 0.1]
-    properties: {category: obstacle, label: cardboard_box, seen: 1, owner: object_marker}
-  - name: seen_pet_189
-    kind: dynamic
-    frame_id: map
-    position: [1.687771911, 0.3120298819, 0.1001884899]
-    orientation: [0, 0, 0, 1]
-    scale: [0.1, 0.1, 0.1]
-    properties: {category: pet, label: monster_ball_soda_220ml, seen: 2, owner: object_marker}
-  - name: seen_paper_190
-    kind: dynamic
-    frame_id: map
-    position: [1.540854392, 0.795697045, 0.05711734419]
-    orientation: [0, 0, 0, 1]
-    scale: [0.1, 0.1, 0.1]
-    properties: {category: paper, label: choco_emong_190ml, seen: 1, owner: object_marker}
+    properties: {category: paper, label: matcha_emong_190ml, seen: 2, owner: object_marker}
 zones:
   - name: robot_cell
     kind: info

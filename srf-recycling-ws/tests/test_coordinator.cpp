@@ -244,6 +244,14 @@ struct FakeExplorer : srf::Node {
 };
 
 // vlm 대역 (탐사용): vlm/detect 가 캔(조금씩 다른 위치로 여러 번)과 페트를 본다
+// vlm 노드가 하는 일의 대역: 본 것을 object_marker 에 (서비스로) 반영해 달라고 요청한다. object_marker 가 없으면 넘어간다
+void observe(srf::Context& context, const srf::Json& seen) {
+  try {
+    (void)context.services().call<srf::msgs::String, srf::msgs::Bool>("object_marker/observe", srf::msgs::String{seen.dump()});
+  } catch (const std::exception&) {
+  }
+}
+
 struct FakeVlmDetect : srf::Node {
   std::atomic<int> calls{0};
   std::unique_ptr<StringServer> server;
@@ -259,6 +267,7 @@ struct FakeVlmDetect : srf::Node {
       seen["stamp"] = now();
       seen["objects"] = out["objects"];
       publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
+      observe(context(), seen);
       return srf::msgs::String{out.dump()};
     });
   }
@@ -277,6 +286,7 @@ struct FakeVlmVanish : srf::Node {
       seen["stamp"] = now();
       seen["objects"] = out["objects"];
       publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
+      observe(context(), seen);
       return srf::msgs::String{out.dump()};
     });
   }
@@ -819,7 +829,7 @@ SRF_TEST(object_marker_merges_same_spot_across_categories) {
     seen["stamp"] = vlm.now();
     seen["objects"] = srf::Json::array();
     seen["objects"].push(J(std::string(R"({"category":")") + categories[i] + R"(","label":"x","map_xyz":[)" + std::to_string(2.0 + 0.03 * (i % 2)) + R"(,1.0,0.03]})"));
-    vlm.publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
+    observe(context, seen);
     std::this_thread::sleep_for(std::chrono::milliseconds(120));
   }
   const auto all = markers.markers();
@@ -853,7 +863,7 @@ SRF_TEST(object_marker_tracks_moved_bin_and_leaves_foreign_marker) {
     seen["fixtures"] = srf::Json::array();
     seen["fixtures"].push(J(R"({"name":"bin_can","map_xyz":[)" + std::to_string(x) + "," + std::to_string(y) + R"(,0.1],"robot_xy":[0,0]})"));
     seen["fixtures"].push(J(R"({"name":"work_mat","map_xyz":[1,1,0],"robot_xy":[0,0]})"));
-    vlm.publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
+    observe(context, seen);
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
   };
   see(2.0, 0.0);

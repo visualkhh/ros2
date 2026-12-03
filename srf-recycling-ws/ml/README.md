@@ -6,7 +6,7 @@
 | 층 | 하는 일 | 모델 | 학습 | 문서 |
 |---|---|---|---|---|
 | LLM | 사람 문장 → **task 목록** | Ollama `gemma3:4b` (바꿀 수 있음) | 안 한다 (어휘 + 예시 + JSON 스키마 강제) | [llm/](llm/README.md) |
-| VLM | 영상 + task + 로봇 상태 → **다음 step 목록**, 보이는 물체 검출 | SmolVLM2-256M + LoRA | 한다 (최신 v6) | [vlm/](vlm/README.md) · [VLM.md](vlm/VLM.md) |
+| VLM | 영상 + task + 로봇 상태 → **다음 step 목록**, 보이는 물체 검출 | SmolVLM2-500M + LoRA | 한다 (최신 v6) | [vlm/](vlm/README.md) · [VLM.md](vlm/VLM.md) |
 | VLA | step + 영상 + 깊이 + 관절·바퀴 상태 → **행동 벡터 8 스텝** | 얼린 VLM 특징 + 작은 헤드 | 한다 (최신 v5-vlm5) | [vla/](vla/README.md) · [VLA.md](vla/VLA.md) · [teacher.md](vla/teacher.md) |
 
 `coordinator`(엔진)가 세 층을 부르고 검증·재시도·재계획을 한다. 모델이 아니다.

@@ -1,5 +1,6 @@
 #include "object_marker.hpp"
 
+#include <cstdio>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -25,16 +26,79 @@ ObjectMarkers::ObjectMarkers(srf::Context& context, Camera camera, std::map<std:
       max_missed_(declare_parameter<double>("max_missed", 3.0, [](double v) { return v >= 1.0; })),
       max_depth_missed_(declare_parameter<double>("max_depth_missed", 4.0, [](double v) { return v >= 1.0; })) {
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
-  objects_subscription_ = subscribe<srf::msgs::String>("vlm/objects", [this](const srf::msgs::String& m) {
+  create_service<srf::msgs::String, srf::msgs::Bool>("object_marker/observe", [this](const srf::msgs::String& m) {
     on_objects(srf::Json::parse(m.data).value_or(srf::Json()));
-  }, srf::QOS_LATCHED);
+    return srf::msgs::Bool{true};
+  });
   markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) { on_markers(m); },
                                                            srf::QOS_LATCHED);
   depth_subscription_ = subscribe<srf::msgs::Image>(camera_.depth_topic, [this](const srf::msgs::Image& m) { on_depth(m); });
-  logger().info("ObjectMarkers: ready (vlm/objects → map_marker, merge=%.2f m, max_missed=%.0f)", merge_radius_.value(), max_missed_.value());
+  worker_ = std::thread([this] {
+    std::unique_lock<std::mutex> lock(jobs_mutex_);
+    while (true) {
+      jobs_cv_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
+      if (jobs_.empty()) return;  // 멈추는 중이고 남은 일도 없다 (남은 일은 다 보낸다)
+      auto job = std::move(jobs_.front());
+      jobs_.pop_front();
+      lock.unlock();
+      job();
+      lock.lock();
+    }
+  });
+  logger().info("ObjectMarkers: ready (object_marker/observe → map_marker, merge=%.2f m, max_missed=%.0f)", merge_radius_.value(), max_missed_.value());
 }
 
-ObjectMarkers::~ObjectMarkers() { shutdown(); }
+ObjectMarkers::~ObjectMarkers() {
+  {
+    std::lock_guard<std::mutex> lock(jobs_mutex_);
+    stopping_ = true;
+  }
+  jobs_cv_.notify_all();
+  if (worker_.joinable()) worker_.join();
+  shutdown();
+}
+
+void ObjectMarkers::enqueue(std::function<void()> job) {
+  {
+    std::lock_guard<std::mutex> lock(jobs_mutex_);
+    jobs_.push_back(std::move(job));
+  }
+  jobs_cv_.notify_one();
+}
+
+void ObjectMarkers::upsert_later(srf::msgs::MapMarkers changed) {
+  enqueue([this, changed = std::move(changed)] {
+    try {
+      (void)context().services().call<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", changed);
+    } catch (const std::exception&) {
+    }
+  });
+}
+
+void ObjectMarkers::remove_later(std::string name) {
+  enqueue([this, name = std::move(name)] {
+    try {
+      (void)context().services().call<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name});
+    } catch (const std::exception&) {
+    }
+  });
+}
+
+// shortcut: 눕거나 돌아간 물체의 방향은 모르니 세운 축 정렬 상자로 둔다. 방향 추정이 생기면 마커 orientation 으로 넣는다.
+srf::msgs::Vector3 ObjectMarkers::size_of(const Track& track) {
+  const std::string& label = track.label;
+  const auto has = [&](const char* word) { return label.find(word) != std::string::npos; };
+  if (has("crushed")) return {0.0525, 0.0525, 0.110};
+  if (has("coca") || has("cola")) return {0.0525, 0.0525, 0.133};
+  if (has("monster") || has("soda")) return {0.0528, 0.0528, 0.170};
+  if (has("emong")) return {0.050, 0.037, 0.118};
+  if (has("cardboard") || has("box")) return {0.205, 0.205, 0.070};
+  const std::string category = top_category(track);
+  if (category == "can") return {0.0525, 0.0525, 0.133};
+  if (category == "pet") return {0.0528, 0.0528, 0.170};
+  if (category == "paper") return {0.050, 0.037, 0.118};
+  return {0.1, 0.1, 0.1};
+}
 
 std::string ObjectMarkers::top_category(const Track& track) {
   std::string best = "unknown";
@@ -59,7 +123,8 @@ srf::msgs::MapMarker ObjectMarkers::approach_of(const Track& track) {
   marker.frame_id = "map";
   marker.pose.position = {track.ax, track.ay, 0.0};
   marker.pose.orientation = {0.0, 0.0, std::sin(track.ayaw / 2), std::cos(track.ayaw / 2)};
-  marker.properties = {{"for", track.name}, {"owner", "object_marker"}, {"dynamic", "true"}};
+  marker.owner = "object_marker";
+  marker.properties = {{"for", track.name}, {"dynamic", "true"}};
   return marker;
 }
 
@@ -82,8 +147,9 @@ srf::msgs::MapMarker ObjectMarkers::marker_of(const Track& track) const {
     marker.frame_id = "map";
     marker.pose.position = {track.x, track.y, track.z};
     marker.pose.orientation.w = 1.0;
-    marker.scale = mat ? srf::msgs::Vector3{0.8, 0.8, 0.0} : srf::msgs::Vector3{0.24, 0.24, 0.10};
-    marker.properties = {{"owner", "object_marker"}, {"dynamic", "true"}, {"seen", std::to_string(track.count)},
+    marker.scale = mat ? srf::msgs::Vector3{0.8, 0.8, 0.0} : srf::msgs::Vector3{0.1888, 0.2388, 0.16};
+    marker.owner = "object_marker";
+    marker.properties = {{"dynamic", "true"}, {"seen", std::to_string(track.count)},
                          {"approach_x", std::to_string(track.ax)}, {"approach_y", std::to_string(track.ay)},
                          {"approach_yaw", std::to_string(track.ayaw)}};
     if (!mat) marker.properties.push_back({"category", track.name.substr(4)});
@@ -95,8 +161,9 @@ srf::msgs::MapMarker ObjectMarkers::marker_of(const Track& track) const {
   marker.frame_id = "map";
   marker.pose.position = {track.x, track.y, track.z};
   marker.pose.orientation.w = 1.0;
-  marker.scale = {0.1, 0.1, 0.1};
-  marker.properties = {{"category", top_category(track)}, {"label", track.label}, {"seen", std::to_string(track.count)}, {"owner", "object_marker"}};
+  marker.scale = size_of(track);
+  marker.properties = {{"category", top_category(track)}, {"label", track.label}, {"seen", std::to_string(track.count)}};
+  marker.owner = "object_marker";
   marker.persistent = true;  // 마지막으로 본 자리를 지도에 남긴다 (다시 갔을 때 없으면 그때 지운다)
   return marker;
 }
@@ -228,16 +295,10 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
     }
   }
   if (!changed.markers.empty()) {
-    try {
-      (void)context().services().call<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", changed);
-    } catch (const std::exception&) {
-    }
+    upsert_later(std::move(changed));
   }
   for (const auto& name : removed) {
-    try {
-      (void)context().services().call<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name});
-    } catch (const std::exception&) {
-    }
+    remove_later(name);
     publish<srf::msgs::String>("object_marker/event", srf::msgs::String{"마커 " + name + " 삭제: 그 자리를 다시 봤는데 없다"});
     logger().info("ObjectMarkers: %s 삭제 (그 자리를 %d 번 다시 봤는데 없다)", name.c_str(), static_cast<int>(max_missed_.value()));
   }
@@ -322,28 +383,22 @@ void ObjectMarkers::on_depth(const srf::msgs::Image& depth) {
     }
   }
   if (!changed.markers.empty()) {
-    try {
-      (void)context().services().call<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", changed);
-    } catch (const std::exception&) {
-    }
+    upsert_later(std::move(changed));
   }
   for (const auto& name : removed) {
-    try {
-      (void)context().services().call<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name});
-    } catch (const std::exception&) {
-    }
+    remove_later(name);
     publish<srf::msgs::String>("object_marker/event", srf::msgs::String{"마커 " + name + " 삭제: 깊이로 그 자리를 다시 봤는데 물체가 없다"});
     logger().info("ObjectMarkers: %s 삭제 (깊이로 %d 번 다시 봤는데 없다)", name.c_str(), static_cast<int>(max_depth_missed_.value()));
   }
 }
 
-// 지도가 바뀌었다: 내가 만든 (owner=object_marker) dynamic 마커만 이어받고, 남이 만든 것은 건드리지 않는다. 불러온 것은 이어받고, 사람이 지운 (더는 없는) 마커는 추적을 그만둔다
+// 지도가 바뀌었다: 내가 만든 (owner=object_marker 필드) dynamic 마커만 이어받고, 남이 만든 것은 건드리지 않는다. 불러온 것은 이어받고, 사람이 지운 (더는 없는) 마커는 추적을 그만둔다
 void ObjectMarkers::on_markers(const srf::msgs::MapMarkers& markers) {
   std::lock_guard<std::mutex> lock(mutex_);
   foreign_.clear();
   for (const auto& m : markers.markers) {
     const bool is_fixture = m.name == "bin_can" || m.name == "bin_pet" || m.name == "bin_paper" || m.name == "work_mat";
-    const bool mine = srf::nodes::marker_property(m.properties, "owner").value_or("") == "object_marker";
+    const bool mine = m.owner == "object_marker";
     if (is_fixture && !mine) foreign_.insert(m.name);
     if ((m.kind != "dynamic" && !is_fixture) || !mine) continue;
     const bool tracked = std::any_of(tracks_.begin(), tracks_.end(), [&](const Track& t) { return t.name == m.name; });

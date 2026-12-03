@@ -265,6 +265,13 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic, doubl
     image_ = m;
     image_seen_ = true;
   });
+  if (!camera_.extra_image_topic.empty()) {
+    extra_subscription_ = subscribe<srf::msgs::Image>(camera_.extra_image_topic, [this](const srf::msgs::Image& m) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      extra_image_ = m;
+      extra_seen_ = true;
+    });
+  }
   depth_subscription_ = subscribe<srf::msgs::Image>(camera_.depth_topic, [this](const srf::msgs::Image& m) {
     std::lock_guard<std::mutex> lock(mutex_);
     depth_ = m;
@@ -303,6 +310,7 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic, doubl
 Vlm::~Vlm() {
   stop_.store(true);
   if (observe_thread_.joinable()) observe_thread_.join();
+  if (object_markers_call_.valid()) object_markers_call_.wait();
   servers_.clear();
   shutdown();
 }
@@ -330,7 +338,38 @@ void Vlm::observe_loop() {
     waited = 0.0;
     if (busy_.load() > 0) continue;  // step·detect 가 sidecar 를 쓰는 중
     if (const auto image = latest_image()) (void)detect(*image);
+    if (!camera_.extra_image_topic.empty()) {
+      std::optional<srf::msgs::Image> extra;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (extra_seen_) extra = extra_image_;
+      }
+      if (extra && busy_.load() == 0) detect_boxes(*extra, camera_.extra_objects_topic, camera_.extra_image_topic);
+    }
   }
+}
+
+// 다른 카메라 영상의 물체 상자만 낸다 (영상에 직접 그리는 용도). 위치·마커는 만들지 않는다. 맥락은 detect 와 같이 항상 "none"
+void Vlm::detect_boxes(const srf::msgs::Image& image, const std::string& objects_topic, const std::string& image_topic) {
+  std::string error;
+  const auto answer = ask_detect(image, "List every object you can see on the work mat in JSON.", error, "Map markers in view: none.");
+  if (!answer) return;
+  const srf::Json reply = srf::Json::parse(*answer).value_or(srf::Json());
+  if (!reply.is_array()) return;
+  srf::Json seen = srf::Json::object();
+  seen["stamp"] = now();
+  seen["image"] = image_topic;
+  seen["objects"] = srf::Json::array();
+  for (const auto& item : reply.as_array()) {
+    const auto& box = item["bbox"].as_array();
+    if (box.size() != 4 || !(box[2].as_double() > box[0].as_double()) || !(box[3].as_double() > box[1].as_double())) continue;
+    srf::Json object = srf::Json::object();
+    object["category"] = item["category"].as_string("unknown");
+    object["label"] = item["label"].as_string();
+    object["bbox"] = item["bbox"];
+    seen["objects"].push(std::move(object));
+  }
+  publish<srf::msgs::String>(objects_topic, srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
 }
 
 std::optional<std::string> Vlm::ask(const srf::msgs::Image& image, const std::string& question, std::string& error,
@@ -352,6 +391,19 @@ std::optional<std::string> Vlm::ask(const srf::msgs::Image& image, const std::st
     return std::nullopt;
   }
   return (*reply)["answer"].as_string();
+}
+
+std::optional<std::string> Vlm::ask_detect(const srf::msgs::Image& image, const std::string& question, std::string& error,
+                                           const std::string& context) {
+  if (!camera_.detect_url.empty()) {
+    const srf::http::Response response = srf::http::post_json(camera_.detect_url, query_body(image, ""), timeout_s_);
+    if (response.ok) {
+      const auto reply = srf::Json::parse(response.body);
+      if (reply && (*reply)["answer"].is_string()) return (*reply)["answer"].as_string();
+    }
+    // 검출기 서버가 없다 (다른 구성) — 아래 VLM 서버로 넘어간다
+  }
+  return ask(image, question, error, context);
 }
 
 // Pi 카메라(depth 없음): bbox 아래 변 가운데가 물체가 바닥에 닿는 점이라고 보고, 그 화소의 광선이 바닥 평면과 만나는 곳을 구한다.
@@ -633,7 +685,7 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
   std::string error;
   srf::Json out = srf::Json::object();
   out["objects"] = srf::Json::array();
-  const auto answer = ask(image, question, error);
+  const auto answer = ask_detect(image, question, error);
   if (!answer) {
     out["error"] = error;
     return out;
@@ -645,6 +697,10 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
     return out;
   }
   int dropped = 0;
+  srf::Json boxes = srf::Json::object();  // 위치를 못 구한 것까지 전부 (영상에 직접 그리는 용도)
+  boxes["stamp"] = now();
+  boxes["image"] = camera_topic_;
+  boxes["objects"] = srf::Json::array();
   for (const auto& item : reply.as_array()) {
     const auto& box = item["bbox"].as_array();
     if (box.size() != 4 || !(box[2].as_double() > box[0].as_double()) || !(box[3].as_double() > box[1].as_double())) continue;
@@ -652,6 +708,7 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
     object["category"] = item["category"].as_string("unknown");
     object["label"] = item["label"].as_string();
     object["bbox"] = item["bbox"];
+    boxes["objects"].push(object);
     const std::array<double, 4> bbox{box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()};
     const auto base = locate(image, bbox);
     if (!base) {
@@ -676,6 +733,7 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
     out["objects"].push(std::move(object));
   }
   out["dropped"] = dropped;
+  publish<srf::msgs::String>(camera_.objects_topic, srf::msgs::String{boxes.dump()}, srf::QOS_LATCHED);
   srf::Json seen = srf::Json::object();
   seen["stamp"] = now();
   seen["image"] = camera_topic_;  // 이 bbox 가 그려진 영상 토픽 (viz 가 그 화면 위에 박스를 그린다)
@@ -685,7 +743,19 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
     out["fixtures"] = fixtures(image);
     seen["fixtures"] = out["fixtures"];
   }
-  publish<srf::msgs::String>("vlm/objects", srf::msgs::String{seen.dump()}, srf::QOS_LATCHED);
+  const srf::msgs::String seen_message{seen.dump()};
+  publish<srf::msgs::String>("vlm/objects", seen_message, srf::QOS_LATCHED);
+  {
+    std::lock_guard<std::mutex> lock(object_markers_mutex_);
+    if (!object_markers_call_.valid() || object_markers_call_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      object_markers_call_ = std::async(std::launch::async, [this, seen_message] {
+        try {
+          (void)context().services().call<srf::msgs::String, srf::msgs::Bool>("object_marker/observe", seen_message);
+        } catch (const std::exception&) {  // object_marker 가 없으면(다른 구성) 그냥 넘어간다
+        }
+      });
+    }
+  }
   return out;
 }
 
