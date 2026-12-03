@@ -132,3 +132,15 @@ artifacts/data-maker/session_20261204_153000/
 - `arm/set_torque` 서비스가 있으면 토크를 켠다 (없으면 무시).
 - Pi 카메라가 없으면 기본은 실패한다. `--no-pi` 로 D435만 저장할 수 있다.
 - 실기에서 1.5 m 앞에 벽·사람이 있으면 충돌 감시가 먼저 멈춘다. 그때는 실패 로그에 현재 거리가 남는다.
+
+
+## labeler (자동 라벨 + 수정)
+
+```bash
+./data-maker/run-labeler.sh
+# → http://127.0.0.1:7860/
+```
+
+Grounding DINO로 bbox 초안을 자동으로 잡고, 브라우저에서 박스·클래스를 고친 뒤
+`<세션>/labels.jsonl`(ml/detector/train.py 형식)로 저장한다. 자세한 사용법은
+[labeler/README.md](labeler/README.md).

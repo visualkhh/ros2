@@ -1,0 +1,6 @@
+# data-maker labeler (ml/vlm/.venv 에 이미 있는 것들)
+torch
+transformers>=4.38
+torchvision
+Pillow
+numpy

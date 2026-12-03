@@ -131,6 +131,8 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 
 저장 형식·옵션·시뮬레이터 시험 명령은 [data-maker/README.md](data-maker/README.md) 에 있다.
 
+라벨링은 `./data-maker/run-labeler.sh` → http://127.0.0.1:7860/ (Grounding DINO 자동 bbox + 수동 수정, [labeler/README.md](data-maker/labeler/README.md)).
+
 ## 머신러닝 (설계)
 
 `ml/` — 장치는 auto(CUDA→MPS→CPU)로 고르고, 없으면 CPU로 fallback한다. 공통 venv는 `ml/.venv`이고 `ml/setting-venv.sh`로 만든다. `ml/vlm`은 `srf_recycling_ws_dataset`(헤드리스 라벨 데이터 생성기)로 SmolVLM2를 미세조정해 **ONNX로 export**한다. 시뮬레이터는 데이터 출처 중 하나라 워크스페이스 최상위에 둔다 (시뮬레이터 내부가 아니라 스냅샷·데이터셋 도구, bag, 토픽으로 쓴다):
