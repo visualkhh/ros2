@@ -202,11 +202,12 @@ struct FakeBuzzer : srf::Node {
   }
 };
 
-// map_catalog 대역: set_slam_mode · save_map 을 기록
+// map_catalog 대역: set_slam_mode · save_map · load_map 을 기록 (진짜처럼 load_map 은 localization 으로 바꾼다)
 struct FakeMapCatalog : srf::Node {
   std::mutex mutex;
   std::vector<std::string> modes;
   std::vector<std::string> saved;
+  std::vector<std::string> loaded;
   explicit FakeMapCatalog(srf::Context& c) : Node(c, "map_catalog") {
     create_service<srf::msgs::nav2::SaveMapRequest, srf::msgs::nav2::SaveMapResponse>(
         "map_catalog/save_map", [this](const srf::msgs::nav2::SaveMapRequest& r) {
@@ -214,6 +215,15 @@ struct FakeMapCatalog : srf::Node {
           saved.push_back(r.map_url);
           srf::msgs::nav2::SaveMapResponse response;
           response.result = true;
+          return response;
+        });
+    create_service<srf::msgs::nav2::LoadMapRequest, srf::msgs::nav2::LoadMapResponse>(
+        "map_catalog/load_map", [this](const srf::msgs::nav2::LoadMapRequest& r) {
+          std::lock_guard<std::mutex> lock(mutex);
+          loaded.push_back(r.map_url);
+          modes.push_back("localization");  // map_catalog 는 지도를 불러오면 SLAM 을 localization 으로 바꾼다
+          srf::msgs::nav2::LoadMapResponse response;
+          response.result = srf::msgs::nav2::LoadMapResponse::RESULT_SUCCESS;
           return response;
         });
     create_service<srf::msgs::String, srf::msgs::Bool>("map_catalog/set_slam_mode", [this](const srf::msgs::String& r) {
@@ -774,8 +784,11 @@ SRF_TEST(coordinator_explore_maps_and_marks_what_vlm_sees) {
   CHECK_EQ(std::string("complete"), detail["explore"]["reason"].as_string());
   {
     std::lock_guard<std::mutex> lock(catalog.mutex);
-    CHECK((catalog.modes == std::vector<std::string>{"mapping"}));
-    CHECK_EQ(std::size_t{1}, catalog.saved.size());  // 닫힌 공간 → 자동 저장
+    // 탐사(mapping) → 닫힌 공간이라 자동 저장 → 저장한 지도를 불러와 위치 추정(localization) 으로
+    CHECK((catalog.modes == std::vector<std::string>{"mapping", "localization"}));
+    CHECK_EQ(std::size_t{1}, catalog.saved.size());
+    CHECK_EQ(std::size_t{1}, catalog.loaded.size());
+    if (!catalog.saved.empty() && !catalog.loaded.empty()) CHECK_EQ(catalog.saved[0], catalog.loaded[0]);  // 방금 저장한 바로 그 지도
   }
   // 캔은 여러 번 봤어도 마커 하나 (가까운 같은 종류는 합친다), 페트는 따로
   const auto all = markers.markers();
@@ -880,39 +893,6 @@ SRF_TEST(object_marker_syncs_markers_inside_the_view_cone) {
   CHECK_EQ(std::size_t{2}, markers.markers().markers.size());
   see({});  // 이번에 아무것도 안 보인다: 콘 안의 것만 바로 지워진다
   CHECK_EQ(std::size_t{1}, markers.markers().markers.size());
-}
-
-// 지도의 빈 칸이 아닌 곳(벽 밖·벽 안·미지)에서 검출된 것은 마커로 만들지 않는다 (물체 마커는 지도에 저장된다)
-SRF_TEST(object_marker_ignores_detections_outside_free_space) {
-  srf::Context context;
-  srf::Node world(context, "world");
-  srf::msgs::OccupancyGrid grid;  // 2 x 2 m: 안쪽 1 x 1 m 만 빈 칸(0), 나머지는 벽(100)
-  grid.header = srf::msgs::Header{0.0, "map"};
-  grid.info.resolution = 0.05;
-  grid.info.width = 40;
-  grid.info.height = 40;
-  grid.info.origin.orientation.w = 1.0;
-  grid.data.assign(40 * 40, 100);
-  for (int j = 10; j < 30; ++j)
-    for (int i = 10; i < 30; ++i) grid.data[static_cast<std::size_t>(j) * 40 + i] = 0;
-  world.publish("map", grid, srf::QOS_LATCHED);
-  srf::nodes::MapMarker markers(context, "map_marker");
-  srf_recycling_ws::ObjectMarkers object_markers(context);
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  srf::Json seen = srf::Json::object();
-  seen["stamp"] = world.now();
-  seen["objects"] = srf::Json::array();
-  seen["objects"].push(J(R"({"category":"can","label":"inside","map_xyz":[1.0,1.0,0.05]})"));    // 빈 칸
-  seen["objects"].push(J(R"({"category":"can","label":"wall","map_xyz":[0.1,1.0,0.05]})"));      // 벽 안
-  seen["objects"].push(J(R"({"category":"can","label":"outside","map_xyz":[5.0,5.0,0.05]})"));   // 지도 밖
-  observe(context, seen);
-  std::this_thread::sleep_for(std::chrono::milliseconds(300));
-  const auto all = markers.markers();
-  CHECK_EQ(std::size_t{1}, all.markers.size());
-  if (!all.markers.empty()) {
-    CHECK_NEAR(1.0, all.markers[0].pose.position.x, 1e-6);
-    CHECK(all.markers[0].persistent);
-  }
 }
 
 // 같은 자리를 VLM 이 캔·기타·불명으로 오가며 말해도 마커는 하나, 종류는 많이 본 쪽

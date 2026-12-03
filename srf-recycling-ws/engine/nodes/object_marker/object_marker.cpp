@@ -56,11 +56,6 @@ ObjectMarkers::ObjectMarkers(srf::Context& context, Camera camera, std::map<std:
       return;
     }
   }, srf::QOS_LATCHED);
-  map_subscription_ = subscribe<srf::msgs::OccupancyGrid>("map", [this](const srf::msgs::OccupancyGrid& m) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    map_ = m;
-    map_seen_ = m.info.width > 0 && m.info.height > 0;
-  }, srf::QOS_LATCHED);
   markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) { on_markers(m); },
                                                            srf::QOS_LATCHED);
   worker_ = std::thread([this] {
@@ -198,16 +193,6 @@ srf::msgs::MapMarker ObjectMarkers::marker_of(const Track& track) const {
   return marker;
 }
 
-bool ObjectMarkers::free_at(double x, double y) const {
-  if (!map_seen_) return true;
-  const double r = map_.info.resolution;
-  if (!(r > 0.0)) return true;
-  const int i = static_cast<int>(std::floor((x - map_.info.origin.position.x) / r));
-  const int j = static_cast<int>(std::floor((y - map_.info.origin.position.y) / r));
-  if (i < 0 || j < 0 || i >= static_cast<int>(map_.info.width) || j >= static_cast<int>(map_.info.height)) return false;
-  return map_.data[static_cast<std::size_t>(j) * map_.info.width + static_cast<std::size_t>(i)] == 0;
-}
-
 void ObjectMarkers::on_objects(const srf::Json& message) {
   if (!message.is_object()) return;
   // 오래된 (래치로 다시 온) 관찰은 버린다
@@ -233,7 +218,6 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
       const auto& p = object["map_xyz"].as_array();
       if (p.size() != 3) continue;  // map 좌표가 아직 없다 (SLAM 이 막 시작)
       const double x = p[0].as_double(), y = p[1].as_double(), z = p[2].as_double();
-      if (!free_at(x, y)) continue;  // 벽 안·지도 밖에서 검출된 것은 믿지 않는다
       const std::string category = object["category"].as_string("unknown");
       std::size_t best = tracks_.size();
       double best_distance = merge_radius_.value();

@@ -15,11 +15,16 @@
 import argparse
 from pathlib import Path
 
+import sys
+
 import numpy as np
 import onnxruntime as ort
 import smol
 import torch
 from transformers import AutoConfig, AutoProcessor, DynamicCache
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "common"))
+import devices  # noqa: E402  (ml/common/devices.py: cuda → gpu → cpu 폴백)
 
 
 class VisionEncoder(torch.nn.Module):

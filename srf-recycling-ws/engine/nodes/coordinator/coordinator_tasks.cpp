@@ -213,6 +213,23 @@ Coordinator::Outcome Coordinator::explore(Job& job) {
     notify(job, saved.ok ? "탐사 끝: 지도 '" + saved.detail["name"].as_string() + "' 와 마커 " + std::to_string(marker_count()) + "개 저장"
                     : "탐사는 끝났는데 지도 저장에 실패했다",
            saved.ok ? "success" : "alarm");
+    if (saved.ok) {  // 방금 만든 지도로 위치를 잡는다 (map_catalog 가 불러오면서 SLAM 을 localization 으로 바꾼다)
+      report(job, "progress", make({{"explore", "saved"}, {"map", saved.detail["name"]}}));
+      try {
+        srf::msgs::nav2::LoadMapRequest load;
+        load.map_url = saved.detail["name"].as_string();
+        const auto loaded = context().services().call<srf::msgs::nav2::LoadMapRequest, srf::msgs::nav2::LoadMapResponse>("map_catalog/load_map", load);
+        detail["localization"] = loaded.result == srf::msgs::nav2::LoadMapResponse::RESULT_SUCCESS;
+        if (loaded.result == srf::msgs::nav2::LoadMapResponse::RESULT_SUCCESS) {
+          report(job, "progress", make({{"explore", "localizing"}, {"map", saved.detail["name"]}}));
+          notify(job, "지도 '" + saved.detail["name"].as_string() + "' 를 불러와 위치 추정(localization)으로 바꿨어요", "success");
+        } else {
+          notify(job, "지도 '" + saved.detail["name"].as_string() + "' 를 저장은 했는데 불러오지 못했다", "alarm");
+        }
+      } catch (const std::exception& error) {
+        notify(job, std::string("저장한 지도를 불러오지 못했다: ") + error.what(), "alarm");
+      }
+    }
   }
   detail["answer"] = "탐사 끝: 본 것 " + std::to_string(marker_count()) + "개";
   return {explored["ok"].as_bool(), explored["reason"].as_string(), detail};
