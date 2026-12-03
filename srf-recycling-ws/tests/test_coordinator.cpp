@@ -1356,7 +1356,8 @@ SRF_TEST(object_marker_prefers_same_kind_track) {
   observe(context, one("can", 1.01));  // 같은 종류가 다시 보이면 그 트랙으로
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   CHECK_EQ(std::size_t{2}, markers.markers().markers.size());
-  const auto* can = srf::nodes::find_marker(markers.markers(), "seen_can_1");
+  const auto all = markers.markers();
+  const auto* can = srf::nodes::find_marker(all, "seen_can_1");
   CHECK(can != nullptr && srf::nodes::marker_property_number(can->properties, "seen").value_or(0) >= 2);
 }
 
