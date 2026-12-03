@@ -193,6 +193,9 @@ srf::msgs::MapMarker ObjectMarkers::marker_of(const Track& track) const {
   return marker;
 }
 
+// 다른 종류의 트랙과 합치는 반경 (m). merge_radius 는 Pi 바닥 투영 오차 때문에 0.22 m 까지 넓지만, 다른 종류는 이만큼 붙어 있어야만 같은 물체로 본다
+constexpr double kOtherKindRadius = 0.05;
+
 void ObjectMarkers::on_objects(const srf::Json& message) {
   if (!message.is_object()) return;
   // 오래된 (래치로 다시 온) 관찰은 버린다
@@ -219,16 +222,26 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
       if (p.size() != 3) continue;  // map 좌표가 아직 없다 (SLAM 이 막 시작)
       const double x = p[0].as_double(), y = p[1].as_double(), z = p[2].as_double();
       const std::string category = object["category"].as_string("unknown");
+      // 검출기 v11 은 회수통 (bin) 과 AprilTag (tag) 도 본다. 이것들은 지도에 고정 마커가 있어 움직이는 물체 마커 (seen_*) 로 만들지 않는다
+      if (category == "bin" || category == "tag") continue;
+      // 같은 종류의 트랙이 가까이 있으면 그것에 (검출기의 종류는 안정적이다). 다른 종류와는 훨씬 좁은 반경에서만 합친다 (VLM 이 캔·기타를 오가던 때의 흔들림),
+      // 그래야 붙어 놓인 캔·종이가 서로의 트랙을 가로채지 않는다.
       std::size_t best = tracks_.size();
       double best_distance = merge_radius_.value();
+      std::size_t best_other = tracks_.size();
+      double best_other_distance = std::min(merge_radius_.value(), kOtherKindRadius);
       for (std::size_t i = 0; i < tracks_.size(); ++i) {
         if (!tracks_[i].fixture.empty()) continue;  // 물체는 시설과 합치지 않는다
+        if (matched[i]) continue;  // 이번 관찰에서 이미 다른 검출이 가져간 트랙: 한 장면의 서로 다른 검출은 다른 물체다
         const double d = std::hypot(tracks_[i].x - x, tracks_[i].y - y);
-        if (d < best_distance) {
-          best_distance = d;
-          best = i;
+        if (top_category(tracks_[i]) == category) {
+          if (d < best_distance) { best_distance = d; best = i; }
+        } else if (d < best_other_distance) {
+          best_other_distance = d;
+          best_other = i;
         }
       }
+      if (best == tracks_.size()) best = best_other;
       if (best == tracks_.size()) {
         Track track;
         track.name = "seen_" + category + "_" + std::to_string(next_++);
