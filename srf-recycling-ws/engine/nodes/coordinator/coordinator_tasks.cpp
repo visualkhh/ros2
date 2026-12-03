@@ -1,5 +1,6 @@
 // direct task: 모델 없이 coordinator 가 바로 실행한다
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <ctime>
 #include <thread>
@@ -107,15 +108,11 @@ Coordinator::Outcome Coordinator::explore(Job& job) {
     return {false, std::string("map_catalog 없음: ") + error.what(), {}};
   }
   report(job, "progress", make({{"explore", "mapping"}}));
-  {  // 탐사를 시작한 자리 = 출발 위치. 지도에 없으면 기억해 둔다 ("처음 위치로 와" 가 갈 곳)
-    bool has_start = false;
-    {
-      std::lock_guard<std::mutex> lock(state_mutex_);
-      has_start = std::any_of(markers_.markers.begin(), markers_.markers.end(), [](const auto& m) {
-        return srf::nodes::marker_property(m.properties, "role").value_or("") == "start";
-      });
-    }
-    if (!has_start) (void)remember_place(job, "", "start");
+  // 탐사를 시작한 자리 = 새 지도의 출발 위치 ("처음 위치로 와" 가 갈 곳). 새 SLAM 좌표계라 옛 지도의 start 마커 (옛 좌표) 는 맞지 않는다: 항상 새로 기억한다 (옛 start 는 role 을 뗀다)
+  // (새 SLAM 의 map TF 는 시작 직후 잠깐 없다 — 생길 때까지 몇 초 다시 해 본다. 못 하면 옛 start 마커가 남아 좌표가 어긋난다)
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    if (remember_place(job, "", "start").ok) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
   }
   using RunHandle = std::shared_ptr<srf::ClientGoalHandle<srf::msgs::String, srf::msgs::String, srf::msgs::String>>;
   RunHandle run;
@@ -223,6 +220,10 @@ Coordinator::Outcome Coordinator::explore(Job& job) {
         if (loaded.result == srf::msgs::nav2::LoadMapResponse::RESULT_SUCCESS) {
           report(job, "progress", make({{"explore", "localizing"}, {"map", saved.detail["name"]}}));
           notify(job, "지도 '" + saved.detail["name"].as_string() + "' 를 불러와 위치 추정(localization)으로 바꿨어요", "success");
+          // 탐사가 끝난 자리에서 처음 위치(출발 위치)로 돌아온다. 못 가도 탐사 결과는 그대로다.
+          const Outcome back = navigate(job, "start");
+          detail["returned"] = back.ok;
+          notify(job, back.ok ? "출발 위치로 돌아왔어요" : "출발 위치로 못 돌아왔다: " + back.error, back.ok ? "success" : "alarm");
         } else {
           notify(job, "지도 '" + saved.detail["name"].as_string() + "' 를 저장은 했는데 불러오지 못했다", "alarm");
         }
