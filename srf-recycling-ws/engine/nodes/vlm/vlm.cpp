@@ -644,7 +644,7 @@ srf::Json Vlm::observation(const srf::msgs::Image& image) {
       if (item["state"].as_string() == "held") held = item["category"].as_string();
     }
     out["holding"] = held;
-    for (const auto& b : (*doc)["cell"]["bins"].as_array()) {
+    for (const auto& b : (*doc)["bins"].as_array()) {
       const std::string bin = "bin_" + b["bin"].as_string();
       bins[bin]["capacity"] = b["capacity"].as_int(5);
       bins[bin]["count"] = b["count"].as_int();

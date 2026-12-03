@@ -277,7 +277,6 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     simulator/panels/camera_panel.cpp
     simulator/view/recycling_view.cpp
     simulator/view/gpu_recycling_view.cpp
-    simulator/panels/cell_panel.cpp
     engine/engine.cpp
     engine/nodes/robot_status/robot_status.cpp
       engine/nodes/llm/llm.cpp
@@ -359,6 +358,9 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
         INSTALL_RPATH "${ONNXRUNTIME_LIBRARY_DIR}")
     endif()
   endif()
+
+  # 데이터 수집기 (Qt): 로봇을 스텝으로 움직이며 D435 color/depth + Pi color 저장.
+  add_subdirectory(data-maker data_maker_build)
 endif()
 
 option(SRF_RECYCLING_WS_BUILD_TESTS "Build srf_recycling_ws tests" ON)

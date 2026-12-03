@@ -574,7 +574,7 @@ void RecyclingWorld::update() {
       case CellAction::DumpSupply: {
         std::vector<Category> list;
         const std::array<Category, 3> kinds{Category::Can, Category::Pet, Category::Paper};
-        for (int i = 0; i < scene_.supply_items; ++i) {
+        for (int i = 0; i < 4; ++i) {
           list.push_back(kinds[std::uniform_int_distribution<std::size_t>(0, 2)(supply_rng_)]);
         }
         place_items(list, supply_rng_);
@@ -612,21 +612,7 @@ void RecyclingWorld::update() {
   }
   pending_.clear();
 
-  // 2) 자동 요청: 바구니가 차면 비우기, 매트가 (물품이 있다가) 비면 공급
-  if (scene_.auto_empty) {
-    for (const auto& status : bin_status()) {
-      if (status.full && !status.requested) {
-        request_empty(status.category);
-      }
-    }
-  }
-  const bool has = mat_has_items();
-  if (scene_.auto_supply && mat_had_items_ && !has) {
-    request_supply();  // 있다가 비는 순간 한 번 (처음부터 빈 '부재' 장면은 공급하지 않는다)
-  }
-  mat_had_items_ = has;
-
-  // 3) 다음 작업
+  // 2) 다음 작업
   start_next_job();
 }
 
@@ -695,23 +681,15 @@ std::string RecyclingWorld::truth_json(double time) const {
   }
   out << "],\"robot\":" << robot_json << ",\"summary\":{\"total\":" << items().size() << ",\"correct\":" << correct << ",\"wrong\":" << wrong
       << ",\"dropped\":" << dropped << ",\"held\":" << held << ",\"remaining\":" << remaining << "}";
-  // 협동 작업 상태: 바구니 채움, 셀 담당 작업자, 대기 작업, 수거 누계
-  out << ",\"cell\":{\"operator\":\"" << cell_state_ << "\",\"queue\":" << jobs_.size() + (current_job_ ? 1 : 0)
-      << ",\"supplies\":" << supplies_ << ",\"bins\":[";
+  // 바구니 채움 (VLM·규칙 정책이 쓴다)
+  out << "],\"bins\":[";
   bool first_bin = true;
   for (const auto& status : bin_status()) {
     out << (first_bin ? "" : ",") << "{\"bin\":\"" << category_name(status.category) << "\",\"count\":" << status.count
-        << ",\"capacity\":" << status.capacity << ",\"full\":" << (status.full ? "true" : "false")
-        << ",\"requested\":" << (status.requested ? "true" : "false") << "}";
+        << ",\"capacity\":" << status.capacity << ",\"full\":" << (status.full ? "true" : "false") << "}";
     first_bin = false;
   }
-  out << "],\"collected\":{";
-  bool first_kind = true;
-  for (const auto& [category, n] : collected_) {
-    out << (first_kind ? "" : ",") << "\"" << category_name(category) << "\":" << n;
-    first_kind = false;
-  }
-  out << "}}}";
+  out << "]}";
   return out.str();
 }
 

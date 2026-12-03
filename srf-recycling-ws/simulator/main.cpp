@@ -46,7 +46,6 @@
 #include "hardwares/realsense/simulator_realsense.hpp"
 #include "world/recycling_world.hpp"
 #include "view/recycling_view.hpp"
-#include "panels/cell_panel.hpp"
 
 #ifndef SRF_RECYCLING_WS_URDF_PATH
 #define SRF_RECYCLING_WS_URDF_PATH "engine/description/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf"
@@ -135,8 +134,7 @@ int main(int argc, char** argv) {
     std::cout << "usage: srf_recycling_ws_simulator [--port 9000] [--duration SEC] [--seed N]\n"
                  "         [--scene normal|multi|ambiguous|absent] [--target can|pet|paper] [--items N]\n"
                  "         [--distractors N] [--people 0-4] [--forklifts 0-1] [--lying-ratio 0~1] [--obstacles N]\n"
-                 "         [--no-auto-supply] [--no-auto-empty] [--bin-capacity 5] [--supply-items 4]\n"
-                 "  협동 작업: recycling/request 서비스 (String JSON {\"action\":\"supply\"} | {\"action\":\"empty\",\"bin\":\"can\"})\n"
+                 "         [--bin-capacity 5]\n"
                  "         [--camera 424x240] [--no-noise] [--slam] [--arm] [--screenshot PATH] [--headless]\n"
                  "         [--speed 1.0]   (실시간 배속: 0=일시정지, 2=두 배. 창의 << | > >> 로도 바꾼다)\n"
                  "         [--map NAME | --no-map]   (기본: 마지막 지도, 없으면 recycling_facility. 지도 마커·구역·시작 위치도)\n"
@@ -182,10 +180,7 @@ int main(int argc, char** argv) {
     scene.obstacles = args.get("--obstacles", scene.obstacles);        // 장애물 상자 수 (-1 = seed 로 1~3)
     scene.people = args.get("--people", scene.people);
     scene.forklifts = args.get("--forklifts", scene.forklifts);
-    scene.auto_supply = !args.flag("--no-auto-supply");
-    scene.auto_empty = !args.flag("--no-auto-empty");
     scene.bin_capacity = args.get("--bin-capacity", scene.bin_capacity);
-    scene.supply_items = args.get("--supply-items", scene.supply_items);
     if (const auto size = args.numbers("--camera", 'x')) {
       if (size->size() != 2 || (*size)[0] <= 0 || (*size)[1] <= 0) {
         std::cerr << "--camera 는 WxH (예: 424x240)\n";
@@ -319,49 +314,6 @@ int main(int argc, char** argv) {
           deck_free.valid.store(false);
         }
       });
-  // 협동 작업: 스텝마다 셀 담당 작업자 동작·자동 요청 처리, 패널용 상태 복사 (0.2초마다).
-  srf_recycling_ws::sim::SharedCell shared_cell;
-  double cell_next = 0.0;
-  simulator.runner().add_listener([&shared_cell, &cell_next, robot_model](srf::simulator::World& current) {
-    auto& recycling = static_cast<srf_recycling_ws::sim::RecyclingWorld&>(current);
-    const auto tip = robot_model->tcp_world();  // 호출 버튼 누르기
-    recycling.touch(tip[0], tip[1], tip[2]);
-    recycling.update();
-    if (current.time() < cell_next) {
-      return;
-    }
-    cell_next = current.time() + 0.2;
-    srf_recycling_ws::sim::CellSnapshot snapshot;
-    snapshot.bins = recycling.bin_status();
-    snapshot.state = recycling.cell_state();
-    snapshot.supplies = recycling.supplies();
-    snapshot.collected = recycling.collected();
-    snapshot.auto_supply = recycling.scene().auto_supply;
-    snapshot.auto_empty = recycling.scene().auto_empty;
-    std::lock_guard<std::mutex> lock(shared_cell.mutex);
-    shared_cell.snapshot = std::move(snapshot);
-  });
-  ui_node.create_service<srf::msgs::String, srf::msgs::String>(
-      "recycling/request", [&simulator](const srf::msgs::String& request) {
-        // {"action":"supply"} | {"action":"empty","bin":"can|pet|paper"} — 셀 담당 작업자에게 일을 맡긴다
-        const srf::Json command = srf::Json::parse(request.data).value_or(srf::Json());
-        const std::string action = command["action"].as_string();
-        const bool supply = action == "supply";
-        std::optional<srf_recycling_ws::sim::Category> bin;
-        if (action == "empty") {
-          const std::string name = command["bin"].as_string();
-          if (name == "can" || name == "pet" || name == "paper") bin = srf_recycling_ws::sim::parse_category(name);
-        }
-        if (!supply && !bin) {
-          return srf::msgs::String{R"json({"ok":false,"error":"action은 supply 또는 empty(+bin: can|pet|paper)"})json"};
-        }
-        simulator.runner().post([supply, bin](srf::simulator::World& current) {
-          auto& recycling = static_cast<srf_recycling_ws::sim::RecyclingWorld&>(current);
-          supply ? recycling.request_supply() : recycling.request_empty(*bin);
-        });
-        return srf::msgs::String{R"({"ok":true})"};
-      });
-
   // 재활용 월드: 진실값(0.5초마다)과 재배치 서비스.
   TruthCache truth;
   simulator.runner().add_listener([&truth, &context](srf::simulator::World& current) {
@@ -400,7 +352,6 @@ int main(int argc, char** argv) {
           config.people = static_cast<int>(r["people"].as_int(config.people));
           config.forklifts = static_cast<int>(r["forklifts"].as_int(config.forklifts));
           config.bin_capacity = static_cast<int>(r["bin_capacity"].as_int(config.bin_capacity));
-          config.supply_items = static_cast<int>(r["supply_items"].as_int(config.supply_items));
           recycling.randomize(config);
           truth.next_time = 0.0;  // 다음 스텝에 진실값을 다시 만든다
         });
@@ -471,13 +422,6 @@ int main(int argc, char** argv) {
     std::lock_guard<std::mutex> lock(shared_scene.mutex);
     shared_scene.instances = std::move(instances);
   });
-  auto* cell_panel = new srf_recycling_ws::sim::CellPanel(
-      [&simulator](std::function<void(srf_recycling_ws::sim::RecyclingWorld&)> work) {
-        simulator.runner().post([work = std::move(work)](srf::simulator::World& current) {
-          work(static_cast<srf_recycling_ws::sim::RecyclingWorld&>(current));
-        });
-      },
-      shared_cell);
   auto* camera_view = new QLabel;
   camera_view->setMinimumSize(800, 600);
   camera_view->setAlignment(Qt::AlignCenter);
@@ -499,7 +443,7 @@ int main(int argc, char** argv) {
 
   std::atomic<double> target_speed{sim_speed};
   srf_recycling_ws::sim::RecyclingWindow window(shared_scene, simulator.snapshots(), ui_node, "cmd_vel_teleop",
-                                                {cell_panel, camera_panel, arm_panel}, camera_view,
+                                                {camera_panel, arm_panel}, camera_view,
                                                 [&simulator, &target_speed](double speed) {
                                                   target_speed.store(speed);
                                                   simulator.runner().set_speed(speed);

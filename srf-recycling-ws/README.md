@@ -36,23 +36,6 @@ SRF로 만드는 미션 워크스페이스. 로봇이 작업 영역의 캔·페�
 - 지게차 (`--forklifts`): 하역장 ↔ 적재장 왕복, 끝에서 포크를 올리고 내림, 앞에 사람·로봇이 있으면 멈춤.
 - 컨베이어 위 물품, 컨베이어 작업자.
 
-### 협동 작업 — 셀 담당 작업자 (파란 안전모)
-
-로봇 혼자가 아니라 사람과 같이 일하는 셀이다. 셀 북서쪽 구석(0.7, 5.5)에 대기하던 작업자가:
-
-| 일 | 언제 | 하는 것 |
-|---|---|---|
-| **공급** | 매트가 (물품이 있다가) 비면 자동, 또는 요청 | 하역장 마대에서 토트에 담아 → 매트 북쪽에서 붓는다 (`--supply-items`개 + 비대상 `--distractors`개) → 돌아온다 |
-| **비우기** | 바구니가 `--bin-capacity`(기본 5)개가 되면 자동, 또는 요청 | 바구니 앞에서 비워 → 종류별 대형 수거함(페트·종이·캔)에 붓고 → 돌아온다 |
-
-![작업자가 매트에 물품을 붓고 돌아간다](documents/images/cell_supply.png)
-
-- 칸막이 램프: 초록 여유 · 주황 하나 남음 · 빨강 꽉 참 · **파랑 깜빡임 = 작업자가 비우러 옴**. 칸막이 끝에 작업자 호출 패널
-- 진실 화면 오른쪽 **작업 셀 패널**: 공급 요청 · 캔/페트/종이 비우기 버튼, 자동 공급·비우기 켜고 끄기, 바구니 채움, 작업자 상태, 수거 누계
-- 서비스 `recycling/request` (String JSON): `{"action":"supply"}`, `{"action":"empty","bin":"can"}` — LLM·로봇 작업 관리자가 부른다 (실물에서는 작업자 호출 알림이 된다)
-- 작업자는 앞에 로봇이 있으면 기다린다. 로봇도 작업자를 장애물로 보고 피해야 한다 (협동 안전)
-- 옵션: `--no-auto-supply`, `--no-auto-empty`, `--bin-capacity N`, `--supply-items N`. 진실값 JSON의 `cell`에 바구니 채움·작업자 상태·대기 작업·공급 횟수·수거 누계
-
 ### 지도와 지도 마커 · 구역
 
 시뮬레이터는 시작할 때 `artifacts/maps/recycling_facility`(지도 + `markers.yaml`)를 불러오고 시작 위치를 알려 준다 (`--map NAME`, `--no-map`, `--slam`이면 새로 만든다). 이 지도는 **시뮬레이터 진실 지도**(벽·설비를 5 cm로) — 연습용이다. 실물은 SLAM으로 만든다.
@@ -62,7 +45,6 @@ SRF로 만드는 미션 워크스페이스. 로봇이 작업 영역의 캔·페�
 | `robot_home` | 로봇 시작 위치 |
 | `work_mat`, `work_mat_approach` | 작업 매트, 로봇이 매트를 마주 보고 설 자리 |
 | `bin_can`·`bin_pet`·`bin_paper` (+ `_approach`) | 바구니 (properties: category, capacity), 그 앞에 설 자리 |
-| `operator_idle`, `supply_pickup` | 셀 담당 작업자 대기·하역장 집는 곳 |
 
 | 구역 | kind | 효과 |
 |---|---|---|
@@ -136,6 +118,18 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 ```
 
 로봇 자세·팔 관절·시드를 바꿔 여러 장을 만들면 VLM/VLA 데이터로도 쓸 수 있다.
+
+## 데이터 수집 (data-maker)
+
+학습용 사진·깊이를 모으는 Qt 앱. 로봇을 정해진 스텝(전진 → 로봇 좌/우 → stow 좌/우 → 팔 올리기 → 올려 좌/우 → 물건 좌/우 → 낮은 좌/우 → 앞아래 좌/우)으로
+조금씩 움직이며 **D435 color·depth** 와 **Pi camera color** 를 파일로 저장한다.
+
+```bash
+./build.sh data-maker
+./build-mac/srf_recycling_ws_data_maker --robot 127.0.0.1:9000 --out artifacts/data-maker
+```
+
+저장 형식·옵션·시뮬레이터 시험 명령은 [data-maker/README.md](data-maker/README.md) 에 있다.
 
 ## 머신러닝 (설계)
 

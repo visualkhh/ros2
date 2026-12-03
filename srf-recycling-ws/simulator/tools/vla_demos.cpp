@@ -895,7 +895,6 @@ int main(int argc, char** argv) {
     scene.distractors = static_cast<int>(u(rng) * 3);
     scene.people = static_cast<int>(u(rng) * 4);
     scene.forklifts = u(rng) < 0.5 ? 1 : 0;
-    scene.auto_supply = scene.auto_empty = false;
     scene.seed = seed * 7919U + static_cast<std::uint32_t>(e);
     world.randomize(scene);
 

@@ -292,7 +292,6 @@ int main(int argc, char** argv) {
     scene.forklifts = pick(0.6) ? 1 : 0;
     scene.lying_ratio = 0.2 + u(rng) * 0.6;
     scene.seed = seed * 100003U + static_cast<std::uint32_t>(sample);
-    scene.auto_supply = false;
     world.randomize(scene);
     const int warm = 0;  // 움직이는 것이 없다
     for (int i = 0; i < warm; ++i) {

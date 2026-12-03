@@ -147,11 +147,7 @@ struct SceneConfig {
   int distractors = 0;             // (쓰지 않는다) 비대상 물품은 없앴다
   int people = 0;                  // (쓰지 않는다) 미로에는 사람이 없다
   int forklifts = 0;               // (쓰지 않는다)
-  // 협동 작업 (셀 담당 작업자)
-  bool auto_supply = false;        // 매트가 비면(물품이 있다가 다 치워지면) 하역장에서 새로 가져온다
-  bool auto_empty = false;         // 바구니가 차면 비운다
   int obstacles = -1;              // 임의로 놓이는 장애물(골판지 상자 벽) 수. -1 = seed 로 1~3개
-  int supply_items = 4;            // 한 번에 가져오는 물품 수 (+ distractors 비율대로 비대상)
   int bin_capacity = 5;            // 바구니가 "꽉 참"이 되는 개수
 };
 
@@ -281,10 +277,6 @@ class RecyclingWorld final : public srf::simulator::World {
   static constexpr double kButtonCap = 0.012;
   [[nodiscard]] double button_top() const { return layout_.call_panel_height + kButtonCap; }
   [[nodiscard]] int button_presses(const std::string& action) const;
-  void set_auto(bool supply, bool empty) {
-    scene_.auto_supply = supply;
-    scene_.auto_empty = empty;
-  }
   // 스텝마다 부른다 (시뮬레이션 스레드, World::step 뒤): 작업자 동작 처리, 자동 요청, 다음 작업 배정.
   void update();
   struct BinStatus {

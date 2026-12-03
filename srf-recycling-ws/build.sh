@@ -5,9 +5,10 @@
 #
 #   ./build.sh                 # 현재 머신에 맞는 전체 (Pi: robot+tools, PC: robot+tools+simulator+viz-web)
 #   ./build.sh robot           # srf_recycling_ws_real
-#   ./build.sh simulator       # srf_recycling_ws_simulator + snapshot + dataset + vla_demos (PC 전용, Qt)
+#   ./build.sh simulator       # srf_recycling_ws_simulator + snapshot + dataset + vla_demos + data_maker (PC 전용, Qt)
 #   ./build.sh tests           # srf_core_tests + srf_simulator_tests + srf_bag_tests + srf_recycling_ws_tests (+ srf CLI)
 #   ./build.sh viz-web         # srf_recycling_ws_viz_web (PC 전용, 로봇 9000에 접속)
+#   ./build.sh data-maker      # srf_recycling_ws_data_maker (PC 전용, Qt 데이터 수집기)
 #   ./build.sh tools           # srf 명령 (srf bag / srf topic) → $SRF_BUILD_DIR/tools/srf/srf
 #
 # 환경변수:
@@ -88,7 +89,15 @@ build_simulator() {
   require_qt
   echo "[build] srf_recycling_ws: srf_recycling_ws_simulator"
   configure_ws
-  cmake --build "$SRF_RECYCLING_WS_BUILD_DIR" -j"$jobs" --target srf_recycling_ws_simulator srf_recycling_ws_snapshot srf_recycling_ws_dataset srf_recycling_ws_vla_demos
+  cmake --build "$SRF_RECYCLING_WS_BUILD_DIR" -j"$jobs" --target srf_recycling_ws_simulator srf_recycling_ws_snapshot srf_recycling_ws_dataset srf_recycling_ws_vla_demos srf_recycling_ws_data_maker
+}
+
+build_data_maker() {
+  require_pc data-maker
+  require_qt
+  echo "[build] srf_recycling_ws: srf_recycling_ws_data_maker"
+  configure_ws
+  cmake --build "$SRF_RECYCLING_WS_BUILD_DIR" -j"$jobs" --target srf_recycling_ws_data_maker
 }
 
 build_tests() {
@@ -138,11 +147,12 @@ case "$target" in
     ;;
   robot) build_robot ;;
   simulator) build_simulator ;;
+  data-maker|data_maker) build_data_maker ;;
   tests) build_tests ;;
   viz-web|viz_web) build_viz_web ;;
   tools) build_tools ;;
   *)
-    echo "usage: $0 [all|robot|simulator|tests|viz-web|tools]" >&2
+    echo "usage: $0 [all|robot|simulator|tests|viz-web|data-maker|tools]" >&2
     exit 2
     ;;
 esac

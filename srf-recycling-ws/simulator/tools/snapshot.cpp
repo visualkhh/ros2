@@ -44,7 +44,6 @@ int main(int argc, char** argv) {
   QGuiApplication application(argc, argv);
   SceneConfig scene;
   double run_seconds = 0.0;   // 월드를 이만큼 돌린 뒤 찍는다 (작업자·지게차가 움직인다)
-  std::string request;        // supply | empty:can|pet|paper — 시작할 때 셀 담당 작업자에게 맡긴다
   std::string export_map;     // 진실 지도 + 기본 마커를 이 폴더에 (map.yaml, map.pgm, markers.yaml)
   std::string out_dir = "snapshot";
   std::string urdf = SRF_RECYCLING_WS_URDF_PATH;
@@ -56,7 +55,7 @@ int main(int argc, char** argv) {
   const auto print_usage = [&] {
     std::printf("usage: %s [--seed N] [--scene normal|multi|ambiguous|absent] [--target can|pet|paper]\n"
                   "          [--items N] [--distractors N] [--people 0-4] [--forklifts 0-1] [--out DIR]\n"
-                  "          [--run SEC] [--request supply|empty:can|pet|paper] [--export-map DIR] [--size W,H] [--robot X,Y,YAW] [--arm J1,J2,J3,J4[,GRIP]]\n"
+                  "          [--run SEC] [--export-map DIR] [--size W,H] [--robot X,Y,YAW] [--arm J1,J2,J3,J4[,GRIP]]\n"
                   "  --robot 기본: 작업 영역 중심에서 0.55 m 앞에서 작업 영역을 본다\n", argv[0]);
   };
   if (args.help()) {
@@ -73,7 +72,6 @@ int main(int argc, char** argv) {
     scene.forklifts = args.get("--forklifts", scene.forklifts);
     out_dir = args.get("--out", out_dir);
     run_seconds = args.get("--run", run_seconds);
-    request = args.get("--request", request);
     export_map = args.get("--export-map", export_map);
     if (const auto v = args.numbers("--size"); v && v->size() >= 2) {
       width = static_cast<int>((*v)[0]);
@@ -102,11 +100,6 @@ int main(int argc, char** argv) {
     srf::nodes::save_markers(world.default_markers(), (std::filesystem::path(export_map) / "markers.yaml").string());
     std::printf("exported %s/{map.yaml,map.pgm,markers.yaml}\n", export_map.c_str());
     return 0;
-  }
-  if (request == "supply") {
-    world.request_supply();
-  } else if (request.rfind("empty:", 0) == 0) {
-    if (const auto bin = parse_category(request.substr(6))) world.request_empty(*bin);
   }
   for (int i = 0; i < static_cast<int>(run_seconds / 0.01); ++i) {
     world.step(0.01);
