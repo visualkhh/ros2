@@ -223,9 +223,9 @@ void register_prompt_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
   }
 }
 
-// LLM/VLM/VLA 모델 목록·선택은 각 노드의 */models, */model 서비스가 처리한다 (노드는 서버에 그대로 전한다).
+// LLM/VLM/VLA/Detect 모델 목록·선택은 각 노드의 */models, */model 서비스가 처리한다 (노드는 서버에 그대로 전한다).
 void register_ai_model_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
-  for (const char* service : {"llm/models", "vlm/models", "vla/models"}) {
+  for (const char* service : {"llm/models", "vlm/models", "vla/models", "detect/models"}) {
     rpc.add(service, [&context, name = std::string(service)](const srf::Json&,
                                                              const srf::viz_web::WebRpc::Notify&) -> srf::Json {
       try {
@@ -240,7 +240,7 @@ void register_ai_model_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
       }
     });
   }
-  for (const char* service : {"llm/model", "vlm/model", "vla/model"}) {
+  for (const char* service : {"llm/model", "vlm/model", "vla/model", "detect/model"}) {
     rpc.add(service, [&context, name = std::string(service)](const srf::Json& params,
                                                              const srf::viz_web::WebRpc::Notify&) -> srf::Json {
       try {

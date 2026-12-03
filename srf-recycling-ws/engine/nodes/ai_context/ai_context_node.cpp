@@ -64,7 +64,7 @@ std::string health_url(const std::string& url) {
   const std::size_t slash = base.rfind('/');
   if (slash != std::string::npos) {
     const std::string tail = base.substr(slash);
-    if (tail == "/query" || tail == "/plan" || tail == "/act") {  // vlm /query, vla /act
+    if (tail == "/query" || tail == "/plan" || tail == "/act" || tail == "/detect") {  // vlm /query, vla /act, detect /detect
       return base.substr(0, slash) + "/health";
     }
   }
