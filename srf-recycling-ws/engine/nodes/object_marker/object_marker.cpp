@@ -24,6 +24,19 @@ ObjectMarkers::ObjectMarkers(srf::Context& context, Camera camera, std::map<std:
       merge_radius_(declare_parameter<double>("merge_radius", 0.15, [](double v) { return v > 0.0; })),
       max_missed_(declare_parameter<double>("max_missed", 3.0, [](double v) { return v >= 1.0; })) {
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
+  // 새 지역에서 처음부터 (탐사로 SLAM 을 새로 시작할 때): 내가 만든 마커를 전부 지운다. 사람이 만든 마커는 건드리지 않는다.
+  create_service<srf::msgs::String, srf::msgs::Bool>("object_marker/clear", [this](const srf::msgs::String&) {
+    std::vector<std::string> removed;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      for (const auto& t : tracks_) add_removed(removed, t);
+      tracks_.clear();
+      foreign_.clear();
+    }
+    for (const auto& name : removed) remove_later(name);
+    logger().info("ObjectMarkers: 마커 %zu 개 지움 (새 지역)", removed.size());
+    return srf::msgs::Bool{true};
+  });
   create_service<srf::msgs::String, srf::msgs::Bool>("object_marker/observe", [this](const srf::msgs::String& m) {
     on_objects(srf::Json::parse(m.data).value_or(srf::Json()));
     return srf::msgs::Bool{true};
@@ -42,6 +55,11 @@ ObjectMarkers::ObjectMarkers(srf::Context& context, Camera camera, std::map<std:
       fov_ = fov;
       return;
     }
+  }, srf::QOS_LATCHED);
+  map_subscription_ = subscribe<srf::msgs::OccupancyGrid>("map", [this](const srf::msgs::OccupancyGrid& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    map_ = m;
+    map_seen_ = m.info.width > 0 && m.info.height > 0;
   }, srf::QOS_LATCHED);
   markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) { on_markers(m); },
                                                            srf::QOS_LATCHED);
@@ -176,8 +194,18 @@ srf::msgs::MapMarker ObjectMarkers::marker_of(const Track& track) const {
   marker.scale = size_of(track);
   marker.properties = {{"category", top_category(track)}, {"label", track.label}, {"seen", std::to_string(track.count)}};
   marker.owner = "object_marker";
-  marker.persistent = true;  // 마지막으로 본 자리를 지도에 남긴다 (다시 갔을 때 없으면 그때 지운다)
+  marker.persistent = true;  // 마지막으로 본 자리를 지도에 남긴다. 다음에 그 공간을 보면 (화각 콘 안) 이번 관찰로 갱신하거나 지운다
   return marker;
+}
+
+bool ObjectMarkers::free_at(double x, double y) const {
+  if (!map_seen_) return true;
+  const double r = map_.info.resolution;
+  if (!(r > 0.0)) return true;
+  const int i = static_cast<int>(std::floor((x - map_.info.origin.position.x) / r));
+  const int j = static_cast<int>(std::floor((y - map_.info.origin.position.y) / r));
+  if (i < 0 || j < 0 || i >= static_cast<int>(map_.info.width) || j >= static_cast<int>(map_.info.height)) return false;
+  return map_.data[static_cast<std::size_t>(j) * map_.info.width + static_cast<std::size_t>(i)] == 0;
 }
 
 void ObjectMarkers::on_objects(const srf::Json& message) {
@@ -205,6 +233,7 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
       const auto& p = object["map_xyz"].as_array();
       if (p.size() != 3) continue;  // map 좌표가 아직 없다 (SLAM 이 막 시작)
       const double x = p[0].as_double(), y = p[1].as_double(), z = p[2].as_double();
+      if (!free_at(x, y)) continue;  // 벽 안·지도 밖에서 검출된 것은 믿지 않는다
       const std::string category = object["category"].as_string("unknown");
       std::size_t best = tracks_.size();
       double best_distance = merge_radius_.value();
@@ -315,12 +344,18 @@ void ObjectMarkers::on_objects(const srf::Json& message) {
   }
   for (const auto& name : removed) {
     remove_later(name);
-    publish<srf::msgs::String>("object_marker/event", srf::msgs::String{"마커 " + name + " 삭제: 그 자리를 다시 봤는데 없다"});
-    logger().info("ObjectMarkers: %s 삭제 (그 자리를 %d 번 다시 봤는데 없다)", name.c_str(), static_cast<int>(max_missed_.value()));
+    // 화각 콘 (camera/fov) 이 있으면 콘 안의 마커는 이번 관찰에 없으면 바로 지운다 (1 번). 없으면 max_missed 번 연속 못 봐야 한다.
+    int limit = static_cast<int>(max_missed_.value());
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (fov_.valid) limit = 1;
+    }
+    publish<srf::msgs::String>("object_marker/event", srf::msgs::String{"마커 " + name + " 삭제: 보이는 공간(화각)인데 그 자리에 없다"});
+    logger().info("ObjectMarkers: %s 삭제 (그 자리를 %d 번 봤는데 없다)", name.c_str(), limit);
   }
 }
 
-// 지도가 바뀌었다: 내가 만든 (owner=object_marker 필드) dynamic 마커만 이어받고, 남이 만든 것은 건드리지 않는다. 불러온 것은 이어받고, 사람이 지운 (더는 없는) 마커는 추적을 그만둔다
+// 지도가 바뀌었다: 내가 만든 (owner=object_marker 필드) dynamic 마커는 이어받고 (옛날에 본 것이라 오늘은 달라져 있을 수 있다: 그 공간이 화각 콘에 들어오면 이번 관찰이 정답이다), 남이 만든 것은 건드리지 않는다. 사람이 지운 (더는 없는) 마커는 추적을 그만둔다
 void ObjectMarkers::on_markers(const srf::msgs::MapMarkers& markers) {
   std::lock_guard<std::mutex> lock(mutex_);
   foreign_.clear();

@@ -78,6 +78,22 @@ SRF_TEST(recycling_items_inside_work_area_without_overlap) {
   }
 }
 
+// 회수통 앞은 열려 있다: 입구 턱(2.5 cm)은 라이다(12.2 cm)보다 낮아 라이다가 지나치고, 충돌에는 쓰인다
+SRF_TEST(recycling_bin_front_lip_does_not_block_lidar) {
+  RecyclingWorld world;
+  const BinSpec& bin = world.layout().bins[0];
+  const double from_x = bin.x - 0.6;  // 입구 앞 60 cm, 통 한가운데를 정면으로 본다
+  const double front_face = bin.x - bin.inner_x / 2 - bin.wall;  // 턱의 바깥 면
+  const double back_face = bin.x + bin.inner_x / 2;              // 안쪽 뒷벽 안쪽 면
+  const double hit = world.ray_distance(from_x, bin.y, 0.0, 0.122);
+  CHECK(hit > back_face - from_x - 0.01);                     // 턱에서 멈추지 않고 뒷벽까지 간다
+  CHECK(hit < back_face - from_x + bin.wall * 2 + 0.01);
+  CHECK(hit > front_face - from_x + 0.05);
+  // 같은 자리에서 높이를 0 으로 주면 (낮은 물체까지 보는 레이) 턱도 라이다에 안 보인다 — 낮은 것은 충돌 벽으로만 남는다
+  const auto pushed = world.push_out(bin.x - bin.inner_x / 2 - bin.wall / 2, bin.y, 0.02);
+  CHECK(std::abs(pushed.first - (bin.x - bin.inner_x / 2 - bin.wall / 2)) > 1e-6);  // 턱은 충돌에는 그대로 쓰인다
+}
+
 SRF_TEST(recycling_judges_bins_and_drops) {
   RecyclingWorld world;
   world.randomize({Scene::Normal, Category::Can, 3, 3});

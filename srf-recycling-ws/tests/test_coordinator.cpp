@@ -789,6 +789,39 @@ SRF_TEST(coordinator_explore_maps_and_marks_what_vlm_sees) {
   CHECK(buzzer.played("success"));
 }
 
+// 탐사는 SLAM 을 새로 시작하니 옛 물체 마커를 먼저 전부 지운다 (사람이 만든 마커는 그대로)
+SRF_TEST(coordinator_explore_clears_old_object_markers_first) {
+  srf::Context context;
+  FakeLlm llm(context, R"([{"task":"explore"}])");
+  FakeMapCatalog catalog(context);
+  FakeExplorer explorer(context, 5);
+  FakeVlmDetect vlm(context);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::ObjectMarkers object_markers(context);
+  srf::msgs::MapMarkers before;
+  srf::msgs::MapMarker old;  // 이전 지도에서 본 물체 (이름만 맞으면 추적하지 않아도 owner 로 지워진다 → 추적도 시킨다)
+  old.name = "seen_can_99";
+  old.kind = "dynamic";
+  old.owner = "object_marker";
+  old.pose.position = {7.0, 7.0, 0.05};
+  old.pose.orientation.w = 1.0;
+  before.markers.push_back(old);
+  srf::msgs::MapMarker human;
+  human.name = "my_spot";
+  human.kind = "waypoint";
+  human.pose.position = {1.0, 1.0, 0.0};
+  human.pose.orientation.w = 1.0;
+  before.markers.push_back(human);
+  markers.upsert(before);
+  srf_recycling_ws::Coordinator coordinator(context, {{"explore.observe_period", 0.3}});
+  srf_recycling_ws::PromptInput prompt(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));  // ObjectMarkers 가 지도의 옛 마커를 이어받는다
+  const srf::Json status = run_prompt(context, "주변을 둘러보며 환경을 조사해");
+  CHECK_EQ(std::string("done"), status["stage"].as_string());
+  CHECK(srf::nodes::find_marker(markers.markers(), "seen_can_99") == nullptr);  // 옛 물체 마커는 지워졌다
+  CHECK(srf::nodes::find_marker(markers.markers(), "my_spot") != nullptr);       // 사람이 만든 것은 그대로
+}
+
 SRF_TEST(coordinator_explore_removes_marker_when_object_is_gone) {
   srf::Context context;
   srf::Node world(context, "world");
@@ -847,6 +880,39 @@ SRF_TEST(object_marker_syncs_markers_inside_the_view_cone) {
   CHECK_EQ(std::size_t{2}, markers.markers().markers.size());
   see({});  // 이번에 아무것도 안 보인다: 콘 안의 것만 바로 지워진다
   CHECK_EQ(std::size_t{1}, markers.markers().markers.size());
+}
+
+// 지도의 빈 칸이 아닌 곳(벽 밖·벽 안·미지)에서 검출된 것은 마커로 만들지 않는다 (물체 마커는 지도에 저장된다)
+SRF_TEST(object_marker_ignores_detections_outside_free_space) {
+  srf::Context context;
+  srf::Node world(context, "world");
+  srf::msgs::OccupancyGrid grid;  // 2 x 2 m: 안쪽 1 x 1 m 만 빈 칸(0), 나머지는 벽(100)
+  grid.header = srf::msgs::Header{0.0, "map"};
+  grid.info.resolution = 0.05;
+  grid.info.width = 40;
+  grid.info.height = 40;
+  grid.info.origin.orientation.w = 1.0;
+  grid.data.assign(40 * 40, 100);
+  for (int j = 10; j < 30; ++j)
+    for (int i = 10; i < 30; ++i) grid.data[static_cast<std::size_t>(j) * 40 + i] = 0;
+  world.publish("map", grid, srf::QOS_LATCHED);
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::ObjectMarkers object_markers(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  srf::Json seen = srf::Json::object();
+  seen["stamp"] = world.now();
+  seen["objects"] = srf::Json::array();
+  seen["objects"].push(J(R"({"category":"can","label":"inside","map_xyz":[1.0,1.0,0.05]})"));    // 빈 칸
+  seen["objects"].push(J(R"({"category":"can","label":"wall","map_xyz":[0.1,1.0,0.05]})"));      // 벽 안
+  seen["objects"].push(J(R"({"category":"can","label":"outside","map_xyz":[5.0,5.0,0.05]})"));   // 지도 밖
+  observe(context, seen);
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  const auto all = markers.markers();
+  CHECK_EQ(std::size_t{1}, all.markers.size());
+  if (!all.markers.empty()) {
+    CHECK_NEAR(1.0, all.markers[0].pose.position.x, 1e-6);
+    CHECK(all.markers[0].persistent);
+  }
 }
 
 // 같은 자리를 VLM 이 캔·기타·불명으로 오가며 말해도 마커는 하나, 종류는 많이 본 쪽

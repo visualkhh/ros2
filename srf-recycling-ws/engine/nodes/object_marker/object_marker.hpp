@@ -26,11 +26,13 @@ namespace srf_recycling_ws {
 //   vlm/objects 의 fixtures (바구니 bin_can·bin_pet·bin_paper, 매트 work_mat) 도 같은 이름의 마커 + <이름>_approach 접근 자세로 유지한다
 //     (kind drop/pick, owner=object_marker, dynamic=true). 자리가 바뀌면 따라가고, 지도에 원래 있던 같은 이름 마커는 건드리지 않는다.
 //     시설은 고정이라 사라졌다고 지우지 않는다 (자리가 바뀌면 같은 이름 마커가 따라간다).
-//   지도를 불러오면 그 안의 내 (owner=object_marker) dynamic 마커를 이어받는다 (다시 봤을 때 없으면 지울 수 있게). 사람이 지운 마커는 추적도 그만둔다.
+//   지도를 불러오면 그 안의 내 (owner=object_marker) dynamic 마커를 이어받는다. 옛날에 본 것이라 오늘은 달라져 있을 수 있으니, 그 공간이 화각 콘에
+//   들어오면 아래 동기화가 바로잡는다. 사람이 지운 마커는 추적도 그만둔다.
+//   지도(map)의 빈 칸이 아닌 곳 (벽 안·벽 밖·미지) 에서 검출된 것은 마커로 만들지 않는다 (Pi 바닥 투영이 벽 너머로 튈 때). 지도가 아직 없으면 검사하지 않는다.
 //   화각 콘 동기화: VLM 이 보는 카메라의 화각·거리를 latched 토픽 camera/fov 에서 받으면 (viz 가 그리는 콘과 같은 값), 콘 안의 마커는
 //   이번 관찰이 정답이다 — 이번에 검출된 것은 위치를 갱신하고 (이름은 유지) 검출되지 않은 것은 바로 지운다. 콘 밖은 건드리지 않는다.
 //   camera/fov 가 아직 없으면 위의 view_* 상수와 max_missed 번 연속 못 본 뒤 삭제로 대신한다.
-// service: object_marker/observe (String JSON → Bool)
+// service: object_marker/observe (String JSON → Bool) · object_marker/clear (내가 만든 마커를 전부 지운다: 탐사로 새 지도를 만들기 직전에 coordinator 가 부른다)
 // topic:   camera/fov · map_markers (구독) · service map_marker/upsert · map_marker/remove (호출)
 // param:   merge_radius (m, 0.15), max_missed (3: camera/fov 가 없을 때만 쓴다)
 class ObjectMarkers final : public srf::Node {
@@ -66,6 +68,7 @@ class ObjectMarkers final : public srf::Node {
     double slope_x = 0.0, slope_y = 0.0, range_m = 0.0;  // tan(반화각), 거리
   };
   void on_objects(const srf::Json& message);
+  [[nodiscard]] bool free_at(double x, double y) const;  // 지도의 빈 칸인가 (지도가 아직 없으면 true). mutex_ 를 쥔 채 부른다
   void on_markers(const srf::msgs::MapMarkers& markers);
   static std::string top_category(const Track& track);
   // 실제 물체 크기 (m, x·y·z) — 3D 뷰·카메라 박스용. 라벨(제품)이 있으면 그 치수, 없으면 종류의 대표 치수
@@ -90,6 +93,9 @@ class ObjectMarkers final : public srf::Node {
   std::unique_ptr<srf::TransformListener> tf_listener_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
   srf::Subscription<srf::msgs::String> fov_subscription_;
+  srf::Subscription<srf::msgs::OccupancyGrid> map_subscription_;
+  srf::msgs::OccupancyGrid map_;  // mutex_ 로 보호
+  bool map_seen_ = false;
   Fov fov_;  // mutex_ 로 보호
   std::mutex jobs_mutex_;
   std::condition_variable jobs_cv_;

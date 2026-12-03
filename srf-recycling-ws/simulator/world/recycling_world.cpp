@@ -158,7 +158,8 @@ RecyclingWorld::RecyclingWorld(RecyclingLayout layout) : layout_(std::move(layou
       add_wall(wall);
       add_box(wall.center_x, wall.center_y, wall.height / 2, wall.half_x * 2, wall.half_y * 2, wall.height, outside);
     }
-    const srf::simulator::Wall lip{bin.x - hx - wt / 2, bin.y, wt / 2, hy, bin.lip};  // 입구(앞) 낮은 턱
+    srf::simulator::Wall lip{bin.x - hx - wt / 2, bin.y, wt / 2, hy, bin.lip};  // 입구(앞) 낮은 턱
+    lip.lidar_visible = false;  // 라이다(12.2 cm)보다 낮다: 입구는 열려 있어 라이다가 안쪽 뒷벽까지 봐야 한다
     add_wall(lip);
     add_box(lip.center_x, lip.center_y, lip.height / 2, lip.half_x * 2, lip.half_y * 2, lip.height, outside);
     const render::Color dark{bin.color[0] * 0.92F, bin.color[1] * 0.92F, bin.color[2] * 0.92F};
@@ -612,9 +613,13 @@ srf::msgs::OccupancyGrid RecyclingWorld::truth_map(double resolution) const {
   for (std::uint32_t j = 0; j < grid.info.height; ++j) {
     for (std::uint32_t i = 0; i < grid.info.width; ++i) {
       const double x = -margin + (i + 0.5) * resolution, y = -margin + (j + 0.5) * resolution;
+      // 지도는 물체 없이 고정 구조물(미로 벽·기둥·수거함)만 담는다: 앞쪽 fixed_wall_count_ 개. 그 뒤는 장면마다 바뀌는 장애물 상자다.
+      // 벽(두께 1~2 cm)이 셀(5 cm)보다 얇아서 셀 중심 한 점만 보면 가로 벽이 통째로 빠진다 → 셀과 겹치면 점유로 칠한다.
       bool occupied = false;
-      for (const auto& w : walls()) {
-        if (std::abs(x - w.center_x) <= w.half_x && std::abs(y - w.center_y) <= w.half_y && w.height > 0.05) {
+      const double reach = resolution / 2 - 1e-6;
+      for (std::size_t k = 0; k < fixed_wall_count_ && k < walls().size(); ++k) {
+        const auto& w = walls()[k];
+        if (std::abs(x - w.center_x) <= w.half_x + reach && std::abs(y - w.center_y) <= w.half_y + reach && w.height > 0.05) {
           occupied = true;
           break;
         }

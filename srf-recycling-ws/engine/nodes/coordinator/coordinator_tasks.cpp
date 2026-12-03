@@ -94,6 +94,11 @@ Coordinator::Outcome Coordinator::explore(Job& job) {
   const double max_seconds = explore_max_seconds_.value();
   const double observe_period = explore_observe_period_.value();
   int rounds = 0, vlm_errors = 0;
+  try {  // 새 지도를 만드니 옛 지도에서 본 물체 마커는 의미가 없다: 완전히 새 지역처럼 처음부터 (object_marker 가 없는 구성이면 넘어간다)
+    (void)context().services().call<srf::msgs::String, srf::msgs::Bool>("object_marker/clear", srf::msgs::String{"{}"});
+    report(job, "progress", make({{"explore", "cleared"}}));
+  } catch (const std::exception&) {
+  }
   try {
     const auto ok = context().services().call<srf::msgs::String, srf::msgs::Bool>("map_catalog/set_slam_mode",
                                                                                  srf::msgs::String{"mapping"});

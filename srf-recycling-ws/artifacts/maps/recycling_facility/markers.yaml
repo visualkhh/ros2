@@ -82,24 +82,26 @@ markers:
   - name: seen_paper_208
     kind: dynamic
     frame_id: map
+    owner: object_marker
     position: [1.526019724, 0.02010694031, 0.07053621179]
     orientation: [0, 0, 0, 1]
     scale: [0.1, 0.1, 0.1]
-    properties: {category: paper, label: matcha_emong_190ml, seen: 4, owner: object_marker}
+    properties: {category: paper, label: matcha_emong_190ml, seen: 4}
   - name: seen_paper_209
     kind: dynamic
     frame_id: map
+    owner: object_marker
     position: [1.345227682, -0.05756580096, 0.09]
     orientation: [0, 0, 0, 1]
     scale: [0.1, 0.1, 0.1]
-    properties: {category: paper, label: matcha_emong_190ml, seen: 2, owner: object_marker}
+    properties: {category: paper, label: matcha_emong_190ml, seen: 2}
 zones:
   - name: robot_cell
     kind: info
     frame_id: map
+    owner: robot
     shape: polygon
     polygon: [[0.1, 0.1], [0.75, 0.1], [0.75, 0.9], [0.1, 0.9]]
-    properties: {owner: robot}
   - name: bins_slow
     kind: speed
     frame_id: map
