@@ -145,6 +145,10 @@ export function init(host) {
       .catch(() => {});
   host.registerTopic({ name: PI_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
       .catch(() => {});
+  // VLM 노드가 내는 토픽: 로봇이 이미 알리고 있으면 onTopic 은 구독하지 않고 표시만 하므로 (시뮬레이터가 먼저 떠 있을 때 박스·화각이 안 나왔다) 명시적으로 구독한다
+  for (const name of ['camera/fov', 'vlm/pi_objects', 'vlm/rs_objects']) {
+    host.registerTopic({ name, kind: 2, qos: 'latched', source: 'Camera' }).catch(() => {});
+  }
   const view = host.addView({ id: 'camera', title: 'Camera' });
   const root = element('div', 'camera-view');
   const toolbar = element('div', 'camera-toolbar');
