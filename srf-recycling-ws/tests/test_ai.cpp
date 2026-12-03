@@ -191,8 +191,8 @@ SRF_TEST(ai_inconsistent_rejects_steps_that_contradict_state) {
   CHECK(!inconsistent(J(R"({"step":"pick","category":"pet","bbox":[0,0,10,700]})"), empty, obs).has_value());
 }
 
-// 대상 고르기: ① 라이다에 걸린 (길을 막는) 물체 먼저 ② 같은 그룹에서는 그 종류 회수통에서 가까운 것 먼저 ③ 회수통 정보가 없으면 화면 아래 (로봇에 가까운) 것
-SRF_TEST(ai_rule_picks_lidar_blockers_first_then_nearest_to_bin) {
+// 대상 고르기: ① 라이다에 걸린 (길을 막는) 물체 먼저 ② 같은 그룹에서는 화면 아래 (로봇에 가까운) 것 먼저
+SRF_TEST(ai_rule_picks_lidar_blockers_first_then_nearest_to_robot) {
   using srf_recycling_ws::ai::rule_steps;
   const srf::Json task = J(R"({"task":"sort","target":"all"})");
   srf::Json obs = srf::Json::object();
@@ -202,18 +202,32 @@ SRF_TEST(ai_rule_picks_lidar_blockers_first_then_nearest_to_bin) {
     obs["objects"] = J(objects);
     return rule_steps(task, srf::Json::array(), obs).as_array()[0]["bbox"].as_array()[3].as_double();
   };
-  // ① 화면 아래 (가깝다) 이고 회수통에도 가까운 물체가 있어도, 라이다에 걸린 물체가 먼저
+  // ① 화면 아래 (가깝다) 인 물체가 있어도, 라이다에 걸린 물체가 먼저
   CHECK_NEAR(300.0, picked_bbox_bottom(
-      R"([{"category":"can","bbox":[0,0,10,900],"bin_distance":0.3,"lidar":false},{"category":"can","bbox":[0,0,10,300],"bin_distance":1.5,"lidar":true}])"), 1e-9);
-  // ② 둘 다 걸렸으면 회수통에서 가까운 것 (화면 아래 쪽이 아니어도)
-  CHECK_NEAR(300.0, picked_bbox_bottom(
-      R"([{"category":"can","bbox":[0,0,10,900],"bin_distance":1.2,"lidar":true},{"category":"can","bbox":[0,0,10,300],"bin_distance":0.6,"lidar":true}])"), 1e-9);
-  // 둘 다 안 걸렸어도 같은 기준: 회수통에서 가까운 것
-  CHECK_NEAR(300.0, picked_bbox_bottom(
-      R"([{"category":"pet","bbox":[0,0,10,900],"bin_distance":1.2},{"category":"pet","bbox":[0,0,10,300],"bin_distance":0.6}])"), 1e-9);
-  // ③ 회수통 거리가 없으면 화면 아래 (로봇에 가까운 것)
-  CHECK_NEAR(900.0, picked_bbox_bottom(R"([{"category":"can","bbox":[0,0,10,900]},{"category":"can","bbox":[0,0,10,300]}])"), 1e-9);
-  // 회수통 거리 차이가 2 cm 안쪽이면 같다고 보고 화면 아래 기준
+      R"([{"category":"can","bbox":[0,0,10,900],"lidar":false},{"category":"can","bbox":[0,0,10,300],"lidar":true}])"), 1e-9);
+  // ② 둘 다 걸렸으면 화면 아래 (로봇에 가까운) 것
+  CHECK_NEAR(700.0, picked_bbox_bottom(
+      R"([{"category":"can","bbox":[0,0,10,700],"lidar":true},{"category":"can","bbox":[0,0,10,300],"lidar":true}])"), 1e-9);
+  // 둘 다 안 걸렸어도 같은 기준
   CHECK_NEAR(900.0, picked_bbox_bottom(
-      R"([{"category":"can","bbox":[0,0,10,900],"bin_distance":0.81},{"category":"can","bbox":[0,0,10,300],"bin_distance":0.80}])"), 1e-9);
+      R"([{"category":"pet","bbox":[0,0,10,900]},{"category":"pet","bbox":[0,0,10,300]}])"), 1e-9);
+  // lidar 값이 없으면 (검출기만 쓰는 구성) 예전처럼 화면 아래
+  CHECK_NEAR(900.0, picked_bbox_bottom(R"([{"category":"can","bbox":[0,0,10,900]},{"category":"can","bbox":[0,0,10,300]}])"), 1e-9);
+}
+
+// 이미 회수통 안에 있는 물체 (in_bin) 는 대상이 아니다 — 라이다에 걸려도 (가장 먼저 집힐 조건이어도) 다시 집지 않는다
+SRF_TEST(ai_rule_never_picks_object_already_in_bin) {
+  using srf_recycling_ws::ai::rule_steps;
+  const srf::Json task = J(R"({"task":"sort","target":"all"})");
+  srf::Json obs = srf::Json::object();
+  obs["near"] = "work_mat_approach";
+  obs["bins"] = J(R"({"bin_can":{"capacity":5}})");
+  // 통 안의 캔 (bin_distance 0.1, lidar) 과 통 밖의 캔: 통 밖의 것을 고른다
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,300],"lidar":true,"in_bin":true},{"category":"can","bbox":[0,0,10,900],"lidar":false,"in_bin":false}])");
+  srf::Json steps = rule_steps(task, srf::Json::array(), obs);
+  CHECK_EQ(std::string("pick"), first_step(steps));
+  CHECK_NEAR(900.0, steps.as_array()[0]["bbox"].as_array()[3].as_double(), 1e-9);
+  // 보이는 대상이 전부 통 안이면 집을 것이 없다 (집지 않고 보는 쪽으로)
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,300],"lidar":true,"in_bin":true}])");
+  CHECK(first_step(rule_steps(task, srf::Json::array(), obs)) != std::string("pick"));
 }

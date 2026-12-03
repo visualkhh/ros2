@@ -289,6 +289,7 @@ int main(int argc, char** argv) {
   options.llm_model = srf::env::get("SRF_RECYCLING_WS_OLLAMA_MODEL", options.llm_model);
   options.vlm_url = srf::env::get("SRF_RECYCLING_WS_VLM_URL", options.vlm_url);
   options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", options.vla_url);
+  options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", options.detect_url);  // 물체 검출기 서버 (VLM 서버와 따로)
   options.enable_robot_state_publisher = true;
   options.enable_camera = true;
   options.wheel_radius = srf_recycling_ws::sim::WafflePiArm::kWheelRadius;

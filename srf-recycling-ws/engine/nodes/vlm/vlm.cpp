@@ -457,7 +457,16 @@ std::optional<std::string> Vlm::ask(const srf::msgs::Image& image, const std::st
 std::optional<std::string> Vlm::ask_detector(const srf::msgs::Image& image) {
   if (camera_.detect_url.empty()) return std::nullopt;
   const srf::http::Response response = srf::http::post_json(camera_.detect_url, query_body(image, ""), timeout_s_);
-  if (!response.ok) return std::nullopt;
+  if (!response.ok) {
+    // 조용히 VLM 서버로 넘어가면 검출기 서버가 안 닿는 것을 모른다: 사유가 바뀔 때만 한 번 알린다
+    const std::string reason = response.error.empty() ? "http " + std::to_string(response.status) : response.error;
+    if (reason != last_detect_error_) {
+      last_detect_error_ = reason;
+      logger().warn("Vlm: 검출기 서버(%s) 실패: %s — VLM 서버로 대신 묻는다", camera_.detect_url.c_str(), reason.c_str());
+    }
+    return std::nullopt;
+  }
+  last_detect_error_.clear();
   const auto reply = srf::Json::parse(response.body);
   if (!reply || !(*reply)["answer"].is_string()) return std::nullopt;
   return (*reply)["answer"].as_string();
@@ -687,6 +696,11 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
               if (first == "pick" && rule_first == "pick") {
                 steps = by_rule;
                 source = "model+detector";
+              } else if (first == "pick") {
+                // 모델은 집으라는데 검출기 기준으로는 집을 물체가 없다 (보이는 것이 전부 이미 회수통 안이거나 대상이 아니다):
+                // 모델의 pick 을 그대로 실행하면 통에 넣은 물체를 다시 집는다. 규칙 (in_bin 을 아는 쪽) 의 답으로 대신한다.
+                steps = by_rule;
+                source = "rule(model pick 거부)";
               } else if (looking && rule_first != "wait" && !(first == "done" && rule_first == "done")) {
                 steps = by_rule;
                 source = "rule(detector)";
@@ -771,13 +785,21 @@ bool Vlm::scan_hit_near(const std::vector<std::pair<double, double>>& points, do
   return std::any_of(points.begin(), points.end(), [&](const auto& p) { return std::hypot(p.first - x, p.second - y) <= kMatch; });
 }
 
-// 그 종류의 회수통 (map_markers 의 bin_<종류>) 까지 거리. 마커가 없으면 nullopt
-std::optional<double> Vlm::bin_distance(const std::string& category, double map_x, double map_y) {
+// 어느 회수통 (map_markers 의 bin_*, drop) 이든 그 영역 안에 있나. 이미 분리수거된 물체라 다시 집으면 안 된다.
+// 통 영역 = 마커 크기 (scale 의 x·y) 의 반 + 여유 (Pi 바닥 투영 위치가 수 cm 틀린다). 마커 크기를 모르면 통 중심 12 cm 안.
+bool Vlm::in_any_bin(double map_x, double map_y) {
+  constexpr double kMargin = 0.06;
   std::lock_guard<std::mutex> lock(mutex_);
   for (const auto& m : markers_.markers) {
-    if (m.name == "bin_" + category) return std::hypot(m.pose.position.x - map_x, m.pose.position.y - map_y);
+    if (m.kind != "drop") continue;
+    const double yaw = std::atan2(2.0 * (m.pose.orientation.w * m.pose.orientation.z + m.pose.orientation.x * m.pose.orientation.y),
+                                  1.0 - 2.0 * (m.pose.orientation.y * m.pose.orientation.y + m.pose.orientation.z * m.pose.orientation.z));
+    const double dx = map_x - m.pose.position.x, dy = map_y - m.pose.position.y;
+    const double lx = std::cos(yaw) * dx + std::sin(yaw) * dy, ly = -std::sin(yaw) * dx + std::cos(yaw) * dy;  // 통 좌표
+    const double hx = (m.scale.x > 0.0 ? m.scale.x / 2.0 : 0.06) + kMargin, hy = (m.scale.y > 0.0 ? m.scale.y / 2.0 : 0.06) + kMargin;
+    if (std::abs(lx) <= hx && std::abs(ly) <= hy) return true;
   }
-  return std::nullopt;
+  return false;
 }
 
 srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
@@ -823,7 +845,7 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
         object["map_xyz"].push(map.x);
         object["map_xyz"].push(map.y);
         object["map_xyz"].push(map.z);
-        if (const auto d = bin_distance(object["category"].as_string(), map.x, map.y)) object["bin_distance"] = *d;  // 그 종류 회수통까지 (m)
+        object["in_bin"] = in_any_bin(map.x, map.y);  // 이미 통에 들어간 물체 (다시 집지 않는다)
       } catch (const std::exception&) {
         // map TF 가 아직 없다 (SLAM 시작 직후) — base_xyz 만
       }
@@ -839,8 +861,8 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
     std::string line;
     for (const auto& o : out["objects"].as_array()) {
       char piece[96];
-      std::snprintf(piece, sizeof(piece), " %s(lidar=%d bin=%.2f)", o["category"].as_string().c_str(), o["lidar"].as_bool(false) ? 1 : 0,
-                    o["bin_distance"].as_double(-1.0));
+      std::snprintf(piece, sizeof(piece), " %s(lidar=%d%s)", o["category"].as_string().c_str(), o["lidar"].as_bool(false) ? 1 : 0,
+                    o["in_bin"].as_bool(false) ? " 통안" : "");
       line += piece;
     }
     logger().info("Vlm: 물체%s", line.c_str());

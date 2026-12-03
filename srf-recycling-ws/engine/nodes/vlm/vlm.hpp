@@ -111,7 +111,7 @@ class Vlm final : public srf::Node {
   srf::Json detect(const srf::msgs::Image& image, bool with_fixtures = true);
   std::vector<std::pair<double, double>> scan_points_in_base();
   static bool scan_hit_near(const std::vector<std::pair<double, double>>& points, double x, double y);
-  std::optional<double> bin_distance(const std::string& category, double map_x, double map_y);
+  bool in_any_bin(double map_x, double map_y);
   srf::Json fixtures(const srf::msgs::Image& image);
   srf::Json observation(const srf::msgs::Image& image);
   void observe_loop();
@@ -167,6 +167,7 @@ class Vlm final : public srf::Node {
   srf::Subscription<srf::msgs::LaserScan> scan_subscription_;
   srf::msgs::LaserScan scan_;  // 가장 최근 스캔 (mutex_ 로 보호). 검출한 물체 가까이에 라이다가 맺혔는지 본다
   bool scan_seen_ = false;
+  std::string last_detect_error_;  // ask_detector 가 마지막으로 알린 실패 사유 (같은 사유를 되풀이해 적지 않는다)
   srf::Subscription<srf::msgs::Image> camera_subscription_;
   srf::Subscription<srf::msgs::Image> depth_subscription_;
   srf::Subscription<srf::msgs::String> truth_subscription_;
