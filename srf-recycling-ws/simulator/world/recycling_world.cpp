@@ -301,6 +301,116 @@ void RecyclingWorld::place_obstacles(const SceneConfig& config, std::mt19937& rn
   }
 }
 
+void RecyclingWorld::rebuild_obstacle_walls() {
+  truncate_walls(fixed_wall_count_);
+  for (const auto& o : obstacles_) add_wall({o.x, o.y, o.half_x(), o.half_y(), kObstacleHeight});
+}
+
+RecyclableItem* RecyclingWorld::find_item(int id) {
+  for (auto& object : objects()) {
+    if (object && object->kind() == "recyclable") {
+      auto* item = static_cast<RecyclableItem*>(object.get());
+      if (item->id == id) return item;
+    }
+  }
+  return nullptr;
+}
+
+bool RecyclingWorld::move_item(int id, double x, double y) {
+  RecyclableItem* item = find_item(id);
+  if (!item || item->held || item->on_robot) return false;
+  item->pose.x = x;
+  item->pose.y = y;
+  item->z = 0.0;  // 놓은 자리의 바닥에 선다 (옛 높이가 남아 떠 있지 않게)
+  item->velocity = {0.0, 0.0};
+  return true;
+}
+
+bool RecyclingWorld::lift_item(int id, double z, bool hold) {
+  RecyclableItem* item = find_item(id);
+  if (!item || item->on_robot || (item->held && !manual_hold_.count(id))) return false;  // 로봇 그리퍼가 든 것은 안 건드린다
+  item->z = std::clamp(z, 0.0, 0.6);
+  item->held = hold;
+  item->velocity = {0.0, 0.0};
+  if (hold) manual_hold_.insert(id); else manual_hold_.erase(id);
+  return true;
+}
+
+bool RecyclingWorld::rotate_item(int id, double yaw) {
+  RecyclableItem* item = find_item(id);
+  if (!item || (item->held && !manual_hold_.count(id)) || item->on_robot) return false;
+  item->pose.theta = yaw;
+  return true;
+}
+
+bool RecyclingWorld::tip_item(int id, bool lying) {
+  RecyclableItem* item = find_item(id);
+  if (!item || !item->can_lie || item->on_robot || (item->held && !manual_hold_.count(id))) return false;
+  item->lying = lying;
+  // 서 있을 때와 누웠을 때 몸이 차지하는 반지름·높이 (place_items 와 같은 식)
+  const double thickness = item->lay_thin > 0.0 ? (std::abs(std::sin(item->lay_roll)) < 0.5 ? item->lay_thin : item->lay_wide) : item->diameter;
+  item->radius = lying ? item->length / 2 : item->diameter / 2 * std::sqrt(2.0) * 0.85;
+  item->height = lying ? thickness : item->length;
+  item->z = 0.0;
+  item->velocity = {0.0, 0.0};
+  return true;
+}
+
+bool RecyclingWorld::rotate_obstacle(int index, bool along_x) {
+  if (index < 0 || index >= static_cast<int>(obstacles_.size())) return false;
+  obstacles_[static_cast<std::size_t>(index)].along_x = along_x;
+  rebuild_obstacle_walls();
+  return true;
+}
+
+bool RecyclingWorld::remove_item(int id) {
+  auto& list = objects();
+  for (auto it = list.begin(); it != list.end(); ++it) {
+    if (*it && (*it)->kind() == "recyclable" && static_cast<RecyclableItem*>(it->get())->id == id) {
+      if (((*it)->held && !manual_hold_.count(id)) || (*it)->on_robot) return false;
+      manual_hold_.erase(id);
+      list.erase(it);
+      return true;
+    }
+  }
+  return false;
+}
+
+int RecyclingWorld::add_item(Category category, double x, double y) {
+  const std::size_t before = items().size();
+  std::mt19937 rng(static_cast<std::uint32_t>(next_item_id_) * 2654435761u);
+  place_items({category}, rng);  // 모양·크기를 만든다 (자리는 곧 옮긴다)
+  if (items().size() == before) return 0;
+  const int id = next_item_id_ - 1;
+  if (!move_item(id, x, y)) return 0;
+  return id;
+}
+
+bool RecyclingWorld::move_obstacle(int index, double x, double y) {
+  if (index < 0 || index >= static_cast<int>(obstacles_.size())) return false;
+  obstacles_[static_cast<std::size_t>(index)].x = x;
+  obstacles_[static_cast<std::size_t>(index)].y = y;
+  rebuild_obstacle_walls();
+  return true;
+}
+
+bool RecyclingWorld::remove_obstacle(int index) {
+  if (index < 0 || index >= static_cast<int>(obstacles_.size())) return false;
+  obstacles_.erase(obstacles_.begin() + index);
+  rebuild_obstacle_walls();
+  return true;
+}
+
+bool RecyclingWorld::add_obstacle(double x, double y, bool along_x) {
+  Obstacle o;
+  o.x = x;
+  o.y = y;
+  o.along_x = along_x;
+  obstacles_.push_back(o);
+  rebuild_obstacle_walls();
+  return true;
+}
+
 void RecyclingWorld::place_items(const std::vector<Category>& list, std::mt19937& rng) {
   // 작업 매트 안 임의 위치·방향 (이미 있는 물품·서로 겹치지 않게)
   std::uniform_real_distribution<double> unit(0.0, 1.0);
@@ -578,6 +688,11 @@ std::string RecyclingWorld::truth_json(double time) const {
         << ",\"dropped\":" << (item->dropped ? "true" : "false") << ",\"releases\":" << item->releases << "}";
     first = false;
   }
+  out << "],\"obstacles\":[";
+  for (std::size_t i = 0; i < obstacles_.size(); ++i) {
+    out << (i ? "," : "") << "{\"i\":" << i << ",\"x\":" << fixed(obstacles_[i].x, 4) << ",\"y\":" << fixed(obstacles_[i].y, 4)
+        << ",\"along_x\":" << (obstacles_[i].along_x ? "true" : "false") << "}";
+  }
   out << "],\"robot\":" << robot_json << ",\"summary\":{\"total\":" << items().size() << ",\"correct\":" << correct << ",\"wrong\":" << wrong
       << ",\"dropped\":" << dropped << ",\"held\":" << held << ",\"remaining\":" << remaining << "}";
   // 협동 작업 상태: 바구니 채움, 셀 담당 작업자, 대기 작업, 수거 누계
@@ -665,7 +780,7 @@ srf::msgs::MapMarkers RecyclingWorld::default_markers() const {
     const std::string c = category_name(bin.category);
     marker("bin_" + c, "drop", bin.x, bin.y, bin.height, 0, {bin.inner_x, bin.inner_y, bin.height},
            {{"category", c}, {"capacity", std::to_string(scene_.bin_capacity)}});
-    marker("bin_" + c + "_approach", "waypoint", bin.x - bin.inner_x / 2 - 0.30, bin.y, 0, 0, {}, {{"for", "bin_" + c}});
+    // bin_<종류>_approach 는 적지 않는다: coordinator 가 통 위치에서 계산한다 (통 앞면에서 로봇 앞끝이 5 cm)
   }
   for (const auto& tag : L.tags) {  // AprilTag (tag36h11): 수거함 안쪽 뒷벽
     marker("tag_" + std::to_string(tag.id), "tag", tag.x, tag.y, tag.z, tag.yaw,

@@ -15,6 +15,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <set>
 #include <vector>
 
 #include "render/scene_renderer.hpp"
@@ -245,6 +246,18 @@ class RecyclingWorld final : public srf::simulator::World {
   [[nodiscard]] const std::vector<Obstacle>& obstacles() const { return obstacles_; }
   static constexpr int kObstacleIdBase = 10000;  // 렌더 물체 번호: 물품은 1.., 장애물 상자는 10000 + 순번 (학습 데이터가 정답 상자를 뽑는다)
   void add_obstacle_instances(std::vector<render::Instance>& out) const;  // 골판지 상자 (물품과 따로 그려 가려짐 계산에 쓴다)
+  // 사람이 손으로 장면을 고친다 (viz 에서 Ctrl+드래그 · 시뮬레이션 스레드에서 부른다). 로봇이 들고 있는 물품은 안 건드린다.
+  bool move_item(int id, double x, double y);
+  bool remove_item(int id);
+  int add_item(Category category, double x, double y);  // 새 물품 번호, 못 놓으면 0
+  // 들어 올리기: hold=true 인 동안은 그 높이에 떠 있고 (물리·충돌 제외), 놓으면 (hold=false) 중력으로 떨어진다
+  bool lift_item(int id, double z, bool hold);
+  bool rotate_item(int id, double yaw);
+  bool tip_item(int id, bool lying);  // 눕히기 / 세우기 (눕는 물품만: 원기둥·우유팩). 바닥에 닿는 크기가 바뀐다
+  bool rotate_obstacle(int index, bool along_x);
+  bool move_obstacle(int index, double x, double y);
+  bool remove_obstacle(int index);
+  bool add_obstacle(double x, double y, bool along_x = true);
   [[nodiscard]] const SceneConfig& scene() const { return scene_; }
   [[nodiscard]] std::vector<const RecyclableItem*> items() const;
   [[nodiscard]] const BinSpec* bin_containing(const RecyclableItem& item) const;
@@ -297,6 +310,8 @@ class RecyclingWorld final : public srf::simulator::World {
   void build_facility();                                                // facility.cpp
   void add_conveyor_render(std::vector<render::Instance>& out) const;  // facility.cpp
   void place_obstacles(const SceneConfig& config, std::mt19937& rng);  // recycling_world.cpp
+  void rebuild_obstacle_walls();  // obstacles_ → 충돌 벽 (고정 벽 뒤를 다시 채운다)
+  RecyclableItem* find_item(int id);
   void spawn_agents(const SceneConfig& config);                         // agents.cpp
   void place_items(const std::vector<Category>& list, std::mt19937& rng);
   [[nodiscard]] int count_in(const BinSpec& bin) const;
@@ -328,6 +343,7 @@ class RecyclingWorld final : public srf::simulator::World {
   SceneConfig scene_;
   std::vector<render::Instance> static_instances_;
   std::vector<Obstacle> obstacles_;      // randomize 가 seed 마다 다시 놓는다
+  std::set<int> manual_hold_;            // 사람이 Shift+끌기로 띄워 둔 물품 (로봇이 든 것과 구분한다)
   std::size_t fixed_wall_count_ = 0;     // 고정 벽(미로·수거함) 수: 그 뒤는 장애물
   struct ConveyorItem {
     std::vector<RecyclableItem::Part> parts;

@@ -410,6 +410,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
       tests/test_sim_robot.cpp
       tests/test_sim_realsense.cpp
       tests/test_recycling_world.cpp
+      tests/test_scene_edit.cpp
       tests/test_arm_collision.cpp
       simulator/robot/waffle_pi_arm.cpp
       simulator/robot/urdf_robot_visualizer.cpp

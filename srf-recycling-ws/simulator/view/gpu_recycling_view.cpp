@@ -506,6 +506,10 @@ void GpuRecyclingView::resizeGL(int width, int height) {
 }
 
 void GpuRecyclingView::mousePressEvent(QMouseEvent* event) {
+  if (editor_.press(scene_, event, make_camera(width(), height()))) {
+    setFocus();
+    return;
+  }
   last_mouse_ = event->position().toPoint();
   orbiting_ = event->button() == Qt::LeftButton;
   panning_ = event->button() == Qt::RightButton || event->button() == Qt::MiddleButton;
@@ -513,6 +517,7 @@ void GpuRecyclingView::mousePressEvent(QMouseEvent* event) {
 }
 
 void GpuRecyclingView::mouseMoveEvent(QMouseEvent* event) {
+  if (editor_.move(scene_, event, make_camera(width(), height()))) return;
   const QPoint now = event->position().toPoint();
   const QPoint delta = now - last_mouse_;
   last_mouse_ = now;
@@ -530,6 +535,7 @@ void GpuRecyclingView::mouseMoveEvent(QMouseEvent* event) {
 
 void GpuRecyclingView::mouseReleaseEvent(QMouseEvent* event) {
   (void)event;
+  if (editor_.release(scene_)) return;
   orbiting_ = panning_ = false;
 }
 

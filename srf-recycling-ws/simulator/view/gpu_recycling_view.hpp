@@ -1,5 +1,6 @@
 #pragma once
 
+#include "view/scene_edit.hpp"
 #include <QElapsedTimer>
 #include <QMatrix4x4>
 #include <QOpenGLFunctions>
@@ -83,6 +84,7 @@ class GpuRecyclingView final : public QOpenGLWidget, protected QOpenGLFunctions 
   bool follow_ = true;
   bool show_scan_ = true;
   QPoint last_mouse_;
+  SceneEditor editor_;  // Ctrl+드래그로 장면 편집
   bool orbiting_ = false;
   bool panning_ = false;
   QSet<int> keys_;

@@ -422,6 +422,34 @@ int main(int argc, char** argv) {
   auto* camera_panel = new srf_recycling_ws::sim::CameraPanel(camera);
   // 진실 화면: 카메라와 같은 장면 데이터를 그린다(GPU/CPU). 장면은 시뮬레이션 스레드가 실시간 60Hz로 복사해 둔다.
   srf_recycling_ws::sim::SharedScene shared_scene;
+  // 사람이 장면을 손으로 고친다 (시뮬레이터 진실 화면에서 Ctrl+드래그 · GUI 스레드가 부르고 시뮬레이션 스레드에서 처리한다).
+  // {"action":"move|lift|rotate|tip|remove|add","kind":"item|obstacle","id":3|"index":0,"x":..,"y":..,"z":..,"hold":true,"yaw":..,"along_x":true,"category":"can"}
+  shared_scene.edit = [&simulator, &truth](const std::string& text) {
+    const srf::Json r = srf::Json::parse(text).value_or(srf::Json::object());
+    simulator.runner().post([r, &truth](srf::simulator::World& current) {
+      auto& world = static_cast<srf_recycling_ws::sim::RecyclingWorld&>(current);
+      const std::string action = r["action"].as_string(), kind = r["kind"].as_string("item");
+      const double x = r["x"].as_double(), y = r["y"].as_double();
+      if (kind == "obstacle") {
+        const int index = static_cast<int>(r["index"].as_int(-1));
+        if (action == "rotate") world.rotate_obstacle(index, r["along_x"].as_bool(true));
+        else if (action == "move") world.move_obstacle(index, x, y);
+        else if (action == "remove") world.remove_obstacle(index);
+        else if (action == "add") world.add_obstacle(x, y, r["along_x"].as_bool(true));
+      } else {
+        const int id = static_cast<int>(r["id"].as_int(0));
+        if (action == "move") world.move_item(id, x, y);
+        else if (action == "lift") world.lift_item(id, r["z"].as_double(), r["hold"].as_bool(true));
+        else if (action == "rotate") world.rotate_item(id, r["yaw"].as_double());
+        else if (action == "tip") world.tip_item(id, r["lying"].as_bool(true));
+        else if (action == "remove") world.remove_item(id);
+        else if (action == "add") {
+          if (const auto category = srf_recycling_ws::sim::parse_category(r["category"].as_string("can"))) world.add_item(*category, x, y);
+        }
+      }
+      truth.next_time = 0.0;  // 다음 스텝에 진실값을 다시 만든다
+    });
+  };
   simulator.runner().add_listener([&shared_scene, &camera, robot_model](srf::simulator::World& current) {
     // 장면 복사는 실시간 60Hz로 제한한다. 배속을 올려도 화면 스레드/뮤텍스가 과부하되지 않는다.
     const double wall =

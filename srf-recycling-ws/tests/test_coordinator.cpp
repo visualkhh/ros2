@@ -1279,3 +1279,136 @@ SRF_TEST(coordinator_schedule_tasks_register_list_and_run) {
   CHECK_EQ(std::string("done"), state);
   CHECK(buzzer.played("beep"));
 }
+
+// 회수통 접근 자세는 지도에 적지 않고 통 위치에서 계산한다: 통 정면 (-x) 에서 로봇 앞끝이 통 앞면과 5 cm, 통을 바라본다
+SRF_TEST(coordinator_derives_bin_approach_from_bin_marker) {
+  srf::msgs::MapMarker bin;
+  bin.name = "bin_can";
+  bin.kind = "drop";
+  bin.pose.position = {2.2, 0.5, 0.1};
+  bin.pose.orientation = srf::tfmath::from_yaw(0.0);
+  bin.scale = {0.1888, 0.221, 0.1};
+  const auto approach = srf_recycling_ws::Coordinator::derive_approach(bin);
+  CHECK_EQ(std::string("bin_can_approach"), approach.name);
+  // 2.2 − (0.0944 + 0.0031 + 0.05 + 0.14) = 1.9125
+  CHECK(std::abs(approach.pose.position.x - 1.9125) < 1e-6);
+  CHECK(std::abs(approach.pose.position.y - 0.5) < 1e-9);
+  CHECK(std::abs(srf::tfmath::yaw_of(approach.pose.orientation)) < 1e-9);  // 통 안쪽을 본다
+  CHECK(!approach.persistent);                                              // 파일에는 안 쓴다
+  bin.pose.orientation = srf::tfmath::from_yaw(3.14159265358979 / 2);        // 통이 +y 를 보면 입구는 -y 쪽
+  const auto rotated = srf_recycling_ws::Coordinator::derive_approach(bin);
+  CHECK(std::abs(rotated.pose.position.x - 2.2) < 1e-6 && rotated.pose.position.y < 0.5 - 0.28);
+}
+
+// 한 장면에서 검출된 서로 다른 물체는 가까이 있어도 (merge 반경 안) 각각 마커다. 다음 장면에서 같은 자리를 다시 보면 그 마커로 합쳐진다.
+SRF_TEST(object_marker_nearby_detections_in_one_frame_stay_separate) {
+  srf::Context context;
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::ObjectMarkers object_markers(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto scene = [](double stamp) {
+    srf::Json seen = srf::Json::object();
+    seen["stamp"] = stamp;
+    seen["objects"] = srf::Json::array();
+    for (const auto& [category, x] : {std::pair<const char*, double>{"can", 1.00}, {"pet", 1.08}, {"paper", 1.16}}) {  // 8 cm 간격
+      srf::Json o = srf::Json::object();
+      o["category"] = category;
+      o["label"] = category;
+      o["map_xyz"].push(x);
+      o["map_xyz"].push(0.5);
+      o["map_xyz"].push(0.06);
+      seen["objects"].push(o);
+    }
+    return seen;
+  };
+  observe(context, scene(0.0));
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK_EQ(std::size_t{3}, markers.markers().markers.size());
+  observe(context, scene(0.0));  // 같은 자리를 다시 봐도 늘지 않는다
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK_EQ(std::size_t{3}, markers.markers().markers.size());
+}
+
+// 같은 종류의 트랙이 우선이다: 캔 트랙 옆 (8 cm) 에서 종이가 검출돼도 캔 트랙을 가로채지 않고, 종이는 따로 트랙이 된다
+SRF_TEST(object_marker_prefers_same_kind_track) {
+  srf::Context context;
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::ObjectMarkers object_markers(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto one = [](const char* category, double x) {
+    srf::Json seen = srf::Json::object();
+    seen["stamp"] = 0.0;
+    seen["objects"] = srf::Json::array();
+    srf::Json o = srf::Json::object();
+    o["category"] = category;
+    o["label"] = category;
+    o["map_xyz"].push(x);
+    o["map_xyz"].push(0.5);
+    o["map_xyz"].push(0.06);
+    seen["objects"].push(o);
+    return seen;
+  };
+  observe(context, one("can", 1.00));
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  observe(context, one("paper", 1.08));  // 다른 종류가 8 cm 옆: 합치지 않는다
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  CHECK_EQ(std::size_t{2}, markers.markers().markers.size());
+  observe(context, one("can", 1.01));  // 같은 종류가 다시 보이면 그 트랙으로
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  CHECK_EQ(std::size_t{2}, markers.markers().markers.size());
+  const auto* can = srf::nodes::find_marker(markers.markers(), "seen_can_1");
+  CHECK(can != nullptr && srf::nodes::marker_property_number(can->properties, "seen").value_or(0) >= 2);
+}
+
+// 지도에 bin_can_approach 가 없으면 bin_can (drop) 마커에서 계산한 접근 자세로 간다 — bin_can 으로 불러도 통 한가운데로 가지 않는다
+SRF_TEST(coordinator_go_to_bin_uses_derived_approach_when_map_has_none) {
+  for (const char* place : {"bin_can", "bin_can_approach"}) {
+    srf::Context context;
+    srf::Node map(context, "map_marker");
+    FakeNav nav(context);
+    FakeBuzzer buzzer(context);
+    srf::msgs::MapMarkers m;
+    m.header.frame_id = "map";
+    srf::msgs::MapMarker bin;
+    bin.name = "bin_can";
+    bin.kind = "drop";
+    bin.pose.position = {2.2, 0.5, 0.1};
+    bin.pose.orientation.w = 1.0;
+    bin.scale = {0.1888, 0.221, 0.1};
+    m.markers.push_back(bin);
+    map.publish<srf::msgs::MapMarkers>("map_markers", m, srf::QOS_LATCHED);
+    FakeLlm llm(context, std::string(R"([{"task":"go_to","place":")") + place + R"("}])");
+    srf_recycling_ws::Coordinator coordinator(context);
+    srf_recycling_ws::PromptInput prompt(context);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const srf::Json status = run_prompt(context, "캔 수거함으로 가");
+    CHECK_EQ(std::string("done"), status["stage"].as_string());
+    std::lock_guard<std::mutex> lock(nav.mutex);
+    CHECK_EQ(std::size_t{1}, nav.xs.size());
+    if (!nav.xs.empty()) CHECK(std::abs(nav.xs[0] - 1.9125) < 1e-3);  // 통 중심 2.2 가 아니라 앞면에서 로봇 앞끝 5 cm
+  }
+}
+
+// 검출기 v11 은 회수통·AprilTag 도 본다: 지도에 고정 마커가 있으니 움직이는 물체 마커 (seen_*) 는 만들지 않는다
+SRF_TEST(object_marker_ignores_bin_and_tag_detections) {
+  srf::Context context;
+  srf::nodes::MapMarker markers(context, "map_marker");
+  srf_recycling_ws::ObjectMarkers object_markers(context);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  srf::Json seen = srf::Json::object();
+  seen["stamp"] = 0.0;
+  seen["objects"] = srf::Json::array();
+  for (const char* category : {"bin", "tag", "can"}) {
+    srf::Json o = srf::Json::object();
+    o["category"] = category;
+    o["label"] = category;
+    o["map_xyz"].push(1.0);
+    o["map_xyz"].push(0.5);
+    o["map_xyz"].push(0.06);
+    seen["objects"].push(o);
+  }
+  observe(context, seen);
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK_EQ(std::size_t{1}, markers.markers().markers.size());  // 캔 하나만
+  CHECK(srf::nodes::find_marker(markers.markers(), "seen_can_1") != nullptr);
+}

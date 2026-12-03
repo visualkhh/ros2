@@ -301,3 +301,84 @@ SRF_TEST(recycling_pet_is_monster_ball_soda_220ml_pentagonal_prism) {
   }
   CHECK(bottles >= 1);
 }
+
+// 사람이 장면을 손으로 고친다 (진실 화면 Ctrl+드래그): 물품 옮기기·치우기·놓기, 장애물 옮기기·치우기·놓기
+SRF_TEST(recycling_hand_edit_items_and_obstacles) {
+  RecyclingWorld world;
+  world.randomize({Scene::Normal, std::nullopt, 3, 7});
+  const std::size_t before = world.items().size();
+  const int id = world.items().front()->id;
+
+  CHECK(world.move_item(id, 1.0, 0.5));
+  const RecyclableItem* moved = nullptr;
+  for (const auto* item : world.items()) moved = item->id == id ? item : moved;
+  CHECK(moved != nullptr);
+  CHECK(std::abs(moved->pose.x - 1.0) < 1e-9 && std::abs(moved->pose.y - 0.5) < 1e-9);
+  CHECK(!world.move_item(99999, 0.0, 0.0));  // 없는 번호
+
+  const int added = world.add_item(Category::Pet, 0.8, 0.9);
+  CHECK(added != 0);
+  CHECK(world.items().size() == before + 1);
+  CHECK(world.remove_item(added));
+  CHECK(world.remove_item(id));
+  CHECK(world.items().size() == before - 1);
+  CHECK(!world.remove_item(id));  // 이미 치웠다
+
+  const std::size_t walls = world.walls().size(), obstacles = world.obstacles().size();
+  CHECK(world.add_obstacle(1.0, 1.0));
+  CHECK(world.obstacles().size() == obstacles + 1 && world.walls().size() == walls + 1);
+  CHECK(world.move_obstacle(static_cast<int>(obstacles), 1.2, 0.7));
+  CHECK(std::abs(world.obstacles().back().x - 1.2) < 1e-9);
+  CHECK(std::abs(world.walls().back().center_x - 1.2) < 1e-9);  // 충돌 벽도 같이 옮겨졌다
+  CHECK(world.remove_obstacle(static_cast<int>(obstacles)));
+  CHECK(world.obstacles().size() == obstacles && world.walls().size() == walls);
+  CHECK(!world.remove_obstacle(99));
+}
+
+// Shift+끌기로 든 물품은 놓을 때까지 떠 있고 (물리 제외), 놓으면 hold 가 풀린다. Alt+끌기로 방향을 돌린다 (물품 yaw, 상자 가로·세로)
+SRF_TEST(recycling_hand_lift_and_rotate) {
+  RecyclingWorld world;
+  world.randomize({Scene::Normal, std::nullopt, 3, 7});
+  const int id = world.items().front()->id;
+  CHECK(world.lift_item(id, 0.25, true));
+  const RecyclableItem* item = world.items().front();
+  CHECK(std::abs(item->z - 0.25) < 1e-9 && item->held);
+  CHECK(!world.move_item(id, 1.0, 1.0));  // 든 동안은 옮기기가 아니라 들기만
+  CHECK(world.lift_item(id, 0.25, false));
+  CHECK(!world.items().front()->held);
+  CHECK(world.lift_item(id, 5.0, true) && std::abs(world.items().front()->z - 0.6) < 1e-9);  // 너무 높이는 안 든다
+  CHECK(world.lift_item(id, 0.0, false));
+  CHECK(world.rotate_item(id, 1.2) && std::abs(world.items().front()->pose.theta - 1.2) < 1e-9);
+  CHECK(!world.lift_item(99999, 0.1, true));
+
+  CHECK(world.add_obstacle(1.0, 1.0, true));
+  const int index = static_cast<int>(world.obstacles().size()) - 1;
+  const double hx = world.walls().back().half_x;
+  CHECK(world.rotate_obstacle(index, false));
+  CHECK(!world.obstacles().back().along_x);
+  CHECK(std::abs(world.walls().back().half_x - world.walls().back().half_y) > 0.0 && world.walls().back().half_x != hx);  // 충돌 벽도 돌았다
+  CHECK(!world.rotate_obstacle(99, true));
+}
+
+// 눕히기·세우기: 눕는 물품만, 바닥에 닿는 크기(반지름·높이)가 바뀐다
+SRF_TEST(recycling_hand_tip_item) {
+  RecyclingWorld world;
+  world.randomize({Scene::Normal, std::nullopt, 6, 3});
+  int checked = 0;
+  for (const auto* item : world.items()) {
+    if (!item->can_lie) {
+      CHECK(!world.tip_item(item->id, true));  // 못 눕는 물품
+      continue;
+    }
+    const int id = item->id;
+    CHECK(world.tip_item(id, true));
+    const RecyclableItem* lying = nullptr;
+    for (const auto* it : world.items()) lying = it->id == id ? it : lying;
+    CHECK(lying->lying && std::abs(lying->radius - lying->length / 2) < 1e-9);
+    CHECK(world.tip_item(id, false));
+    for (const auto* it : world.items()) lying = it->id == id ? it : lying;
+    CHECK(!lying->lying && std::abs(lying->height - lying->length) < 1e-9);
+    ++checked;
+  }
+  CHECK(checked > 0);
+}

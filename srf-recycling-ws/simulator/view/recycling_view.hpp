@@ -4,6 +4,7 @@
 // (srf 코어 SimulatorView는 로봇을 URDF 상자·원기둥으로, 물품을 원기둥으로 그려 카메라와 달라 보인다.)
 //   드래그: 회전 · 오른쪽 드래그: 이동 · 휠: 줌 · W/A/S/D: 주행(cmd_vel_teleop) · Q/Z: 속도
 //   F: 로봇 따라가기 · L: 라이다 · C: 전경
+#include "view/scene_edit.hpp"
 #include <QElapsedTimer>
 #include <QImage>
 #include <QMainWindow>
@@ -66,6 +67,7 @@ class RecyclingView final : public QWidget {
   bool follow_ = true;
   bool show_scan_ = true;
   QPoint last_mouse_;
+  SceneEditor editor_;  // Ctrl+드래그로 장면 편집
   bool orbiting_ = false;
   bool panning_ = false;
   QSet<int> keys_;
