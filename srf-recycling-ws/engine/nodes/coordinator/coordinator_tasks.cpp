@@ -109,10 +109,10 @@ Coordinator::Outcome Coordinator::explore(Job& job) {
   }
   report(job, "progress", make({{"explore", "mapping"}}));
   // 탐사를 시작한 자리 = 새 지도의 출발 위치 ("처음 위치로 와" 가 갈 곳). 새 SLAM 좌표계라 옛 지도의 start 마커 (옛 좌표) 는 맞지 않는다: 항상 새로 기억한다 (옛 start 는 role 을 뗀다)
-  // (새 SLAM 의 map TF 는 시작 직후 잠깐 없다 — 생길 때까지 몇 초 다시 해 본다. 못 하면 옛 start 마커가 남아 좌표가 어긋난다)
-  for (int attempt = 0; attempt < 20; ++attempt) {
+  // (새 SLAM 의 map TF 가 시작 직후 잠깐 없을 수 있어 짧게 다시 해 본다. 끝내 못 하면 옛 start 마커가 남아 좌표가 어긋난다)
+  for (int attempt = 0; attempt < 6; ++attempt) {
     if (remember_place(job, "", "start").ok) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
   }
   using RunHandle = std::shared_ptr<srf::ClientGoalHandle<srf::msgs::String, srf::msgs::String, srf::msgs::String>>;
   RunHandle run;

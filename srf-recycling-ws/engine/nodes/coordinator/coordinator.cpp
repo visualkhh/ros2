@@ -537,7 +537,10 @@ std::optional<std::string> Coordinator::check(const srf::Json& task) {
     std::lock_guard<std::mutex> lock(state_mutex_);
     for (const auto& m : markers_.markers) {
       if (m.name == place) return std::nullopt;
+      // 회수통 (drop) 은 접근 자세를 지도에 적지 않고 계산한다: bin_can_approach 도 아는 장소다
+      if (m.kind == "drop" && m.name + "_approach" == place) return std::nullopt;
       known += (known.empty() ? "" : ", ") + m.name;
+      if (m.kind == "drop") known += ", " + m.name + "_approach";
     }
     return "모르는 장소: " + place + " (아는 장소: " + (known.empty() ? "없음" : known) + ")";
   }

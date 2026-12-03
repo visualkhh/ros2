@@ -9,6 +9,7 @@
 #include "coordinator.hpp"
 #include "srf/control/controller_manager.hpp"
 #include "srf/nodes/map/map_marker.hpp"
+#include "srf/tf/math.hpp"
 
 namespace srf_recycling_ws {
 
@@ -67,6 +68,21 @@ Coordinator::Outcome Coordinator::navigate_once(Job& job, const srf::msgs::MapMa
   return {false, error, {}};
 }
 
+srf::msgs::MapMarker Coordinator::derive_approach(const srf::msgs::MapMarker& bin) {
+  constexpr double kWall = 0.0031, kGap = 0.05, kRobotFront = 0.14;
+  const double yaw = srf::tfmath::yaw_of(bin.pose.orientation);
+  const double distance = bin.scale.x / 2.0 + kWall + kGap + kRobotFront;
+  srf::msgs::MapMarker approach;
+  approach.name = bin.name + "_approach";
+  approach.kind = "waypoint";
+  approach.frame_id = bin.frame_id;
+  approach.pose.position = {bin.pose.position.x - std::cos(yaw) * distance, bin.pose.position.y - std::sin(yaw) * distance, 0.0};
+  approach.pose.orientation = bin.pose.orientation;  // 통 안쪽 (+x) 을 본다
+  approach.properties = {{"for", bin.name}, {"source", "derived"}};
+  approach.persistent = false;
+  return approach;
+}
+
 // 이동: 길이 막히면 (정체·실패) 뒤로 물러나고 방향을 틀어 경로를 다시 찾는다 (최대 3번). 물러날 때 라이다 뒤가 막혀 있으면 안전 정지.
 Coordinator::Outcome Coordinator::navigate(Job& job, const std::string& requested) {
   srf::msgs::MapMarker target;
@@ -74,10 +90,23 @@ Coordinator::Outcome Coordinator::navigate(Job& job, const std::string& requeste
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     // 매트·바구니·패널 중심은 로봇이 들어갈 수 없다 → 앞(_approach) 마커가 있으면 그리로
-    if (srf::nodes::find_marker(markers_, marker + "_approach") != nullptr) marker += "_approach";
-    const auto* found = srf::nodes::find_marker(markers_, marker);
-    if (found == nullptr) return {false, "지도 마커가 없다: " + requested, {}};
-    target = *found;
+    const std::string suffix = "_approach";
+    const bool asked_approach = marker.size() > suffix.size() && marker.compare(marker.size() - suffix.size(), suffix.size(), suffix) == 0;
+    const std::string base = asked_approach ? marker.substr(0, marker.size() - suffix.size()) : marker;
+    const auto* approach = srf::nodes::find_marker(markers_, base + suffix);
+    const auto* base_marker = srf::nodes::find_marker(markers_, base);
+    if (approach != nullptr) {  // 지도에 적힌 접근 자세가 우선
+      target = *approach;
+      marker = base + suffix;
+    } else if (base_marker != nullptr && base_marker->kind == "drop") {
+      target = derive_approach(*base_marker);  // 회수통은 통 중심으로 갈 수 없다: 접근 자세를 통 위치에서 계산한다 (bin_can 으로 불러도, bin_can_approach 로 불러도)
+      marker = base + suffix;
+    } else if (base_marker != nullptr) {
+      target = *base_marker;
+      marker = base;
+    } else {
+      return {false, "지도 마커가 없다: " + requested, {}};
+    }
   }
   Outcome outcome;
   for (int attempt = 1; attempt <= 3; ++attempt) {

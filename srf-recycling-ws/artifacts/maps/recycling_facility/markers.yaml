@@ -26,12 +26,6 @@ markers:
     orientation: [0, 0, 0, 1]
     scale: [0.176, 0.221, 0.1]
     properties: {category: can, capacity: 5}
-  - name: bin_can_approach
-    kind: waypoint
-    frame_id: map
-    position: [1.812, 0.5, 0]
-    orientation: [0, 0, 0, 1]
-    properties: {for: bin_can}
   - name: bin_pet
     kind: drop
     frame_id: map
@@ -39,12 +33,6 @@ markers:
     orientation: [0, 0, 0, 1]
     scale: [0.176, 0.221, 0.1]
     properties: {category: pet, capacity: 5}
-  - name: bin_pet_approach
-    kind: waypoint
-    frame_id: map
-    position: [1.812, 1, 0]
-    orientation: [0, 0, 0, 1]
-    properties: {for: bin_pet}
   - name: bin_paper
     kind: drop
     frame_id: map
@@ -52,12 +40,6 @@ markers:
     orientation: [0, 0, 0, 1]
     scale: [0.176, 0.221, 0.1]
     properties: {category: paper, capacity: 5}
-  - name: bin_paper_approach
-    kind: waypoint
-    frame_id: map
-    position: [1.812, 1.5, 0]
-    orientation: [0, 0, 0, 1]
-    properties: {for: bin_paper}
   - name: tag_30
     kind: tag
     frame_id: map

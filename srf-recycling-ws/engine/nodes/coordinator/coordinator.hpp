@@ -172,6 +172,13 @@ class Coordinator final : public srf::Node {
   Outcome schedule(Job& job, const srf::Json& task);
 
   // ---- 동작 (coordinator_steps.cpp) ----
+  // 회수통(drop) 마커에서 접근 자세를 계산한다: 통 정면 (마커 -x 쪽, 입구) 에서 로봇 앞끝이 통 앞면과 5 cm 떨어지는 자리, 통을 보는 방향.
+  //   통 앞면 = 마커 중심 − (깊이/2 + 벽 3.1 mm). 지도에 <이름>_approach 가 따로 있으면 그것이 우선이다.
+  //   shortcut: 로봇 앞끝 거리 (0.14 m) 는 Waffle Pi 기준 상수, 다른 로봇이면 파라미터로.
+ public:
+  static srf::msgs::MapMarker derive_approach(const srf::msgs::MapMarker& bin);
+
+ private:
   Outcome navigate(Job& job, const std::string& marker);
   Outcome navigate_once(Job& job, const srf::msgs::MapMarker& target, const std::string& marker);
   Outcome vla(Job& job, const srf::Json& step);
