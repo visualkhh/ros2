@@ -268,6 +268,7 @@ export function init(host) {
     host.addOverlay({
       key: `camera_fov_${name.toLowerCase()}`,
       label: `Camera FOV · ${name}`,
+      tool: `${name} FOV`,
       draw2d(ctx, { worldToScreen }) {
         const camera = fovCameras.get(name);
         const pose = camera && framePose(camera.frame);
