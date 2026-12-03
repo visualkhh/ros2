@@ -12,6 +12,18 @@ namespace srf_recycling_ws::ai {
 
 namespace {
 
+// 두 후보 중 a 를 먼저 집어야 하나 (규칙은 steps 위 주석)
+bool better_target(const srf::Json& a, const srf::Json& b) {
+  const bool a_lidar = a["lidar"].as_bool(false), b_lidar = b["lidar"].as_bool(false);
+  if (a_lidar != b_lidar) return a_lidar;
+  if (a.contains("bin_distance") && b.contains("bin_distance")) {
+    const double da = a["bin_distance"].as_double(), db = b["bin_distance"].as_double();
+    if (std::abs(da - db) > 0.02) return da < db;  // 2 cm 안쪽은 같다고 보고 아래 기준으로
+  }
+  return a["bbox"].as_array()[3].as_double() > b["bbox"].as_array()[3].as_double();
+}
+
+
 constexpr std::size_t kPromptHistory = 4;
 constexpr int kMaxTries = 3;  // 같은 step 이 연달아 이만큼 실패하면 task 실패
 
@@ -94,14 +106,17 @@ srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf:
     return one(make({{"step", "press"}, {"button", "empty"}}));
   }
   if (!here && !arrived(history, observation, "work_mat_approach")) return one(navigate("work_mat_approach"));
-  // 매트 앞: 대상 고르기 (화면 아래 = 가까운 것 먼저)
+  // 매트 앞: 대상 고르기.
+  //   ① 라이다에 걸린 (lidar) 물체 먼저: 내비게이션이 피해 다니는 = 길을 막는 물체라, 그것부터 치우면 집은 채 막히는 일이 줄어든다.
+  //      눕힌·낮은 물체는 라이다에 안 걸려 내비게이션이 그냥 지나가니 나중에.
+  //   ② 같은 그룹에서는 그 종류 회수통에서 가까운 것 먼저 (bin_distance: 통 앞이 비어 있게). 회수통 위치를 모르면 화면 아래 (로봇에 가까운 것) 먼저.
   const srf::Json* best = nullptr;
   for (const auto& o : observation["objects"].as_array()) {
     const std::string category = o["category"].as_string();
     if (category != "can" && category != "pet" && category != "paper") continue;
     if (target != "all" && category != target) continue;
     if (o["bbox"].as_array().size() != 4) continue;
-    if (best == nullptr || o["bbox"].as_array()[3].as_double() > (*best)["bbox"].as_array()[3].as_double()) best = &o;
+    if (best == nullptr || better_target(o, *best)) best = &o;
   }
   if (best == nullptr) {
     if (trailing_looks(history) < 2) return one(make({{"step", "wait"}, {"seconds", 0.5}, {"reason", "look_again"}}));

@@ -109,6 +109,9 @@ class Vlm final : public srf::Node {
   srf::msgs::String handle_detect(const srf::msgs::String& request);
   // with_fixtures: 바구니·매트도 찾는다 (두 번째 질문 — 지도 없이 탐사할 때 회수통 위치를 알게). 규칙 정책의 물체 고르기는 끈다
   srf::Json detect(const srf::msgs::Image& image, bool with_fixtures = true);
+  std::vector<std::pair<double, double>> scan_points_in_base();
+  static bool scan_hit_near(const std::vector<std::pair<double, double>>& points, double x, double y);
+  std::optional<double> bin_distance(const std::string& category, double map_x, double map_y);
   srf::Json fixtures(const srf::msgs::Image& image);
   srf::Json observation(const srf::msgs::Image& image);
   void observe_loop();
@@ -161,6 +164,9 @@ class Vlm final : public srf::Node {
   std::string truth_;  // 시뮬레이터 진실 (recycling/truth) — 있으면 쥔 것·바구니 채움을 여기서
 
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
+  srf::Subscription<srf::msgs::LaserScan> scan_subscription_;
+  srf::msgs::LaserScan scan_;  // 가장 최근 스캔 (mutex_ 로 보호). 검출한 물체 가까이에 라이다가 맺혔는지 본다
+  bool scan_seen_ = false;
   srf::Subscription<srf::msgs::Image> camera_subscription_;
   srf::Subscription<srf::msgs::Image> depth_subscription_;
   srf::Subscription<srf::msgs::String> truth_subscription_;

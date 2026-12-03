@@ -190,3 +190,30 @@ SRF_TEST(ai_inconsistent_rejects_steps_that_contradict_state) {
   CHECK(inconsistent(J(R"({"step":"place","bin":"bin_pet"})"), empty, obs).has_value());
   CHECK(!inconsistent(J(R"({"step":"pick","category":"pet","bbox":[0,0,10,700]})"), empty, obs).has_value());
 }
+
+// 대상 고르기: ① 라이다에 걸린 (길을 막는) 물체 먼저 ② 같은 그룹에서는 그 종류 회수통에서 가까운 것 먼저 ③ 회수통 정보가 없으면 화면 아래 (로봇에 가까운) 것
+SRF_TEST(ai_rule_picks_lidar_blockers_first_then_nearest_to_bin) {
+  using srf_recycling_ws::ai::rule_steps;
+  const srf::Json task = J(R"({"task":"sort","target":"all"})");
+  srf::Json obs = srf::Json::object();
+  obs["near"] = "work_mat_approach";
+  obs["bins"] = J(R"({"bin_can":{"capacity":5},"bin_pet":{"capacity":5}})");
+  const auto picked_bbox_bottom = [&](const char* objects) {
+    obs["objects"] = J(objects);
+    return rule_steps(task, srf::Json::array(), obs).as_array()[0]["bbox"].as_array()[3].as_double();
+  };
+  // ① 화면 아래 (가깝다) 이고 회수통에도 가까운 물체가 있어도, 라이다에 걸린 물체가 먼저
+  CHECK_NEAR(300.0, picked_bbox_bottom(
+      R"([{"category":"can","bbox":[0,0,10,900],"bin_distance":0.3,"lidar":false},{"category":"can","bbox":[0,0,10,300],"bin_distance":1.5,"lidar":true}])"), 1e-9);
+  // ② 둘 다 걸렸으면 회수통에서 가까운 것 (화면 아래 쪽이 아니어도)
+  CHECK_NEAR(300.0, picked_bbox_bottom(
+      R"([{"category":"can","bbox":[0,0,10,900],"bin_distance":1.2,"lidar":true},{"category":"can","bbox":[0,0,10,300],"bin_distance":0.6,"lidar":true}])"), 1e-9);
+  // 둘 다 안 걸렸어도 같은 기준: 회수통에서 가까운 것
+  CHECK_NEAR(300.0, picked_bbox_bottom(
+      R"([{"category":"pet","bbox":[0,0,10,900],"bin_distance":1.2},{"category":"pet","bbox":[0,0,10,300],"bin_distance":0.6}])"), 1e-9);
+  // ③ 회수통 거리가 없으면 화면 아래 (로봇에 가까운 것)
+  CHECK_NEAR(900.0, picked_bbox_bottom(R"([{"category":"can","bbox":[0,0,10,900]},{"category":"can","bbox":[0,0,10,300]}])"), 1e-9);
+  // 회수통 거리 차이가 2 cm 안쪽이면 같다고 보고 화면 아래 기준
+  CHECK_NEAR(900.0, picked_bbox_bottom(
+      R"([{"category":"can","bbox":[0,0,10,900],"bin_distance":0.81},{"category":"can","bbox":[0,0,10,300],"bin_distance":0.80}])"), 1e-9);
+}

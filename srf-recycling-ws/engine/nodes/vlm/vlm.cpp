@@ -261,6 +261,11 @@ Vlm::Vlm(srf::Context& context, std::string url, std::string camera_topic, doubl
     std::lock_guard<std::mutex> lock(mutex_);
     markers_ = m;
   }, srf::QOS_LATCHED);
+  scan_subscription_ = subscribe<srf::msgs::LaserScan>("scan", [this](const srf::msgs::LaserScan& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    scan_ = m;
+    scan_seen_ = true;
+  }, srf::QOS_SENSOR_DATA);
   camera_subscription_ = subscribe<srf::msgs::Image>(camera_topic_, [this](const srf::msgs::Image& m) {
     std::lock_guard<std::mutex> lock(mutex_);
     image_ = m;
@@ -737,6 +742,44 @@ srf::msgs::String Vlm::handle_detect(const srf::msgs::String&) {
   return srf::msgs::String{detect(*image).dump()};
 }
 
+// 가장 최근 스캔의 맺힌 점들을 base_link 의 (x, y) 로. 스캔이나 TF 가 없으면 빈 목록
+std::vector<std::pair<double, double>> Vlm::scan_points_in_base() {
+  srf::msgs::LaserScan scan;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!scan_seen_) return {};
+    scan = scan_;
+  }
+  std::vector<std::pair<double, double>> points;
+  try {
+    const auto t = tf_buffer_.lookup_transform("base_link", scan.header.frame_id, std::nullopt, 0.05);
+    for (std::size_t i = 0; i < scan.ranges.size(); ++i) {
+      const double r = scan.ranges[i];
+      if (!std::isfinite(r) || r < scan.range_min || r > scan.range_max) continue;
+      const double a = scan.angle_min + static_cast<double>(i) * scan.angle_increment;
+      const auto p = srf::tfmath::apply(t.transform, srf::msgs::Vector3{r * std::cos(a), r * std::sin(a), 0.0});
+      points.emplace_back(p.x, p.y);
+    }
+  } catch (const std::exception&) {
+    return {};
+  }
+  return points;
+}
+
+bool Vlm::scan_hit_near(const std::vector<std::pair<double, double>>& points, double x, double y) {
+  constexpr double kMatch = 0.12;  // Pi 바닥 투영 위치가 수 cm 틀리고, 라이다는 물체 앞면에 맺힌다
+  return std::any_of(points.begin(), points.end(), [&](const auto& p) { return std::hypot(p.first - x, p.second - y) <= kMatch; });
+}
+
+// 그 종류의 회수통 (map_markers 의 bin_<종류>) 까지 거리. 마커가 없으면 nullopt
+std::optional<double> Vlm::bin_distance(const std::string& category, double map_x, double map_y) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  for (const auto& m : markers_.markers) {
+    if (m.name == "bin_" + category) return std::hypot(m.pose.position.x - map_x, m.pose.position.y - map_y);
+  }
+  return std::nullopt;
+}
+
 srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
   // ml/vlm/vqa.py 의 detect 문장과 같게
   const std::string question = "List every object you can see on the work mat in JSON.";
@@ -755,6 +798,7 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
     return out;
   }
   int dropped = 0;
+  const auto scan_points = scan_points_in_base();
   for (const auto& item : reply.as_array()) {
     const auto& box = item["bbox"].as_array();
     if (box.size() != 4 || !(box[2].as_double() > box[0].as_double()) || !(box[3].as_double() > box[1].as_double())) continue;
@@ -779,13 +823,28 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
         object["map_xyz"].push(map.x);
         object["map_xyz"].push(map.y);
         object["map_xyz"].push(map.z);
+        if (const auto d = bin_distance(object["category"].as_string(), map.x, map.y)) object["bin_distance"] = *d;  // 그 종류 회수통까지 (m)
       } catch (const std::exception&) {
         // map TF 가 아직 없다 (SLAM 시작 직후) — base_xyz 만
       }
+      // 라이다가 이 물체 가까이에 맺혔나: 지도에 없는 장애물로 보여 내비게이션이 피해 다니는 물체 = 길을 막는 물체 (먼저 치운다).
+      // 라이다 높이보다 낮은 (눕힌·찌그러진·종이팩) 물체는 안 걸려서 내비게이션이 그냥 지나간다.
+      // shortcut: 정적 지도의 벽·상자와 구분하지 않는다 (물체는 벽에서 멀리 놓여 문제가 적다). 상자 옆 물체가 잘못 걸리면 지도와 비교하게.
+      object["lidar"] = scan_hit_near(scan_points, base->x, base->y);
     }
     out["objects"].push(std::move(object));
   }
   out["dropped"] = dropped;
+  if (with_fixtures && !out["objects"].as_array().empty()) {  // 관찰 주기 (5 s) 마다 한 줄: 어느 물체가 라이다에 걸렸고 통에서 얼마나 먼지
+    std::string line;
+    for (const auto& o : out["objects"].as_array()) {
+      char piece[96];
+      std::snprintf(piece, sizeof(piece), " %s(lidar=%d bin=%.2f)", o["category"].as_string().c_str(), o["lidar"].as_bool(false) ? 1 : 0,
+                    o["bin_distance"].as_double(-1.0));
+      line += piece;
+    }
+    logger().info("Vlm: 물체%s", line.c_str());
+  }
   // 마커는 물체 검출만으로 바로 만든다 — 느린 fixtures(VLM 서버) 를 기다리지 않는다. fixtures 는 끝나는 대로 한 번 더 낸다.
   const auto emit = [&](bool with_fix) {
     srf::Json seen = srf::Json::object();
