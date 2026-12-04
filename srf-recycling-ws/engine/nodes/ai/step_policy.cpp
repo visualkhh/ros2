@@ -217,6 +217,7 @@ std::string step_prompt(const srf::Json& task, const srf::Json& history, const s
   out << "Task: " << describe(task) << "\n";
   out << "Steps:";
   for (const auto& s : step_vocabulary().as_array()) {
+    if (s["name"].as_string() == "drive") continue;  // 규칙 정책 전용 (옛 VLM 은 모른다)
     out << " " << s["name"].as_string() << "(";
     bool first = true;
     for (const auto& [arg, spec] : s["args"].as_object()) {

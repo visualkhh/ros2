@@ -44,6 +44,7 @@ SRF_TEST(ai_parse_steps_accepts_object_or_array_and_rejects_bad_steps) {
   steps = srf_recycling_ws::ai::parse_steps("```json\n[{\"step\":\"done\"}]\n```", error);
   CHECK(steps.has_value());
   CHECK(!srf_recycling_ws::ai::parse_steps(R"({"steps":[{"step":"jump"}]})", error).has_value());
+  CHECK(srf_recycling_ws::ai::parse_steps(R"([{"step":"drive","meters":0.3}])", error).has_value());  // 규칙이 바닥 물체로 다가가는 step
   CHECK(!srf_recycling_ws::ai::parse_steps("I think pick the can", error).has_value());
 }
 
