@@ -81,6 +81,9 @@ struct RpicamCamera::Impl {
     posix_spawn_file_actions_addclose(&actions, fds[0]);
     posix_spawn_file_actions_addclose(&actions, fds[1]);
     std::vector<std::string> args = {options.command, "-t", "0", "-n", "--flush", "--codec", "mjpeg",
+                                     // IMX219: 모드를 안 고르면 400x300 요청에 640x480 센서 모드(중앙 crop)가 잡혀 화각이 좁다.
+                                     // 1640x1232 = 센서 전체 화각을 2x2 binning 한 4:3 모드.
+                                     "--mode", "1640:1232",
                                      "--width", std::to_string(options.width), "--height", std::to_string(options.height),
                                      "--framerate", std::to_string(options.fps), "--quality", std::to_string(options.quality),
                                      "-o", "-"};
