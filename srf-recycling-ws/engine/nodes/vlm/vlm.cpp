@@ -555,6 +555,12 @@ bool Vlm::depth_mm_ok(const srf::msgs::Image& depth) const { return depth.encodi
 std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox, bool blob,
                                               bool half_width) {
   if (camera_.ground_plane) return locate_on_ground(color, bbox, half_width);
+  return locate_depth(color, bbox, blob, half_width, camera_.color_frame, camera_.color_hfov_deg);
+}
+
+// RealSense color + depth 로 3D (frame·hfov: 그 color 영상의 카메라 — Pi 가 주 카메라일 때도 손목 RealSense 로 쓴다)
+std::optional<srf::msgs::Vector3> Vlm::locate_depth(const srf::msgs::Image& color, const std::array<double, 4>& bbox, bool blob,
+                                                    bool half_width, const std::string& frame, double color_hfov_deg) {
   constexpr double kPi = 3.14159265358979323846;
   srf::msgs::Image depth;
   {
@@ -566,7 +572,7 @@ std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, con
   if (depth.encoding != "16UC1" || dw <= 0 || dh <= 0 || color.width == 0 || color.height == 0) return std::nullopt;
   const int step = depth.step > 0 ? static_cast<int>(depth.step) : dw * 2;
   const double cw = color.width, ch = color.height;
-  const double c_fx = (cw * 0.5) / std::tan(camera_.color_hfov_deg * kPi / 360.0);
+  const double c_fx = (cw * 0.5) / std::tan(color_hfov_deg * kPi / 360.0);
   const double d_fx = (dw * 0.5) / std::tan(camera_.depth_hfov_deg * kPi / 360.0);
   const double d_fy = (dh * 0.5) / std::tan(camera_.depth_vfov_deg * kPi / 360.0);
   // 1) 깊이에서 bbox 가 가리키는 덩어리를 잡는다 (VLM bbox 는 위치가 부정확하다). 못 잡으면 2) 아래 bbox 안 깊이로.
@@ -579,7 +585,7 @@ std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, con
     }
     box = {std::clamp(box[0], 0, dw - 1), std::clamp(box[1], 0, dh - 1), std::clamp(box[2], 1, dw), std::clamp(box[3], 1, dh)};
     try {
-      const auto transform = tf_buffer_.lookup_transform("base_link", camera_.color_frame,
+      const auto transform = tf_buffer_.lookup_transform("base_link", frame,
                                                          color.header.stamp > 0.0 ? color.header.stamp - 0.05 : now());
       std::vector<std::uint16_t> mm(static_cast<std::size_t>(dw) * static_cast<std::size_t>(dh));
       const std::size_t stride = static_cast<std::size_t>(step);
@@ -603,7 +609,7 @@ std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, con
                     box[0], box[1], box[2], box[3], stats.window_pixels, stats.valid, stats.solid, stats.blobs, stats.best_size,
                     stats.best_inside, stats.min_z, stats.max_z);
     } catch (const std::exception& exception) {
-      logger().warn("Vlm: TF base_link<-%s 없음: %s", camera_.color_frame.c_str(), exception.what());
+      logger().warn("Vlm: TF base_link<-%s 없음: %s", frame.c_str(), exception.what());
     }
   }
   // bbox 가운데 60% 의 깊이를 모아 가까운 면(20 백분위)을 물체 앞면으로 본다
@@ -631,11 +637,11 @@ std::optional<srf::msgs::Vector3> Vlm::locate(const srf::msgs::Image& color, con
   const double u = (x0 + x1) * 0.5, v = (y0 + y1) * 0.5;
   srf::msgs::Vector3 point{(u - cw * 0.5) * z / c_fx, (v - ch * 0.5) * z / c_fx, z};
   try {
-    const auto transform = tf_buffer_.lookup_transform("base_link", camera_.color_frame,
+    const auto transform = tf_buffer_.lookup_transform("base_link", frame,
                                                        color.header.stamp > 0.0 ? color.header.stamp - 0.05 : now());
     return srf::tfmath::apply(transform.transform, point);
   } catch (const std::exception& exception) {
-    logger().warn("Vlm: TF base_link<-%s 없음: %s", camera_.color_frame.c_str(), exception.what());
+    logger().warn("Vlm: TF base_link<-%s 없음: %s", frame.c_str(), exception.what());
     return std::nullopt;
   }
 }
@@ -689,6 +695,38 @@ srf::Json Vlm::observation(const srf::msgs::Image& image) {
   return out;
 }
 
+// Pi 가 주 카메라일 때 손목 RealSense 영상의 집을 물체 (깊이로 3D). 가까이 붙으면 낮은 Pi 화면 아래로 빠지는 것을 손목 카메라가 본다
+srf::Json Vlm::wrist_objects() {
+  srf::Json out = srf::Json::array();
+  std::optional<srf::msgs::Image> image;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (extra_seen_) image = extra_image_;
+  }
+  if (!camera_.ground_plane || !image || camera_.extra_frame.empty()) return out;
+  const auto answer = ask_detector(*image);
+  if (!answer) return out;
+  const srf::Json reply = srf::Json::parse(*answer).value_or(srf::Json());
+  for (const auto& item : reply.as_array()) {
+    const std::string category = item["category"].as_string();
+    const auto& box = item["bbox"].as_array();
+    if ((category != "can" && category != "pet" && category != "paper") || box.size() != 4) continue;
+    const auto base = locate_depth(*image, {box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()}, true, true,
+                                   camera_.extra_frame, camera_.extra_hfov_deg);
+    if (!base) continue;
+    srf::Json object = srf::Json::object();
+    object["category"] = category;
+    object["label"] = item["label"].as_string();
+    object["bbox"] = item["bbox"];
+    object["camera"] = camera_.extra_name;
+    object["base_xyz"].push(base->x);
+    object["base_xyz"].push(base->y);
+    object["base_xyz"].push(base->z);
+    out.push(std::move(object));
+  }
+  return out;
+}
+
 srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
   const srf::Json goal = srf::Json::parse(request.data).value_or(srf::Json::object());
   const srf::Json& task = goal["task"];
@@ -724,6 +762,7 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
             if (!seen.contains("error")) {
               srf::Json with_objects = obs;
               with_objects["objects"] = seen["objects"];
+              if (srf::Json wrist = wrist_objects(); !wrist.as_array().empty()) with_objects["objects"] = std::move(wrist);  // 가까이는 손목 카메라
               const srf::Json by_rule = ai::rule_steps(task, history, with_objects);
               const std::string rule_first = by_rule.as_array().front()["step"].as_string();
               if (first == "pick" && rule_first == "pick") {
@@ -758,6 +797,7 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
       return srf::msgs::String{out.dump()};
     }
     obs["objects"] = seen["objects"];
+    if (srf::Json wrist = wrist_objects(); !wrist.as_array().empty()) obs["objects"] = std::move(wrist);  // 가까이는 손목 카메라
     steps = ai::rule_steps(task, history, obs);
   }
   // 첫 step 이 pick 이면 bbox 안 깊이 → base_link 3D
@@ -767,6 +807,17 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
     const srf::Json& readonly = s;  // 읽기만: 비-const operator[] 는 없는 키를 null 로 만든다 ("bbox": null)
     const auto& box = readonly["bbox"].as_array();
     if (i == 0 && s["step"].as_string() == "pick" && box.size() == 4) {
+      bool from_wrist = false;  // 손목 카메라에서 고른 물체면 bbox 가 그 영상 기준이다: 이미 구한 3D 를 쓴다
+      for (const auto& o : obs["objects"].as_array()) {
+        if (!from_wrist && o.contains("camera") && o["bbox"].dump() == readonly["bbox"].dump() && o["base_xyz"].as_array().size() == 3) {
+          s["target_xyz"] = o["base_xyz"];
+          from_wrist = true;
+        }
+      }
+      if (from_wrist) {
+        fixed.push(std::move(s));
+        continue;
+      }
       if (const auto point = locate(*image, {box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()})) {
         s["target_xyz"].push(point->x);
         s["target_xyz"].push(point->y);
