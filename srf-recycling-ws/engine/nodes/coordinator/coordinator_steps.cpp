@@ -114,14 +114,15 @@ Coordinator::Outcome Coordinator::navigate(Job& job, const std::string& requeste
   if (!resolve()) {
     if (requested.rfind("bin_", 0) != 0) return {false, "지도 마커가 없다: " + requested, {}};
     bool found = false;
-    for (int turn = 1; turn <= 5 && !found && !cancelled(job); ++turn) {
-      event(job, "retry", "지도에 " + requested + " 가 아직 없다 → 제자리에서 72° 돌며 찾는다 (" + std::to_string(turn) + "/5)",
+    constexpr double kSearch[4] = {72.0, 72.0, -216.0, -72.0};  // 좌우 번갈아 (한쪽 최대 144°: 유선 전원 선이 꼬이지 않게)
+    for (int turn = 1; turn <= 4 && !found && !cancelled(job); ++turn) {
+      event(job, "retry", "지도에 " + requested + " 가 아직 없다 → 제자리에서 돌며 찾는다 (" + std::to_string(turn) + "/4)",
             make({{"marker", requested}}));
-      (void)move_base(job, 0.0, 72.0);
+      (void)move_base(job, 0.0, kSearch[turn - 1]);
       (void)wait(job, 6.0);  // VLM 관찰 주기(5 s) 한 번은 지나야 새로 본 회수통이 마커가 된다
       found = resolve();
     }
-    if (!found) return {false, "지도 마커가 없다: " + requested + " (한 바퀴 돌며 찾았지만 못 봤다)", {}};
+    if (!found) return {false, "지도 마커가 없다: " + requested + " (좌우로 돌며 찾았지만 못 봤다)", {}};
   }
   Outcome outcome;
   for (int attempt = 1; attempt <= 3; ++attempt) {
@@ -149,6 +150,44 @@ Coordinator::Outcome Coordinator::vla(Job& job, const srf::Json& step) {
   if (!(*reply)["ok"].as_bool()) return {false, "vla: " + (*reply)["error"].as_string("실패"), {}};
   // 쥔 채 팔을 앞에 두면 라이다 앞을 가려 충돌 감시·Nav2 가 막힌다. 접으면 물체가 몸통에 닿는다 → vla 노드가 pick 끝에 팔을 위로 올린다.
   return {true, {}, *reply};
+}
+
+// 손목 RealSense 가 로봇 앞 바닥을 보게 팔을 내린다 (data-maker poses.json top-lookdown: 0°, 8°, -16°, 68°). 팔은 그 자세로 둔다 (pick 이 이어서 쓴다)
+Coordinator::Outcome Coordinator::look_floor(Job& job) {
+  switch_arm(true);
+  for (int tick = 0; tick < 25; ++tick) {  // 2.5 s: 1.44 rad/s 팔이 stow 에서 오기에 넉넉하다
+    if (cancelled(job)) return {false, "취소", {}};
+    srf::msgs::JointState command;
+    command.header.stamp = now();
+    command.name = {"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"};
+    command.position = {0.0, 8.0 * kPi / 180.0, -16.0 * kPi / 180.0, 68.0 * kPi / 180.0, 0.019};  // 그리퍼는 벌려 둔다 (vla pregrasp 와 같다)
+    publish<srf::msgs::JointState>("arm_joint_command", std::move(command));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  return {true, {}, make({{"pose", "floor"}})};
+}
+
+// 손목(joint4)만 degrees 만큼 숙인다(+)/든다(-): 다가가는 동안 물체를 손목 카메라 가운데에 둔다
+Coordinator::Outcome Coordinator::tilt_wrist(Job& job, double degrees) {
+  srf::Json joints;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    joints = srf::Json::parse(robot_context_).value_or(srf::Json())["arm"]["joints"];
+  }
+  const auto& q = joints.as_array();
+  if (q.size() < 4) return {false, "팔 관절 값이 없다", {}};
+  switch_arm(true);
+  const double j4 = std::clamp(q[3].as_double() + std::clamp(degrees, -30.0, 30.0) * kPi / 180.0, -1.7, 2.0);
+  for (int tick = 0; tick < 8; ++tick) {
+    if (cancelled(job)) return {false, "취소", {}};
+    srf::msgs::JointState command;
+    command.header.stamp = now();
+    command.name = {"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"};
+    command.position = {q[0].as_double(), q[1].as_double(), q[2].as_double(), j4, 0.019};
+    publish<srf::msgs::JointState>("arm_joint_command", std::move(command));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  return {true, {}, make({{"joint4", j4}})};
 }
 
 Coordinator::Outcome Coordinator::wait(Job& job, double seconds) {
@@ -208,8 +247,10 @@ Coordinator::Outcome Coordinator::move_base(Job& job, double meters, double degr
       stop();
       return {false, "주행 시간 초과", {}};
     }
-    publish<srf::msgs::Twist>("cmd_vel_nav", turn ? srf::msgs::Twist{{0.0, 0.0, 0.0}, {0.0, 0.0, 0.8 * sign}}
-                                                  : srf::msgs::Twist{{0.15 * sign, 0.0, 0.0}, {0.0, 0.0, 0.0}});
+    // 남은 만큼 줄여 다가간다: 일정 속도로 가다 서면 odom 지연·감속만큼 (0.8 rad/s 면 ~14°) 넘어가 좌우로 왔다 갔다 한다
+    const double remaining = goal - done;
+    publish<srf::msgs::Twist>("cmd_vel_nav", turn ? srf::msgs::Twist{{0.0, 0.0, 0.0}, {0.0, 0.0, std::clamp(remaining * 2.0, 0.15, 0.8) * sign}}
+                                                  : srf::msgs::Twist{{std::clamp(remaining * 1.5, 0.04, 0.15) * sign, 0.0, 0.0}, {0.0, 0.0, 0.0}});
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
 }

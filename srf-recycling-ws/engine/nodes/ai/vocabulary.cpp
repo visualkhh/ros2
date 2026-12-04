@@ -158,7 +158,9 @@ srf::Json build_steps() {
                  fields({{"degrees", arg("number", "-180 to 180", {}, true)}})));
   // 규칙 정책이 바닥 물체에 다가갈 때 쓴다. VLM 프롬프트에는 넣지 않는다 (step_prompt: 학습 데이터와 글자가 같아야 한다)
   list.push(step("drive", "drive straight toward the object to pick (negative = back)",
-                 fields({{"meters", arg("number", "-1 to 1", {}, true)}})));  list.push(step("wait", "wait and look again (a person is in the way, the view is unclear)",
+                 fields({{"meters", arg("number", "-1 to 1", {}, true)}})));
+  list.push(step("look", "aim the wrist camera: floor = lower the arm to look at the floor in front, tilt = tilt the wrist by degrees (+ = down)",
+                 fields({{"pose", arg("string", "", {"floor", "tilt"}, true)}, {"degrees", arg("number", "-30 to 30")}})));  list.push(step("wait", "wait and look again (a person is in the way, the view is unclear)",
                  fields({{"seconds", arg("number", "0.5 to 10", {}, true)}, {"reason", arg("string", "")}})));
   list.push(step("done", "the task is finished", fields({{"reason", arg("string", "")}})));
   list.push(step("fail", "the task cannot go on; a person must help",

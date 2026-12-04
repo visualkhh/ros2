@@ -59,7 +59,7 @@ std::string node_of(const std::string& name) {
   if (name == "navigate" || name == "go_to") return "nav2";
   if (name == "pick" || name == "place" || name == "press") return "vla";
   if (name == "turn" || name == "drive" || name == "dance") return "base";
-  if (name == "arm_preset") return "moveit";
+  if (name == "arm_preset" || name == "look") return "moveit";
   if (name == "explore") return "explore";
   if (name == "hide" || name == "approach") return "nav_behavior";
   if (name.rfind("schedule_", 0) == 0) return "scheduler";
@@ -765,6 +765,7 @@ Coordinator::Outcome Coordinator::run_step(Job& job, const srf::Json& step) {
   if (name == "pick" || name == "place" || name == "press") return vla(job, step);
   if (name == "turn") return move_base(job, 0.0, step["degrees"].as_double());
   if (name == "drive") return move_base(job, std::clamp(step["meters"].as_double(), -1.0, 1.0), 0.0);
+  if (name == "look") return step["pose"].as_string() == "tilt" ? tilt_wrist(job, step["degrees"].as_double()) : look_floor(job);
   if (name == "wait") return wait(job, step["seconds"].as_double(1.0));
   return {false, "실행할 수 없는 step: " + name, {}};
 }

@@ -81,6 +81,17 @@ SRF_TEST(ai_rule_sort_cycle) {
   steps = rule_steps(task, srf::Json::array(), obs);
   CHECK_EQ(std::string("drive"), first_step(steps));
   CHECK_NEAR(0.76, steps.as_array()[0]["meters"].as_double(), 1e-9);
+  // 0.7 m 안인데 Pi 로만 보이면 팔을 내려 손목 카메라로 본다 (한 번), 손목 카메라가 본 것이면 그대로 다가간다
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,500],"base_xyz":[0.5,0.0,0.03]}])");
+  CHECK_EQ(std::string("look"), first_step(rule_steps(task, srf::Json::array(), obs)));
+  CHECK_EQ(std::string("drive"), first_step(rule_steps(task, J(R"([{"step":{"step":"look","pose":"floor"},"ok":true}])"), obs)));
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,400,10,600],"base_xyz":[0.5,0.0,0.03],"camera":"RealSense"}])");
+  CHECK_EQ(std::string("drive"), first_step(rule_steps(task, srf::Json::array(), obs)));
+  // 손목 화면 아래쪽에 있으면 다가가기 전에 손목을 숙여 가운데로 (계속 보며 간다)
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,800,10,1000],"base_xyz":[0.5,0.0,0.03],"camera":"RealSense"}])");
+  steps = rule_steps(task, srf::Json::array(), obs);
+  CHECK_EQ(std::string("look"), first_step(steps));
+  CHECK(steps.as_array()[0]["degrees"].as_double() > 10.0);
   obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,500]}])");  // 거리를 모르면 bbox 가 왼쪽 끝 → 왼쪽으로 돈다
   CHECK_EQ(std::string("turn"), first_step(rule_steps(task, srf::Json::array(), obs)));
   obs["objects"] = J(R"([{"category":"can","bbox":[490,0,510,500]}])");  // 정면인데 거리를 모르면 조금 다가간다
@@ -121,9 +132,9 @@ SRF_TEST(ai_rule_sort_absent_bin_full_and_retries) {
   CHECK_EQ(std::string("absent"), steps.as_array()[0]["reason"].as_string());  // explore 가 없으면 바로 없다
   obs["explore"] = true;
   steps = rule_steps(task, went, obs);
-  CHECK_EQ(std::string("turn"), first_step(steps));  // 시야에 없으면 제자리에서 돌며 찾는다 (72° x 5)
+  CHECK_EQ(std::string("turn"), first_step(steps));  // 시야에 없으면 제자리에서 돌며 찾는다 (좌우 번갈아)
   srf::Json turned = went;
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i < 4; ++i) {  // 좌우 번갈아 네 번 (0 → +72 → +144 → -72 → -144)
     turned.push(J(R"({"step":{"step":"turn","degrees":72},"ok":true})"));
     turned.push(looked.as_array()[0]);
     turned.push(looked.as_array()[1]);

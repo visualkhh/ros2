@@ -184,6 +184,8 @@ class Coordinator final : public srf::Node {
   Outcome vla(Job& job, const srf::Json& step);
   Outcome move_base(Job& job, double meters, double degrees);  // 직진(m) 또는 제자리 회전(도, + = 왼쪽)
   Outcome wait(Job& job, double seconds);
+  Outcome look_floor(Job& job);
+  Outcome tilt_wrist(Job& job, double degrees);
   bool switch_arm(bool manual);
   void halt();  // 바퀴 0 + vla/nav/pick stop (job 은 그대로)
   std::string safety_stop_reason(const Job& job, bool moving) const;

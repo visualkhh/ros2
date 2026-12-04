@@ -1,6 +1,7 @@
 #include "step_policy.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <set>
 #include <sstream>
@@ -83,6 +84,9 @@ srf::Json navigate(const std::string& marker) { return make({{"step", "navigate"
 constexpr double kPickReach = 0.32;  // base_link 앞 이 안이면 집는다 (vla scripted grasp 의 IK 범위)
 constexpr double kStandoff = 0.24;   // 다가갈 때 물체 앞 이만큼에서 멈춘다
 constexpr double kAimDeg = 10.0;     // 물체가 이 각도 밖이면 먼저 돈다
+constexpr std::array<double, 4> kSearchTurns{72.0, 72.0, -216.0, -72.0};  // 0 → +72 → +144 → -72 → -144
+constexpr double kLookRange = 0.7;
+constexpr double kWristVfovDeg = 42.0;  // 손목 RealSense color 세로 화각   // 이 안이면 팔을 내려 손목 카메라로 본다
 constexpr double kViewHalfDeg = 31.0;  // base_xyz 가 없을 때 bbox 가로 위치로 방향을 어림한다 (Pi 카메라 hfov 62°)
 
 int trailing_turns(const srf::Json& history) {
@@ -130,8 +134,12 @@ srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf:
   }
   if (best == nullptr) {
     if (trailing_looks(history) < 2) return one(make({{"step", "wait"}, {"seconds", 0.5}, {"reason", "look_again"}}));
-    // 시야 밖일 수 있다: 제자리에서 72° 씩 (다섯 번 = 한 바퀴) 돌며 찾아보고 나서야 "없다"
-    if (observation["explore"].as_bool(false) && trailing_turns(history) < 5) return one(make({{"step", "turn"}, {"degrees", 72}}));
+    // 시야 밖일 수 있다: 제자리에서 돌며 다섯 방향 (0 → +72 → +144 → -72 → -144) 을 보고 나서야 "없다".
+    // 한쪽으로만 돌면 유선 전원 선이 꼬인다: 좌우로 번갈아 (한쪽 최대 144°)
+    const int turns = trailing_turns(history);
+    if (observation["explore"].as_bool(false) && turns < static_cast<int>(kSearchTurns.size())) {
+      return one(make({{"step", "turn"}, {"degrees", kSearchTurns[static_cast<std::size_t>(turns)]}}));
+    }
     return one(make({{"step", "done"}, {"reason", "absent"}}));
   }
   const std::string category = (*best)["category"].as_string();
@@ -157,6 +165,15 @@ srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf:
     bearing = (0.5 - (box[0].as_double() + box[2].as_double()) / 2000.0) * 2.0 * kViewHalfDeg;
   }
   if (std::abs(bearing) > kAimDeg) return one(make({{"step", "turn"}, {"degrees", std::round(bearing)}}));
+  // 낮은 Pi 카메라로만 보이는데 가까워졌다: 팔을 내려 손목 RealSense 로 바닥을 본다 (가까이 붙으면 Pi 화면 아래로 빠지고, 깊이로 정확히 집는다)
+  bool looked = false;
+  for (const auto& h : history.as_array()) looked = looked || (h["step"]["step"].as_string() == "look" && h["ok"].as_bool());
+  if (!(*best).contains("camera") && distance > kPickReach && distance < kLookRange && !looked) return one(make({{"step", "look"}, {"pose", "floor"}}));
+  // 손목 카메라로 잡은 물체: 다가가는 동안 화면 가운데에 두게 손목(joint4)을 숙인다/든다 (화면 아래 = 더 숙인다). 놓치지 않고 계속 본다
+  if ((*best).contains("camera") && distance > kPickReach) {
+    const double v = (box[1].as_double() + box[3].as_double()) / 2000.0;  // 0 위 ~ 1 아래
+    if (std::abs(v - 0.5) > 0.2) return one(make({{"step", "look"}, {"pose", "tilt"}, {"degrees", std::round((v - 0.5) * kWristVfovDeg)}}));
+  }
   if (distance < 0.0 || distance > kPickReach) {
     const double meters = distance < 0.0 ? 0.3 : std::clamp(distance - kStandoff, 0.05, 1.0);
     return one(make({{"step", "drive"}, {"meters", std::round(meters * 100.0) / 100.0}}));
@@ -217,7 +234,7 @@ std::string step_prompt(const srf::Json& task, const srf::Json& history, const s
   out << "Task: " << describe(task) << "\n";
   out << "Steps:";
   for (const auto& s : step_vocabulary().as_array()) {
-    if (s["name"].as_string() == "drive") continue;  // 규칙 정책 전용 (옛 VLM 은 모른다)
+    if (s["name"].as_string() == "drive" || s["name"].as_string() == "look") continue;  // 규칙 정책 전용 (옛 VLM 은 모른다)
     out << " " << s["name"].as_string() << "(";
     bool first = true;
     for (const auto& [arg, spec] : s["args"].as_object()) {
