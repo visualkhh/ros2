@@ -22,15 +22,16 @@ constexpr float GRIPPER_CURRENT_MAX_MA = 1200.0f;
 
 constexpr uint32_t ARM_CHECK_MS = 500;              // 에러·온도·토크 점검 주기
 constexpr uint32_t ARM_RETRY_MS = 5000;             // 팔이 없을 때 다시 찾는 간격 (ping이 loop를 잠깐 막으니 드물게)
-constexpr uint32_t ARM_CMD_TIMEOUT_MS = 500;        // 마지막 A 후 이 시간이 지나면 현재 자세 유지
+constexpr uint32_t ARM_CMD_TIMEOUT_MS = 1500;       // 마지막 A 후 이 시간이 지나면 현재 자세 유지 (Wi-Fi 지연이 500 ms 를 넘겨도 이동 중간에 서지 않게)
 constexpr uint32_t ARM_RECOVER_PROFILE_VELOCITY = 20;   // 토크 복구 후 명령 자세로 돌아갈 때 속도 한계 (×0.229 rpm)
 // 같은 목표가 계속 들어와도 서보를 흔들지 않는다: 이보다 작은 변화는 무시한다.
 constexpr float ARM_GOAL_HYSTERESIS_RAW = 2.0f;     // [tick] (약 0.003 rad = 0.17°)
 // 서보 자체의 속도/가속도 램프 + 위치 PID. 기본 P=800은 팔 무게에서 미세 진동이 날 수 있어 낮춘다.
-constexpr uint32_t ARM_PROFILE_VELOCITY = 30;       // 0.229 rpm/unit → 약 0.72 rad/s
+constexpr uint32_t ARM_PROFILE_VELOCITY = 60;       // 0.229 rpm/unit → 약 1.44 rad/s
 constexpr uint32_t ARM_PROFILE_ACCELERATION = 20;   // 약 7.5 rad/s²
 constexpr uint16_t ARM_POSITION_P_GAIN = 500;
 constexpr uint16_t ARM_POSITION_I_GAIN = 0;
+constexpr uint16_t ARM_POSITION_I_GAIN_LOADED = 30;  // joint2·3: P 만으로는 중력 때문에 목표에 못 닿는다 — 작은 I 로 정착 오차를 줄인다. 진동하면 낮출 것
 constexpr uint16_t ARM_POSITION_D_GAIN = 0;
 
 // XM430 컨트롤 테이블 (바퀴와 겹치는 주소는 turtlebot_opencr.ino에 이미 있음)

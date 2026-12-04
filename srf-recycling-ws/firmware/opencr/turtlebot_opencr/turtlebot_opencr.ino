@@ -221,7 +221,7 @@ static bool arm_setup_one(size_t i, bool recover) {
   if (!delay_ok) packetHandler->write1ByteTxRx(portHandler, id, ADDR_RETURN_DELAY, 0, &err);  // 기본 250 µs가 응답마다 붙음
   // 같은 목표를 반복해도 서보가 떨지 않게 속도/가속도/PID를 제한한다 (RAM 값, EEPROM 아님).
   packetHandler->write2ByteTxRx(portHandler, id, ADDR_POSITION_P_GAIN, ARM_POSITION_P_GAIN, &err);
-  packetHandler->write2ByteTxRx(portHandler, id, ADDR_POSITION_I_GAIN, ARM_POSITION_I_GAIN, &err);
+  packetHandler->write2ByteTxRx(portHandler, id, ADDR_POSITION_I_GAIN, (i == 1 || i == 2) ? ARM_POSITION_I_GAIN_LOADED : ARM_POSITION_I_GAIN, &err);
   packetHandler->write2ByteTxRx(portHandler, id, ADDR_POSITION_D_GAIN, ARM_POSITION_D_GAIN, &err);
   packetHandler->write4ByteTxRx(portHandler, id, ADDR_PROFILE_ACCELERATION, ARM_PROFILE_ACCELERATION, &err);
   packetHandler->write4ByteTxRx(portHandler, id, ADDR_PROFILE_VELOCITY, ARM_PROFILE_VELOCITY, &err);
