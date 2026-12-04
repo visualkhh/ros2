@@ -761,6 +761,25 @@ srf::Json Vlm::with_memory(srf::Json objects) {
   return objects;
 }
 
+// 물체마다 손목 카메라가 그 물체를 화면 세로 가운데에 두려면 손목을 몇 도 숙여야 하나 (+ = 아래). 다가갈수록 커진다 → 점점 내려다본다
+void Vlm::aim_wrist(srf::Json& objects) {
+  if (camera_.extra_frame.empty() || !camera_.ground_plane) return;
+  try {
+    const auto t = tf_buffer_.lookup_transform(camera_.extra_frame, "base_link", now());
+    srf::Json out = srf::Json::array();
+    for (srf::Json o : objects.as_array()) {
+      const auto& b = static_cast<const srf::Json&>(o)["base_xyz"].as_array();
+      if (b.size() == 3) {
+        const auto p = srf::tfmath::apply(t.transform, srf::msgs::Vector3{b[0].as_double(), b[1].as_double(), b[2].as_double()});
+        if (p.z > 0.05) o["wrist_tilt_deg"] = std::atan2(p.y, p.z) * 180.0 / 3.14159265358979323846;  // optical: y 아래, z 앞 (뒤면 없음)
+      }
+      out.push(std::move(o));
+    }
+    objects = std::move(out);
+  } catch (const std::exception&) {
+  }
+}
+
 srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
   const srf::Json goal = srf::Json::parse(request.data).value_or(srf::Json::object());
   const srf::Json& task = goal["task"];
@@ -798,6 +817,7 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
               with_objects["objects"] = seen["objects"];
               if (srf::Json wrist = wrist_objects(); !wrist.as_array().empty()) with_objects["objects"] = std::move(wrist);  // 가까이는 손목 카메라
               with_objects["objects"] = with_memory(with_objects["objects"]);
+              aim_wrist(with_objects["objects"]);
               const srf::Json by_rule = ai::rule_steps(task, history, with_objects);
               const std::string rule_first = by_rule.as_array().front()["step"].as_string();
               if (first == "pick" && rule_first == "pick") {
@@ -834,6 +854,7 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
     obs["objects"] = seen["objects"];
     if (srf::Json wrist = wrist_objects(); !wrist.as_array().empty()) obs["objects"] = std::move(wrist);  // 가까이는 손목 카메라
     obs["objects"] = with_memory(obs["objects"]);
+    aim_wrist(obs["objects"]);
     steps = ai::rule_steps(task, history, obs);
   }
   // 첫 step 이 pick 이면 bbox 안 깊이 → base_link 3D

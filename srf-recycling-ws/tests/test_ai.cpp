@@ -81,23 +81,20 @@ SRF_TEST(ai_rule_sort_cycle) {
   steps = rule_steps(task, srf::Json::array(), obs);
   CHECK_EQ(std::string("drive"), first_step(steps));
   CHECK_NEAR(0.76, steps.as_array()[0]["meters"].as_double(), 1e-9);
-  // 0.7 m 안인데 Pi 로만 보이면 팔을 내려 손목 카메라로 본다 (한 번), 손목 카메라가 본 것이면 그대로 다가간다
-  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,500],"base_xyz":[0.5,0.0,0.03]}])");
-  CHECK_EQ(std::string("look"), first_step(rule_steps(task, srf::Json::array(), obs)));
-  CHECK_EQ(std::string("drive"), first_step(rule_steps(task, J(R"([{"step":{"step":"look","pose":"floor"},"ok":true}])"), obs)));
+  // 손목 카메라로 계속 겨눈다: 물체가 손목 화면 아래로 8° 넘게 벗어나면 그만큼 숙이고 (다가갈수록 점점), 연달아 두 번까지만
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,500],"base_xyz":[0.5,0.0,0.03],"wrist_tilt_deg":20.0}])");
+  steps = rule_steps(task, srf::Json::array(), obs);
+  CHECK_EQ(std::string("look"), first_step(steps));
+  CHECK_NEAR(20.0, steps.as_array()[0]["degrees"].as_double(), 1e-9);
+  const srf::Json tilted = J(R"([{"step":{"step":"look","pose":"tilt","degrees":20},"ok":true},{"step":{"step":"look","pose":"tilt","degrees":20},"ok":true}])");
+  CHECK_EQ(std::string("drive"), first_step(rule_steps(task, tilted, obs)));
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,500],"base_xyz":[0.5,0.0,0.03],"wrist_tilt_deg":3.0}])");
+  CHECK_EQ(std::string("drive"), first_step(rule_steps(task, srf::Json::array(), obs)));
   // 지금 영상엔 없고 지도에 기억된 것: 멀면 다가가고, 팔 닿는 데서도 안 보이면 집지 않고 다시 본다
   obs["objects"] = J(R"([{"category":"can","bbox":[0,0,0,0],"base_xyz":[1.0,0.0,0.03],"camera":"map"}])");
   CHECK_EQ(std::string("drive"), first_step(rule_steps(task, srf::Json::array(), obs)));
   obs["objects"] = J(R"([{"category":"can","bbox":[0,0,0,0],"base_xyz":[0.2,0.0,0.03],"camera":"map"}])");
-  CHECK_EQ(std::string("look"), first_step(rule_steps(task, srf::Json::array(), obs)));
-  CHECK_EQ(std::string("wait"), first_step(rule_steps(task, J(R"([{"step":{"step":"look","pose":"floor"},"ok":true}])"), obs)));
-  obs["objects"] = J(R"([{"category":"can","bbox":[0,400,10,600],"base_xyz":[0.5,0.0,0.03],"camera":"RealSense"}])");
-  CHECK_EQ(std::string("drive"), first_step(rule_steps(task, srf::Json::array(), obs)));
-  // 손목 화면 아래쪽에 있으면 다가가기 전에 손목을 숙여 가운데로 (계속 보며 간다)
-  obs["objects"] = J(R"([{"category":"can","bbox":[0,800,10,1000],"base_xyz":[0.5,0.0,0.03],"camera":"RealSense"}])");
-  steps = rule_steps(task, srf::Json::array(), obs);
-  CHECK_EQ(std::string("look"), first_step(steps));
-  CHECK(steps.as_array()[0]["degrees"].as_double() > 10.0);
+  CHECK_EQ(std::string("wait"), first_step(rule_steps(task, srf::Json::array(), obs)));
   obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,500]}])");  // 거리를 모르면 bbox 가 왼쪽 끝 → 왼쪽으로 돈다
   CHECK_EQ(std::string("turn"), first_step(rule_steps(task, srf::Json::array(), obs)));
   obs["objects"] = J(R"([{"category":"can","bbox":[490,0,510,500]}])");  // 정면인데 거리를 모르면 조금 다가간다

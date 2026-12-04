@@ -90,8 +90,8 @@ constexpr double kPickReach = 0.32;  // base_link 앞 이 안이면 집는다 (v
 constexpr double kStandoff = 0.24;   // 다가갈 때 물체 앞 이만큼에서 멈춘다
 constexpr double kAimDeg = 10.0;     // 물체가 이 각도 밖이면 먼저 돈다
 constexpr std::array<double, 4> kSearchTurns{72.0, 72.0, -216.0, -72.0};  // 0 → +72 → +144 → -72 → -144
-constexpr double kLookRange = 0.7;
-constexpr double kWristVfovDeg = 42.0;  // 손목 RealSense color 세로 화각   // 이 안이면 팔을 내려 손목 카메라로 본다
+constexpr double kLookRange = 1.5;  // 이 안의 물체는 손목 카메라로 계속 겨눈다
+constexpr double kAimTiltDeg = 8.0;  // 손목 카메라 세로 어긋남이 이보다 크면 손목을 고친다   // 이 안이면 팔을 내려 손목 카메라로 본다
 constexpr double kViewHalfDeg = 31.0;  // base_xyz 가 없을 때 bbox 가로 위치로 방향을 어림한다 (Pi 카메라 hfov 62°)
 
 int trailing_turns(const srf::Json& history) {
@@ -170,22 +170,19 @@ srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf:
     bearing = (0.5 - (box[0].as_double() + box[2].as_double()) / 2000.0) * 2.0 * kViewHalfDeg;
   }
   if (std::abs(bearing) > kAimDeg) return one(make({{"step", "turn"}, {"degrees", std::round(bearing)}}));
-  // 낮은 Pi 카메라로만 보이는데 가까워졌다: 팔을 내려 손목 RealSense 로 바닥을 본다 (가까이 붙으면 Pi 화면 아래로 빠지고, 깊이로 정확히 집는다)
-  bool looked = false;
-  for (const auto& h : history.as_array()) looked = looked || (h["step"]["step"].as_string() == "look" && h["ok"].as_bool());
+  // 손목 카메라가 물체를 계속 보게: 다가갈수록 손목(joint4)을 그만큼씩 숙인다 (vlm 이 TF 로 구한 wrist_tilt_deg — 카메라 마운트 30° 포함).
+  // 한 번에 확 내리지 않고, 연달아 두 번 고쳐도 못 맞추면 (관절 한계) 그냥 다가간다
   const std::string seen_by = (*best)["camera"].as_string();  // "": Pi 영상, "map": 기억 (지금 영상엔 없다), 그 밖: 손목 카메라
-  if (seen_by.empty() || seen_by == "map") {
-    if (distance > (seen_by == "map" ? 0.0 : kPickReach) && distance < kLookRange && !looked) return one(make({{"step", "look"}, {"pose", "floor"}}));
+  int tilts = 0;
+  for (auto it = history.as_array().rbegin(); it != history.as_array().rend() && (*it)["step"]["step"].as_string() == "look"; ++it) ++tilts;
+  if ((*best).contains("wrist_tilt_deg") && distance < kLookRange && tilts < 2) {
+    const double tilt = (*best)["wrist_tilt_deg"].as_double();
+    if (std::abs(tilt) > kAimTiltDeg) return one(make({{"step", "look"}, {"pose", "tilt"}, {"degrees", std::round(tilt)}}));
   }
   // 기억만 있고 팔 닿는 데까지 왔는데 영상엔 안 보인다: 집지 않고 다시 본다 (기억 위치는 수 cm~20 cm 어긋난다)
   if (seen_by == "map" && distance <= kPickReach) {
     if (trailing_looks(history) < 3) return one(make({{"step", "wait"}, {"seconds", 0.5}, {"reason", "look_again"}}));
     return one(make({{"step", "done"}, {"reason", "absent"}}));
-  }
-  // 손목 카메라로 잡은 물체: 다가가는 동안 화면 가운데에 두게 손목(joint4)을 숙인다/든다 (화면 아래 = 더 숙인다). 놓치지 않고 계속 본다
-  if (!seen_by.empty() && seen_by != "map" && distance > kPickReach) {
-    const double v = (box[1].as_double() + box[3].as_double()) / 2000.0;  // 0 위 ~ 1 아래
-    if (std::abs(v - 0.5) > 0.2) return one(make({{"step", "look"}, {"pose", "tilt"}, {"degrees", std::round((v - 0.5) * kWristVfovDeg)}}));
   }
   if (distance < 0.0 || distance > kPickReach) {
     const double meters = distance < 0.0 ? 0.3 : std::clamp(distance - kStandoff, 0.05, 1.0);
