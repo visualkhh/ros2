@@ -7,6 +7,19 @@
 srf_recycling_ws_data_maker --robot 127.0.0.1:9000 --out artifacts/data-maker
 ```
 
+## 구조
+
+```text
+data-maker/
+  engine/   Pi 최소 엔진 (engine 라이브러리 + data-maker 노드 조합)
+  maker/    PC Qt 앱
+  labeler/  bbox 라벨러 (Grounding DINO · YOLO · SAM)
+```
+
+- `data-maker/engine`은 `engine/`의 `Engine`/`EngineOptions`를 그대로 쓰고, 노드 조합만
+  **라이다·지도·SLAM·Nav2·MoveIt·AI(VLM/VLA/LLM) OFF, 주행·매니플레이터·D435·Pi 카메라 ON**으로 바꾼다.
+- `data-maker/maker`는 카메라를 구독해 세션 폴더로 저장하는 Qt 앱이다.
+
 ## 스텝
 
 시작 전에 매니플레이터를 **stow** 로 접는다 (그리퍼는 시작할 때 벌어진 값 유지).
@@ -93,17 +106,31 @@ artifacts/data-maker/session_20261204_153000/
   --robot 127.0.0.1:9000 --out /tmp/data-maker
 ```
 
-### 실기
+### 실기 (Pi 최소 엔진 + PC 앱)
 
-로봇 쪽 `srf_recycling_ws_real` 이 9000 포트로 떠 있으면 PC에서 붙는다.
+Pi에서 data-maker용 최소 엔진:
 
 ```bash
-./build-mac/srf_recycling_ws_data_maker \
-  --robot 192.168.0.42:9000 --out ~/recycling-data
+./build.sh data-engine
+./data-maker/run-engine.sh          # 내부: data-maker/engine/run-engine.sh
+./data-maker/stop-engine.sh         # 내부: data-maker/engine/stop-engine.sh
+# 기본: color 3Hz · depth 3Hz · D435 6fps · Pi 3fps
 ```
 
-로봇에 모니터·키보드가 있으면 로봇에서 직접 실행해도 된다 (`--robot 127.0.0.1:9000`).
-저장 파일은 **앱이 도는 컴퓨터**에 생긴다.
+PC에서 maker:
+
+```bash
+./build.sh data-maker
+ROBOT=10.2.15.121:9000 ./data-maker/run-maker.sh   # 내부: data-maker/maker/run-maker.sh
+./data-maker/stop-maker.sh                         # 내부: data-maker/maker/stop-maker.sh
+# 또는 ROBOT=pak.local:9000
+```
+
+- `data-maker/run-engine.sh`는 `srf_recycling_ws_data_engine`을 띄운다 (라이다·지도·AI 없음).
+  포트 9000이 이미 사용 중이면 먼저 `./stop.sh`로 기존 엔진을 멈춰야 한다.
+- `data-maker/run-maker.sh`는 `build/srf_recycling_ws_data_maker`를 띄운다.
+- 전체 엔진(`srf_recycling_ws_real`)에 붙여도 된다. 이때는 `--robot <ip>:9000`만 맞추면 된다.
+- 저장 파일은 **maker가 도는 컴퓨터**에 생긴다.
 
 ### 시험용 짧은 실행
 
@@ -137,10 +164,12 @@ artifacts/data-maker/session_20261204_153000/
 ## labeler (자동 라벨 + 수정)
 
 ```bash
-./data-maker/run-labeler.sh
+./data-maker/labeler/setting-venv.sh      # 최초 1회 (torch/transformers 는 ml/.venv 재사용)
+./data-maker/run-labeler.sh               # 내부: data-maker/labeler/run-labeler.sh
+./data-maker/stop-labeler.sh              # 내부: data-maker/labeler/stop-labeler.sh
 # → http://127.0.0.1:7860/
 ```
 
-Grounding DINO로 bbox 초안을 자동으로 잡고, 브라우저에서 박스·클래스를 고친 뒤
+Grounding DINO · YOLO 로 bbox 초안을 잡고, 필요하면 SAM2/SAM 으로 박스를 다듬은 뒤
 `<세션>/labels.jsonl`(ml/detector/train.py 형식)로 저장한다. 자세한 사용법은
 [labeler/README.md](labeler/README.md).

@@ -5,6 +5,7 @@
 #
 #   ./build.sh                 # 현재 머신에 맞는 전체 (Pi: robot+tools, PC: robot+tools+simulator+viz-web)
 #   ./build.sh robot           # srf_recycling_ws_real
+#   ./build.sh data-engine     # srf_recycling_ws_data_engine (Pi 데이터 수집용 최소 엔진)
 #   ./build.sh simulator       # srf_recycling_ws_simulator + snapshot + dataset + vla_demos + data_maker (PC 전용, Qt)
 #   ./build.sh tests           # srf_core_tests + srf_simulator_tests + srf_bag_tests + srf_recycling_ws_tests (+ srf CLI)
 #   ./build.sh viz-web         # srf_recycling_ws_viz_web (PC 전용, 로봇 9000에 접속)
@@ -84,6 +85,11 @@ build_robot() {
   cmake --build "$SRF_RECYCLING_WS_BUILD_DIR" -j"$jobs" --target srf_recycling_ws_real
 }
 
+build_data_engine() {
+  # data-maker 프로필은 같은 srf_recycling_ws_real 바이너리를 --profile data-maker 로 쓴다.
+  build_robot
+}
+
 build_simulator() {
   require_pc simulator
   require_qt
@@ -146,13 +152,14 @@ case "$target" in
     fi
     ;;
   robot) build_robot ;;
+  data-engine|data_engine) build_data_engine ;;
   simulator) build_simulator ;;
   data-maker|data_maker) build_data_maker ;;
   tests) build_tests ;;
   viz-web|viz_web) build_viz_web ;;
   tools) build_tools ;;
   *)
-    echo "usage: $0 [all|robot|simulator|tests|viz-web|data-maker|tools]" >&2
+    echo "usage: $0 [all|robot|data-engine|simulator|tests|viz-web|data-maker|tools]" >&2
     exit 2
     ;;
 esac

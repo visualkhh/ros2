@@ -412,6 +412,12 @@ export function init(host) {
   }
 
   function drawDepth(message) {
+    if (message && message.data && message.encoding === '16UC1;zlib') {  // 선 위에서 zlib 으로 압축된 depth (srf topic_codec)
+      new Response(new Blob([message.data]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer()
+        .then((raw) => drawDepth({ ...message, encoding: '16UC1', data: new Uint8Array(raw) }))
+        .catch(() => { depth.info.textContent = 'depth 압축 풀기 실패'; });
+      return;
+    }
     if (!message || !message.data || message.encoding !== '16UC1') {
       if (message && message.encoding === 'jpeg') {
         drawJpeg(message, depth, 'depth');

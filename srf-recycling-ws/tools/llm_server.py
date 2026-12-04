@@ -220,6 +220,9 @@ class Handler(BaseHTTPRequestHandler):
             options = payload.setdefault("options", {})
             if isinstance(options, dict):
                 options.setdefault("num_ctx", int(os.environ.get("SRF_RECYCLING_WS_LLM_NUM_CTX", "8192")))
+                # GPU 를 VLM·VLA 가 다 쓰면 Ollama 가 cudaMemGetInfo OOM 으로 죽는다 → 0 이면 CPU 로만
+                if os.environ.get("SRF_RECYCLING_WS_LLM_NUM_GPU"):
+                    options.setdefault("num_gpu", int(os.environ["SRF_RECYCLING_WS_LLM_NUM_GPU"]))
             payload = augment_chat(payload)
             server_log.log("llm_server", "REQUEST", path="/api/chat", model=payload.get("model"),
                            options=payload.get("options"), format_schema_chars=len(json.dumps(payload.get("format", ""))),

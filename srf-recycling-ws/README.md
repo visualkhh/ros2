@@ -131,7 +131,7 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 
 저장 형식·옵션·시뮬레이터 시험 명령은 [data-maker/README.md](data-maker/README.md) 에 있다.
 
-라벨링은 `./data-maker/run-labeler.sh` → http://127.0.0.1:7860/ (Grounding DINO 자동 bbox + 수동 수정, [labeler/README.md](data-maker/labeler/README.md)).
+라벨링은 `./data-maker/labeler/setting-venv.sh` 후 `./data-maker/run-labeler.sh` → http://127.0.0.1:7860/ (`./data-maker/stop-labeler.sh` 정지) (Grounding DINO · YOLO 초안 + SAM2/SAM 다듬기 + 수동 수정, [data-maker/labeler/README.md](data-maker/labeler/README.md)).
 
 ## 머신러닝 (설계)
 
@@ -150,6 +150,9 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 | 시뮬레이터 + 웹 viz + AI 서버 한 번에 | `./run-simulator-vizweb-ai.sh` | `./stop-simulator-vizweb-ai.sh` |
 | 웹 viz (실기에 붙기) | `./run-viz-web.sh` | `./stop-viz-web.sh` |
 | 실기 (Pi) | | `./stop.sh` |
+| data-maker Pi 최소 엔진 (라이다·지도·AI 없이 주행·팔·카메라만) | `./build.sh data-engine` · `./data-maker/run-engine.sh` | `./data-maker/stop-engine.sh` |
+| data-maker PC 앱 (Pi 엔진에 붙기) | `./build.sh data-maker` · `./data-maker/run-maker.sh` | `./data-maker/stop-maker.sh` |
+| data-maker bbox 라벨러 (PC) | `./data-maker/labeler/setting-venv.sh` · `./data-maker/run-labeler.sh` | `./data-maker/stop-labeler.sh` |
 
 `./status-ai-servers.sh` 로 AI 서버 상태(`/health`). 로봇은 모델을 돌리지 않고 HTTP 로 붙는다 — `run-ai-servers.sh` 가
 로봇(Pi)에 넣을 `SRF_RECYCLING_WS_*_URL` 을 출력한다. 실제 동작은 `tools/ai-sidecars.sh start|stop|status [llm] [vlm] [vla]`.

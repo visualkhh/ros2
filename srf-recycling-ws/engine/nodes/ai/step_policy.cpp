@@ -1,6 +1,7 @@
 #include "step_policy.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <sstream>
 #include <vector>
@@ -78,13 +79,30 @@ bool arrived(const srf::Json& history, const srf::Json& observation, const std::
 
 srf::Json navigate(const std::string& marker) { return make({{"step", "navigate"}, {"marker", marker}}); }
 
+// 바닥에 흩어진 물체를 바로 줍는다: 보이는 것 중 하나를 골라 → 그쪽으로 돌고 → 팔 닿는 거리까지 다가가 → 집고 → 그 회수통으로
+constexpr double kPickReach = 0.32;  // base_link 앞 이 안이면 집는다 (vla scripted grasp 의 IK 범위)
+constexpr double kStandoff = 0.24;   // 다가갈 때 물체 앞 이만큼에서 멈춘다
+constexpr double kAimDeg = 10.0;     // 물체가 이 각도 밖이면 먼저 돈다
+constexpr double kViewHalfDeg = 31.0;  // base_xyz 가 없을 때 bbox 가로 위치로 방향을 어림한다 (Pi 카메라 hfov 62°)
+
+int trailing_turns(const srf::Json& history) {
+  int n = 0;
+  const auto& list = history.as_array();
+  for (auto it = list.rbegin(); it != list.rend(); ++it) {
+    const std::string name = (*it)["step"]["step"].as_string();
+    if (name == "wait") continue;
+    if (name != "turn") break;
+    ++n;
+  }
+  return n;
+}
+
 srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf::Json& observation) {
   const std::string target = task["target"].as_string("all");
-  const bool here = task["where"].as_string("work_mat") == "here";
-  const std::string near = observation["near"].as_string();
   const std::string held = holding_of(history, observation);
 
   if (trailing_failures(history, "navigate") >= 2) return one(make({{"step", "fail"}, {"reason", "navigate_failed"}}));
+  if (trailing_failures(history, "drive") >= 2) return one(make({{"step", "fail"}, {"reason", "unreachable"}}));
   // 쥐고 있으면 그 바구니로
   if (!held.empty()) {
     const std::string bin = "bin_" + held;
@@ -94,39 +112,26 @@ srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf:
     steps.push(make({{"step", "place"}, {"bin", bin}}));
     return steps;
   }
-  if (here && successes(history, "place") >= 1) return one(make({{"step", "done"}, {"reason", "placed"}}));
   if (trailing_failures(history, "pick") >= kMaxTries) return one(make({{"step", "fail"}, {"reason", "pick_failed"}}));
-  // 바구니가 꽉 차서 비우기를 누르러 갔다 → 매트로 돌아오기 전에 버튼부터
+  // 바구니가 꽉 차서 비우기를 누르러 갔다 → 버튼부터
   if (last(history)["step"]["step"].as_string() == "navigate" && last(history)["step"]["marker"].as_string() == "call_panel_approach" &&
       last(history)["ok"].as_bool()) {
     return one(make({{"step", "press"}, {"button", "empty"}}));
   }
-  if (!here && !arrived(history, observation, "work_mat_approach")) return one(navigate("work_mat_approach"));
-  // 매트 앞: 대상 고르기.
-  //   ① 라이다에 걸린 (lidar) 물체 먼저: 내비게이션이 피해 다니는 = 길을 막는 물체라, 그것부터 치우면 집은 채 막히는 일이 줄어든다.
-  //      눕힌·낮은 물체는 라이다에 안 걸려 내비게이션이 그냥 지나가니 나중에.
-  //   ② 같은 그룹에서는 화면 아래 (로봇에 가까운) 것 먼저.
-  //   ③ 이미 회수통 안에 있는 (in_bin) 물체는 대상이 아니다.
+  // 대상 고르기: ① 라이다에 걸린 (길을 막는) 물체 먼저 ② 화면 아래 (가까운) 것 먼저 ③ 이미 회수통 안 (in_bin) 은 빼고
   const srf::Json* best = nullptr;
   for (const auto& o : observation["objects"].as_array()) {
     const std::string category = o["category"].as_string();
     if (category != "can" && category != "pet" && category != "paper") continue;
     if (target != "all" && category != target) continue;
     if (o["bbox"].as_array().size() != 4) continue;
-    if (o["in_bin"].as_bool(false)) continue;  // 이미 회수통에 들어간 물체는 다시 집지 않는다 (분리수거가 끝난 것)
+    if (o["in_bin"].as_bool(false)) continue;
     if (best == nullptr || better_target(o, *best)) best = &o;
   }
   if (best == nullptr) {
     if (trailing_looks(history) < 2) return one(make({{"step", "wait"}, {"seconds", 0.5}, {"reason", "look_again"}}));
-    // 미로에서는 물체가 흩어져 있어 시야 밖일 수 있다: 제자리에서 72° 씩 돌며 (다섯 번 = 한 바퀴) 찾아보고 나서야 "없다"
-    if (observation["explore"].as_bool(false) && successes(history, "turn") < 5) return one(make({{"step", "turn"}, {"degrees", 72}}));
-    // 매트 앞인데 안 보인다: 서 있는 자리·방향이 어긋났을 수 있다 → 접근 자세로 다시 가서 (방향도 맞춘다) 한 번 더 본다.
-    // 이 task 에서 매트로 간 적이 없으면 (처음부터 근처에 있었다) 한 번 가 본다.
-    bool went_to_mat = false;
-    for (const auto& h : history.as_array()) {
-      went_to_mat = went_to_mat || (h["step"]["step"].as_string() == "navigate" && h["step"]["marker"].as_string() == "work_mat_approach");
-    }
-    if (!went_to_mat && !here) return one(navigate("work_mat_approach"));
+    // 시야 밖일 수 있다: 제자리에서 72° 씩 (다섯 번 = 한 바퀴) 돌며 찾아보고 나서야 "없다"
+    if (observation["explore"].as_bool(false) && trailing_turns(history) < 5) return one(make({{"step", "turn"}, {"degrees", 72}}));
     return one(make({{"step", "done"}, {"reason", "absent"}}));
   }
   const std::string category = (*best)["category"].as_string();
@@ -139,6 +144,22 @@ srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf:
     steps.push(navigate("call_panel_approach"));
     steps.push(make({{"step", "press"}, {"button", "empty"}}));
     return steps;
+  }
+  // 멀면 다가간다 (돌기 → 앞으로). 다가간 뒤에는 새 관측으로 다시 고른다
+  constexpr double kPi = 3.14159265358979323846;
+  const auto& xyz = (*best)["base_xyz"].as_array();
+  const auto& box = (*best)["bbox"].as_array();
+  double bearing = 0.0, distance = -1.0;  // distance < 0: 모른다
+  if (xyz.size() == 3) {
+    bearing = std::atan2(xyz[1].as_double(), xyz[0].as_double()) * 180.0 / kPi;
+    distance = std::hypot(xyz[0].as_double(), xyz[1].as_double());
+  } else {
+    bearing = (0.5 - (box[0].as_double() + box[2].as_double()) / 2000.0) * 2.0 * kViewHalfDeg;
+  }
+  if (std::abs(bearing) > kAimDeg) return one(make({{"step", "turn"}, {"degrees", std::round(bearing)}}));
+  if (distance < 0.0 || distance > kPickReach) {
+    const double meters = distance < 0.0 ? 0.3 : std::clamp(distance - kStandoff, 0.05, 1.0);
+    return one(make({{"step", "drive"}, {"meters", std::round(meters * 100.0) / 100.0}}));
   }
   srf::Json steps = srf::Json::array();
   steps.push(make({{"step", "pick"}, {"category", category}, {"bbox", (*best)["bbox"]}}));
@@ -266,6 +287,7 @@ std::optional<std::string> inconsistent(const srf::Json& first, const srf::Json&
   } else if (name == "navigate" && first["marker"].as_string().rfind("bin_", 0) == 0) {
     return "쥔 것이 없는데 바구니로 이동";  // 바구니 접근은 집은 뒤에만 한다
   }
+  if (name == "navigate" && first["marker"].as_string().rfind("work_mat", 0) == 0) return "매트는 없다 (바닥에서 바로 줍는다)";  // 옛 모델 (v12 이하) 이 배운 길
   return std::nullopt;
 }
 

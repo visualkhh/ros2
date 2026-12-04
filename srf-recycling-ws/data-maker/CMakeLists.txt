@@ -9,13 +9,14 @@ set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 
 add_executable(srf_recycling_ws_data_maker
-  main.cpp
-  data_maker.cpp
-  data_maker.hpp
-  main_window.cpp
-  main_window.hpp
+  maker/main.cpp
+  maker/data_maker.cpp
+  maker/data_maker.hpp
+  maker/main_window.cpp
+  maker/main_window.hpp
 )
 
+target_include_directories(srf_recycling_ws_data_maker PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/maker)
 target_link_libraries(srf_recycling_ws_data_maker
   PRIVATE
     srf::core

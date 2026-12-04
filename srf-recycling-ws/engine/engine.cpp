@@ -461,6 +461,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
             {"default_map", options_.default_map}});
   }
 
+  if (options_.enable_nav2) {
   global_costmap_ = std::make_unique<srf::nodes::nav2::Costmap2DROS>(
       context_, "global_costmap",
       std::map<std::string, srf::ParamValue>{
@@ -543,16 +544,23 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   // 탐사: SLAM 지도의 프론티어를 따라 돈다 (coordinator explore 스킬이 부른다)
   explorer_ = std::make_unique<srf::nodes::FrontierExplorer>(
       context_, "explore", std::map<std::string, srf::ParamValue>{{"robot_base_frame", std::string("base_footprint")}});
+  }  // enable_nav2
+
   // 스케줄: 정해진 시각에 coordinator/task 로 문장을 보낸다 ("매일 9시에 분리수거해")
-  scheduler_ = std::make_unique<srf::nodes::Scheduler>(
-      context_, "scheduler",
-      std::map<std::string, srf::ParamValue>{{"directory", options_.schedule_dir},
-                                             {"default_action", std::string("coordinator/task")}});
+  if (options_.enable_coordinator) {
+    scheduler_ = std::make_unique<srf::nodes::Scheduler>(
+        context_, "scheduler",
+        std::map<std::string, srf::ParamValue>{{"directory", options_.schedule_dir},
+                                               {"default_action", std::string("coordinator/task")}});
+  }
+  std::vector<std::string> mux_topics{"teleop"};
+  if (options_.enable_nav2) mux_topics.push_back("navigation");
+  if (options_.enable_vla) mux_topics.push_back("vla");
   mux_ = std::make_unique<srf::nodes::TwistMux>(
       context_, "twist_mux",
       std::map<std::string, srf::ParamValue>{
           {"cmd_vel_out", std::string("cmd_vel_mux")},
-          {"topics", std::vector<std::string>{"navigation", "vla", "teleop"}},
+          {"topics", mux_topics},
           {"navigation.topic", std::string("cmd_vel_nav")},
           {"navigation.priority", std::int64_t{10}},
           {"navigation.timeout", 0.3},
@@ -566,13 +574,15 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       context_, "velocity_smoother",
       std::map<std::string, srf::ParamValue>{
           {"cmd_vel_in_topic", std::string("cmd_vel_mux")},
-          {"cmd_vel_out_topic", std::string("cmd_vel_smoothed")},
+          {"cmd_vel_out_topic", options_.enable_collision_monitor ? std::string("cmd_vel_smoothed")
+                                                                  : std::string("cmd_vel")},
           {"max_linear_accel", 0.5},
           {"max_angular_accel", 2.0},
           {"max_linear_speed", 0.26},
           {"max_angular_speed", 1.82},
           {"frequency", 100.0},
           {"input_timeout", 0.5}});
+  if (options_.enable_collision_monitor) {
   collision_ = std::make_unique<srf::nodes::CollisionMonitor>(
       context_, "collision_monitor",
       std::map<std::string, srf::ParamValue>{
@@ -584,6 +594,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           // VLA 의 마지막 접근 (집기·놓기·버튼): 팔 작업은 일부러 물체·바구니 가까이 간다 (속도 ≤0.06 m/s).
           // 충돌 감시는 라이다 앞쪽 폴리곤이라 목표를 장애물로 보고 세운다 → 이 토픽 명령이 오는 동안은 끈다.
           {"ignore_topics", std::vector<std::string>{"cmd_vel_vla"}}});
+  }
 
   sensors_ = std::make_unique<srf::sensor::SensorManager>();
   sensors_->set_time_source(&context_.time_source());
@@ -630,13 +641,16 @@ bool Engine::start() {
   // 연결은 reader 스레드가 비동기로 연다. 시작 시 한 번 상태를 찍어 두고,
   // 이후에는 RobotStatus diagnostics가 1초마다 갱신한다.
   const bool opencr_ok = opencr_.is_connected();
-  const bool lidar_ok = lidar_ == nullptr || lidar_->is_connected();
-  const bool camera_ok =
-      camera_ == nullptr || !options_.enable_camera || camera_->is_connected();
+  const char* lidar_state = lidar_ == nullptr ? "off" : (lidar_->is_connected() ? "yes" : "no");
+  const char* camera_state = camera_ == nullptr ? "off"
+                              : (!options_.enable_camera ? "off" : (camera_->is_connected() ? "yes" : "no"));
   std::fprintf(stderr, "[srf_recycling_ws] hardware: %s (opencr=%s lidar=%s camera=%s)\n",
                is_connected() ? "connected" : "waiting", opencr_ok ? "yes" : "no",
-               lidar_ok ? "yes" : "no", camera_ok ? "yes" : "no");
-  publish_ai_info();
+               lidar_state, camera_state);
+  if (options_.enable_llm || options_.enable_vlm || options_.enable_vla ||
+      options_.enable_coordinator || options_.enable_pick || options_.enable_ai_context) {
+    publish_ai_info();
+  }
   return true;
 }
 
@@ -751,7 +765,10 @@ void Engine::log_status() {
   }
   last_status_ = now;
   // latched만 보내면 gateway 재접속 후 브라우저가 못 받을 수 있다. 5초마다 갱신.
-  publish_ai_info();
+  if (options_.enable_llm || options_.enable_vlm || options_.enable_vla ||
+      options_.enable_coordinator || options_.enable_pick || options_.enable_ai_context) {
+    publish_ai_info();
+  }
   if (cartographer_) {
     const auto map_odom = cartographer_->map_to_odom();
     std::printf("[srf_recycling_ws] slam: mode=%s scans=%d rejected=%d localized=%s cells=%zu "

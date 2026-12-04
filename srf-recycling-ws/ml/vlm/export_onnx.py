@@ -141,6 +141,10 @@ class OnnxVlm:
         self.vision = session("vision_encoder.onnx")
         self.embed = session("embed_tokens.onnx")
         self.decoder = session("decoder_model_merged.onnx")
+        # KV 캐시가 매 토큰 커져 CUDA arena 가 조각나며 VRAM 이 계속 는다 → 매 run 끝에 안 쓰는 블록을 돌려준다
+        self.shrink = ort.RunOptions()
+        if "CUDAExecutionProvider" in self.decoder.get_providers():
+            self.shrink.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
         self.processor = AutoProcessor.from_pretrained(onnx_dir)
         self.processor.image_processor.do_image_splitting = False
         config = AutoConfig.from_pretrained(onnx_dir)
@@ -154,7 +158,7 @@ class OnnxVlm:
         inputs = smol.encode(self.processor, image, question)
         ids = inputs["input_ids"].numpy()
         features = self.vision.run(None, {"pixel_values": inputs["pixel_values"].numpy(),
-                                          "pixel_attention_mask": inputs["pixel_attention_mask"].numpy().astype(bool)})[0]
+                                          "pixel_attention_mask": inputs["pixel_attention_mask"].numpy().astype(bool)}, self.shrink)[0]
         embeds = self.embed.run(None, {"input_ids": ids})[0]
         embeds[ids == self.image_token_id] = features.reshape(-1, features.shape[-1])
         past = {f"past_key_values.{i}.{kv}": np.zeros((1, self.heads, 0, self.dim), np.float32)
@@ -164,7 +168,7 @@ class OnnxVlm:
         tokens = []
         for _ in range(max_new_tokens):
             outputs = self.decoder.run(None, {"inputs_embeds": embeds, "attention_mask": np.ones((1, total), np.int64),
-                                              "position_ids": position, **past})
+                                              "position_ids": position, **past}, self.shrink)
             token = int(outputs[0][0, -1].argmax())
             if token in self.eos:
                 break

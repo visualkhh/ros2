@@ -26,9 +26,17 @@ namespace srf_recycling_ws::datamaker {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kArmSpeed = 0.7;      // rad/s, 큰 자세 이동 (stow·복귀)
-constexpr double kArmStepTolerance = 0.0065;   // 스텝 목표 도달 판정 (rad)
-constexpr double kSmoothTolerance = 0.015;     // stow·복귀 도달 판정 (rad)
+constexpr double kArmSpeed = 1.2;      // rad/s, 큰 자세 이동 (stow·복귀)
+// 스텝 목표 도달 판정 (rad). OpenManipulator 는 자세에 따라 중력 때문에
+// joint2~4 에 0.01 rad 안팎의 잔류 오차가 남는다. joint1 은 스텝 간격(1.2°=0.021 rad)보다
+// 작게 잡아야 미세 회전이 누적된다.
+// j3 은 stow 자세(79° 한계 2° 앞)에서 D435 무게·백래시로 ±1.7° 안 맞는 일이 있다 → 0.045.
+// j2 는 자세에 따라 중력으로 1~2° 정착 오차가 남는다 (실측 +1.2°) → 0.035. j1 은 스윕 간격(3°)에 비해 작게 둔다.
+constexpr std::array<double, 4> kArmStepTolerance{0.008, 0.035, 0.045, 0.030};
+// 5 초 기다려도 위 허용 오차에 못 들어오면 이 정도까지는 경고만 하고 찍는다 (실제 관절값은 frames.jsonl 에 남는다).
+// 이보다 크게 벗어나면 (걸림·토크 꺼짐) 실패로 멈춘다.
+constexpr std::array<double, 4> kArmLooseTolerance{0.03, 0.08, 0.10, 0.06};
+constexpr double kSmoothTolerance = 0.060;     // stow·복귀 도달 판정 (rad, D435 무게로 인한 중력 처짐 포함)
 
 constexpr std::array<double, 4> kStowJoints{0.0, -1.7500, 1.3440, 0.9023};
 // 주행/ stow 좌우용: stow 에서 joint4 만 올려 손목 카메라가 정면 아래(약 24°)를 본다.
@@ -38,14 +46,19 @@ constexpr std::array<double, 4> kArmUpJoints{0.0, -1.0000, 0.3000, 0.7000};
 constexpr std::array<double, 4> kLookJoints{0.0, -1.2000, 0.6000, 0.8000};
 constexpr std::array<double, 4> kLowJoints{0.0, -1.4000, 0.8000, 0.9000};
 // joint2·joint3 을 앞으로 내밀어 앞쪽 아래(약 0.8 m) 물체를 보는 자세.
+// 카메라 방향 = j2+j3+j4 + 손목 마운트 기울기 (URDF camera_joint 의 pitch 30°). 아래로 향할수록 크다.
+// 확인: front(−100.27, 77.01, 17.19) → 24° 아래 = 주석의 "정면 아래 약 24°" 와 일치.
+constexpr double kCameraMountPitch = 0.523598776;
+// footer: 팔꿈치를 앞으로 펴서 카메라가 차체 앞끝 위(x≈0.115 m, 높이 0.29 m)에서 68° 아래를 본다 (URDF 로 계산).
+// 시야는 차체 앞끝 바로 앞 바닥(x≈0.12 m)부터 0.38 m 까지. 임시 값 — 로봇으로 보고 잡아서 저장할 것.
+constexpr std::array<double, 4> kFooterJoints{0.0, -0.1745, 0.5236, 0.3142};  // -10°, 30°, 18°
+constexpr double kJ4Min = -1.75;
+constexpr double kJ4Max = 2.04;  // 실제 OpenMANIPULATOR-X 가동 범위
 constexpr std::array<double, 4> kFrontJoints{0.0, -0.4363, 0.5236, -0.0873};
-constexpr double kYawTolerance = 0.0087;  // 0.5°
+constexpr double kYawTolerance = 0.026;  // 1.5° — 사진마다 실제 yaw 가 frames.jsonl 에 남는다. 0.5° 는 지연 속에서 왕복만 만든다
 constexpr const char* kJointNames[4] = {"joint1", "joint2", "joint3", "joint4"};
 
 // 수동/자동 스텝 번호: 3 stow 좌, 6 올려 좌, 8 물건 좌, 10 낮은 좌, 12 앞아래 좌. 나머지 짝은 우.
-bool left_sweep(int phase) {
-  return phase == 3 || phase == 6 || phase == 8 || phase == 10 || phase == 12;
-}
 
 double wrap_angle(double angle) {
   while (angle > kPi) angle -= 2.0 * kPi;
@@ -213,6 +226,11 @@ DataMaker::DataMaker(srf::Context& context, Options options, QObject* parent)
   look_ = ArmPose{kLookJoints, 0.0};
   low_ = ArmPose{kLowJoints, 0.0};
   front_ = ArmPose{kFrontJoints, 0.0};
+  footer_ = ArmPose{kFooterJoints, 0.0};
+  poses_path_ = (std::filesystem::path(options_.output_dir) / "poses.json").string();
+  std::array<bool, kPoseCount> from_file{};
+  load_poses(from_file);
+  make_lookdown_defaults(from_file);  // 파일에 없는 *-lookdown 은 (수정된) base 자세에서 만든다
   command_joints_ = stow_.joints;
   active_pose_ = stow_;
 
@@ -225,6 +243,8 @@ DataMaker::DataMaker(srf::Context& context, Options options, QObject* parent)
         color_ = message;
         have_color_ = true;
         color_at_ = Clock::now();
+        ++stream_stat_[0].count;
+        stream_stat_[0].wall = std::chrono::system_clock::now();
       },
       srf::QOS_SENSOR_DATA);
   node_->subscribe<srf::msgs::Image>(
@@ -234,6 +254,8 @@ DataMaker::DataMaker(srf::Context& context, Options options, QObject* parent)
         depth_ = message;
         have_depth_ = true;
         depth_at_ = Clock::now();
+        ++stream_stat_[1].count;
+        stream_stat_[1].wall = std::chrono::system_clock::now();
       },
       srf::QOS_SENSOR_DATA);
   node_->subscribe<srf::msgs::Image>(
@@ -243,6 +265,8 @@ DataMaker::DataMaker(srf::Context& context, Options options, QObject* parent)
         pi_ = message;
         have_pi_ = true;
         pi_at_ = Clock::now();
+        ++stream_stat_[2].count;
+        stream_stat_[2].wall = std::chrono::system_clock::now();
       },
       srf::QOS_SENSOR_DATA);
   node_->subscribe<srf::msgs::Odometry>(
@@ -256,11 +280,12 @@ DataMaker::DataMaker(srf::Context& context, Options options, QObject* parent)
           const double dx = x - last_odom_x_;
           const double dy = y - last_odom_y_;
           const double distance = std::hypot(dx, dy);
-          if (distance < 0.2) {  // 순간이동(초기화·재배치)은 거리에서 뺀다
+          // 순간이동(초기화·재배치)만 뺀다. 0.2 m 로 두면 Wi-Fi 로 odom 이 1~2 초 끊긴 사이 간 거리를 버려 목표를 지나쳤다
+          if (distance < 0.5) {
             path_ += distance;
           }
           const double delta_yaw = wrap_angle(yaw - last_odom_yaw_);
-          if (std::abs(delta_yaw) < 0.5) {  // 회전 누적 (랩 ±180° 처리)
+          if (std::abs(delta_yaw) < 1.2) {  // 회전 누적 (랩 ±180° 처리). 0.5 rad 이면 odom 이 끊긴 사이 돈 각도를 버려 지나쳤다
             yaw_ += delta_yaw;
           }
         }
@@ -272,6 +297,8 @@ DataMaker::DataMaker(srf::Context& context, Options options, QObject* parent)
         odom_linear_ = message.twist.twist.linear.x;
         have_odom_ = true;
         odom_at_ = Clock::now();
+        ++stream_stat_[3].count;
+        stream_stat_[3].wall = std::chrono::system_clock::now();
       },
       srf::QOS_DEFAULT);
   node_->subscribe<srf::msgs::JointState>(
@@ -282,6 +309,8 @@ DataMaker::DataMaker(srf::Context& context, Options options, QObject* parent)
         const std::size_t count = std::min(message.name.size(), message.position.size());
         for (std::size_t index = 0; index < count; ++index) {
           joints_[message.name[index]] = message.position[index];
+          if (index < message.effort.size()) joint_effort_[message.name[index]] = message.effort[index];
+          if (index < message.velocity.size()) joint_velocity_[message.name[index]] = message.velocity[index];
         }
         have_joints_ = true;
         joints_at_ = Clock::now();
@@ -293,23 +322,48 @@ DataMaker::DataMaker(srf::Context& context, Options options, QObject* parent)
   connect(timer_, &QTimer::timeout, this, [this] { tick(); });
   timer_->start();
 
-  const auto phase = [](const char* dir, const QString& title, int count) {
-    return Phase{dir, title, count};
+  build_phases();
+}
+
+// 자동 순서 = 번호 순서: 전진 1.5 m(5장) → front·low·middle·top 좌/우 → 0.5 m 더 전진(5장)
+// → 몸통 우/좌 → top-lookdown, middle·top -forward-lookdown 좌/우 → stow 로 접고 끝.
+void DataMaker::build_phases() {
+  phases_.clear();
+  int number = 0;
+  const auto add = [this, &number](const std::string& dir, const QString& label, Kind kind, int count, int pose, int sign,
+                                   double distance, bool capture) {
+    ++number;
+    char prefix[16];
+    std::snprintf(prefix, sizeof(prefix), "%02d_", number);
+    Phase phase;
+    phase.dir = prefix + dir;
+    phase.title = QString("%1. %2").arg(number).arg(label);
+    phase.count = count;
+    phase.kind = kind;
+    phase.pose = pose;
+    phase.sign = sign;
+    phase.distance = distance;
+    phase.capture = capture;
+    phases_.push_back(std::move(phase));
   };
-  phases_ = {phase("01_forward", QStringLiteral("1. 전진 (stow)"), options_.forward_count),
-             phase("02_base_left", QStringLiteral("2. 로봇 좌"), options_.yaw_count),
-             phase("03_base_right", QStringLiteral("3. 로봇 우"), options_.yaw_count),
-             phase("04_stow_left", QStringLiteral("4. stow 좌"), options_.yaw_count),
-             phase("05_stow_right", QStringLiteral("5. stow 우"), options_.yaw_count),
-             phase("06_arm_up", QStringLiteral("6. 팔 올리기"), options_.arm_count),
-             phase("07_raise_left", QStringLiteral("7. 올려 좌"), options_.yaw_count),
-             phase("08_raise_right", QStringLiteral("8. 올려 우"), options_.yaw_count),
-             phase("09_look_left", QStringLiteral("9. 물건 좌"), options_.yaw_count),
-             phase("10_look_right", QStringLiteral("10. 물건 우"), options_.yaw_count),
-             phase("11_low_left", QStringLiteral("11. 낮은 좌"), options_.yaw_count),
-             phase("12_low_right", QStringLiteral("12. 낮은 우"), options_.yaw_count),
-             phase("13_front_left", QStringLiteral("13. 앞아래 좌"), options_.yaw_count),
-             phase("14_front_right", QStringLiteral("14. 앞아래 우"), options_.yaw_count)};
+  add("forward", QString("전진 %1 m").arg(options_.forward_distance), Kind::Forward, options_.forward_count, 0, 0,
+      options_.forward_distance, true);
+  const auto sweeps = [&](int pose) {
+    const std::string name = pose_name(pose);
+    add(name + "_left", QString::fromStdString(name) + " 좌", Kind::ArmSweep, options_.yaw_count, pose, 1, 0.0, true);
+    add(name + "_right", QString::fromStdString(name) + " 우", Kind::ArmSweep, options_.yaw_count, pose, -1, 0.0, true);
+  };
+  for (int pose = 1; pose < 5; ++pose) {  // front, low, middle, top (stow 좌우는 뺐다)
+    sweeps(pose);
+  }
+  add("forward_more", QString("추가 전진 %1 m").arg(options_.approach_distance), Kind::Forward, options_.forward_count, 0, 0,
+      options_.approach_distance, true);
+  add("base_right", QStringLiteral("몸통 우"), Kind::BaseTurn, options_.yaw_count, 1, -1, 0.0, true);
+  add("base_left", QStringLiteral("몸통 좌"), Kind::BaseTurn, options_.yaw_count, 1, 1, 0.0, true);
+  for (int pose = 6; pose < kPoseCount; ++pose) {  // top-lookdown, middle·top-forward-lookdown
+    if (pose != 9 && pose != 12 && pose != 13) continue;  // top-lookdown, middle·top-forward-lookdown 만 (나머지는 바닥만 보인다)
+    sweeps(pose);
+  }
 }
 
 DataMaker::~DataMaker() {
@@ -335,16 +389,57 @@ void DataMaker::set_options(const Options& options) {
     return;
   }
   options_ = options;
-  phases_[0].count = options_.forward_count;
-  phases_[5].count = options_.arm_count;
-  for (std::size_t index = 0; index < phases_.size(); ++index) {
-    if (index != 0 && index != 5) {
-      phases_[index].count = options_.yaw_count;
-    }
-  }
+  build_phases();
 }
 
 QString DataMaker::session_dir() const { return qtext(session_path_); }
+
+QString DataMaker::color_resolution() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!have_color_ || color_.width == 0 || color_.height == 0) return QStringLiteral("—");
+  return QString("%1x%2").arg(static_cast<qulonglong>(color_.width))
+      .arg(static_cast<qulonglong>(color_.height));
+}
+
+QString DataMaker::depth_resolution() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!have_depth_ || depth_.width == 0 || depth_.height == 0) return QStringLiteral("—");
+  return QString("%1x%2").arg(static_cast<qulonglong>(depth_.width))
+      .arg(static_cast<qulonglong>(depth_.height));
+}
+
+QString DataMaker::pi_resolution() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!have_pi_ || pi_.width == 0 || pi_.height == 0) return QStringLiteral("—");
+  return QString("%1x%2").arg(static_cast<qulonglong>(pi_.width))
+      .arg(static_cast<qulonglong>(pi_.height));
+}
+
+QString DataMaker::stream_info(int stream) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto& stat = stream_stat_[static_cast<std::size_t>(stream)];
+  if (stat.count == 0) {
+    return QStringLiteral("수신 없음");
+  }
+  const auto now = Clock::now();
+  const double window = seconds_between(stat.window_at, now);
+  if (window >= 2.0 || stat.window_at == Clock::time_point{}) {  // 2 초마다 fps 를 다시 잰다
+    stat.fps = stat.window_at == Clock::time_point{} ? 0.0 : static_cast<double>(stat.count - stat.window_count) / window;
+    stat.window_count = stat.count;
+    stat.window_at = now;
+  }
+  const std::time_t wall = std::chrono::system_clock::to_time_t(stat.wall);
+  char text[16];
+  std::tm local{};
+  localtime_r(&wall, &local);
+  std::strftime(text, sizeof(text), "%H:%M:%S", &local);
+  const double age = std::chrono::duration<double>(std::chrono::system_clock::now() - stat.wall).count();
+  return QString("%1 fps · 마지막 %2 (%3 s 전)%4")
+      .arg(stat.fps, 0, 'f', 1)
+      .arg(text)
+      .arg(age, 0, 'f', 1)
+      .arg(age > 3.0 ? QStringLiteral(" ⚠ 멈춤") : QString());
+}
 
 QString DataMaker::camera_summary() const {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -355,8 +450,15 @@ QString DataMaker::camera_summary() const {
     }
     return QString("%1s").arg(seconds_between(at, now), 0, 'f', 1);
   };
-  return QString("D435 color %1 · depth %2 · Pi %3")
-      .arg(age(have_color_, color_at_), age(have_depth_, depth_at_), age(have_pi_, pi_at_));
+  const auto resolution = [](const srf::msgs::Image& message, bool have) -> QString {
+    if (!have || message.width == 0 || message.height == 0) return QStringLiteral("—");
+    return QString("%1x%2").arg(static_cast<qulonglong>(message.width))
+        .arg(static_cast<qulonglong>(message.height));
+  };
+  return QString("D435 color %1 (%2s) · depth %3 (%4s) · Pi %5 (%6s)")
+      .arg(resolution(color_, have_color_), age(have_color_, color_at_),
+           resolution(depth_, have_depth_), age(have_depth_, depth_at_),
+           resolution(pi_, have_pi_), age(have_pi_, pi_at_));
 }
 
 QString DataMaker::robot_summary() const {
@@ -450,13 +552,20 @@ void DataMaker::start_session(bool manual) {
   overall_done_ = 0;
   overall_total_ = 0;
   for (const auto& phase : phases_) {
-    overall_total_ += phase.count;
+    if (phase.capture) {
+      overall_total_ += phase.count;
+    }
   }
   captured_ = 0;
   phase_ = 0;
   step_ = 0;
   command_joints_ = drive_.joints;
   gripper_ = 0.0;
+  arm_bias_.fill(0.0);
+  bias_gain_ = 0.6;
+  bias_last_error_ = 0.0;
+  bias_last_actual_ = std::nan("");
+  bias_still_since_ = Clock::time_point{};
   active_pose_ = drive_;
   manual_session_ = manual;
   ready_ = false;
@@ -502,16 +611,8 @@ void DataMaker::run_phase(int index) {
   single_phase_ = true;
   manual_phase_ = index;
   emit ready_changed(false);
-  ArmPose target = drive_;
-  if (index == 6 || index == 7) {
-    target = arm_up_;
-  } else if (index == 8 || index == 9) {
-    target = look_;
-  } else if (index == 10 || index == 11) {
-    target = low_;
-  } else if (index == 12 || index == 13) {
-    target = front_;
-  }
+  const Phase& chosen = phases_[static_cast<std::size_t>(index)];
+  const ArmPose target = chosen.kind == Kind::ArmSweep ? named_pose(chosen.pose) : drive_;  // 이동·회전은 front 자세로
   emit_log(QString("수동 스텝 %1 — %2").arg(index + 1).arg(phases_[static_cast<std::size_t>(index)].title));
   begin_prepose_phase(index, target);
 }
@@ -524,7 +625,7 @@ void DataMaker::stop() {
 }
 
 void DataMaker::tick() {
-  if (!running_) {
+  if (!running_ || paused_) {
     return;
   }
   const auto now = Clock::now();
@@ -578,13 +679,33 @@ void DataMaker::tick() {
         return;
       }
       if (elapsed > 25.0) {
-        fail(QStringLiteral("팔 자세 이동이 25초 안에 끝나지 않았다"));
+        if (smooth_soft_) {
+          smooth_soft_ = false;
+          state_ = State::Ready;
+          ready_ = true;
+          emit ready_changed(true);
+          emit_log(QStringLiteral("자세 이동이 25초 안에 끝나지 않았다 — 현재 자세에서 대기한다"));
+          return;
+        }
+        std::string detail;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          for (std::size_t index = 0; index < 4; ++index) {
+            const auto found = joints_.find(kJointNames[index]);
+            char text[96];
+            std::snprintf(text, sizeof(text), " j%zu 실제 %.1f° 목표 %.1f°", index + 1,
+                          found != joints_.end() ? found->second * 180.0 / kPi : 0.0,
+                          smooth_target_.joints[index] * 180.0 / kPi);
+            detail += text;
+          }
+        }
+        fail(QString("팔 자세 이동이 25초 안에 끝나지 않았다 —%1").arg(QString::fromStdString(detail)));
       }
       return;
     }
 
     case State::MoveBase: {
-      if (!odom_fresh(1.5)) {
+      if (!odom_fresh(3.0)) {
         fail(QStringLiteral("odom 이 오지 않는다"));
         return;
       }
@@ -592,12 +713,13 @@ void DataMaker::tick() {
       if (path >= base_target_ - 0.001) {
         command_stop();
         settle_path_ = path;
+        settle_begin_ = now;
         state_ = State::SettleBase;
         state_since_ = now;
         return;
       }
-      if (seconds_between(stall_since_, now) > 1.5) {
-        if (path - stall_path_ < 0.001) {
+      if (seconds_between(stall_since_, now) > 2.5) {
+        if (odom_fresh(0.7) && path - stall_path_ < 0.001) {
           fail(QString("전진이 멈췄다 (목표 %1 m, 현재 %2 m) — 충돌/장애물 확인")
                    .arg(base_target_, 0, 'f', 3)
                    .arg(path, 0, 'f', 3));
@@ -606,10 +728,16 @@ void DataMaker::tick() {
         stall_path_ = path;
         stall_since_ = now;
       }
+      if (!odom_fresh(1.0)) {  // 되먹임이 낡으면 지나친다 — 멈추고 기다린다
+        command_stop();
+        stall_since_ = now;
+        stall_path_ = path;
+        return;
+      }
       const double error = base_target_ - path;
-      const double speed = std::clamp(error * 2.0, 0.02, options_.base_speed);
+      const double speed = std::clamp(error * 3.0, 0.03, options_.base_speed);
       command_base(speed);
-      if (seconds_between(state_since_, now) > 8.0) {
+      if (seconds_between(state_since_, now) > 20.0) {
         fail(QString("전진 스텝 시간 초과 (목표 %1 m, 현재 %2 m)")
                  .arg(base_target_, 0, 'f', 3)
                  .arg(path, 0, 'f', 3));
@@ -619,27 +747,34 @@ void DataMaker::tick() {
 
     case State::SettleBase: {
       command_stop();
-      if (seconds_between(state_since_, now) < options_.settle_sec) {
-        return;
-      }
       const double path = path_distance();
       if (std::abs(path - settle_path_) > 0.002) {
         // 아직 굴러가는 중이면 다시 기다린다.
         settle_path_ = path;
         state_since_ = now;
+      }
+      if (seconds_between(state_since_, now) < options_.settle_sec) {
+        if (seconds_between(settle_begin_, now) < 8.0) {
+          return;
+        }
+        emit_log(QStringLiteral("정지가 늦다 — 8초 뒤 그대로 촬영한다"));
+      }
+      if (!phases_[static_cast<std::size_t>(phase_)].capture) {
+        phase_done();  // 사진 없이 이동만 하는 스텝
         return;
       }
       QString error;
-      if (!capture(error)) {
-        fail(error);
-        return;
+      switch (capture_or_wait(error)) {
+        case CaptureResult::Ok: break;
+        case CaptureResult::Waiting: return;
+        case CaptureResult::Failed: fail(error); return;
       }
       next_step();
       return;
     }
 
     case State::RotateBase: {
-      if (!odom_fresh(1.5)) {
+      if (!odom_fresh(3.0)) {
         fail(QStringLiteral("odom 이 오지 않는다"));
         return;
       }
@@ -648,12 +783,14 @@ void DataMaker::tick() {
       if (std::abs(error) <= kYawTolerance) {
         command_stop();
         settle_yaw_ = yaw;
+        settle_begin_ = now;
         state_ = State::SettleRotate;
         state_since_ = now;
         return;
       }
-      if (seconds_between(stall_since_, now) > 1.5) {
-        if (std::abs(yaw - stall_yaw_) < 0.005) {
+      if (seconds_between(stall_since_, now) > 2.5) {
+        // odom 이 낡았으면(Wi-Fi 지연) 움직임을 알 수 없다 — 멈춤으로 보지 않고 다시 잰다
+        if (odom_fresh(0.7) && std::abs(yaw - stall_yaw_) < 0.005) {
           fail(QString("로봇 회전이 멈췄다 (목표 %1°, 현재 %2°) — 충돌/장애물 확인")
                    .arg(base_target_yaw_ * 180.0 / kPi, 0, 'f', 1)
                    .arg(yaw * 180.0 / kPi, 0, 'f', 1));
@@ -662,9 +799,16 @@ void DataMaker::tick() {
         stall_yaw_ = yaw;
         stall_since_ = now;
       }
-      const double speed = std::copysign(std::clamp(std::abs(error) * 2.0, 0.08, 0.5), error);
+      // 되먹임이 낡으면(Wi-Fi 지연) 앞서 가며 지나친다 — 멈추고 새 odom 을 기다린다.
+      if (!odom_fresh(1.0)) {
+        command_stop();
+        stall_since_ = now;
+        stall_yaw_ = yaw;
+        return;
+      }
+      const double speed = std::copysign(std::clamp(std::abs(error) * 1.5, 0.06, 0.2), error);
       command_twist(0.0, speed);
-      if (seconds_between(state_since_, now) > 8.0) {
+      if (seconds_between(state_since_, now) > 20.0) {
         fail(QString("로봇 회전 스텝 시간 초과 (목표 %1°, 현재 %2°)")
                  .arg(base_target_yaw_ * 180.0 / kPi, 0, 'f', 1)
                  .arg(yaw * 180.0 / kPi, 0, 'f', 1));
@@ -674,48 +818,140 @@ void DataMaker::tick() {
 
     case State::SettleRotate: {
       command_stop();
-      if (seconds_between(state_since_, now) < options_.settle_sec) {
-        return;
-      }
       const double yaw = base_yaw();
       if (std::abs(yaw - settle_yaw_) > 0.005) {
         settle_yaw_ = yaw;
         state_since_ = now;
-        return;
+      }
+      if (seconds_between(state_since_, now) < options_.settle_sec) {
+        if (seconds_between(settle_begin_, now) < 8.0) {
+          return;
+        }
+        emit_log(QStringLiteral("회전 정지가 늦다 — 8초 뒤 그대로 촬영한다"));
       }
       if (!base_capture_) {
         phase_done();
         return;
       }
       QString error;
-      if (!capture(error)) {
-        fail(error);
-        return;
+      switch (capture_or_wait(error)) {
+        case CaptureResult::Ok: break;
+        case CaptureResult::Waiting: return;
+        case CaptureResult::Failed: fail(error); return;
       }
       next_step();
       return;
     }
 
     case State::WaitJoints: {
+      if (seconds_between(state_since_, now) > 0.5) {
+        update_arm_bias(step_target_);
+      }
       if (now - last_arm_command_ >= std::chrono::milliseconds(100)) {
-        command_arm(ArmPose{step_target_, gripper_});
+        std::array<double, 4> biased = step_target_;
+        for (std::size_t index = 0; index < 4; ++index) {
+          biased[index] += arm_bias_[index];
+        }
+        command_arm(ArmPose{biased, gripper_});
         last_arm_command_ = now;
       }
-      if (joints_near(step_target_, kArmStepTolerance)) {
-        if (seconds_between(state_since_, now) >= 0.1) {
+      const bool tight = joints_near(step_target_, kArmStepTolerance);
+      const double waited = seconds_between(state_since_, now);
+      // 10 초가 지나면 오차가 커도 멈추지 않고 실제 관절값으로 촬영한다 (frames.jsonl 에 실제값이 남는다).
+      // 관절 상태가 아예 없을 때만 실패한다.
+      bool forced = false;
+      double joints_age = 0.0;
+      if (waited > 10.0) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        joints_age = have_joints_ ? seconds_between(joints_at_, now) : 1e9;
+        forced = have_joints_ && joints_age < 20.0;  // 20 초 넘게 안 오면 연결 문제라 실패
+      }
+      if (forced && !tight) {
+        // j1(좌우 회전)이 목표에서 2° 넘게 안 움직이면 이 스텝은 사진이 모두 같은 화면이다 → 건너뛴다.
+        double j1_error = 0.0;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          const auto found = joints_.find(kJointNames[0]);
+          if (found != joints_.end()) j1_error = (found->second - step_target_[0]) * 180.0 / kPi;
+        }
+        if (std::abs(j1_error) > 2.0) {
+          double effort = 0.0;
+          double velocity = 0.0;
+          {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (const auto found = joint_effort_.find(kJointNames[0]); found != joint_effort_.end()) effort = found->second;
+            if (const auto found = joint_velocity_.find(kJointNames[0]); found != joint_velocity_.end()) velocity = found->second;
+          }
+          emit_log(QString("j1 이 움직이지 않는다 (실제-목표 %1°, j1 전류/effort %2, 속도 %3) — 이 스텝(%4)을 건너뛴다. "
+                           "effort≈0 이면 토크가 꺼진 것(서보 에러/과열), 크면 어딘가에 걸린 것")
+                       .arg(j1_error, 0, 'f', 1)
+                       .arg(effort, 0, 'f', 3)
+                       .arg(velocity, 0, 'f', 3)
+                       .arg(qtext(phases_[static_cast<std::size_t>(phase_)].dir)));
+          phase_done();
+          return;
+        }
+      }
+      if (forced && joints_age > 1.0) {
+        return;  // 네트워크 지연으로 joint_states 가 낡았다 — 낡은 값으로 촬영하지 않고 새 값을 기다린다 (20 초 넘으면 실패)
+      }
+      if (tight || (waited > 2.5 && joints_near(step_target_, kArmLooseTolerance)) || forced) {
+        if (!arrived_) {
+          arrived_ = true;
+          arrived_since_ = now;
+          if (!tight) {
+            std::string detail;
+            {
+              std::lock_guard<std::mutex> lock(mutex_);
+              for (std::size_t index = 0; index < 4; ++index) {
+                const auto found = joints_.find(kJointNames[index]);
+                if (found != joints_.end()) {
+                  char text[64];
+                  std::snprintf(text, sizeof(text), " j%zu %+.1f°", index + 1,
+                                (found->second - step_target_[index]) * 180.0 / kPi);
+                  detail += text;
+                }
+              }
+            }
+            emit_log(QString("[%3 %4/%5] 관절 오차(실제-목표)%1 — 허용(j1 0.5° j2 2° j3 2.6° j4 1.7°) 초과, joint_states 나이 %2 s, 그대로 촬영한다")
+                         .arg(QString::fromStdString(detail))
+                         .arg(joints_age, 0, 'f', 1)
+                         .arg(qtext(phases_[static_cast<std::size_t>(phase_)].dir))
+                         .arg(step_ + 1)
+                         .arg(phases_[static_cast<std::size_t>(phase_)].count));
+          }
+        }
+        if (seconds_between(arrived_since_, now) >= options_.settle_sec) {
           QString error;
-          if (!capture(error)) {
-            fail(error);
-            return;
+          switch (capture_or_wait(error)) {
+            case CaptureResult::Ok: break;
+            case CaptureResult::Waiting: return;
+            case CaptureResult::Failed: fail(error); return;
           }
           next_step();
         }
         return;
       }
-      if (seconds_between(state_since_, now) > 6.0) {
-        fail(QString("관절이 %1초 안에 목표에 도달하지 않았다 (joint1 %2°)")
-                 .arg(6)
-                 .arg(step_target_[0] * 180.0 / kPi, 0, 'f', 1));
+      arrived_ = false;
+      if (seconds_between(state_since_, now) > 10.0) {
+        QStringList errors;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          for (std::size_t index = 0; index < 4; ++index) {
+            const auto found = joints_.find(kJointNames[index]);
+            if (found == joints_.end()) {
+              errors << QString("j%1 없음").arg(index + 1);
+            } else {
+              errors << QString("j%1 %2° (목표 %3°)")
+                            .arg(index + 1)
+                            .arg(found->second * 180.0 / kPi, 0, 'f', 2)
+                            .arg(step_target_[index] * 180.0 / kPi, 0, 'f', 2);
+            }
+          }
+        }
+        fail(QString("관절이 10초 안에 목표에 도달하지 않았다 (joint_states %1 s 전 마지막) — %2")
+                 .arg(joints_age, 0, 'f', 0)
+                 .arg(errors.join(", ")));
       }
       return;
     }
@@ -737,7 +973,7 @@ void DataMaker::connect_robot() {
   bool ready = frames_ready(error);
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    ready = ready && have_odom_ && have_joints_ && seconds_between(odom_at_, now) < 2.0 &&
+    ready = ready && have_odom_ && have_joints_ && seconds_between(odom_at_, now) < 3.0 &&
             seconds_between(joints_at_, now) < 2.0;
   }
   if (!ready) {
@@ -774,6 +1010,10 @@ void DataMaker::connect_robot() {
   look_.gripper = gripper_;
   low_.gripper = gripper_;
   front_.gripper = gripper_;
+  footer_.gripper = gripper_;
+  for (auto& pose : lookdown_) {
+    pose.gripper = gripper_;
+  }
   active_pose_ = drive_;
   emit_log(QStringLiteral("로봇 연결됨 — stow(j4 올려 정면 아래) 자세로 이동"));
   if (manual_session_) {
@@ -853,6 +1093,7 @@ void DataMaker::begin_session() {
   meta["steps"] = std::move(steps);
   srf::Json settings = srf::Json::object();
   settings["forward_distance_m"] = options_.forward_distance;
+  settings["approach_distance_m"] = options_.approach_distance;
   settings["forward_count"] = options_.forward_count;
   settings["arm_count"] = options_.arm_count;
   settings["yaw_deg"] = options_.yaw_deg;
@@ -862,12 +1103,10 @@ void DataMaker::begin_session() {
   settings["pi_required"] = options_.pi_required;
   meta["settings"] = std::move(settings);
   srf::Json poses = srf::Json::object();
-  poses["stow"] = pose_json(stow_);
-  poses["drive"] = pose_json(drive_);
-  poses["arm_up"] = pose_json(arm_up_);
-  poses["look"] = pose_json(look_);
-  poses["low"] = pose_json(low_);
-  poses["front"] = pose_json(front_);
+  for (int index = 0; index < kPoseCount; ++index) {
+    poses[pose_name(index)] = pose_json(named_pose(index));  // stow·front·low·middle·top
+  }
+  poses["reach"] = pose_json(front_);  // 수동 스텝 13·14 의 앞으로 내미는 자세 (편집 안 됨)
   poses["gripper"] = "시작 시 위치 유지";
   meta["poses"] = std::move(poses);
 
@@ -892,7 +1131,12 @@ void DataMaker::close_session(bool ok, const QString& message) {
   }
   command_stop();
   running_ = false;
+  if (paused_) {
+    paused_ = false;
+    emit paused_changed(false);
+  }
   ready_ = false;
+  capture_waiting_ = false;
   manual_session_ = false;
   single_phase_ = false;
   pending_phase_ = -1;
@@ -934,13 +1178,17 @@ void DataMaker::start_phase(int index) {
   state_since_ = Clock::now();
   last_arm_command_ = Clock::time_point{};
 
-  if (index == 0) {
+  arm_bias_.fill(0.0);
+  bias_gain_ = 0.6;
+  bias_last_error_ = 0.0;  // j3 처짐 보정은 자세마다 다르다 — 스텝이 바뀌면 새로 맞춘다
+  if (forward_phase(index)) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       path_ = 0.0;
       have_last_odom_ = false;
     }
-    base_target_ = options_.forward_distance / static_cast<double>(options_.forward_count);
+    manual_path_ = 0.0;
+    base_target_ = phase.distance / static_cast<double>(phase.count);
     settle_path_ = 0.0;
     stall_path_ = 0.0;
     stall_since_ = Clock::now();
@@ -949,14 +1197,15 @@ void DataMaker::start_phase(int index) {
     return;
   }
 
-  if (index == 1 || index == 2) {  // 로봇 몸통 회전 (바퀴)
+  if (phase.kind == Kind::BaseTurn) {  // 로봇 몸통 회전 (바퀴)
     active_pose_ = drive_;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       yaw_ = 0.0;
       have_last_odom_ = false;
     }
-    const double sign = index == 1 ? 1.0 : -1.0;
+    manual_yaw_ = 0.0;
+    const double sign = phase.sign;
     base_target_yaw_ = sign * options_.yaw_deg * kPi / 180.0 / static_cast<double>(phase.count);
     base_capture_ = true;
     stall_yaw_ = 0.0;
@@ -966,26 +1215,14 @@ void DataMaker::start_phase(int index) {
     state_ = State::RotateBase;
     return;
   }
-  if (index == 3 || index == 4) {
-    active_pose_ = drive_;
-  } else if (index == 5 || index == 6 || index == 7) {
-    active_pose_ = arm_up_;
-  } else if (index == 8 || index == 9) {
-    active_pose_ = look_;
-  } else if (index == 10 || index == 11) {
-    active_pose_ = low_;
-  } else {
-    active_pose_ = front_;
-  }
-  if (index == 5) {
-    // 주행 자세 → 올리기: step 1..N 사이를 선형 보간
-    step_target_ = interpolate(drive_.joints, arm_up_.joints, 1.0 / static_cast<double>(phase.count));
-  } else {
-    const double sign = left_sweep(index) ? 1.0 : -1.0;
+  active_pose_ = named_pose(phase.pose);
+  {
+    const double sign = phase.sign;
     const double yaw = sign * options_.yaw_deg * kPi / 180.0 / static_cast<double>(phase.count);
     step_target_ = active_pose_.joints;
     step_target_[0] = yaw;
   }
+  arrived_ = false;
   command_arm(ArmPose{step_target_, gripper_});
   last_arm_command_ = Clock::now();
   state_ = State::WaitJoints;
@@ -1009,51 +1246,20 @@ void DataMaker::phase_done() {
     return;
   }
 
-  switch (phase_) {
-    case 0:
-      start_phase(1);  // 전진 후 로봇 몸통 좌
-      return;
-    case 1:
-      start_phase(2);  // 몸통 좌 → 몸통 우 (둘 다 0으로 복귀)
-      return;
-    case 2:
-      start_phase(3);  // 몸통 우 → stow 좌
-      return;
-    case 3:
-      begin_prepose_phase(4, drive_);  // 정면으로 돌아온 뒤 stow 우
-      return;
-    case 4:
-      begin_prepose_phase(5, drive_);  // 정면에서 팔 올리기
-      return;
-    case 5:
-      start_phase(6);  // 올린 자세에서 좌
-      return;
-    case 6:
-      begin_prepose_phase(7, arm_up_);
-      return;
-    case 7:
-      begin_prepose_phase(8, look_);
-      return;
-    case 8:
-      begin_prepose_phase(9, look_);
-      return;
-    case 9:
-      begin_prepose_phase(10, low_);
-      return;
-    case 10:
-      begin_prepose_phase(11, low_);
-      return;
-    case 11:
-      begin_prepose_phase(12, front_);
-      return;
-    case 12:
-      begin_prepose_phase(13, front_);
-      return;
-    case 13:
-      begin_smooth(stow_, AfterSmooth::Finish);
-      return;
-    default:
-      fail(QStringLiteral("스텝 순서 오류"));
+  // 자동: 번호 순서대로. 팔 스텝은 그 자세로(j1=0) 옮긴 뒤 시작하고, 이동·회전은 front 자세에서 한다.
+  const int next = phase_ + 1;
+  if (next >= static_cast<int>(phases_.size())) {
+    begin_smooth(stow_, AfterSmooth::Finish);  // 마지막: stow 로 접고 끝
+    return;
+  }
+  const Phase& previous = phases_[static_cast<std::size_t>(phase_)];
+  const Phase& following = phases_[static_cast<std::size_t>(next)];
+  if (following.kind == Kind::ArmSweep) {
+    begin_prepose_phase(next, named_pose(following.pose));
+  } else if (previous.kind == Kind::ArmSweep) {
+    begin_prepose_phase(next, drive_);  // 팔 스텝 뒤: front 자세로 돌아와 이동·회전
+  } else {
+    start_phase(next);  // 이동·회전끼리는 팔이 이미 front 자세
   }
 }
 
@@ -1061,9 +1267,9 @@ void DataMaker::next_step() {
   const Phase& phase = phases_[static_cast<std::size_t>(phase_)];
   ++step_;
   if (step_ >= phase.count) {
-    if (phase_ == 1 || phase_ == 2) {
-      // 60° 밖으로 찍은 뒤 0°로 복귀 (캡처 없음) → 다음 스텝
-      base_target_yaw_ = 0.0;
+    if (turn_phase(phase_)) {
+      // 30° 밖으로 찍은 뒤 0°로 복귀 (캡처 없음) → 다음 스텝
+      base_target_yaw_ = manual_yaw_;  // 처음 정면 + 수동으로 잡아 준 만큼으로 복귀
       base_capture_ = false;
       stall_yaw_ = base_yaw();
       stall_since_ = Clock::now();
@@ -1077,34 +1283,29 @@ void DataMaker::next_step() {
   emit phase_status(phase.title, step_, phase.count, overall_done_, overall_total_);
   state_since_ = Clock::now();
 
-  if (phase_ == 0) {
-    base_target_ = static_cast<double>(step_ + 1) * options_.forward_distance /
-                   static_cast<double>(options_.forward_count);
+  if (forward_phase(phase_)) {
+    base_target_ = static_cast<double>(step_ + 1) * phase.distance / static_cast<double>(phase.count) + manual_path_;
     stall_path_ = path_distance();
     stall_since_ = Clock::now();
     state_ = State::MoveBase;
     return;
   }
 
-  if (phase_ == 1 || phase_ == 2) {
-    const double sign = phase_ == 1 ? 1.0 : -1.0;
+  if (turn_phase(phase_)) {
+    const double sign = phase.sign;
     base_target_yaw_ = sign * options_.yaw_deg * kPi / 180.0 *
-                       static_cast<double>(step_ + 1) / static_cast<double>(phase.count);
+                           static_cast<double>(step_ + 1) / static_cast<double>(phase.count) +
+                       manual_yaw_;
     stall_yaw_ = base_yaw();
     stall_since_ = Clock::now();
     state_ = State::RotateBase;
     return;
   }
 
-  if (phase_ == 5) {
-    step_target_ = interpolate(drive_.joints, arm_up_.joints,
-                               static_cast<double>(step_ + 1) / static_cast<double>(phase.count));
-  } else {
-    const double sign = left_sweep(phase_) ? 1.0 : -1.0;
-    step_target_ = active_pose_.joints;
-    step_target_[0] = sign * options_.yaw_deg * kPi / 180.0 *
-                      static_cast<double>(step_ + 1) / static_cast<double>(phase.count);
-  }
+  step_target_ = active_pose_.joints;
+  step_target_[0] = static_cast<double>(phase.sign) * options_.yaw_deg * kPi / 180.0 *
+                    static_cast<double>(step_ + 1) / static_cast<double>(phase.count);
+  arrived_ = false;
   command_arm(ArmPose{step_target_, gripper_});
   last_arm_command_ = Clock::now();
   state_ = State::WaitJoints;
@@ -1114,6 +1315,7 @@ void DataMaker::begin_smooth(const ArmPose& target, AfterSmooth after) {
   smooth_target_ = target;
   smooth_target_.gripper = gripper_;
   after_smooth_ = after;
+  smooth_soft_ = false;
   command_joints_ = current_pose().joints;
   state_ = State::Smooth;
   state_since_ = Clock::now();
@@ -1130,6 +1332,140 @@ void DataMaker::begin_prepose_phase(int index, const ArmPose& pose) {
   begin_smooth(target, AfterSmooth::StartPhase);
 }
 
+const char* DataMaker::pose_name(int index) {
+  static constexpr const char* kNames[kPoseCount] = {"stow",           "front",          "low",           "middle",
+                                                "top",            "footer",         "front-lookdown", "low-lookdown",
+                                                "middle-lookdown", "top-lookdown", "front-forward-lookdown",
+                                                "low-forward-lookdown", "middle-forward-lookdown", "top-forward-lookdown"};
+  return index >= 0 && index < kPoseCount ? kNames[index] : "";
+}
+
+// stow=접은 자세, front=주행·정면(drive_), low=low_, middle=look_, top=arm_up_, footer=바로 앞 바닥 내려다봄
+ArmPose& DataMaker::named_pose(int index) {
+  switch (index) {
+    case 0: return stow_;
+    case 1: return drive_;
+    case 2: return low_;
+    case 3: return look_;
+    case 4: return arm_up_;
+    case 5: return footer_;
+    default: return lookdown_[static_cast<std::size_t>(index - 6)];
+  }
+}
+
+const ArmPose& DataMaker::named_pose(int index) const {
+  return const_cast<DataMaker*>(this)->named_pose(index);
+}
+
+std::array<double, 4> DataMaker::pose_joints(int index) const {
+  return index >= 0 && index < kPoseCount ? named_pose(index).joints : std::array<double, 4>{};
+}
+
+// *-lookdown: j2·j3 로 카메라를 차체 앞끝 위(x≈0.105 m)까지 내밀고 j4 로 아래를 본다 (카메라 마운트 30° 포함 60° 아래).
+// URDF 로 계산한 임시 값 — 카메라 높이 front 0.26 / low 0.29 / middle 0.32 / top 0.35 m. 로봇으로 보고 잡아서 저장할 것.
+void DataMaker::make_lookdown_defaults(const std::array<bool, kPoseCount>& from_file) {
+  static constexpr double kDeg = kPi / 180.0;
+  static constexpr std::array<std::array<double, 4>, 8> kLookdown{{
+      {0.0, 16.5 * kDeg, 14.0 * kDeg, 29.5 * kDeg},    // front-lookdown
+      {0.0, 10.5 * kDeg, 8.5 * kDeg, 41.0 * kDeg},     // low-lookdown
+      {0.0, 8.0 * kDeg, -3.0 * kDeg, 55.0 * kDeg},     // middle-lookdown
+      {0.0, 8.0 * kDeg, -16.0 * kDeg, 68.0 * kDeg},    // top-lookdown
+      // *-forward-lookdown: j2 를 60→30° 로 줄여 무게중심이 앞으로 쏠리지 않게 하고, j3 를 더 접어 카메라를 높인다 (URDF 계산:
+      // 카메라 높이 +6/+12/+17/+21 cm, 앞으로 38→31 cm, 아래각 모두 70° = j2+j3+j4+30°). 임시 값 — 로봇으로 보고 잡을 것.
+      {0.0, 60.0 * kDeg, -45.0 * kDeg, 25.0 * kDeg},    // front-forward-lookdown
+      {0.0, 50.0 * kDeg, -60.0 * kDeg, 50.0 * kDeg},    // low-forward-lookdown
+      {0.0, 40.0 * kDeg, -70.0 * kDeg, 70.0 * kDeg},    // middle-forward-lookdown
+      {0.0, 30.0 * kDeg, -80.0 * kDeg, 90.0 * kDeg},    // top-forward-lookdown
+  }};
+  for (std::size_t index = 0; index < 8; ++index) {
+    if (from_file[6 + index]) continue;
+    lookdown_[index].joints = kLookdown[index];
+  }
+}
+
+void DataMaker::load_poses(std::array<bool, kPoseCount>& from_file) {
+  std::ifstream file(poses_path_);
+  if (!file) {
+    return;  // 아직 저장한 적 없음 — 기본값
+  }
+  const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  const auto doc = srf::Json::parse(text);
+  if (!doc || !doc->is_object()) {
+    std::fprintf(stderr, "[data-maker] %s 를 읽지 못해 기본 자세를 쓴다\n", poses_path_.c_str());
+    return;
+  }
+  for (int index = 0; index < kPoseCount; ++index) {
+    if (!doc->contains(pose_name(index))) continue;
+    const auto& list = (*doc)[pose_name(index)];
+    if (!list.is_array() || list.as_array().size() < 4) continue;
+    for (std::size_t joint = 0; joint < 4; ++joint) {
+      named_pose(index).joints[joint] = list.as_array()[joint].as_double() * kPi / 180.0;
+    }
+    from_file[static_cast<std::size_t>(index)] = true;
+  }
+}
+
+void DataMaker::save_poses() {
+  srf::Json doc = srf::Json::object();
+  for (int index = 0; index < kPoseCount; ++index) {
+    srf::Json list = srf::Json::array();
+    for (const double joint : named_pose(index).joints) {
+      list.push(std::round(joint * 180.0 / kPi * 100.0) / 100.0);
+    }
+    doc[pose_name(index)] = std::move(list);
+  }
+  std::error_code ignored;
+  std::filesystem::create_directories(std::filesystem::path(poses_path_).parent_path(), ignored);
+  std::ofstream file(poses_path_, std::ios::out | std::ios::trunc);
+  if (!file) {
+    emit_log(QString("자세 파일을 쓸 수 없다: %1").arg(qtext(poses_path_)));
+    return;
+  }
+  file << doc.dump() << "\n";
+}
+
+void DataMaker::set_pose(int index, const std::array<double, 4>& joints) {
+  if (index < 0 || index >= kPoseCount || (running_ && state_ != State::Ready)) {
+    return;
+  }
+  named_pose(index).joints = joints;
+  save_poses();
+}
+
+bool DataMaker::reset_joint(const std::string& target) {
+  if (!node_ || (running_ && state_ != State::Ready && !paused_)) {
+    emit_log(QStringLiteral("스텝이 도는 중에는 리셋하지 않는다 — 일시정지하거나 중지한 뒤 누른다"));
+    return false;
+  }
+  try {
+    srf::msgs::ArmResetRequest request;
+    request.target = target;
+    const auto response =
+        node_->call_service<srf::msgs::ArmResetRequest, srf::msgs::ArmResetResponse>("arm/reset", request);
+    emit_log(QString("관절 리셋 %1 — %2").arg(qtext(target)).arg(response.success ? "요청했다 (서보가 돌아오는 데 1~2초)" : "실패"));
+    arm_bias_.fill(0.0);
+  bias_gain_ = 0.6;
+  bias_last_error_ = 0.0;
+    arm_jog_at_ = Clock::time_point{};  // 다음 수동 조작은 실제 자세에서 다시 시작
+    return response.success;
+  } catch (const std::exception& exception) {
+    emit_log(QString("관절 리셋 실패: %1").arg(qtext(exception.what())));
+    return false;
+  }
+}
+
+bool DataMaker::go_pose(int index) {
+  if (!node_ || !can_go_pose() || index < 0 || index >= kPoseCount) {
+    return false;
+  }
+  ready_ = false;
+  emit ready_changed(false);
+  emit_log(QString("자세 %1 로 이동").arg(pose_name(index)));
+  begin_smooth(named_pose(index), AfterSmooth::Ready);
+  smooth_soft_ = true;  // begin_smooth 가 false 로 되돌리므로 그 뒤에 켠다
+  return true;
+}
+
 void DataMaker::command_arm(const ArmPose& pose) {
   srf::msgs::JointState command;
   command.header.stamp = context_.now();
@@ -1139,28 +1475,155 @@ void DataMaker::command_arm(const ArmPose& pose) {
 }
 
 void DataMaker::command_twist(double linear, double angular) {
+  const bool fresh = seconds_between(jog_at_, Clock::now()) < 0.3;  // jog 는 ~10 Hz 로 온다
+  publish_twist(linear + (fresh ? jog_linear_ : 0.0), angular + (fresh ? jog_angular_ : 0.0));
+}
+
+void DataMaker::publish_twist(double linear, double angular) {
   srf::msgs::Twist twist;
   twist.linear.x = linear;
   twist.angular.z = angular;
   node_->publish(options_.cmd_topic, twist, srf::QOS_COMMAND);
 }
 
+void DataMaker::pause() {
+  if (!running_ || paused_ || state_ == State::Idle || state_ == State::Connecting || state_ == State::Ready ||
+      state_ == State::Done) {
+    return;
+  }
+  command_stop();
+  pause_path_ = path_distance();
+  pause_yaw_ = base_yaw();
+  paused_ = true;
+  emit paused_changed(true);
+  emit_log(QStringLiteral("일시정지 — W/A/S/D 로 방향을 잡고 P(또는 계속 버튼)로 이어간다"));
+}
+
+void DataMaker::resume() {
+  if (!paused_) {
+    return;
+  }
+  command_stop();
+  // 수동으로 움직인 만큼 목표를 옮겨 남은 거리·각도를 그대로 둔다.
+  const double dpath = path_distance() - pause_path_;
+  const double dyaw = wrap_angle(base_yaw() - pause_yaw_);
+  base_target_ += dpath;
+  manual_path_ += dpath;
+  manual_yaw_ += dyaw;
+  settle_path_ += dpath;
+  stall_path_ += dpath;
+  base_target_yaw_ += dyaw;
+  settle_yaw_ += dyaw;
+  stall_yaw_ += dyaw;
+  const auto now = Clock::now();
+  state_since_ = now;  // 8 s·10 s 시간 초과를 다시 센다
+  stall_since_ = now;
+  settle_begin_ = now;
+  capture_wait_since_ = now;
+  arrived_ = false;
+  paused_ = false;
+  emit paused_changed(false);
+  emit_log(QString("계속 — 수동으로 %1 m · %2° 움직였다")
+               .arg(dpath, 0, 'f', 2)
+               .arg(dyaw * 180.0 / kPi, 0, 'f', 1));
+}
+
+void DataMaker::jog(double linear, double angular) {
+  if (!node_) {
+    return;
+  }
+  const auto now = Clock::now();
+  const bool prev_fresh = seconds_between(jog_at_, now) < 0.3;
+  const double dt = prev_fresh ? seconds_between(jog_at_, now) : 0.0;
+  const bool in_step = running_ && !paused_ && state_ != State::Ready;
+  if (in_step && prev_fresh) {
+    // 지금까지 보낸 수동 속도만큼 움직였으니 목표를 같이 옮긴다 (경로 거리는 부호 없음).
+    if (forward_phase(phase_) && (state_ == State::MoveBase || state_ == State::SettleBase)) {
+      const double moved = std::abs(jog_linear_) * dt;
+      manual_path_ += moved;
+      base_target_ += moved;
+    }
+    if (turn_phase(phase_) && (state_ == State::RotateBase || state_ == State::SettleRotate)) {
+      const double turned = jog_angular_ * dt;
+      manual_yaw_ += turned;
+      base_target_yaw_ += turned;
+    }
+  }
+  jog_linear_ = linear;
+  jog_angular_ = angular;
+  jog_at_ = now;
+  if (in_step) {
+    // 명령은 tick 이 자동 명령에 더해서 보낸다. 움직이는 동안은 정지 판정·시간 초과를 다시 센다.
+    if (linear != 0.0 || angular != 0.0) {
+      state_since_ = now;
+      stall_since_ = now;
+    }
+    return;
+  }
+  command_twist(0.0, 0.0);  // 대기·일시정지 중: 수동 속도만 나간다
+}
+
+bool DataMaker::jog_arm(int joint, double delta) {
+  if (!node_ || !running_ || state_ != State::Ready || joint < 0 || joint > 4) {
+    return false;
+  }
+  // 실제 OpenMANIPULATOR-X 가동 범위 (rad). 그리퍼는 m.
+  static constexpr std::array<std::array<double, 2>, 5> kLimit{{{-2.827, 2.827},
+                                                             {-1.79, 1.57},
+                                                             {-0.94, 1.38},
+                                                             {-1.75, 2.04},
+                                                             {-0.010, 0.019}}};
+  const auto now = Clock::now();
+  if (seconds_between(arm_jog_at_, now) > 0.5) {
+    arm_jog_pose_ = current_pose();  // 새로 누를 때마다 실제 자세에서 시작
+  }
+  arm_jog_at_ = now;
+  const auto& limit = kLimit[static_cast<std::size_t>(joint)];
+  double& value = joint < 4 ? arm_jog_pose_.joints[static_cast<std::size_t>(joint)] : arm_jog_pose_.gripper;
+  value = std::clamp(value + delta, limit[0], limit[1]);
+  gripper_ = arm_jog_pose_.gripper;
+  command_arm(arm_jog_pose_);
+  return true;
+}
+
 void DataMaker::command_base(double linear) { command_twist(linear, 0.0); }
 
 void DataMaker::command_stop() { command_twist(0.0, 0.0); }
 
+DataMaker::CaptureResult DataMaker::capture_or_wait(QString& error) {
+  // 수동으로 움직이는 중에는 찍지 않는다 (멈추고 settle 이 지나야 찍는다).
+  if ((jog_linear_ != 0.0 || jog_angular_ != 0.0) && seconds_between(jog_at_, Clock::now()) < 0.6) {
+    return CaptureResult::Waiting;
+  }
+  if (capture(error)) {
+    capture_waiting_ = false;
+    return CaptureResult::Ok;
+  }
+  const auto now = Clock::now();
+  if (!capture_waiting_) {
+    capture_waiting_ = true;
+    capture_wait_since_ = now;
+    emit_log(QString("%1 — 새 프레임을 기다린다").arg(error));
+  }
+  if (seconds_between(capture_wait_since_, now) < 8.0) {
+    return CaptureResult::Waiting;
+  }
+  capture_waiting_ = false;
+  return CaptureResult::Failed;
+}
+
 bool DataMaker::frames_ready(QString& error) const {
   std::lock_guard<std::mutex> lock(mutex_);
   const auto now = Clock::now();
-  if (!have_color_ || seconds_between(color_at_, now) > 1.0) {
+  if (!have_color_ || seconds_between(color_at_, now) > 3.0) {
     error = QStringLiteral("D435 color 프레임이 없다");
     return false;
   }
-  if (!have_depth_ || seconds_between(depth_at_, now) > 1.0) {
+  if (!have_depth_ || seconds_between(depth_at_, now) > 3.0) {
     error = QStringLiteral("D435 depth 프레임이 없다");
     return false;
   }
-  if (options_.pi_required && (!have_pi_ || seconds_between(pi_at_, now) > 1.0)) {
+  if (options_.pi_required && (!have_pi_ || seconds_between(pi_at_, now) > 3.0)) {
     error = QStringLiteral("Pi camera 프레임이 없다 (--no-pi 로 건너뛸 수 있다)");
     return false;
   }
@@ -1178,17 +1641,19 @@ bool DataMaker::capture(QString& error) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto now = Clock::now();
-    if (!have_color_ || seconds_between(color_at_, now) > 1.0) {
+    if (!have_color_ || seconds_between(color_at_, now) > 3.0) {
       error = QStringLiteral("D435 color 프레임이 없다");
       return false;
     }
-    if (!have_depth_ || seconds_between(depth_at_, now) > 1.0) {
+    if (!have_depth_ || seconds_between(depth_at_, now) > 3.0) {
       error = QStringLiteral("D435 depth 프레임이 없다");
       return false;
     }
     color = color_;
     depth = depth_;
-    if (have_pi_ && seconds_between(pi_at_, now) <= 2.0) {
+    if (!pi_phase(phase_)) {
+      // 팔만 움직이는 스텝: Pi 사진은 저장하지 않는다 (몸통 고정이라 똑같다).
+    } else if (have_pi_ && seconds_between(pi_at_, now) <= 2.0) {
       pi = pi_;
       has_pi = true;
     } else if (options_.pi_required) {
@@ -1199,7 +1664,7 @@ bool DataMaker::capture(QString& error) {
     joints = joints_;
     path = path_;
   }
-  if (!has_pi) {
+  if (!has_pi && pi_phase(phase_)) {
     emit_log(QStringLiteral("Pi 프레임이 없어 이 장은 D435만 저장한다"));
   }
 
@@ -1241,6 +1706,9 @@ bool DataMaker::capture(QString& error) {
   row["pi_color"] = has_pi
                         ? (std::filesystem::path(phase.dir) / "pi_color" / (std::string(stem) + ".jpg")).string()
                         : "";
+  int log_min_mm = 0;
+  int log_max_mm = 0;
+  double log_valid = 0.0;
   {
     std::uint16_t min_mm = 65535, max_mm = 0;
     std::size_t valid = 0;
@@ -1262,6 +1730,9 @@ bool DataMaker::capture(QString& error) {
     row["depth_stats"]["max_mm"] = valid ? static_cast<int>(max_mm) : 0;
     row["depth_stats"]["valid_ratio"] =
         depth.width * depth.height == 0 ? 0.0 : static_cast<double>(valid) / (depth.width * static_cast<double>(depth.height));
+    log_min_mm = valid ? static_cast<int>(min_mm) : 0;
+    log_max_mm = valid ? static_cast<int>(max_mm) : 0;
+    log_valid = depth.width * depth.height == 0 ? 0.0 : static_cast<double>(valid) / (depth.width * static_cast<double>(depth.height));
   }
   row["stamp"] = srf::Json::object();
   row["stamp"]["rs_color"] = color.header.stamp;
@@ -1281,7 +1752,7 @@ bool DataMaker::capture(QString& error) {
       std::round(srf::tfmath::yaw_of(odom.pose.pose.orientation) * 1e4) / 1e4;
   row["path_m"] = std::round(path * 1e4) / 1e4;
   row["target"] = srf::Json::object();
-  if (phase_ == 0) {
+  if (forward_phase(phase_)) {
     row["target"]["distance_m"] = std::round(base_target_ * 1e4) / 1e4;
   } else {
     row["target"]["joints"] = array4(step_target_);
@@ -1297,23 +1768,91 @@ bool DataMaker::capture(QString& error) {
   ++captured_;
   ++overall_done_;
   emit phase_status(phase.title, number, phase.count, overall_done_, overall_total_);
-  emit_log(QString("저장 %1/%2 · %3 %4/%5")
+  // 무엇이 어디에 얼마나 저장됐는지 장비별로 남긴다.
+  const auto size_text = [](const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto bytes = std::filesystem::file_size(path, ec);
+    return ec ? QStringLiteral("?") : QString("%1 KB").arg(static_cast<double>(bytes) / 1024.0, 0, 'f', 1);
+  };
+  // 한 줄: 장비별로 몇 번째 장인지·해상도·크기. 팔만 움직이는 스텝은 picam 을 저장하지 않는다.
+  QString pi_text;
+  if (has_pi) {
+    pi_text = QString("picam %1/%2 %3x%4 %5").arg(number).arg(phase.count).arg(pi.width).arg(pi.height).arg(size_text(pi_path));
+  } else if (!pi_phase(phase_)) {
+    pi_text = QStringLiteral("picam 저장 안 함(팔만 이동)");
+  } else {
+    pi_text = QStringLiteral("picam 저장 못 함(프레임 없음)");
+  }
+  emit_log(QString("저장 %1/%2 · %3 · rs-rgb %4/%5 %6x%7 %8 · rs-depth %4/%5 %9x%10 %11 (vis, 유효 %12%, %13~%14mm) · %15")
                .arg(captured_)
                .arg(overall_total_)
                .arg(qtext(phase.dir))
                .arg(number)
-               .arg(phase.count));
+               .arg(phase.count)
+               .arg(color.width)
+               .arg(color.height)
+               .arg(size_text(color_path))
+               .arg(depth.width)
+               .arg(depth.height)
+               .arg(size_text(depth_path))
+               .arg(log_valid * 100.0, 0, 'f', 0)
+               .arg(log_min_mm)
+               .arg(log_max_mm)
+               .arg(pi_text));
   return true;
 }
 
-bool DataMaker::joints_near(const std::array<double, 4>& target, double tolerance) const {
+void DataMaker::update_arm_bias(const std::array<double, 4>& target) {
+  // joint3 만 보정한다. D435 를 손목에 달아서 joint3 이 중력으로 처지고,
+  // joint1/2/4 는 스텝 사이 이동 중이라 적분하면 오히려 크게 어긋난다.
+  constexpr std::size_t kJoint = 2;
+  const auto now = Clock::now();
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!have_joints_ || seconds_between(joints_at_, Clock::now()) > 0.5) {
+  if (!have_joints_ || seconds_between(joints_at_, now) > 0.5) {
+    return;
+  }
+  const auto found = joints_.find(kJointNames[kJoint]);
+  if (found == joints_.end()) {
+    return;
+  }
+  const double actual = found->second;
+  if (!std::isfinite(bias_last_actual_) || std::abs(actual - bias_last_actual_) > 0.0015) {
+    bias_last_actual_ = actual;
+    bias_still_since_ = now;
+    return;
+  }
+  if (seconds_between(bias_still_since_, now) < 0.35) {
+    return;
+  }
+  const double error = target[kJoint] - actual;
+  // 허용 오차 안(도달 판정이 곧 난다)에서는 적분하지 않는다. Dynamixel 불감대 때문에 실제값이 안 움직여
+  // 오차가 남으면 적분이 -0.12 rad 까지 밀려 명령이 목표에서 멀어진다 (j3 가 5° 처졌던 원인).
+  if (std::abs(error) < kArmStepTolerance[kJoint] * 0.6) {
+    return;
+  }
+  // 부호가 뒤집혔다 = 목표를 지나쳤다. 이득을 절반으로 줄여 왕복을 감쇠시킨다 (고정하면 엉뚱한 값에 갇힌다).
+  if (bias_last_error_ * error < 0.0) {
+    bias_gain_ = std::max(0.05, bias_gain_ * 0.5);
+  }
+  bias_last_error_ = error;
+  const double step = std::clamp(error * bias_gain_, -0.03, 0.03);
+  arm_bias_[kJoint] = std::clamp(arm_bias_[kJoint] + step, -0.30, 0.30);
+}
+
+bool DataMaker::joints_near(const std::array<double, 4>& target, double tolerance) const {
+  return joints_near(target, std::array<double, 4>{tolerance, tolerance, tolerance, tolerance});
+}
+
+bool DataMaker::joints_near(const std::array<double, 4>& target,
+                            const std::array<double, 4>& tolerance) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  // joint_states 가 잠깐(≤1.5 s) 끊겨도 마지막 값으로 판정한다 (Wi-Fi 지터에 멈추지 않게).
+  if (!have_joints_ || seconds_between(joints_at_, Clock::now()) > 1.5) {
     return false;
   }
   for (std::size_t index = 0; index < 4; ++index) {
     const auto found = joints_.find(kJointNames[index]);
-    if (found == joints_.end() || std::abs(found->second - target[index]) > tolerance) {
+    if (found == joints_.end() || std::abs(found->second - target[index]) > tolerance[index]) {
       return false;
     }
   }

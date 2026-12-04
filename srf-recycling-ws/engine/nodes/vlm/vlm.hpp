@@ -132,6 +132,9 @@ class Vlm final : public srf::Node {
   // bbox(0~1000) → base_link 3D. 깊이·TF 가 없으면 nullopt
   bool depth_mm_ok(const srf::msgs::Image& depth) const;
   std::optional<srf::msgs::Vector3> locate_on_ground(const srf::msgs::Image& color, const std::array<double, 4>& bbox, bool half_width);
+  // 라이다에 걸리는 큰 것(상자·회수통): bbox 좌우 방향 안의 라이다 점으로 거리를 정한다 (바닥 투영은 카메라가 낮아 멀수록 크게 틀린다)
+  std::optional<srf::msgs::Vector3> locate_by_scan(const srf::msgs::Image& color, const std::array<double, 4>& bbox,
+                                                   const std::vector<std::pair<double, double>>& points);
   std::optional<srf::msgs::Vector3> locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox, bool blob = true,
                                                 bool half_width = true);
   void status(const std::string& stage, srf::Json fields);

@@ -66,15 +66,27 @@ SRF_TEST(ai_step_prompt_is_stable_text) {
 SRF_TEST(ai_rule_sort_cycle) {
   using srf_recycling_ws::ai::rule_steps;
   const srf::Json task = J(R"({"task":"sort","target":"can"})");
-  // 1) 매트 앞이 아니면 매트로
+  // 1) 아무것도 안 보이면 다시 본다 (매트 같은 정해진 자리는 없다)
   srf::Json obs = srf::Json::object();
   obs["near"] = "";
   obs["bins"] = J(R"({"bin_can":{"capacity":5}})");
-  CHECK_EQ(std::string("navigate"), first_step(rule_steps(task, srf::Json::array(), obs)));
-  // 2) 매트 앞: 아래쪽(가까운) 캔을 집고, 바구니로, 넣기
-  obs["near"] = "work_mat_approach";
-  obs["objects"] = J(R"([{"category":"pet","bbox":[0,0,10,900]},{"category":"can","bbox":[0,0,10,500]},{"category":"can","bbox":[0,0,10,700]}])");
+  CHECK_EQ(std::string("wait"), first_step(rule_steps(task, srf::Json::array(), obs)));
+  // 1-1) 바닥의 캔이 멀면: 옆이면 먼저 돌고, 정면이면 다가간다 (물체 앞 0.24 m 까지)
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,500],"base_xyz":[1.0,1.0,0.03]}])");
   srf::Json steps = rule_steps(task, srf::Json::array(), obs);
+  CHECK_EQ(std::string("turn"), first_step(steps));
+  CHECK_NEAR(45.0, steps.as_array()[0]["degrees"].as_double(), 1e-9);
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,500],"base_xyz":[1.0,0.0,0.03]}])");
+  steps = rule_steps(task, srf::Json::array(), obs);
+  CHECK_EQ(std::string("drive"), first_step(steps));
+  CHECK_NEAR(0.76, steps.as_array()[0]["meters"].as_double(), 1e-9);
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,500]}])");  // 거리를 모르면 bbox 가 왼쪽 끝 → 왼쪽으로 돈다
+  CHECK_EQ(std::string("turn"), first_step(rule_steps(task, srf::Json::array(), obs)));
+  obs["objects"] = J(R"([{"category":"can","bbox":[490,0,510,500]}])");  // 정면인데 거리를 모르면 조금 다가간다
+  CHECK_EQ(std::string("drive"), first_step(rule_steps(task, srf::Json::array(), obs)));
+  // 2) 팔 닿는 거리: 아래쪽(가까운) 캔을 집고, 바구니로, 넣기
+  obs["objects"] = J(R"([{"category":"pet","bbox":[0,0,10,900],"base_xyz":[0.2,0,0.03]},{"category":"can","bbox":[0,0,10,500],"base_xyz":[0.2,0,0.03]},{"category":"can","bbox":[0,0,10,700],"base_xyz":[0.2,0,0.03]}])");
+  steps = rule_steps(task, srf::Json::array(), obs);
   CHECK_EQ(std::string("pick"), first_step(steps));
   CHECK_NEAR(700.0, steps.as_array()[0]["bbox"].as_array()[3].as_double(), 1e-9);
   CHECK_EQ(std::string("place"), steps.as_array()[2]["step"].as_string());
@@ -90,9 +102,9 @@ SRF_TEST(ai_rule_sort_cycle) {
   obs["near"] = "";
   CHECK_EQ(std::string("place"), first_step(rule_steps(task, arrived_history, obs)));
   obs["near"] = "bin_can_approach";
-  // 4) 진실값이 "안 쥐었다" 면 이력보다 그것 → 다시 매트로
+  // 4) 진실값이 "안 쥐었다" 면 이력보다 그것 → 다시 집는다
   obs["holding"] = "";
-  CHECK_EQ(std::string("navigate"), first_step(rule_steps(task, history, obs)));
+  CHECK_EQ(std::string("pick"), first_step(rule_steps(task, history, obs)));
 }
 
 SRF_TEST(ai_rule_sort_absent_bin_full_and_retries) {
@@ -103,14 +115,8 @@ SRF_TEST(ai_rule_sort_absent_bin_full_and_retries) {
   CHECK_EQ(std::string("wait"), first_step(rule_steps(task, srf::Json::array(), obs)));
   const srf::Json looked = J(R"([{"step":{"step":"wait","seconds":0.5,"reason":"look_again"},"ok":true},
                                  {"step":{"step":"wait","seconds":0.5,"reason":"look_again"},"ok":true}])");
-  srf::Json steps = rule_steps(task, looked, obs);
-  // 매트에 간 적이 없이 근처에서 안 보이면 접근 자세로 한 번 가 본다 (방향이 어긋났을 수 있다)
-  CHECK_EQ(std::string("navigate"), first_step(steps));
-  CHECK_EQ(std::string("work_mat_approach"), steps.as_array()[0]["marker"].as_string());
-  srf::Json went = J(R"([{"step":{"step":"navigate","marker":"work_mat_approach"},"ok":true}])");
-  went.push(looked.as_array()[0]);
-  went.push(looked.as_array()[1]);
-  steps = rule_steps(task, went, obs);
+  const srf::Json& went = looked;
+  srf::Json steps = rule_steps(task, went, obs);
   CHECK_EQ(std::string("absent"), steps.as_array()[0]["reason"].as_string());  // explore 가 없으면 바로 없다
   obs["explore"] = true;
   steps = rule_steps(task, went, obs);
@@ -124,7 +130,7 @@ SRF_TEST(ai_rule_sort_absent_bin_full_and_retries) {
   steps = rule_steps(task, turned, obs);
   CHECK_EQ(std::string("absent"), steps.as_array()[0]["reason"].as_string());
   // 바구니가 차면: 기본은 실패(bin_full), request_empty 면 호출 패널로
-  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,700]}])");
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,700],"base_xyz":[0.2,0,0.03]}])");
   const srf::Json full = J(R"([{"step":{"step":"place","bin":"bin_can"},"ok":true},{"step":{"step":"place","bin":"bin_can"},"ok":true}])");
   steps = rule_steps(task, full, obs);
   CHECK_EQ(std::string("bin_full"), steps.as_array()[0]["reason"].as_string());
@@ -174,6 +180,8 @@ SRF_TEST(ai_inconsistent_rejects_steps_that_contradict_state) {
   srf::Json obs = srf::Json::object();
   obs["near"] = "work_mat_approach";
   const srf::Json holding_pet = J(R"([{"step":{"step":"pick","category":"pet","bbox":[0,0,10,700]},"ok":true}])");
+  // 매트는 없다: 옛 모델이 배운 매트 이동은 모순
+  CHECK(inconsistent(J(R"({"step":"navigate","marker":"work_mat_approach"})"), srf::Json::array(), obs).has_value());
   // 쥐고 있는데 wait · pick · 다른 바구니 · 이동 없이 place → 모순
   CHECK(inconsistent(J(R"({"step":"wait","seconds":0.5,"reason":"look_again"})"), holding_pet, obs).has_value());
   CHECK(inconsistent(J(R"({"step":"pick","category":"can","bbox":[0,0,10,700]})"), holding_pet, obs).has_value());
@@ -204,15 +212,15 @@ SRF_TEST(ai_rule_picks_lidar_blockers_first_then_nearest_to_robot) {
   };
   // ① 화면 아래 (가깝다) 인 물체가 있어도, 라이다에 걸린 물체가 먼저
   CHECK_NEAR(300.0, picked_bbox_bottom(
-      R"([{"category":"can","bbox":[0,0,10,900],"lidar":false},{"category":"can","bbox":[0,0,10,300],"lidar":true}])"), 1e-9);
+      R"([{"category":"can","bbox":[0,0,10,900],"base_xyz":[0.2,0,0.03],"lidar":false},{"category":"can","bbox":[0,0,10,300],"base_xyz":[0.2,0,0.03],"lidar":true}])"), 1e-9);
   // ② 둘 다 걸렸으면 화면 아래 (로봇에 가까운) 것
   CHECK_NEAR(700.0, picked_bbox_bottom(
-      R"([{"category":"can","bbox":[0,0,10,700],"lidar":true},{"category":"can","bbox":[0,0,10,300],"lidar":true}])"), 1e-9);
+      R"([{"category":"can","bbox":[0,0,10,700],"base_xyz":[0.2,0,0.03],"lidar":true},{"category":"can","bbox":[0,0,10,300],"base_xyz":[0.2,0,0.03],"lidar":true}])"), 1e-9);
   // 둘 다 안 걸렸어도 같은 기준
   CHECK_NEAR(900.0, picked_bbox_bottom(
-      R"([{"category":"pet","bbox":[0,0,10,900]},{"category":"pet","bbox":[0,0,10,300]}])"), 1e-9);
+      R"([{"category":"pet","bbox":[0,0,10,900],"base_xyz":[0.2,0,0.03]},{"category":"pet","bbox":[0,0,10,300],"base_xyz":[0.2,0,0.03]}])"), 1e-9);
   // lidar 값이 없으면 (검출기만 쓰는 구성) 예전처럼 화면 아래
-  CHECK_NEAR(900.0, picked_bbox_bottom(R"([{"category":"can","bbox":[0,0,10,900]},{"category":"can","bbox":[0,0,10,300]}])"), 1e-9);
+  CHECK_NEAR(900.0, picked_bbox_bottom(R"([{"category":"can","bbox":[0,0,10,900],"base_xyz":[0.2,0,0.03]},{"category":"can","bbox":[0,0,10,300],"base_xyz":[0.2,0,0.03]}])"), 1e-9);
 }
 
 // 이미 회수통 안에 있는 물체 (in_bin) 는 대상이 아니다 — 라이다에 걸려도 (가장 먼저 집힐 조건이어도) 다시 집지 않는다
@@ -223,11 +231,11 @@ SRF_TEST(ai_rule_never_picks_object_already_in_bin) {
   obs["near"] = "work_mat_approach";
   obs["bins"] = J(R"({"bin_can":{"capacity":5}})");
   // 통 안의 캔 (bin_distance 0.1, lidar) 과 통 밖의 캔: 통 밖의 것을 고른다
-  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,300],"lidar":true,"in_bin":true},{"category":"can","bbox":[0,0,10,900],"lidar":false,"in_bin":false}])");
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,300],"base_xyz":[0.2,0,0.03],"lidar":true,"in_bin":true},{"category":"can","bbox":[0,0,10,900],"base_xyz":[0.2,0,0.03],"lidar":false,"in_bin":false}])");
   srf::Json steps = rule_steps(task, srf::Json::array(), obs);
   CHECK_EQ(std::string("pick"), first_step(steps));
   CHECK_NEAR(900.0, steps.as_array()[0]["bbox"].as_array()[3].as_double(), 1e-9);
   // 보이는 대상이 전부 통 안이면 집을 것이 없다 (집지 않고 보는 쪽으로)
-  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,300],"lidar":true,"in_bin":true}])");
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,300],"base_xyz":[0.2,0,0.03],"lidar":true,"in_bin":true}])");
   CHECK(first_step(rule_steps(task, srf::Json::array(), obs)) != std::string("pick"));
 }

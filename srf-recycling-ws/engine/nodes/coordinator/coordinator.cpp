@@ -764,6 +764,7 @@ Coordinator::Outcome Coordinator::run_step(Job& job, const srf::Json& step) {
   if (name == "navigate") return navigate(job, step["marker"].as_string());
   if (name == "pick" || name == "place" || name == "press") return vla(job, step);
   if (name == "turn") return move_base(job, 0.0, step["degrees"].as_double());
+  if (name == "drive") return move_base(job, std::clamp(step["meters"].as_double(), -1.0, 1.0), 0.0);
   if (name == "wait") return wait(job, step["seconds"].as_double(1.0));
   return {false, "실행할 수 없는 step: " + name, {}};
 }

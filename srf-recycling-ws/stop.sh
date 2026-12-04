@@ -7,7 +7,7 @@
 # 5초 안에 끝나지 않으면 강제 종료한다.
 set -euo pipefail
 
-pids=$(pgrep -x srf_recycling_ws_real || true)
+pids=$(for pattern in '[/]build/srf_recycling_ws_real' '[/]build/srf_recycling_ws_data_engine'; do pgrep -f "$pattern" || true; done | sort -u)
 if [ -z "$pids" ]; then
   echo "[stop] srf_recycling_ws_real 실행 중 아님"
   exit 0
@@ -18,7 +18,7 @@ echo "[stop] srf_recycling_ws_real 종료 요청: $pids"
 kill -INT $pids
 
 for _ in $(seq 1 50); do
-  if ! pgrep -x srf_recycling_ws_real >/dev/null 2>&1; then
+  if ! pgrep -f '[/]build/srf_recycling_ws_(real|data_engine)' >/dev/null 2>&1; then
     echo "[stop] 정지 완료"
     exit 0
   fi
@@ -26,9 +26,9 @@ for _ in $(seq 1 50); do
 done
 
 echo "[stop] 5초 내 종료 안 됨 → 강제 종료"
-pkill -KILL -x srf_recycling_ws_real || true
+pkill -KILL -f '[/]build/srf_recycling_ws_(real|data_engine)' || true
 sleep 0.5
-if pgrep -x srf_recycling_ws_real >/dev/null 2>&1; then
+if pgrep -f '[/]build/srf_recycling_ws_(real|data_engine)' >/dev/null 2>&1; then
   echo "[stop] FAIL: 아직 실행 중"
   exit 1
 fi

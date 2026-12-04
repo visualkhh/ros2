@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""data-maker labeler — Grounding DINO 자동 라벨 + 손으로 bbox 수정.
+"""data-maker labeler — Grounding DINO / YOLO 자동 라벨 + SAM 다듬기 + 손으로 bbox 수정.
 
-  ./data-maker/run-labeler.sh
+  ./data-maker/labeler/setting-venv.sh      # 최초 1회
+  ./data-maker/labeler/run-labeler.sh
   → http://127.0.0.1:7860/
 
 - data-maker 세션 폴더(artifacts/data-maker/session_...)를 고르면 rs_color/pi_color 사진을 읽는다.
-- 처음 보는 사진은 Grounding DINO(transformers)가 bbox를 자동으로 잡고, 사람이 박스를 고치고 클래스를 바꾼다.
+- 처음 보는 사진은 Grounding DINO 또는 YOLO가 bbox 초안을 잡고, 사람이 박스를 고치고 클래스를 바꾼다.
+- 선택한 박스는 SAM2(없으면 SAM1)로 마스크를 뽑아 bbox를 다듬을 수 있다.
 - 저장: <세션>/labels.jsonl  (ml/detector/train.py 가 그대로 읽는 형식)
     {"image":"01_forward/rs_color/0001.jpg","width":640,"height":480,
      "objects":[{"category":"can","variant":"can/coca_cola_250ml","bbox":[x0,y0,x1,y1],
                  "visible":true,"visible_ratio":1.0,"score":0.42}]}
 
-모델은 처음 자동 라벨 때 내려받는다 (IDEA-Research/grounding-dino-tiny, 약 700MB).
-M1/MPS 가 있으면 MPS, 없으면 CPU. 브라우저는 표준 라이브러리 http.server 로만 띄운다.
+모델은 처음 사용할 때 내려받는다. 장치는 CUDA → MPS → CPU 순서로 내려간다.
+브라우저는 표준 라이브러리 http.server 로만 띄운다.
 """
 from __future__ import annotations
 
@@ -21,6 +23,8 @@ import ast
 import json
 import mimetypes
 import os
+import re
+import sys
 import threading
 import time
 import traceback
@@ -31,17 +35,31 @@ from urllib.parse import parse_qs, urlparse
 from PIL import Image
 
 HERE = Path(__file__).resolve()
-WS = HERE.parents[2]  # srf-recycling-ws
+WS = HERE.parents[2]  # srf-recycling-ws (data-maker/labeler/ 아래)
+sys.path.append(str(WS / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import export as dataset_export  # noqa: E402  (같은 폴더: 세션 라벨 → train.py 데이터셋)
+import detector as srf_detector  # noqa: E402  (우리 검출기 — detect_server 와 같은 코드)
 DEFAULT_ROOT = WS / "artifacts" / "data-maker"
 DETECTOR_TRAIN = WS / "ml" / "detector" / "train.py"
-HTML_FILE = HERE.parent / "index.html"
+HTML_FILE = HERE.with_name("labeler.html")
 
 MODEL_NAME = "IDEA-Research/grounding-dino-tiny"
+DEFAULT_YOLO_MODEL = os.environ.get("SRF_LABELER_YOLO", "yolo11n.pt")
+DEFAULT_EXCLUDE = os.environ.get("SRF_LABELER_EXCLUDE", "round box")
+# 우리가 실제로 라벨할 대상만 남긴다. 비우면 include 필터를 쓰지 않는다.
+DEFAULT_INCLUDE = os.environ.get("SRF_LABELER_INCLUDE", "can, pet, paper, bin, tag, cardboard")  # 재활용 3종 + 회수통·태그·상자(가상벽)
+# D435 는 손목에 달려 있어 그립퍼가 항상 화면 아래쪽 같은 위치에 보인다.
+# 자동 라벨 결과에 obstacle/gripper 박스를 하나 추가한다 (정적 ROI).
+GRIPPER_BOX = (0.28, 0.46, 1.00, 1.00)  # normalized x0,y0,x1,y1 — 오른쪽 손가락이 화면 오른쪽 끝까지 온다
+DEFAULT_GRIPPER_DETECT = os.environ.get("SRF_LABELER_GRIPPER_DETECT", "1") != "0"
+MATCHA_GREEN_RATIO = float(os.environ.get("SRF_LABELER_MATCHA_GREEN_RATIO", "0.5"))
 DEFAULT_PROMPT = (
     "aluminum can. crushed aluminum can. plastic bottle. milk carton. "
-    "cardboard box. recycling bin. april tag."
+    "crushed milk carton. cardboard box. recycling bin. april tag."
 )
 CLASSES_FALLBACK = [
+    "paper/crushed_choco_emong_190ml", "paper/crushed_matcha_emong_190ml",
     "can/coca_cola_250ml", "can/crushed_coca_cola_250ml",
     "pet/monster_ball_soda_220ml", "pet/monster_ball_soda_220ml_bare",
     "paper/choco_emong_190ml", "paper/matcha_emong_190ml", "obstacle/cardboard_box",
@@ -244,6 +262,48 @@ def list_sessions(root: Path) -> dict:
     return {"ok": True, "root": str(root), "sessions": sessions}
 
 
+DATASETS_DIR = WS / "artifacts" / "datasets" / "data-maker"
+
+
+def export_info(root: Path) -> dict:
+    """내보내기 창에 보여 줄 세션별 라벨 현황과 다음 버전 이름."""
+    sessions = []
+    for item in list_sessions(root)["sessions"]:
+        labels = read_labels(Path(item["path"]) / "labels.jsonl")
+        done = sum(1 for row in labels.values() if row.get("source") != "auto")
+        sessions.append({"path": item["path"], "name": item["name"], "labeled": len(labels), "done": done})
+    taken = {p.name for p in DATASETS_DIR.iterdir()} if DATASETS_DIR.is_dir() else set()
+    number = 1
+    while f"v{number}" in taken:
+        number += 1
+    return {"ok": True, "sessions": sessions, "next": f"v{number}", "out_root": str(DATASETS_DIR),
+            "python": "ml/.venv/bin/python"}
+
+
+def export_dataset(root: Path, session_paths: list, name: str, include_auto: bool) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", name or "") or name.startswith("."):
+        raise ValueError("이름은 영문·숫자·._- 만 (예: v2)")
+    out = DATASETS_DIR / name
+    if (out / "train" / "labels.jsonl").exists():
+        raise ValueError(f"이미 있는 데이터셋이다: {out} — 다른 이름을 쓴다 (덮어쓰지 않는다)")
+    sessions = [resolve_session(root, text) for text in session_paths]
+    if not sessions:
+        raise ValueError("세션을 하나 이상 고른다")
+    for session in sessions:
+        if not (session / "labels.jsonl").exists():
+            raise ValueError(f"라벨이 없는 세션이다: {session.name}")
+    counts = dataset_export.export(sessions, out, include_auto)
+    classes: dict[str, int] = {}
+    for split in counts:
+        for line in (out / split / "labels.jsonl").open(encoding="utf-8"):
+            for obj in json.loads(line)["objects"]:
+                if obj.get("visible", True):
+                    classes[obj["variant"]] = classes.get(obj["variant"], 0) + 1
+    rel = out.relative_to(WS).as_posix()
+    return {"ok": True, "out": rel, "counts": counts, "classes": classes,
+            "command": f"ml/.venv/bin/python ml/detector/train.py --data {rel} --out artifacts/ml/detector/runs/dm-{name} --epochs 40"}
+
+
 def clamp_box(bbox, width: int, height: int):
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
         return None
@@ -302,20 +362,49 @@ def variant_for(text: str, classes: list[str]) -> str:
     choices = [
         (("april tag", "tag"), "tag/30"),
         (("recycling bin", "bin"), "bin/can"),
+        (("crushed milk", "crushed carton"), "paper/crushed_choco_emong_190ml"),
         (("milk carton", "carton", "milk", "paper"), "paper/choco_emong_190ml"),
         (("plastic bottle", "bottle", "plastic"), "pet/monster_ball_soda_220ml"),
         (("crushed",), "can/crushed_coca_cola_250ml"),
         (("aluminum can", "can", "aluminum"), "can/coca_cola_250ml"),
-        (("cardboard box", "cardboard", "box"), "obstacle/cardboard_box"),
+        (("cardboard box", "cardboard"), "obstacle/cardboard_box"),  # 맨 "box" 는 round box 오탐이 많아 뺀다
     ]
     for words, variant in choices:
         if any(word in text for word in words) and variant in classes:
             return variant
-    return classes[0] if classes else ""
+    return ""  # 모르는 텍스트 (round box 등) 는 classes[0] 로 만들지 않고 버린다.
+
+
+def green_ratio(image: Image.Image, bbox: list[float]) -> float:
+    """bbox 안에서 초록색(채도 있는 픽셀 기준) 비율. 말차에몽 판별에 쓴다."""
+    import numpy as np
+    x0, y0, x1, y1 = (int(round(value)) for value in bbox)
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(image.width, x1), min(image.height, y1)
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    hsv = np.asarray(image.crop((x0, y0, x1, y1)).convert("HSV"), dtype=np.uint8)
+    hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    colored = (sat >= 50) & (val >= 30)
+    total = int(colored.sum())
+    if total == 0:
+        return 0.0
+    # PIL HSV hue: 0..255 = 0..360°. 초록/연두 대략 35..125 (50°..176°)
+    green = colored & (hue >= 35) & (hue <= 125)
+    return float(green.sum()) / float(total)
+
+
+def paper_variant_by_color(image: Image.Image, bbox: list[float], variant: str, classes: list[str]) -> str:
+    """초코에몽으로 잡힌 종이팩이 초록색 위주면 말차에몽으로 바꾼다."""
+    swap = {"paper/choco_emong_190ml": "paper/matcha_emong_190ml",
+            "paper/crushed_choco_emong_190ml": "paper/crushed_matcha_emong_190ml"}
+    if variant not in swap or swap[variant] not in classes:
+        return variant
+    return swap[variant] if green_ratio(image, bbox) >= MATCHA_GREEN_RATIO else variant
 
 
 class AutoLabeler:
-    """Grounding DINO 지연 로딩 + 직렬 추론 (MPS 우선, 실패하면 CPU)."""
+    """Grounding DINO 지연 로딩 + 직렬 추론 (CUDA → MPS → CPU, 실패하면 CPU)."""
 
     def __init__(self, model_name: str = MODEL_NAME):
         self.model_name = model_name
@@ -336,11 +425,12 @@ class AutoLabeler:
         self.torch = torch
         self.processor = AutoProcessor.from_pretrained(self.model_name)
         self.model = AutoModelForZeroShotObjectDetection.from_pretrained(self.model_name)
-        device = "mps" if torch.backends.mps.is_available() else "cpu"
+        device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
         try:
             self.model.to(device)
             self.device = device
-        except Exception:
+        except Exception as error:
+            print(f"[labeler] Grounding DINO {device} 실패 → cpu: {error}", flush=True)
             self.model.to("cpu")
             self.device = "cpu"
         self.model.eval()
@@ -356,17 +446,16 @@ class AutoLabeler:
             torch = self.torch
             try:
                 return self._run(image, prompt, box_threshold, text_threshold, classes, self.device), self.device
-            except Exception:
+            except Exception as error:
                 if self.device == "cpu":
+                    self.error = str(error)
                     raise
-                # MPS에서 지원하지 않는 op가 있으면 CPU로 한 번 더.
+                # CUDA/MPS에서 지원하지 않는 op·메모리 부족이면 CPU로 내려간다 (다시 올리지 않는다).
+                print(f"[labeler] Grounding DINO {self.device} 실행 실패 → cpu: {error}", flush=True)
+                self.error = str(error)
                 self.model.to("cpu")
                 self.device = "cpu"
-                try:
-                    return self._run(image, prompt, box_threshold, text_threshold, classes, "cpu"), "cpu"
-                finally:
-                    self.model.to("mps")
-                    self.device = "mps"
+                return self._run(image, prompt, box_threshold, text_threshold, classes, "cpu"), "cpu"
 
     def _run(self, image, prompt, box_threshold, text_threshold, classes, device):
         inputs = self.processor(images=image, text=prompt, return_tensors="pt").to(device)
@@ -392,6 +481,9 @@ class AutoLabeler:
             if bbox is None:
                 continue
             variant = variant_for(str(text), classes)
+            if not variant:
+                continue
+            variant = paper_variant_by_color(image, bbox, variant, classes)
             objects.append(
                 {
                     "category": variant.split("/", 1)[0],
@@ -400,20 +492,352 @@ class AutoLabeler:
                     "visible": True,
                     "visible_ratio": 1.0,
                     "score": round(float(score), 4),
+                    "source_label": str(text),
                 }
             )
         # 같은 클래스의 거의 같은 박스는 하나만.
         objects.sort(key=lambda item: item["score"], reverse=True)
         kept = []
         for item in objects:
-            if any(
-                item["variant"] == other["variant"] and iou(item["bbox"], other["bbox"]) > 0.75
-                for other in kept
-            ):
+            if any(iou(item["bbox"], other["bbox"]) > 0.75 for other in kept):  # 클래스가 달라도 같은 물체
                 continue
             kept.append(item)
         kept.sort(key=lambda item: (item["bbox"][1], item["bbox"][0]))
         return kept
+
+
+def yolo_variant(name: str, classes: list[str]) -> str:
+    """YOLO 클래스 이름 → detector variant. 직접 학습한 모델이면 이름이 이미 variant 와 같다."""
+    raw = (name or "").strip()
+    if raw in classes:
+        return raw
+    low = raw.lower()
+    choices = [
+        (("april tag", "tag"), "tag/30"),
+        (("recycling bin", "bin", "trash"), "bin/can"),
+        (("carton", "milk", "paper", "book"), "paper/choco_emong_190ml"),
+        (("bottle", "plastic"), "pet/monster_ball_soda_220ml"),
+        (("crushed",), "can/crushed_coca_cola_250ml"),
+        (("can", "cup", "aluminum"), "can/coca_cola_250ml"),
+        (("box", "cardboard", "suitcase"), "obstacle/cardboard_box"),
+    ]
+    for words, variant in choices:
+        if any(word in low for word in words) and variant in classes:
+            return variant
+    return ""  # 모르는 클래스 (person·bus 등) 는 틀린 박스를 만들지 않는다. 직접 학습한 모델은 이름이 variant 와 같다.
+
+
+def dedupe_objects(objects: list[dict]) -> list[dict]:
+    objects.sort(key=lambda item: item.get("score", 0.0), reverse=True)
+    kept: list[dict] = []
+    for item in objects:
+        if any(iou(item["bbox"], other["bbox"]) > 0.75 for other in kept):  # 클래스가 달라도 같은 물체
+            continue
+        kept.append(item)
+    kept.sort(key=lambda item: (item["bbox"][1], item["bbox"][0]))
+    return kept
+
+
+def box_area(bbox: list[float]) -> float:
+    return max(0.0, bbox[2] - bbox[0]) * max(0.0, bbox[3] - bbox[1])
+
+
+def contains_box(outer: list[float], inner: list[float]) -> bool:
+    """outer 가 inner 를 거의 다 감싸는가 (inner 면적의 80% 이상, outer 가 더 큼)."""
+    x0, y0 = max(outer[0], inner[0]), max(outer[1], inner[1])
+    x1, y1 = min(outer[2], inner[2]), min(outer[3], inner[3])
+    inter = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+    inner_area, outer_area = box_area(inner), box_area(outer)
+    if inner_area <= 0 or outer_area <= inner_area * 1.05:
+        return False
+    return inter / inner_area >= 0.8
+
+
+def filter_objects(objects: list[dict], exclude: str = "", nested: bool = True,
+                   include: str = "") -> list[dict]:
+    """포함/제외 목록 (variant/category/source_label 부분 문자열) 과 박스 안 박스 규칙을 적용한다.
+
+    - include: 쉼표/세미콜론 구분. 값이 있으면 여기에 걸리는 객체만 남긴다.
+      예: "can, cardboard"  (우리가 라벨할 대상만 처리)
+    - exclude: 쉼표/세미콜론 구분. 여기에 걸리는 객체는 버린다. 예: "round box, person"
+    - nested:  큰 박스가 작은 박스를 감싸면 큰 박스를 버리고 안쪽 박스만 남긴다.
+    """
+    def haystack_of(obj: dict) -> str:
+        return " ".join(
+            str(obj.get(key, "")) for key in ("variant", "category", "source_label")
+        ).lower()
+
+    include_tokens = [token.strip().lower() for token in re.split(r"[,;]", include or "") if token.strip()]
+    if include_tokens:
+        objects = [obj for obj in objects if any(token in haystack_of(obj) for token in include_tokens)]
+
+    tokens = [token.strip().lower() for token in re.split(r"[,;]", exclude or "") if token.strip()]
+    if tokens:
+        objects = [obj for obj in objects if not any(token in haystack_of(obj) for token in tokens)]
+    if nested:
+        kept = []
+        for obj in sorted(objects, key=lambda item: box_area(item["bbox"])):
+            # 지금 박스가 이미 남긴 더 작은 박스를 감싸면 (바깥 박스) 버린다.
+            if any(contains_box(obj["bbox"], other["bbox"]) for other in kept):
+                continue
+            kept.append(obj)
+        objects = kept
+    objects.sort(key=lambda item: (item["bbox"][1], item["bbox"][0]))
+    return objects
+
+
+def on_gripper(bbox: list[float], width: int, height: int) -> bool:
+    """D435 그립퍼 손가락 오탐: 박스의 60% 이상이 그립퍼 영역 안이고 화면 아래 끝에 붙어 있다.
+    (DINO 가 손가락을 cardboard box·recycling bin 으로 잡는다. 진짜 물체는 그립퍼 아래 끝까지 오지 않는다)"""
+    gx0, gy0, gx1, gy1 = GRIPPER_BOX[0] * width, GRIPPER_BOX[1] * height, GRIPPER_BOX[2] * width, GRIPPER_BOX[3] * height
+    inter = max(0.0, min(bbox[2], gx1) - max(bbox[0], gx0)) * max(0.0, min(bbox[3], gy1) - max(bbox[1], gy0))
+    return box_area(bbox) > 0 and inter / box_area(bbox) >= 0.6 and bbox[3] >= 0.95 * height
+
+
+def resolve_yolo_model(name: str | None) -> str:
+    """bare 이름(yolo11n.pt)이면 artifacts/models/yolo/ 의 같은 이름을 먼저 쓴다."""
+    raw = (name or DEFAULT_YOLO_MODEL).strip()
+    path = Path(raw).expanduser()
+    if path.is_absolute() or len(path.parts) > 1:
+        return str(path)
+    candidate = WS / "artifacts" / "models" / "yolo" / path.name
+    return str(candidate) if candidate.exists() else raw
+
+
+class YoloLabeler:
+    """Ultralytics YOLO 지연 로딩 (COCO pretrained 또는 직접 학습한 .pt/.onnx)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.model = None
+        self.name = ""
+        self.error = ""
+
+    def load(self, model_name: str | None):
+        name = resolve_yolo_model(model_name)
+        if self.model is not None and self.name == name:
+            return
+        from ultralytics import YOLO
+        self.model = YOLO(name)
+        self.name = name
+        self.error = ""
+
+    def detect(self, image: Image.Image, model_name: str | None, conf: float, classes: list[str]) -> tuple[list[dict], str]:
+        with self.lock:
+            try:
+                self.load(model_name)
+                results = self.model.predict(
+                    source=image, conf=max(0.01, min(0.99, float(conf))), verbose=False
+                )
+            except Exception as error:
+                self.error = str(error)
+                raise
+            objects: list[dict] = []
+            for result in results:
+                names = getattr(result, "names", {}) or {}
+                boxes = getattr(result, "boxes", None)
+                if boxes is None:
+                    continue
+                for box in boxes:
+                    bbox = clamp_box(box.xyxy[0].tolist(), image.width, image.height)
+                    if bbox is None:
+                        continue
+                    cls_id = int(box.cls[0].item()) if hasattr(box.cls[0], "item") else int(box.cls[0])
+                    score = float(box.conf[0].item()) if hasattr(box.conf[0], "item") else float(box.conf[0])
+                    raw = names.get(cls_id, str(cls_id)) if isinstance(names, dict) else str(cls_id)
+                    variant = yolo_variant(str(raw), classes)
+                    if not variant:
+                        continue
+                    variant = paper_variant_by_color(image, bbox, variant, classes)
+                    objects.append(
+                        {
+                            "category": variant.split("/", 1)[0],
+                            "variant": variant,
+                            "bbox": bbox,
+                            "visible": True,
+                            "visible_ratio": 1.0,
+                            "score": round(score, 4),
+                            "source_label": str(raw),
+                        }
+                    )
+            try:
+                import torch
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+            except Exception:
+                device = "yolo"
+            return dedupe_objects(objects), device
+
+
+class OurDetector:
+    """artifacts/models/detector/<버전> (ml/detector/train.py 로 학습) — 우리 13 variant 를 바로 낸다."""
+
+    def __init__(self):
+        self.models: dict[str, srf_detector.Detector] = {}
+        self.lock = threading.Lock()
+        self.error = ""
+
+    def detect(self, image: Image.Image, name: str, conf: float, classes: list[str]) -> tuple[list[dict], str]:
+        names = srf_detector.list_models()
+        name = name if name in names else (names[-1] if names else "")
+        if not name:
+            raise RuntimeError(f"검출기 모델이 없다: {srf_detector.MODELS_ROOT}/<버전>/detector.onnx")
+        with self.lock:
+            try:
+                if name not in self.models:
+                    self.models[name] = srf_detector.Detector(srf_detector.MODELS_ROOT / name)
+                model = self.models[name]
+            except Exception as error:
+                self.error = str(error)
+                raise
+            model.threshold = max(0.01, min(0.99, float(conf)))
+            found = json.loads(model.answer(image))
+        objects = []
+        for item in found:
+            variant = f"{item['category']}/{item['label']}"
+            bbox = clamp_box([v / 1000.0 * (image.width if i % 2 == 0 else image.height)
+                              for i, v in enumerate(item["bbox"])], image.width, image.height)
+            if bbox is None or variant not in classes:
+                continue
+            objects.append({"category": item["category"], "variant": variant, "bbox": bbox, "visible": True,
+                            "visible_ratio": 1.0, "source_label": variant})
+        return objects, f"{name} {model.provider}"
+
+
+class SamRefiner:
+    """SAM2 가 있으면 SAM2, 없으면 segment-anything(SAM1) 로 선택 박스를 다듬는다."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.predictor = None
+        self.kind = ""
+        self.checkpoint = ""
+        self.error = ""
+
+    @staticmethod
+    def available() -> str:
+        try:
+            import sam2  # noqa: F401
+            return "sam2"
+        except Exception:
+            pass
+        try:
+            import segment_anything  # noqa: F401
+            return "sam"
+        except Exception:
+            return ""
+
+    @staticmethod
+    def checkpoint_path(kind: str) -> str:
+        if kind == "sam2":
+            return os.environ.get("SAM2_CHECKPOINT") or str(WS / "artifacts" / "models" / "sam2" / "sam2.1_hiera_tiny.pt")
+        return os.environ.get("SAM_CHECKPOINT") or str(WS / "artifacts" / "models" / "sam" / "sam_vit_b_01ec64.pth")
+
+    def configured(self) -> bool:
+        """설치뿐 아니라 체크포인트 경로까지 있는가 (UI 버튼 활성화 조건)."""
+        kind = self.available()
+        if not kind:
+            return False
+        return Path(self.checkpoint_path(kind)).exists()
+
+    def load(self):
+        kind = self.available()
+        if not kind:
+            raise RuntimeError(
+                "SAM2/SAM이 설치되어 있지 않다. `./data-maker/labeler/setting-venv.sh --with-sam2` 또는 "
+                "`--with-sam` 으로 설치하고 체크포인트 경로를 지정한다."
+            )
+        if self.predictor is not None and self.kind == kind:
+            return
+        import torch
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        if kind == "sam2":
+            checkpoint = self.checkpoint_path(kind)
+            if not Path(checkpoint).exists():
+                raise RuntimeError(
+                    "SAM2_CHECKPOINT 가 없다. 예: "
+                    "SAM2_CHECKPOINT=artifacts/models/sam2/sam2.1_hiera_tiny.pt"
+                )
+            from sam2.build_sam import build_sam2
+            from sam2.sam2_image_predictor import SAM2ImagePredictor
+            config = os.environ.get("SAM2_CONFIG", "configs/sam2.1/sam2.1_hiera_t.yaml")
+            model = build_sam2(config, checkpoint, device=device)
+            self.predictor = SAM2ImagePredictor(model)
+        else:
+            checkpoint = self.checkpoint_path(kind)
+            if not Path(checkpoint).exists():
+                raise RuntimeError(
+                    "SAM_CHECKPOINT 가 없다. 예: "
+                    "SAM_CHECKPOINT=artifacts/models/sam/sam_vit_b_01ec64.pth"
+                )
+            from segment_anything import SamPredictor, sam_model_registry
+            model_type = os.environ.get("SAM_MODEL_TYPE", "vit_b")
+            model = sam_model_registry[model_type](checkpoint=checkpoint).to(device)
+            self.predictor = SamPredictor(model)
+        self.kind = kind
+        self.checkpoint = checkpoint
+        self.error = ""
+
+    def refine(self, image: Image.Image, bbox: list[float]) -> tuple[list[float], float]:
+        import numpy as np
+        with self.lock:
+            try:
+                self.load()
+                self.predictor.set_image(np.asarray(image.convert("RGB")).copy())
+                masks, scores, _ = self.predictor.predict(
+                    box=np.asarray(bbox, dtype=np.float32), multimask_output=False
+                )
+            except Exception as error:
+                self.error = str(error)
+                raise
+            mask = masks[0]
+            ys, xs = np.where(mask)
+            if len(xs) == 0:
+                raise RuntimeError("SAM 마스크가 비었다")
+            refined = clamp_box(
+                [float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1)],
+                image.width,
+                image.height,
+            )
+            if refined is None:
+                raise RuntimeError("SAM 마스크가 너무 작다")
+            return refined, float(scores[0] if len(scores) else 0.0)
+
+
+class LabelerModels:
+    def __init__(self):
+        self.dino = AutoLabeler()
+        self.yolo = YoloLabeler()
+        self.ours = OurDetector()
+        self.sam = SamRefiner()
+
+    def health(self) -> dict:
+        return {
+            "grounding-dino": {
+                "loaded": self.dino.loaded,
+                "device": self.dino.device,
+                "model": MODEL_NAME,
+                "error": self.dino.error,
+            },
+            "yolo": {
+                "loaded": self.yolo.model is not None,
+                "model": self.yolo.name or DEFAULT_YOLO_MODEL,
+                "error": self.yolo.error,
+            },
+            "detector": {
+                "models": srf_detector.list_models(),
+                "loaded": list(self.ours.models),
+                "error": self.ours.error,
+            },
+            "sam": {
+                "available": self.sam.available(),
+                "configured": self.sam.configured(),
+                "loaded": self.sam.predictor is not None,
+                "kind": self.sam.kind,
+                "checkpoint": self.sam.checkpoint or (
+                    self.sam.checkpoint_path(self.sam.available()) if self.sam.available() else ""),
+                "error": self.sam.error,
+            },
+        }
 
 
 class LabelerServer(ThreadingHTTPServer):
@@ -425,7 +849,10 @@ class LabelerServer(ThreadingHTTPServer):
         self.root = root
         self.classes = load_classes()
         self.prompt = DEFAULT_PROMPT
-        self.auto = AutoLabeler()
+        self.include = DEFAULT_INCLUDE
+        self.exclude = DEFAULT_EXCLUDE
+        self.gripper_detect = DEFAULT_GRIPPER_DETECT
+        self.models = LabelerModels()
         self.labels_lock = threading.Lock()
 
 
@@ -474,13 +901,21 @@ class Handler(BaseHTTPRequestHandler):
                         "root": str(self.server.root),
                         "classes": self.server.classes,
                         "prompt": self.server.prompt,
+                        "include": self.server.include,
+                        "exclude": self.server.exclude,
+                        "gripper_detect": self.server.gripper_detect,
+                        "matcha_green_ratio": MATCHA_GREEN_RATIO,
                         "model": MODEL_NAME,
-                        "model_loaded": self.server.auto.loaded,
+                        "model_loaded": self.server.models.dino.loaded,
+                        "backends": self.server.models.health(),
                     }
                 )
             elif path == "/api/sessions":
                 root = resolve_root(self._query("root") or str(self.server.root))
                 self._send_json(list_sessions(root))
+            elif path == "/api/export-info":
+                root = resolve_root(self._query("root") or str(self.server.root))
+                self._send_json(export_info(root))
             elif path == "/api/session":
                 root = resolve_root(self._query("root") or str(self.server.root))
                 session = resolve_session(root, self._query("path"))
@@ -528,32 +963,126 @@ class Handler(BaseHTTPRequestHandler):
                         "width": width,
                         "height": height,
                         "objects": objects,
-                        "source": "labeler",
+                        # labeler = 사람이 검수함, auto = 자동 결과 그대로 (학습은 둘 다 읽는다)
+                        "source": "labeler" if body.get("reviewed", True) else "auto",
+                        # 사람이 손으로 고쳤다 (Enter 전이라도) — 전체 자동이 덮어쓰지 않는다
+                        **({"edited": True} if body.get("edited") else {}),
                     }
                     write_labels(labels_path, labels)
                 self._send_json({"ok": True, "width": width, "height": height, "count": len(objects)})
+            elif path == "/api/export":
+                root = resolve_root(body.get("root") or str(self.server.root))
+                with self.server.labels_lock:  # 저장 중인 labels.jsonl 을 읽지 않게
+                    self._send_json(export_dataset(
+                        root, body.get("sessions") or [], str(body.get("name") or "").strip(),
+                        bool(body.get("include_auto"))))
+            elif path == "/api/review":
+                # 이미 라벨이 있는 사진들을 한꺼번에 검수 완료(source=labeler)로 바꾼다. 박스는 건드리지 않는다.
+                root = resolve_root(body.get("root") or str(self.server.root))
+                session = resolve_session(root, body.get("session"))
+                images = [Path(str(item)).as_posix() for item in body.get("images", []) if item]
+                labels_path = session / "labels.jsonl"
+                with self.server.labels_lock:
+                    labels = read_labels(labels_path)
+                    changed = 0
+                    for image in images:
+                        row = labels.get(image)
+                        if row is not None and row.get("source") != "labeler":
+                            row["source"] = "labeler"
+                            changed += 1
+                    if changed:
+                        write_labels(labels_path, labels)
+                self._send_json({"ok": True, "changed": changed})
             elif path == "/api/autolabel":
                 root = resolve_root(body.get("root") or str(self.server.root))
                 session = resolve_session(root, body.get("session"))
                 image_key = body.get("image")
                 image_path = resolve_rel(session, image_key)
+                backend = str(body.get("backend") or "grounding-dino").strip().lower()
                 prompt = body.get("prompt") or self.server.prompt
                 box_threshold = float(body.get("box_threshold", 0.3))
                 text_threshold = float(body.get("text_threshold", 0.25))
+                yolo_model = body.get("yolo_model") or DEFAULT_YOLO_MODEL
+                conf = float(body.get("conf", box_threshold))
+                include = str(body.get("include", self.server.include) or "")
+                exclude = str(body.get("exclude", self.server.exclude) or "")
+                nested = bool(body.get("nested", True))
+                gripper_detect = bool(body.get("gripper_detect", self.server.gripper_detect))
+                is_gripper_camera = "/rs_color/" in Path(image_key).as_posix()
                 started = time.time()
                 with Image.open(image_path) as image:
-                    objects, device = self.server.auto.detect(
-                        image.convert("RGB"), prompt, box_threshold, text_threshold, self.server.classes
-                    )
+                    rgb = image.convert("RGB")
                     width, height = image.size
+                    if backend == "detector":
+                        objects, device = self.server.models.ours.detect(
+                            rgb, str(body.get("detector_model") or ""), conf, self.server.classes)
+                    elif backend == "yolo":
+                        objects, device = self.server.models.yolo.detect(rgb, yolo_model, conf, self.server.classes)
+                    elif backend in ("grounding-dino", "dino", "grounding_dino"):
+                        objects, device = self.server.models.dino.detect(
+                            rgb, prompt, box_threshold, text_threshold, self.server.classes
+                        )
+                        backend = "grounding-dino"
+                    else:
+                        raise ValueError(f"모르는 자동 라벨 backend: {backend} (grounding-dino|yolo|detector)")
+                    found = objects
+                    objects = filter_objects(objects, exclude, nested, include)
+                    if is_gripper_camera:
+                        objects = [obj for obj in objects if not on_gripper(obj["bbox"], width, height)]
+                    # 필터에 걸린 것도 돌려준다 — UI 가 회색으로 보여 주고, 사람이 골라 쓰거나 포함 목록에 넣는다 (저장은 안 한다)
+                    # 남은 박스와 거의 같은 자리(IoU>0.5)면 같은 물체의 중복이라 회색으로도 안 보인다
+                    dropped = [obj for obj in found if not any(obj is kept or iou(obj["bbox"], kept["bbox"]) > 0.5
+                                                               for kept in objects)]
+                    if gripper_detect and is_gripper_camera and not any(
+                        str(obj.get("variant", "")) == "obstacle/gripper" for obj in objects
+                    ):
+                        x0, y0, x1, y1 = GRIPPER_BOX
+                        objects.append(
+                            {
+                                "category": "obstacle",
+                                "variant": "obstacle/gripper",
+                                "bbox": [round(x0 * width, 1), round(y0 * height, 1),
+                                         round(x1 * width, 1), round(y1 * height, 1)],
+                                "visible": True,
+                                "visible_ratio": 1.0,
+                                "score": 1.0,
+                                "source_label": "gripper",
+                            }
+                        )
                 self._send_json(
                     {
                         "ok": True,
                         "objects": objects,
+                        "dropped": dropped,
                         "width": width,
                         "height": height,
                         "elapsed_ms": round((time.time() - started) * 1000.0),
                         "device": device,
+                        "backend": backend,
+                    }
+                )
+            elif path == "/api/refine":
+                root = resolve_root(body.get("root") or str(self.server.root))
+                session = resolve_session(root, body.get("session"))
+                image_key = body.get("image")
+                image_path = resolve_rel(session, image_key)
+                bbox = body.get("bbox")
+                if not isinstance(bbox, list) or len(bbox) != 4:
+                    raise ValueError("bbox [x0,y0,x1,y1] 가 필요하다")
+                started = time.time()
+                with Image.open(image_path) as image:
+                    rgb = image.convert("RGB")
+                    refined, score = self.server.models.sam.refine(rgb, [float(v) for v in bbox])
+                    width, height = image.size
+                self._send_json(
+                    {
+                        "ok": True,
+                        "bbox": refined,
+                        "score": round(float(score), 4),
+                        "width": width,
+                        "height": height,
+                        "kind": self.server.models.sam.kind,
+                        "elapsed_ms": round((time.time() - started) * 1000.0),
                     }
                 )
             else:
@@ -568,12 +1097,26 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=7860)
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="data-maker 세션들이 있는 폴더")
+    parser.add_argument("--yolo-model", default=DEFAULT_YOLO_MODEL,
+                        help="YOLO 기본 모델 (이름 또는 .pt/.onnx 경로)")
+    parser.add_argument("--sam2-checkpoint", default="", help="SAM2 체크포인트 경로 (또는 SAM2_CHECKPOINT)")
+    parser.add_argument("--sam2-config", default="", help="SAM2 config (기본 configs/sam2.1/sam2.1_hiera_t.yaml)")
+    parser.add_argument("--sam-checkpoint", default="", help="SAM1 체크포인트 경로 (또는 SAM_CHECKPOINT)")
     args = parser.parse_args()
+    if args.sam2_checkpoint:
+        os.environ["SAM2_CHECKPOINT"] = args.sam2_checkpoint
+    if args.sam2_config:
+        os.environ["SAM2_CONFIG"] = args.sam2_config
+    if args.sam_checkpoint:
+        os.environ["SAM_CHECKPOINT"] = args.sam_checkpoint
     root = resolve_root(args.root)
     server = LabelerServer((args.host, args.port), root)
+    server.models.yolo.name = args.yolo_model
     print(f"[labeler] http://{args.host}:{args.port}/")
     print(f"[labeler] data root: {root}")
-    print(f"[labeler] classes: {len(server.classes)}  model: {MODEL_NAME} (첫 자동 라벨 때 로딩)")
+    print(f"[labeler] classes: {len(server.classes)}")
+    print(f"[labeler] backends: Grounding DINO ({MODEL_NAME}), YOLO ({args.yolo_model}), "
+          f"SAM ({server.models.sam.available() or '없음'})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

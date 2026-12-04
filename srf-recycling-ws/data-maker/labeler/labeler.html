@@ -1,0 +1,1273 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>data-maker labeler</title>
+<style>
+  :root {
+    --bg:#0d1117; --panel:#111823; --panel2:#151f2c; --line:#2a3648; --text:#dbe4f0;
+    --muted:#8e9bb0; --accent:#4da3ff; --good:#5fd37a; --warn:#ffad33; --bad:#ff5a4f;
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html, body { height:100%; margin:0; }
+  body { background:var(--bg); color:var(--text); font:13px/1.4 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif; display:flex; flex-direction:column; overflow:hidden; }
+  button, input, select { font:inherit; color:var(--text); }
+  button { background:#1b2636; border:1px solid #31425a; border-radius:5px; padding:5px 10px; cursor:pointer; }
+  button:hover { background:#24344a; }
+  button:disabled { color:#5c6b80; background:#141b25; cursor:default; }
+  button.primary { background:#1f6b43; border-color:#2f9d63; font-weight:700; }
+  button.danger { background:#6b2020; border-color:#9d2f2f; }
+  input[type=text], select { background:#0d141d; border:1px solid var(--line); border-radius:5px; padding:5px 7px; }
+  header { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid var(--line); background:#0b1017; flex-wrap:wrap; }
+  .brand { font-weight:800; letter-spacing:.3px; white-space:nowrap; }
+  .brand b { color:var(--accent); }
+  .meta { color:var(--muted); font-size:12px; }
+  #root { width:340px; }
+  #sessionSel { min-width:300px; max-width:520px; }
+  #app { flex:1; display:flex; min-height:0; }
+  aside { width:260px; min-width:220px; border-right:1px solid var(--line); background:var(--panel); display:flex; flex-direction:column; min-height:0; }
+  .filters { padding:8px; display:flex; flex-direction:column; gap:6px; border-bottom:1px solid var(--line); }
+  .filters label { display:flex; gap:6px; align-items:center; color:var(--muted); }
+  .filters select { flex:1; }
+  #counts { padding:7px 9px; border-bottom:1px solid var(--line); color:var(--muted); font-size:12px; }
+  #frameList { flex:1; overflow:auto; }
+  .frame { display:flex; align-items:center; gap:7px; padding:6px 9px; border-bottom:1px solid #1a2330; cursor:pointer; }
+  .frame:hover { background:#172233; }
+  .frame.current { background:#1c3150; border-left:3px solid var(--accent); padding-left:6px; }
+  .frame .dot { width:7px; height:7px; border-radius:50%; background:#3a4658; flex:none; }
+  .frame.done .dot { background:var(--good); }
+  .frame.auto .dot { background:var(--warn); }
+  #boxPanel { width:250px; border-left:1px solid var(--line); background:var(--panel); overflow:auto; font-size:12px; flex:none; }
+  #boxPanel h4 { margin:0; padding:7px 9px; color:var(--muted); font-weight:600; border-bottom:1px solid var(--line); }
+  .boxRow { display:flex; align-items:center; gap:5px; padding:4px 7px; border-bottom:1px solid #1a2330; cursor:pointer; }
+  .boxRow.sel { background:#2e2a12; }
+  .boxRow .sw { width:10px; height:10px; border-radius:2px; flex:none; }
+  .boxRow select { flex:1; min-width:0; font-size:11px; padding:2px; }
+  .boxRow button { padding:1px 6px; }
+  #ctxMenu { position:fixed; z-index:10; background:#111823; border:1px solid #31425a; border-radius:6px; padding:3px 0; box-shadow:0 6px 20px rgba(0,0,0,.5); font-size:12px; max-height:80vh; overflow:auto; }
+  #ctxMenu div { padding:4px 12px 4px 8px; cursor:pointer; white-space:nowrap; display:flex; gap:6px; align-items:center; }
+  #ctxMenu div:hover { background:#24344a; }
+  #ctxMenu div.cur { color:#ffd166; }
+  #ctxMenu .sw { width:9px; height:9px; border-radius:2px; }
+  dialog { background:#111823; color:var(--text); border:1px solid #31425a; border-radius:8px; padding:14px 16px; width:560px; max-width:92vw; }
+  dialog::backdrop { background:rgba(0,0,0,.55); }
+  dialog h3 { margin:0 0 6px; }
+  dialog label { display:block; margin:7px 0; }
+  dialog .row { display:flex; gap:8px; margin-top:10px; }
+  #exportSessions { max-height:200px; overflow:auto; margin:8px 0; border:1px solid var(--line); border-radius:5px; }
+  #exportSessions label { margin:0; padding:5px 8px; border-bottom:1px solid #1a2330; }
+  #exportResult { white-space:pre-wrap; margin-top:8px; line-height:1.55; }
+  #keys { padding:8px 9px; color:var(--muted); line-height:1.7; }
+  #keys b { color:var(--text); }
+  .frame .name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .frame .phase { color:var(--muted); font-size:11px; }
+  main { flex:1; min-width:0; display:flex; flex-direction:column; background:#0a0e14; }
+  #toolbar { display:flex; align-items:center; gap:7px; padding:7px 10px; border-bottom:1px solid var(--line); flex-wrap:wrap; background:var(--panel2); }
+  #toolbar .sep { width:1px; height:24px; background:var(--line); margin:0 3px; }
+  #frameLabel { min-width:260px; color:var(--muted); font-size:12px; }
+  #autoSettings { display:flex; align-items:center; gap:9px; padding:5px 10px; border-bottom:1px solid var(--line); color:var(--muted); font-size:12px; flex-wrap:wrap; background:#0e151f; }
+  #prompt { width:390px; }
+  #autoSettings input[type=range] { width:90px; }
+  #canvasWrap { flex:1; min-height:240px; display:flex; align-items:center; justify-content:center; position:relative; overflow:hidden; padding:8px; }
+  #canvas { background:#05070a; box-shadow:0 0 0 1px #263246; cursor:crosshair; touch-action:none; }
+  #empty { position:absolute; color:var(--muted); }
+  #depthWrap { height:150px; border-top:1px solid var(--line); background:var(--panel); display:flex; align-items:center; gap:10px; padding:6px 10px; }
+  #depthWrap .caption { color:var(--muted); font-size:11px; width:60px; }
+  #depthImg { height:136px; max-width:420px; object-fit:contain; border:1px solid var(--line); background:#000; }
+  #status { min-height:27px; padding:5px 12px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; background:#0b1017; }
+  #status.error { color:var(--bad); }
+  #status.good { color:var(--good); }
+  .pill { color:var(--muted); border:1px solid var(--line); border-radius:10px; padding:1px 7px; font-size:11px; }
+  #dinoSettings, #yoloSettings { display:flex; align-items:center; gap:9px; flex-wrap:wrap; }
+  #modelPill { max-width:520px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #yoloModel { width:180px; }
+  #exclude, #include { width:250px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">data-maker <b>labeler</b> <span class="pill" id="modelPill">모델 확인 중</span></div>
+  <label class="meta">루트 <input id="root" type="text"></label>
+  <button id="refreshRoot">새로고침</button>
+  <button id="exportBtn" title="검수 완료한 라벨을 train.py 가 읽는 데이터셋(train/val/test)으로 내보낸다">학습 데이터 만들기</button>
+  <select id="sessionSel"></select>
+  <span id="sessionMeta" class="meta">세션을 선택하세요</span>
+</header>
+
+<div id="app">
+  <aside>
+    <div class="filters">
+      <label>카메라 <select id="cameraSel"><option value="rs_color">RealSense color</option><option value="pi_color">Pi color</option></select></label>
+      <label>스텝 <select id="phaseSel"><option value="">전체</option></select></label>
+      <label>보기 <select id="viewSel"><option value="">전체</option><option value="none">미라벨</option><option value="auto">미검수 (자동·복사)</option><option value="done">검수 완료</option></select></label>
+    </div>
+    <div id="counts">—</div>
+    <div id="frameList"></div>
+  </aside>
+
+  <main>
+    <div id="toolbar">
+      <button id="prev" title="이전 (←)">◀</button>
+      <span id="frameLabel">—</span>
+      <button id="next" title="다음 (→)">▶</button>
+      <span class="sep"></span>
+      <label class="meta">클래스 <select id="classSel"></select></label>
+      <button id="autoBtn" class="primary" title="현재 이미지 자동 라벨 (A)">자동 라벨 (A)</button>
+      <button id="autoAllBtn" title="라벨 없음 + 미검수(자동·복사 그대로) 사진 전체 자동 (Shift+A). 검수 완료·손으로 고친 사진은 건너뛴다">미라벨·미검수 전체 자동 (Shift+A)</button>
+      <button id="stopBtn" class="danger" hidden>중지</button>
+      <button id="saveBtn" title="현재 이미지 저장 (S)">저장</button>
+      <button id="deleteBtn" title="선택 박스 삭제 (Delete)">박스 삭제</button>
+      <button id="copyPrevBtn" title="같은 스텝·카메라의 이전 사진 라벨 복사 (C)">이전 복사</button>
+      <button id="undoBtn" title="되돌리기 (Ctrl+Z)">↶</button>
+      <button id="reviewAllBtn" title="지금 목록(카메라·스텝 필터)에서 라벨이 있는 미검수 사진을 전부 검수 완료로 바꾼다. 박스는 그대로">전체 검수완료</button>
+      <button id="doneBtn" class="primary" title="검수 완료로 저장하고 다음 미검수 사진으로 (Enter)">✓ 검수·다음</button>
+      <label class="meta" title="라벨이 없는 사진을 열 때">새 사진 <select id="onLoadSel"><option value="auto">자동 라벨</option><option value="copy">이전 라벨 복사 (없으면 자동)</option><option value="">그대로</option></select></label>
+    </div>
+    <div id="autoSettings">
+      <label>모델 <select id="backendSel">
+        <option value="grounding-dino">Grounding DINO</option>
+        <option value="yolo">YOLO</option>
+        <option value="detector">우리 검출기 (variant 정확)</option>
+      </select></label>
+      <span id="detectorSettings" hidden>
+        <label>버전 <select id="detectorModel"></select></label>
+      </span>
+      <span id="dinoSettings">
+        <label>프롬프트 <input id="prompt" type="text"></label>
+        <label>박스 <input id="boxThr" type="range" min="0.1" max="0.8" step="0.05" value="0.3"><span id="boxThrVal" class="meta">0.30</span></label>
+        <label>텍스트 <input id="textThr" type="range" min="0.1" max="0.8" step="0.05" value="0.25"><span id="textThrVal" class="meta">0.25</span></label>
+      </span>
+      <span id="yoloSettings" hidden>
+        <label>YOLO 모델 <input id="yoloModel" type="text" placeholder="yolo11n.pt 또는 .pt/.onnx 경로"></label>
+      </span>
+      <span id="confSettings" hidden>
+        <label>신뢰도 <input id="yoloConf" type="range" min="0.05" max="0.9" step="0.05" value="0.3"><span id="yoloConfVal" class="meta">0.30</span></label>
+      </span>
+      <label>포함 <input id="include" type="text" placeholder="예: can, pet, paper"></label>
+      <label>제외 <input id="exclude" type="text" placeholder="예: round box, bin, person"></label>
+      <label><input id="nested" type="checkbox" checked> 박스 안 박스 제거</label>
+      <label title="D435 손목 카메라 아래 그립퍼를 obstacle/gripper 박스로 추가한다"><input id="gripperDetect" type="checkbox" checked> 그립퍼 검출 (D435)</label>
+      <label title="포함/제외 필터에 걸린 검출을 회색 점선으로 보여 준다 (저장 안 함). 오른쪽 클릭으로 쓰거나 포함에 추가"><input id="showDropped" type="checkbox" checked> 걸러진 것 회색</label>
+      <button id="excludeSelected" title="선택한 박스를 제외 목록에 추가">선택 제외</button>
+      <button id="refineBtn" title="선택 박스를 SAM2/SAM 으로 다듬기 (R)">SAM로 다듬기</button>
+      <span class="meta">자동은 초안이다. 박스를 끌어 만들고, 클릭해 고치고, 클래스를 바꾼 뒤 저장.</span>
+    </div>
+    <div id="canvasWrap">
+      <canvas id="canvas"></canvas>
+      <div id="empty">세션을 선택하세요</div>
+    </div>
+    <div id="depthWrap" hidden>
+      <span class="caption">depth</span>
+      <img id="depthImg" alt="depth preview">
+    </div>
+  </main>
+  <div id="boxPanel">
+    <h4>박스 <span id="boxCount" class="meta"></span></h4>
+    <div id="boxList"></div>
+    <div id="keys">
+      <b>Enter</b> 검수 완료·다음 미검수 · <b>Shift+Enter</b> 검수 완료·바로 다음 사진<br>
+      <b>1~9, 0</b> 선택 박스 클래스 (없으면 새 박스 클래스)<br>
+      <b>박스 오른쪽 클릭</b> 클래스 메뉴 · <b>회색 박스</b>(필터에 걸린 검출) 오른쪽 클릭 = 쓰기 / 포함에 추가<br>
+      <b>C</b> 이전 사진 라벨 복사 · <b>Ctrl+Z</b> 되돌리기<br>
+      <b>Tab</b> 다음 박스 선택 · <b>Shift+화살표</b> 박스 1px 이동<br>
+      <b>A</b> 자동 · <b>Shift+A</b> 미라벨·미검수 전체 자동 · <b>R</b> SAM · <b>S</b> 저장 · <b>Del</b> 삭제<br>
+      <b>←/→</b> 이전/다음 사진<br>
+      <b>휠</b> 확대/축소 · <b>가운데 버튼·Space+드래그</b> 이동 · <b>F</b> 원래 크기<br>
+      <span>점: <span style="color:var(--good)">●</span> 검수 <span style="color:var(--warn)">●</span> 자동(미검수) <span style="color:#3a4658">●</span> 없음</span><br>
+      <span>많이 가림: 학습에서 뺀다 (visible_ratio 0.2 &lt; 0.3)</span>
+    </div>
+  </div>
+</div>
+<div id="status">준비</div>
+<div id="ctxMenu" hidden></div>
+<dialog id="exportDlg">
+  <h3>학습 데이터 만들기</h3>
+  <div class="meta">검수 완료(초록)한 사진만 <code>artifacts/datasets/data-maker/&lt;이름&gt;/{train,val,test}</code> 로 내보낸다. 스텝 단위로 나눈다 (val·test 는 비슷한 사진이 train 에 없게).</div>
+  <div id="exportSessions"></div>
+  <label><input id="exportAuto" type="checkbox"> 미검수(자동·복사 그대로)도 포함 <span class="meta">— 확인 안 한 라벨이 섞인다</span></label>
+  <label>이름 <input id="exportName" type="text" size="14"></label>
+  <div id="exportResult" class="meta"></div>
+  <div class="row"><button id="exportGo" class="primary">내보내기</button> <button id="exportCopy" hidden>학습 명령 복사</button> <button id="exportClose">닫기</button></div>
+</dialog>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const canvas = $("canvas");
+const ctx = canvas.getContext("2d");
+const state = {
+  root: "", sessions: [], session: null, images: [], phases: [], classes: [], labels: {},
+  frames: [], currentKey: "", currentIndex: -1, img: null, imgW: 0, imgH: 0, scale: 1, dpr: 1,
+  boxes: [], selected: -1, dirty: false, drag: null, busy: false, autoRunning: false, autoStop: false,
+  backend: "grounding-dino", health: null, samAvailable: false,
+  gripperDetect: true, ghosts: [], undo: [], zoom: 1, panX: 0, panY: 0, space: false, edited: false, hover: null, version: 0, saveChain: Promise.resolve(),
+};
+// 라벨 상태: none(없음) / auto(자동·복사 그대로) / done(사람이 검수)
+function statusOf(key) {
+  const label = state.labels[key];
+  return !label ? "none" : (label.source === "auto" ? "auto" : "done");
+}
+function pushUndo() {
+  state.undo.push(clone(state.boxes));
+  if (state.undo.length > 50) state.undo.shift();
+}
+// 손으로 고친 것은 그 자리에서 바로 저장한다 (끄는 중이면 놓는 순간). 순서대로 하나씩 보낸다.
+// 검수 상태는 그대로 — 검수 완료는 Enter/S.
+function markDirty() {
+  state.dirty = true;
+  state.edited = true;  // 사람 손이 닿았다 → 전체 자동이 덮지 않는다
+  state.version += 1;
+  if (!state.drag) flushSave();
+}
+function flushSave() {
+  state.saveChain = state.saveChain.then(() => (state.dirty ? saveLabel(false) : null)).catch(fail);
+}
+function undo() {
+  if (!state.undo.length) { showStatus("되돌릴 것이 없다"); return; }
+  state.boxes = state.undo.pop();
+  state.selected = -1;
+  markDirty();
+  draw();
+}
+
+function showStatus(text, kind = "") {
+  const el = $("status");
+  el.textContent = text || "";
+  el.className = kind;
+}
+function fail(error) { showStatus(String(error && error.message ? error.message : error), "error"); }
+function storageGet(key, fallback) { try { const value = localStorage.getItem(key); return value === null ? fallback : value; } catch (_) { return fallback; } }
+function storageSet(key, value) { try { localStorage.setItem(key, value); } catch (_) {} }
+async function api(url, options = {}) {
+  const response = await fetch(url, options);
+  let data = {};
+  try { data = await response.json(); } catch (_) { data = { ok: false, error: `HTTP ${response.status}` }; }
+  if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
+function imageUrl(key) {
+  if (!state.session || !key) return "";
+  return `/api/image?session=${encodeURIComponent(state.session.path)}&path=${encodeURIComponent(key)}`;
+}
+function shortVariant(variant) {
+  const parts = String(variant || "").split("/");
+  return parts.length > 1 ? parts[parts.length - 1] : String(variant || "");
+}
+function clamp(value, lo, hi) { return Math.max(lo, Math.min(hi, value)); }
+function clone(objects) { return JSON.parse(JSON.stringify(objects || [])); }
+
+function setBusy(flag, text) {
+  state.busy = flag;
+  $("autoBtn").disabled = flag;
+  $("autoAllBtn").disabled = flag;
+  $("refineBtn").disabled = flag || !state.samAvailable;
+  $("excludeSelected").disabled = flag;
+  $("doneBtn").disabled = flag;
+  $("reviewAllBtn").disabled = flag;
+  $("copyPrevBtn").disabled = flag;
+  $("prev").disabled = flag;
+  $("next").disabled = flag;
+  $("stopBtn").hidden = !(flag && state.autoRunning);
+  $("saveBtn").disabled = !state.session;
+  if (text) showStatus(text);
+}
+
+function updateBackendUi() {
+  const backend = $("backendSel").value;
+  state.backend = backend;
+  $("dinoSettings").hidden = backend !== "grounding-dino";
+  $("yoloSettings").hidden = backend !== "yolo";
+  $("detectorSettings").hidden = backend !== "detector";
+  $("confSettings").hidden = backend === "grounding-dino";
+  storageSet("labeler.backend.v1", backend);
+}
+
+async function boot() {
+  try {
+    const health = await api("/api/health");
+    state.root = health.root;
+    $("root").value = health.root;
+    state.health = health;
+    $("prompt").value = health.prompt || "";
+    $("prompt").title = `model: ${health.model}`;
+    const backends = health.backends || {};
+    const dino = backends["grounding-dino"] || {};
+    const yolo = backends["yolo"] || {};
+    const sam = backends["sam"] || {};
+    $("yoloModel").value = yolo.model || "yolo11n.pt";
+    const detectorModels = (backends.detector || {}).models || [];
+    $("detectorModel").innerHTML = detectorModels.map((name) => `<option>${name}</option>`).join("");
+    $("detectorModel").value = detectorModels[detectorModels.length - 1] || "";
+    $("backendSel").value = storageGet("labeler.backend.v1", "grounding-dino");
+    if (!$("backendSel").value) $("backendSel").value = "grounding-dino";
+    $("onLoadSel").value = storageGet("labeler.onLoad.v1", "auto");
+    $("showDropped").checked = storageGet("labeler.showDropped", "1") === "1";
+    $("include").value = storageGet("labeler.include.v4", health.include || "");
+    $("exclude").value = storageGet("labeler.exclude.v5", health.exclude || "");
+    $("nested").checked = storageGet("labeler.nested", "1") === "1";
+    state.gripperDetect = storageGet("labeler.gripperDetect.v1", "1") === "1";
+    $("gripperDetect").checked = state.gripperDetect;
+    state.samAvailable = !!sam.configured;
+    $("refineBtn").disabled = !state.samAvailable;
+    $("refineBtn").title = state.samAvailable
+      ? `선택 박스를 ${sam.available} 로 다듬기 (R)`
+      : (sam.available
+          ? "SAM 체크포인트가 없다 — SAM2_CHECKPOINT/SAM_CHECKPOINT 를 지정한다"
+          : "SAM2/SAM이 설치되어 있지 않다 — ./data-maker/labeler/setting-venv.sh --with-sam2");
+    $("modelPill").textContent = `DINO ${dino.loaded ? dino.device : "대기"} · YOLO ${yolo.loaded ? yolo.model : "대기"} · SAM ${sam.configured ? sam.available : (sam.available ? "체크포인트 없음" : "없음")}`;
+    $("modelPill").title = JSON.stringify(backends, null, 2);
+    updateBackendUi();
+    await loadSessions();
+  } catch (error) { fail(error); }
+}
+
+async function loadSessions() {
+  try {
+    state.root = $("root").value.trim();
+    const data = await api(`/api/sessions?root=${encodeURIComponent(state.root)}`);
+    state.sessions = data.sessions || [];
+    const select = $("sessionSel");
+    select.innerHTML = "";
+    for (const session of state.sessions) {
+      const option = document.createElement("option");
+      option.value = session.path;
+      option.textContent = `${session.name}  ·  ${session.images}장  ·  라벨 ${session.labels}`;
+      select.appendChild(option);
+    }
+    if (!state.sessions.length) {
+      showStatus("세션이 없다. data-maker로 먼저 저장하거나 루트를 바꿔라.", "error");
+      $("sessionMeta").textContent = "세션 없음";
+      return;
+    }
+    select.value = state.sessions[0].path;
+    await loadSession(state.sessions[0].path);
+  } catch (error) { fail(error); }
+}
+
+async function loadSession(path) {
+  try {
+    showStatus("세션 불러오는 중...");
+    const data = await api(`/api/session?path=${encodeURIComponent(path)}`);
+    state.session = data;
+    state.images = data.images || [];
+    state.phases = data.phases || [];
+    state.labels = data.labels || {};
+    state.classes = data.classes || [];
+    state.frames = [];
+    state.currentKey = "";
+    state.currentIndex = -1;
+    state.img = null;
+    state.boxes = [];
+    state.selected = -1;
+    state.dirty = false;
+    $("sessionMeta").textContent = `${data.name} · ${state.images.length}장 · 라벨 ${Object.keys(state.labels).length}`;
+    const classSelect = $("classSel");
+    classSelect.innerHTML = "";
+    for (const name of state.classes) {
+      const option = document.createElement("option");
+      option.value = name;
+      const number = state.classes.indexOf(name);
+      option.textContent = number < 10 ? `${(number + 1) % 10}  ${name}` : name;
+      classSelect.appendChild(option);
+    }
+    const phaseSelect = $("phaseSel");
+    phaseSelect.innerHTML = '<option value="">전체</option>';
+    for (const phase of state.phases) {
+      const option = document.createElement("option");
+      option.value = phase.dir;
+      option.textContent = phase.title || phase.dir;
+      phaseSelect.appendChild(option);
+    }
+    applyFilters();
+    if (state.frames.length) {
+      const firstUnlabeled = state.frames.findIndex((frame) => statusOf(frame.key) !== "done");
+      await selectFrame(firstUnlabeled >= 0 ? firstUnlabeled : 0, true);
+    } else {
+      $("empty").hidden = false;
+      $("empty").textContent = "이 카메라/스텝에 사진이 없다";
+      draw();
+    }
+  } catch (error) { fail(error); }
+}
+
+function applyFilters() {
+  if (!state.session) return;
+  const camera = $("cameraSel").value;
+  const phase = $("phaseSel").value;
+  const view = $("viewSel").value;
+  state.frames = state.images.filter((image) =>
+    image.camera === camera &&
+    (!phase || image.phase === phase) &&
+    (!view || statusOf(image.key) === view)
+  );
+  renderFrameList();
+  updateCounts();
+}
+
+function renderFrameList() {
+  const list = $("frameList");
+  list.innerHTML = "";
+  const fragment = document.createDocumentFragment();
+  state.frames.forEach((frame, index) => {
+    const item = document.createElement("div");
+    item.className = `frame ${statusOf(frame.key)}` + (index === state.currentIndex ? " current" : "");
+    item.dataset.index = String(index);
+    const dot = document.createElement("span"); dot.className = "dot";
+    const name = document.createElement("span"); name.className = "name"; name.textContent = frame.name;
+    const phase = document.createElement("span"); phase.className = "phase"; phase.textContent = frame.phase;
+    item.append(dot, name, phase);
+    item.addEventListener("click", () => {
+      if (state.busy && !state.autoRunning) { showStatus("자동 라벨 중..."); return; }
+      selectFrame(index);
+    });
+    fragment.appendChild(item);
+  });
+  list.appendChild(fragment);
+}
+
+function updateCounts() {
+  const total = state.frames.length;
+  const done = state.frames.filter((frame) => statusOf(frame.key) === "done").length;
+  const auto = state.frames.filter((frame) => statusOf(frame.key) === "auto").length;
+  $("counts").textContent = `${$("cameraSel").value === "rs_color" ? "RealSense" : "Pi"} · 검수 ${done} · 미검수 ${auto} · 없음 ${total - done - auto} / ${total}`;
+}
+
+function markFrameLabeled() {
+  const item = document.querySelector(`.frame[data-index="${state.currentIndex}"]`);
+  if (item) {
+    item.className = `frame ${statusOf(state.currentKey)} current`;
+    const phase = item.querySelector(".phase");
+    if (phase && state.session) {
+      const image = state.images.find((entry) => entry.key === state.currentKey);
+      if (image) phase.textContent = image.phase;
+    }
+  }
+  updateCounts();
+}
+
+async function selectKey(key, auto = true) {
+  const index = state.frames.findIndex((frame) => frame.key === key);
+  if (index >= 0) return selectFrame(index, auto);
+  const image = state.images.find((entry) => entry.key === key);
+  if (!image) return;
+  return selectImage(image, auto);
+}
+
+async function selectFrame(index, auto = true) {
+  const image = state.frames[index];
+  if (image) return selectImage(image, auto);
+}
+
+async function selectImage(image, auto = true) {
+  if (state.dirty) {
+    try { await saveLabel(true); } catch (error) { fail(error); return; }
+  }
+  state.currentKey = image.key;
+  state.currentIndex = state.frames.findIndex((frame) => frame.key === image.key);
+  state.boxes = clone(state.labels[image.key] ? state.labels[image.key].objects : []);
+  state.selected = -1;
+  state.dirty = false;
+  state.undo = [];
+  state.ghosts = [];
+  state.edited = !!(state.labels[image.key] && state.labels[image.key].edited);
+  state.zoom = 1; state.panX = 0; state.panY = 0;  // 사진을 바꾸면 원래 크기
+  $("frameLabel").textContent = `${image.phase} / ${image.camera} / ${image.name}`;
+  $("empty").hidden = true;
+  renderFrameList();
+  const item = document.querySelector(`.frame[data-index="${state.currentIndex}"]`);
+  if (item) item.scrollIntoView({ block: "nearest" });
+  updateDepth(image);
+  try {
+    await loadImage(image.key);
+  } catch (error) { fail(error); return; }
+  updateClassSelect();
+  draw();
+  const mode = $("onLoadSel").value;
+  if (auto && mode && !state.labels[image.key] && !state.busy) {
+    if (mode === "copy" && await copyPrev(true)) return;
+    await autoLabel(false);
+  }
+}
+
+function updateDepth(image) {
+  if (image && image.depth) {
+    $("depthImg").src = imageUrl(image.depth);
+    $("depthWrap").hidden = false;
+  } else {
+    $("depthImg").removeAttribute("src");
+    $("depthWrap").hidden = true;
+  }
+}
+
+function loadImage(key) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      state.img = image;
+      state.imgW = image.naturalWidth;
+      state.imgH = image.naturalHeight;
+      resizeCanvas();
+      resolve();
+    };
+    image.onerror = () => reject(new Error("이미지를 불러오지 못했다"));
+    image.src = imageUrl(key);
+  });
+}
+
+function resizeCanvas() {
+  if (!state.img) { canvas.width = 1; canvas.height = 1; return; }
+  const wrap = $("canvasWrap").getBoundingClientRect();
+  const maxW = Math.max(160, wrap.width - 20);
+  const maxH = Math.max(160, wrap.height - 20);
+  const scale = Math.min(maxW / state.imgW, maxH / state.imgH);
+  state.scale = scale > 0 ? scale : 1;
+  state.dpr = window.devicePixelRatio || 1;
+  const width = Math.max(1, Math.round(state.imgW * state.scale));
+  const height = Math.max(1, Math.round(state.imgH * state.scale));
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  canvas.width = Math.round(width * state.dpr);
+  canvas.height = Math.round(height * state.dpr);
+  ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+}
+
+function viewBox(box) {
+  const [x0, y0, x1, y1] = box;
+  const k = state.scale * state.zoom;
+  return [(x0 - state.panX) * k, (y0 - state.panY) * k, (x1 - state.panX) * k, (y1 - state.panY) * k];
+}
+
+function colorFor(variant) {
+  let hash = 0;
+  for (const character of String(variant)) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+  const hue = hash % 360;
+  return `hsl(${hue} 85% 62%)`;
+}
+
+function draw(panel = true) {
+  if (panel) renderBoxes();
+  const width = canvas.clientWidth || 1;
+  const height = canvas.clientHeight || 1;
+  ctx.clearRect(0, 0, width, height);
+  if (!state.img) { return; }
+  const k = state.scale * state.zoom;
+  ctx.drawImage(state.img, -state.panX * k, -state.panY * k, state.imgW * k, state.imgH * k);
+  if ($("showDropped").checked) {
+    ctx.font = "11px -apple-system, 'Apple SD Gothic Neo', sans-serif";
+    for (const ghost of state.ghosts) {
+      const [x0, y0, x1, y1] = viewBox(ghost.bbox);
+      ctx.strokeStyle = "rgba(170,180,195,.75)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+      ctx.setLineDash([]);
+      const text = `${ghost.source_label || shortVariant(ghost.variant)} → ${ghost.variant}` + (typeof ghost.score === "number" ? ` ${ghost.score.toFixed(2)}` : "");
+      ctx.fillStyle = "rgba(5,8,12,.6)";
+      ctx.fillRect(x0, y1 - 13, ctx.measureText(text).width + 6, 13);
+      ctx.fillStyle = "rgba(190,198,210,.9)";
+      ctx.fillText(text, x0 + 3, y1 - 3);
+    }
+  }
+  state.boxes.forEach((box, index) => {
+    const [x0, y0, x1, y1] = viewBox(box.bbox);
+    const selected = index === state.selected;
+    const color = selected ? "#ffd166" : colorFor(box.variant);
+    ctx.lineWidth = selected ? 2.5 : 1.6;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.globalAlpha = selected ? 0.18 : 0.10;
+    ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+    ctx.globalAlpha = 1.0;
+    ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+    const lowScore = typeof box.score === "number" && box.score < 0.4;
+    if (box.visible_ratio != null && box.visible_ratio < 0.3) {  // 학습에서 빠지는 박스
+      ctx.setLineDash([3, 3]); ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)); ctx.setLineDash([]);
+    }
+    const label = `${index + 1}. ${shortVariant(box.variant)}` + (typeof box.score === "number" ? ` ${box.score.toFixed(2)}` : "") + (lowScore ? " ?" : "");
+    ctx.font = "12px -apple-system, 'Apple SD Gothic Neo', sans-serif";
+    const textWidth = ctx.measureText(label).width;
+    const textY = Math.max(12, y0 - 4);
+    ctx.fillStyle = "rgba(5,8,12,.78)";
+    ctx.fillRect(x0, textY - 12, textWidth + 8, 15);
+    ctx.fillStyle = color;
+    ctx.fillText(label, x0 + 4, textY);
+    if (selected) {
+      for (const [hx, hy] of [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]) {
+        ctx.fillStyle = "#ffd166";
+        ctx.fillRect(hx - 4, hy - 4, 8, 8);
+      }
+    }
+  });
+  if (state.hover && !state.drag) {  // 십자선: 박스 모서리를 정확히 맞춘다
+    const hx = (state.hover.x - state.panX) * k, hy = (state.hover.y - state.panY) * k;
+    ctx.strokeStyle = "rgba(255,255,255,.45)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(hx, 0); ctx.lineTo(hx, height); ctx.moveTo(0, hy); ctx.lineTo(width, hy); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  if (state.drag && state.drag.mode === "new" && state.drag.current) {
+    const sx = state.drag.start.x, sy = state.drag.start.y;
+    const cx = state.drag.current.x, cy = state.drag.current.y;
+    const [x0, y0, x1, y1] = viewBox([Math.min(sx, cx), Math.min(sy, cy), Math.max(sx, cx), Math.max(sy, cy)]);
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    ctx.setLineDash([]);
+  }
+}
+
+function point(event) {
+  const rect = canvas.getBoundingClientRect();
+  return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+}
+function toImage(p) {
+  const k = state.scale * state.zoom;
+  return { x: clamp(p.x / k + state.panX, 0, state.imgW), y: clamp(p.y / k + state.panY, 0, state.imgH) };
+}
+// 휠 확대: 마우스 아래 점을 고정하고 1~8배. 가운데 버튼(또는 Space+왼쪽) 드래그로 이동, F 로 원래 크기.
+function setZoom(zoom, p) {
+  const k0 = state.scale * state.zoom;
+  const ax = p.x / k0 + state.panX, ay = p.y / k0 + state.panY;  // 마우스 아래 이미지 점
+  state.zoom = clamp(zoom, 1, 8);
+  const k = state.scale * state.zoom;
+  state.panX = ax - p.x / k;
+  state.panY = ay - p.y / k;
+  clampPan();
+  draw(false);
+  showStatus(state.zoom > 1 ? `확대 ${state.zoom.toFixed(1)}× · 가운데 버튼/Space+드래그 이동 · F 원래대로` : "원래 크기");
+}
+function clampPan() {
+  state.panX = clamp(state.panX, 0, state.imgW - state.imgW / state.zoom);
+  state.panY = clamp(state.panY, 0, state.imgH - state.imgH / state.zoom);
+}
+canvas.addEventListener("wheel", (event) => {
+  if (!state.img) return;
+  event.preventDefault();
+  setZoom(state.zoom * (event.deltaY < 0 ? 1.25 : 0.8), point(event));
+}, { passive: false });
+function handleAt(p, index) {
+  if (index < 0 || index >= state.boxes.length) return -1;
+  const [x0, y0, x1, y1] = viewBox(state.boxes[index].bbox);
+  const corners = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]];
+  for (let i = 0; i < corners.length; i += 1) {
+    if (Math.abs(p.x - corners[i][0]) <= 8 && Math.abs(p.y - corners[i][1]) <= 8) return i;
+  }
+  return -1;
+}
+function boxAt(p) {
+  for (let index = state.boxes.length - 1; index >= 0; index -= 1) {
+    const [x0, y0, x1, y1] = viewBox(state.boxes[index].bbox);
+    if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) return index;
+  }
+  return -1;
+}
+function clampBBox(box) {
+  let [x0, y0, x1, y1] = box;
+  x0 = clamp(x0, 0, state.imgW); x1 = clamp(x1, 0, state.imgW);
+  y0 = clamp(y0, 0, state.imgH); y1 = clamp(y1, 0, state.imgH);
+  const [left, right] = [Math.min(x0, x1), Math.max(x0, x1)];
+  const [top, bottom] = [Math.min(y0, y1), Math.max(y0, y1)];
+  return [left, top, right, bottom];
+}
+
+canvas.addEventListener("mousedown", (event) => {
+  if (state.img && (event.button === 1 || (event.button === 0 && state.space))) {  // 화면 이동
+    event.preventDefault();
+    state.drag = { mode: "pan", x: event.clientX, y: event.clientY, panX: state.panX, panY: state.panY };
+    return;
+  }
+  if (!state.img || state.busy || event.button !== 0) return;  // 오른쪽 버튼은 contextmenu (클래스 메뉴)
+  event.preventDefault();  // preventDefault 는 포커스 이동도 막는다 → 드롭다운에 남은 포커스를 직접 풀어야 Delete·숫자키가 먹는다
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+  const p = point(event);
+  const imagePoint = toImage(p);
+  if (state.selected >= 0) {
+    const handle = handleAt(p, state.selected);
+    if (handle >= 0) {
+      pushUndo();
+      state.drag = { mode: "resize", handle, start: imagePoint, original: state.boxes[state.selected].bbox.slice() };
+      return;
+    }
+  }
+  const hit = boxAt(p);
+  if (hit >= 0) {
+    state.selected = hit;
+    pushUndo();
+    state.drag = { mode: "move", start: imagePoint, original: state.boxes[hit].bbox.slice() };
+    updateClassSelect();
+    draw();
+    return;
+  }
+  state.selected = -1;
+  state.drag = { mode: "new", start: imagePoint, current: imagePoint };
+  draw();
+});
+
+canvas.addEventListener("mousemove", (event) => {
+  if (!state.img) return;
+  const imagePoint = toImage(point(event));
+  state.hover = imagePoint;
+  if (!state.drag) { draw(false); return; }
+  if (state.drag.mode === "pan") {
+    const k = state.scale * state.zoom;
+    state.panX = state.drag.panX - (event.clientX - state.drag.x) / k;
+    state.panY = state.drag.panY - (event.clientY - state.drag.y) / k;
+    clampPan();
+    draw(false);
+    return;
+  }
+  if (state.drag.mode === "new") {
+    state.drag.current = imagePoint;
+    draw(false);
+  } else if (state.drag.mode === "move") {
+    const [x0, y0, x1, y1] = state.drag.original;
+    const dx = imagePoint.x - state.drag.start.x;
+    const dy = imagePoint.y - state.drag.start.y;
+    state.boxes[state.selected].bbox = clampBBox([x0 + dx, y0 + dy, x1 + dx, y1 + dy]);
+    markDirty();
+    draw(false);
+  } else if (state.drag.mode === "resize") {
+    const [x0, y0, x1, y1] = state.drag.original;
+    let next;
+    if (state.drag.handle === 0) next = [imagePoint.x, imagePoint.y, x1, y1];
+    else if (state.drag.handle === 1) next = [x0, imagePoint.y, imagePoint.x, y1];
+    else if (state.drag.handle === 2) next = [imagePoint.x, y0, x1, imagePoint.y];
+    else next = [x0, y0, imagePoint.x, imagePoint.y];
+    state.boxes[state.selected].bbox = clampBBox(next);
+    markDirty();
+    draw(false);
+  }
+});
+
+function finishDrag() {
+  if (!state.drag) return;
+  if (state.drag.mode === "new") {
+    const start = state.drag.start;
+    const end = state.drag.current || start;
+    const bbox = clampBBox([start.x, start.y, end.x, end.y]);
+    if (bbox[2] - bbox[0] >= 4 && bbox[3] - bbox[1] >= 4) {
+      pushUndo();
+      state.boxes.push({ variant: $("classSel").value || state.classes[0], bbox, visible: true, visible_ratio: 1.0, score: null });
+      state.selected = state.boxes.length - 1;
+      markDirty();
+    }
+  }
+  state.drag = null;
+  if (state.dirty) flushSave();  // 옮기기·크기 조절은 놓는 순간 저장
+  draw();
+}
+canvas.addEventListener("mouseup", finishDrag);
+
+// 오른쪽 클릭 → 그 자리에 메뉴 (옆 패널까지 마우스를 옮기지 않게)
+//   박스 위: 클래스 바꾸기 · 회색(필터에 걸린) 박스 위: 이 박스 쓰기 / 포함 목록에 추가
+function closeMenu() { $("ctxMenu").hidden = true; }
+function openMenu(event, items) {
+  const menu = $("ctxMenu");
+  menu.innerHTML = "";
+  for (const entry of items) {
+    const item = document.createElement("div");
+    if (entry.cur) item.className = "cur";
+    const swatch = document.createElement("span");
+    swatch.className = "sw";
+    swatch.style.background = entry.color || "transparent";
+    item.append(swatch, entry.label);
+    item.addEventListener("click", () => { closeMenu(); entry.action(); });
+    menu.appendChild(item);
+  }
+  menu.hidden = false;
+  const { innerWidth: w, innerHeight: h } = window;
+  menu.style.left = `${Math.min(event.clientX, w - menu.offsetWidth - 4)}px`;
+  menu.style.top = `${Math.max(4, Math.min(event.clientY, h - menu.offsetHeight - 4))}px`;
+}
+function haystackOf(obj) { return [obj.variant, String(obj.variant).split("/")[0], obj.source_label || ""].join(" ").toLowerCase(); }
+function adoptGhost(index) {
+  const ghost = state.ghosts.splice(index, 1)[0];
+  pushUndo();
+  state.boxes.push({ variant: ghost.variant, bbox: ghost.bbox, visible: true, visible_ratio: 1.0,
+                     ...(typeof ghost.score === "number" ? { score: ghost.score } : {}) });
+  state.selected = state.boxes.length - 1;
+  markDirty();
+  draw();
+}
+function includeGhost(index) {
+  const ghost = state.ghosts[index];
+  const category = String(ghost.variant).split("/")[0];
+  const include = $("include").value.split(/[,;]/).map((v) => v.trim()).filter(Boolean);
+  if (include.length && !include.some((v) => haystackOf(ghost).includes(v.toLowerCase()))) include.push(category);
+  $("include").value = include.join(", ");
+  // 제외 목록에 걸려서 빠졌다면 그 단어도 뺀다 (안 빼면 포함해도 계속 버려진다)
+  const exclude = $("exclude").value.split(/[,;]/).map((v) => v.trim()).filter(Boolean);
+  const removed = exclude.filter((v) => haystackOf(ghost).includes(v.toLowerCase()));
+  $("exclude").value = exclude.filter((v) => !removed.includes(v)).join(", ");
+  storageSet("labeler.include.v4", $("include").value);
+  storageSet("labeler.exclude.v5", $("exclude").value);
+  adoptGhost(index);
+  showStatus(`포함에 ${category} 추가` + (removed.length ? ` · 제외에서 ${removed.join(", ")} 뺌` : "") + " — 다음 자동 라벨부터 적용", "good");
+}
+function ghostAt(p) {
+  if (!$("showDropped").checked) return -1;
+  for (let index = state.ghosts.length - 1; index >= 0; index -= 1) {
+    const [x0, y0, x1, y1] = viewBox(state.ghosts[index].bbox);
+    if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) return index;
+  }
+  return -1;
+}
+canvas.addEventListener("contextmenu", (event) => {
+  event.preventDefault();
+  if (!state.img || state.busy) return;
+  state.drag = null;
+  let hit = boxAt(point(event));
+  const ghost = ghostAt(point(event));
+  const area = (b) => (b[2] - b[0]) * (b[3] - b[1]);
+  // 겹치면 작은 쪽 (회색 박스가 큰 그립퍼 박스 안에 있어도 고를 수 있게)
+  if (hit >= 0 && ghost >= 0 && area(state.ghosts[ghost].bbox) < area(state.boxes[hit].bbox)) hit = -1;
+  if (hit >= 0) {
+    state.selected = hit;
+    updateClassSelect();
+    draw();
+    openMenu(event, state.classes.map((name, index) => ({
+      label: (index < 10 ? `${(index + 1) % 10}  ` : "   ") + name,
+      color: colorFor(name), cur: name === state.boxes[hit].variant, action: () => setClass(name),
+    })));
+    return;
+  }
+  if (ghost < 0) { closeMenu(); return; }
+  const g = state.ghosts[ghost];
+  const category = String(g.variant).split("/")[0];
+  openMenu(event, [
+    { label: `✓ 이 박스 쓰기 (${g.variant})`, color: colorFor(g.variant), action: () => adoptGhost(ghost) },
+    { label: `+ 포함 목록에 '${category}' 추가 (다음부터 자동)`, color: "#8e9bb0", action: () => includeGhost(ghost) },
+  ]);
+});
+document.addEventListener("mousedown", (event) => { if (!$("ctxMenu").contains(event.target)) closeMenu(); });
+canvas.addEventListener("mouseleave", () => { state.hover = null; if (state.drag) finishDrag(); else draw(false); });
+window.addEventListener("resize", () => { if (state.img) { resizeCanvas(); draw(); } });
+
+function updateClassSelect() {
+  if (state.selected >= 0 && state.boxes[state.selected]) {
+    $("classSel").value = state.boxes[state.selected].variant;
+  }
+}
+
+function deleteSelected() {
+  if (state.selected < 0) return;
+  pushUndo();
+  state.boxes.splice(state.selected, 1);
+  state.selected = -1;
+  markDirty();
+  draw();
+  showStatus("박스 삭제 — Enter 로 검수 저장");
+}
+
+async function saveLabel(silent = false, reviewed = statusOf(state.currentKey) === "done") {
+  if (!state.session || !state.currentKey) return;
+  const key = state.currentKey, version = state.version, edited = state.edited;  // await 중에 사진을 넘기거나 또 고칠 수 있다
+  const objects = state.boxes.map((box) => ({
+    category: String(box.variant || "").split("/")[0],
+    variant: box.variant,
+    bbox: box.bbox,
+    visible: box.visible !== false,
+    visible_ratio: box.visible_ratio == null ? 1.0 : box.visible_ratio,
+    ...(typeof box.score === "number" ? { score: box.score } : {}),
+  }));
+  const data = await api("/api/label", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session: state.session.path, image: key, objects, reviewed, edited }),
+  });
+  state.labels[key] = {
+    image: key, width: data.width, height: data.height, objects: clone(objects), source: reviewed ? "labeler" : "auto",
+    ...(edited ? { edited: true } : {}),
+  };
+  if (key === state.currentKey && version === state.version) state.dirty = false;
+  if (key === state.currentKey) markFrameLabeled(); else { renderFrameList(); updateCounts(); }
+  if (state.session) {
+    $("sessionMeta").textContent = `${state.session.name} · ${state.images.length}장 · 라벨 ${Object.keys(state.labels).length}`;
+  }
+  if (!silent) showStatus(`저장됨 (${reviewed ? "검수 완료" : "미검수 — 검수 완료는 Enter"}) · ${objects.length}개 · ${key}`, "good");
+}
+
+async function autoLabel(save, force = false) {
+  if (!state.session || !state.currentKey) return;
+  if (!force && statusOf(state.currentKey) === "done" && !confirm("검수 끝난 사진이다. 자동 라벨로 바꿀까? (Ctrl+Z 로 되돌릴 수 있다)")) return;
+  state.autoRunning = false;
+  setBusy(true, "자동 라벨... 첫 회는 모델 로딩(수십 초)이 걸린다");
+  try {
+    const data = await api("/api/autolabel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(autoBody(state.currentKey)),
+    });
+    if (state.boxes.length) pushUndo();
+    state.boxes = clone(data.objects);
+    state.ghosts = data.dropped || [];
+    state.selected = -1;
+    state.dirty = true;
+    state.edited = false;
+    draw();
+    await saveLabel(true, false);  // 자동 결과는 먼저 저장해 두고, 고친 것은 markDirty 가 바로 덮어쓴다
+    showStatus(`자동 ${data.objects.length}개 · ${data.elapsed_ms}ms · ${data.device} · ${data.backend}`, "good");
+  } catch (error) {
+    fail(error);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function autoAll() {
+  if (!state.session) return;
+  if (state.dirty) { try { await saveLabel(true); } catch (error) { fail(error); return; } }
+  const targets = state.images
+    .filter((image) => image.camera === $("cameraSel").value)
+    .filter((image) => !$("phaseSel").value || image.phase === $("phaseSel").value)
+    // 라벨 없음 + 미검수(자동·복사 그대로)만. 검수 완료와 손으로 고친 사진은 덮지 않는다
+    .filter((image) => statusOf(image.key) !== "done" && !(state.labels[image.key] && state.labels[image.key].edited));
+  if (!targets.length) { showStatus("미라벨·미검수(손 안 댄) 사진이 없다"); return; }
+  const fresh = targets.filter((image) => !state.labels[image.key]).length;
+  if (!confirm(`자동 라벨 ${targets.length}장 (라벨 없음 ${fresh} · 미검수 다시 ${targets.length - fresh}). 검수 완료·손으로 고친 사진은 건너뛴다. 계속할까?`)) return;
+  state.autoRunning = true;
+  state.autoStop = false;
+  setBusy(true, `자동 라벨 0/${targets.length}`);
+  let done = 0;
+  try {
+    for (const image of targets) {
+      if (state.autoStop) break;
+      await selectImage(image, false);
+      const data = await api("/api/autolabel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(autoBody(image.key)),
+      });
+      state.boxes = clone(data.objects);
+      state.ghosts = data.dropped || [];
+      state.selected = -1;
+      state.dirty = true;
+      state.edited = false;
+      draw();
+      await saveLabel(true, false);
+      done += 1;
+      showStatus(`자동 라벨 ${done}/${targets.length} · ${image.key}`);
+    }
+    showStatus(state.autoStop ? `중지 — ${done}/${targets.length}` : `전체 자동 완료 — ${done}장`, state.autoStop ? "" : "good");
+  } catch (error) {
+    fail(error);
+  } finally {
+    state.autoRunning = false;
+    state.autoStop = false;
+    setBusy(false);
+    applyFilters();
+  }
+}
+
+async function refineSelected() {
+  if (!state.session || !state.currentKey) return;
+  if (state.selected < 0 || !state.boxes[state.selected]) { showStatus("다듬을 박스를 먼저 선택하라"); return; }
+  const box = state.boxes[state.selected];
+  if (state.dirty) { try { await saveLabel(true); } catch (error) { fail(error); return; } }
+  setBusy(true, "SAM 로 박스 다듬는 중... 첫 회는 모델 로딩이 걸린다");
+  try {
+    const data = await api("/api/refine", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session: state.session.path, image: state.currentKey, bbox: box.bbox }),
+    });
+    pushUndo();
+    box.bbox = data.bbox;
+    if (typeof data.score === "number") box.score = data.score;
+    markDirty();
+    draw();
+    showStatus(`SAM ${data.kind} · ${data.elapsed_ms}ms · ${data.bbox.map((v) => Math.round(v)).join(",")}`, "good");
+  } catch (error) { fail(error); }
+  finally { setBusy(false); }
+}
+
+function excludeSelected() {
+  if (!state.session || !state.currentKey) return;
+  if (state.selected < 0 || !state.boxes[state.selected]) { showStatus("제외할 박스를 먼저 선택하라"); return; }
+  const box = state.boxes[state.selected];
+  const token = String(box.source_label || box.variant || "").trim();
+  if (!token) { showStatus("제외할 라벨이 없다"); return; }
+  const input = $("exclude");
+  const tokens = input.value.split(/[,;]/).map((value) => value.trim()).filter(Boolean);
+  if (!tokens.some((value) => value.toLowerCase() === token.toLowerCase())) tokens.push(token);
+  input.value = tokens.join(", ");
+  storageSet("labeler.exclude.v5", input.value);
+  pushUndo();
+  state.boxes.splice(state.selected, 1);
+  state.selected = -1;
+  markDirty();
+  draw();
+  showStatus(`제외 목록에 추가: ${token}`, "good");
+}
+
+function autoBody(key) {
+  return {
+    session: state.session.path,
+    image: key,
+    backend: $("backendSel").value,
+    prompt: $("prompt").value,
+    box_threshold: parseFloat($("boxThr").value),
+    text_threshold: parseFloat($("textThr").value),
+    yolo_model: $("yoloModel").value,
+    detector_model: $("detectorModel").value,
+    conf: parseFloat($("yoloConf").value),
+    include: $("include").value,
+    exclude: $("exclude").value,
+    nested: $("nested").checked,
+    gripper_detect: $("gripperDetect").checked,
+  };
+}
+
+// data-maker 는 한 스텝 안에서 조금씩 움직이며 찍는다 → 바로 앞 사진 라벨이 거의 맞다.
+async function copyPrev(silent) {
+  if (!state.session || !state.currentKey) return false;
+  const index = state.images.findIndex((entry) => entry.key === state.currentKey);
+  const current = state.images[index];
+  for (let j = index - 1; j >= 0 && state.images[j].phase === current.phase; j -= 1) {
+    const prev = state.images[j];
+    const label = prev.camera === current.camera ? state.labels[prev.key] : null;
+    if (!label) continue;
+    if (state.boxes.length) pushUndo();
+    state.boxes = clone(label.objects);
+    state.selected = -1;
+    state.dirty = true;
+    state.edited = false;
+    draw();
+    await saveLabel(true, false);
+    showStatus(`이전 라벨 복사 · ${prev.name} · ${label.objects.length}개 — 위치 확인 후 Enter`, "good");
+    return true;
+  }
+  if (!silent) showStatus("같은 스텝·카메라에 라벨된 이전 사진이 없다");
+  return false;
+}
+
+async function doneAndNext() {
+  if (!state.session || !state.currentKey || state.busy) return;
+  try { await saveLabel(false, true); } catch (error) { fail(error); return; }
+  const start = state.frames.findIndex((frame) => frame.key === state.currentKey);
+  const next = state.frames.findIndex((frame, i) => i > start && statusOf(frame.key) !== "done");
+  if (next >= 0) await selectFrame(next, true);
+  else showStatus("이 목록은 끝까지 검수했다", "good");
+}
+
+// Shift+Enter: 검수 완료로 저장하고 상태와 상관없이 목록의 바로 다음 사진으로
+async function doneAndMove() {
+  if (!state.session || !state.currentKey || state.busy) return;
+  try { await saveLabel(false, true); } catch (error) { fail(error); return; }
+  move(1);
+}
+
+// 지금 목록(카메라·스텝 필터)에서 라벨이 있는 미검수 사진을 전부 검수 완료로. 박스는 그대로, 라벨 없는 사진은 건너뛴다.
+async function reviewAll() {
+  if (!state.session || state.busy) return;
+  const targets = state.frames.filter((frame) => statusOf(frame.key) === "auto");
+  const empty = state.frames.filter((frame) => !state.labels[frame.key]).length;
+  if (!targets.length) { showStatus(`검수할 미검수 사진이 없다 (라벨 없음 ${empty}장은 건너뜀)`); return; }
+  if (!confirm(`지금 목록의 미검수 ${targets.length}장을 박스 그대로 검수 완료로 바꾼다.\n(라벨 없는 ${empty}장은 건너뜀) 계속할까?`)) return;
+  try {
+    if (state.dirty) await saveLabel(true);
+    await state.saveChain;
+    const data = await api("/api/review", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session: state.session.path, images: targets.map((frame) => frame.key) }),
+    });
+    for (const frame of targets) if (state.labels[frame.key]) state.labels[frame.key].source = "labeler";
+    renderFrameList();
+    updateCounts();
+    showStatus(`검수 완료 ${data.changed}장 (라벨 없음 ${empty}장은 건너뜀)`, "good");
+  } catch (error) { fail(error); }
+}
+
+function setClass(variant) {
+  if (!variant) return;
+  if (state.selected >= 0 && state.boxes[state.selected]) {
+    pushUndo();
+    state.boxes[state.selected].variant = variant;
+    state.boxes[state.selected].source_label = "";
+    markDirty();
+  }
+  $("classSel").value = variant;
+  draw();
+}
+
+function renderBoxes() {
+  const list = $("boxList");
+  list.innerHTML = "";
+  $("boxCount").textContent = state.boxes.length ? `${state.boxes.length}개` : "없음";
+  state.boxes.forEach((box, index) => {
+    const row = document.createElement("div");
+    row.className = "boxRow" + (index === state.selected ? " sel" : "");
+    const swatch = document.createElement("span");
+    swatch.className = "sw";
+    swatch.style.background = colorFor(box.variant);
+    const select = document.createElement("select");
+    for (const name of state.classes) select.add(new Option(name, name));
+    select.value = box.variant;
+    select.addEventListener("change", () => { state.selected = index; setClass(select.value); select.blur(); });
+    const hidden = document.createElement("input");
+    hidden.type = "checkbox";
+    hidden.checked = box.visible_ratio != null && box.visible_ratio < 0.3;
+    hidden.title = "많이 가림 / 잘림 — 학습에서 뺀다";
+    hidden.addEventListener("click", (event) => event.stopPropagation());
+    hidden.addEventListener("change", () => {
+      pushUndo();
+      box.visible_ratio = hidden.checked ? 0.2 : 1.0;
+      markDirty();
+      draw();
+    });
+    const del = document.createElement("button");
+    del.textContent = "✕";
+    del.title = "삭제";
+    del.addEventListener("click", (event) => { event.stopPropagation(); state.selected = index; deleteSelected(); });
+    row.append(swatch, `${index + 1}`, select, hidden, del);
+    row.addEventListener("click", (event) => {
+      if (event.target.tagName !== "SELECT") document.activeElement.blur();
+      state.selected = index; updateClassSelect(); draw();
+    });
+    list.appendChild(row);
+  });
+}
+
+function move(step) {
+  if (!state.frames.length || state.busy) return;
+  const current = state.frames.findIndex((frame) => frame.key === state.currentKey);
+  const next = current < 0 ? 0 : clamp(current + step, 0, state.frames.length - 1);
+  selectFrame(next, true);
+}
+
+$("refreshRoot").addEventListener("click", loadSessions);
+$("root").addEventListener("keydown", (event) => { if (event.key === "Enter") loadSessions(); });
+$("sessionSel").addEventListener("change", () => loadSession($("sessionSel").value));
+$("cameraSel").addEventListener("change", () => { applyFilters(); if (state.frames.length) selectFrame(0, true); });
+$("phaseSel").addEventListener("change", () => { applyFilters(); if (state.frames.length) selectFrame(0, true); });
+$("viewSel").addEventListener("change", applyFilters);
+$("showDropped").addEventListener("change", () => { storageSet("labeler.showDropped", $("showDropped").checked ? "1" : "0"); draw(); });
+$("copyPrevBtn").addEventListener("click", () => copyPrev(false).catch(fail));
+$("undoBtn").addEventListener("click", undo);
+$("doneBtn").addEventListener("click", doneAndNext);
+$("reviewAllBtn").addEventListener("click", reviewAll);
+
+// 학습 데이터 만들기: 검수 완료 라벨 → train.py 가 읽는 데이터셋
+let exportCommand = "";
+async function openExport() {
+  try {
+    if (state.dirty) await saveLabel(true);
+    await state.saveChain;
+    const info = await api("/api/export-info?root=" + encodeURIComponent($("root").value.trim()));
+    const box = $("exportSessions");
+    box.innerHTML = "";
+    for (const session of info.sessions) {
+      const label = document.createElement("label");
+      const check = document.createElement("input");
+      check.type = "checkbox"; check.value = session.path;
+      check.checked = session.done > 0 && (!state.session || session.path === state.session.path);
+      check.disabled = session.labeled === 0;
+      label.append(check, ` ${session.name} · 검수 ${session.done} / 라벨 ${session.labeled}`);
+      box.appendChild(label);
+    }
+    $("exportName").value = info.next;
+    $("exportResult").textContent = `저장 위치: ${info.out_root}/<이름>`;
+    $("exportCopy").hidden = true;
+    $("exportDlg").showModal();
+  } catch (error) { fail(error); }
+}
+async function runExport() {
+  const sessions = [...document.querySelectorAll("#exportSessions input:checked")].map((el) => el.value);
+  if (!sessions.length) { $("exportResult").textContent = "세션을 하나 이상 고른다"; return; }
+  $("exportGo").disabled = true;
+  try {
+    const data = await api("/api/export", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ root: $("root").value.trim(), sessions, name: $("exportName").value.trim(), include_auto: $("exportAuto").checked }),
+    });
+    exportCommand = data.command;
+    const classes = Object.entries(data.classes).sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} ${n}`).join("\n  ");
+    $("exportResult").textContent = `완료: ${data.out}\ntrain ${data.counts.train} · val ${data.counts.val} · test ${data.counts.test} 장\n클래스별 박스:\n  ${classes}\n\n학습 (터미널):\n${data.command}`;
+    $("exportCopy").hidden = false;
+  } catch (error) { $("exportResult").textContent = "실패: " + (error.message || error); }
+  finally { $("exportGo").disabled = false; }
+}
+$("exportBtn").addEventListener("click", openExport);
+$("exportGo").addEventListener("click", runExport);
+$("exportClose").addEventListener("click", () => $("exportDlg").close());
+$("exportCopy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(exportCommand); showStatus("학습 명령을 복사했다", "good"); } catch (_) { showStatus("복사 실패 — 직접 선택해서 복사한다"); }
+});
+$("onLoadSel").addEventListener("change", () => storageSet("labeler.onLoad.v1", $("onLoadSel").value));
+$("prev").addEventListener("click", () => move(-1));
+$("next").addEventListener("click", () => move(1));
+$("saveBtn").addEventListener("click", () => saveLabel(false, true).catch(fail));
+$("deleteBtn").addEventListener("click", deleteSelected);
+$("autoBtn").addEventListener("click", () => autoLabel(false, false));
+$("backendSel").addEventListener("change", updateBackendUi);
+$("yoloConf").addEventListener("input", () => { $("yoloConfVal").textContent = parseFloat($("yoloConf").value).toFixed(2); });
+$("refineBtn").addEventListener("click", () => refineSelected().catch(fail));
+$("excludeSelected").addEventListener("click", () => excludeSelected());
+$("include").addEventListener("change", () => storageSet("labeler.include.v4", $("include").value));
+$("exclude").addEventListener("change", () => storageSet("labeler.exclude.v5", $("exclude").value));
+$("gripperDetect").addEventListener("change", () => {
+  state.gripperDetect = $("gripperDetect").checked;
+  storageSet("labeler.gripperDetect.v1", state.gripperDetect ? "1" : "0");
+});
+$("nested").addEventListener("change", () => storageSet("labeler.nested", $("nested").checked ? "1" : "0"));
+$("autoAllBtn").addEventListener("click", autoAll);
+$("stopBtn").addEventListener("click", () => { state.autoStop = true; showStatus("중지 요청..."); });
+$("classSel").addEventListener("change", () => {
+  if (state.selected >= 0 && state.boxes[state.selected]) {
+    pushUndo();
+    state.boxes[state.selected].variant = $("classSel").value;
+    state.boxes[state.selected].source_label = "";
+    markDirty();
+    draw();
+  }
+});
+$("boxThr").addEventListener("input", () => { $("boxThrVal").textContent = parseFloat($("boxThr").value).toFixed(2); });
+$("textThr").addEventListener("input", () => { $("textThrVal").textContent = parseFloat($("textThr").value).toFixed(2); });
+document.addEventListener("keydown", (event) => {
+  const tag = event.target && event.target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  // 글자 키는 event.code(물리 키)로 본다 — 한글 입력 상태면 event.key 가 "ㅁ" 이라 a 가 안 먹는다
+  const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+  const letter = plain && event.code.startsWith("Key") ? event.code.slice(3).toLowerCase() : "";
+  if (event.shiftKey && event.key.startsWith("Arrow") && state.selected >= 0) {  // 박스 1px 이동
+    event.preventDefault();
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    const [x0, y0, x1, y1] = state.boxes[state.selected].bbox;
+    pushUndo();
+    state.boxes[state.selected].bbox = clampBBox([x0 + d[0], y0 + d[1], x1 + d[0], y1 + d[1]]);
+    markDirty();
+    draw();
+  }
+  else if (event.key === "ArrowRight" || letter === "n") { event.preventDefault(); move(1); }
+  else if (event.key === "ArrowLeft" || letter === "p") { event.preventDefault(); move(-1); }
+  else if (event.key === "Enter") { event.preventDefault(); if (event.shiftKey) doneAndMove(); else doneAndNext(); }
+  else if ((event.ctrlKey || event.metaKey) && event.code === "KeyZ") { event.preventDefault(); undo(); }
+  else if (letter === "c") { event.preventDefault(); if (!state.busy) copyPrev(false).catch(fail); }
+  else if (plain && /^(Digit|Numpad)[0-9]$/.test(event.code)) { event.preventDefault(); setClass(state.classes[(Number(event.code.slice(-1)) + 9) % 10]); }
+  else if (event.key === "Tab" && state.boxes.length) {
+    event.preventDefault();
+    state.selected = (state.selected + (event.shiftKey ? state.boxes.length - 1 : 1)) % state.boxes.length;
+    updateClassSelect(); draw();
+  }
+  else if (letter === "s") { event.preventDefault(); saveLabel(false, true).catch(fail); }
+  else if (letter === "a") { event.preventDefault(); if (state.busy) return; if (event.shiftKey) autoAll(); else autoLabel(false, false); }
+  else if (letter === "r") { event.preventDefault(); refineSelected().catch(fail); }
+  else if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); deleteSelected(); }
+  else if (event.key === "Escape") { closeMenu(); state.selected = -1; draw(); }
+  else if (letter === "f") { event.preventDefault(); state.zoom = 1; state.panX = 0; state.panY = 0; draw(false); showStatus("원래 크기"); }
+  else if (event.key === " ") { event.preventDefault(); state.space = true; canvas.style.cursor = "grab"; }
+});
+document.addEventListener("keyup", (event) => { if (event.key === " ") { state.space = false; canvas.style.cursor = ""; } });
+canvas.addEventListener("auxclick", (event) => event.preventDefault());
+window.addEventListener("beforeunload", (event) => {
+  if (state.dirty) { event.preventDefault(); event.returnValue = ""; }
+});
+boot();
+</script>
+</body>
+</html>

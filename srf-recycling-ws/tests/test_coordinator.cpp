@@ -97,6 +97,7 @@ struct FakeVlm : srf::Node {
           srf::Json o = srf::Json::object();
           o["category"] = world.items[i];
           o["bbox"] = J("[0,0,10," + std::to_string(500 + i) + "]");
+          o["base_xyz"] = J("[0.2,0.0,0.03]");  // 팔 닿는 거리 바로 앞 (다가가기 없이 집는다)
           obs["objects"].push(o);
         }
         for (const char* bin : {"can", "pet", "paper"}) {
@@ -430,11 +431,11 @@ SRF_TEST(coordinator_sort_runs_vlm_steps_until_absent) {
   CHECK_EQ(std::int64_t{2}, task["detail"]["placed"]["bin_can"].as_int());
   CHECK_EQ(std::string("absent"), task["detail"]["reason"].as_string());
   CHECK_EQ(std::string("2개를 분리수거함에 넣었어요"), task["detail"]["answer"].as_string());
-  // 매트 → 집기 → 캔 바구니 → 넣기 (×2) → 매트 (다시 두 번 봐도 없음)
+  // 바닥에서 집기 → 캔 바구니 → 넣기 (×2, 매트로 돌아가지 않는다) → 두 번 봐도 없음
   CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "place", "pick", "place"}));
   {
     std::lock_guard<std::mutex> lock(cell.nav.mutex);
-    CHECK((cell.nav.xs == std::vector<double>{1.0, 2.0, 1.0, 2.0, 1.0}));
+    CHECK((cell.nav.xs == std::vector<double>{2.0}));  // 두 번째는 이미 바구니 앞이라 이동 없이 넣는다
   }
   // VLA 에는 step 과 학습 데이터와 같은 지시문, pick 에는 3D 위치
   const srf::Json first = cell.vla.goals.front();
@@ -445,14 +446,14 @@ SRF_TEST(coordinator_sort_runs_vlm_steps_until_absent) {
   for (const auto& s : task["steps"].as_array()) all_done = all_done && s["state"].as_string() == "done";
   CHECK(all_done);
   CHECK_EQ(std::string("done"), task["steps"].as_array().back()["step"]["step"].as_string());
-  CHECK_EQ(std::string("nav2"), task["steps"].as_array().at(0)["node"].as_string());
-  CHECK_EQ(std::string("vla"), task["steps"].as_array().at(1)["node"].as_string());
-  CHECK(task["steps"].as_array().at(1)["finished"].as_double() >= task["steps"].as_array().at(1)["started"].as_double());
+  CHECK_EQ(std::string("vla"), task["steps"].as_array().at(0)["node"].as_string());
+  CHECK_EQ(std::string("nav2"), task["steps"].as_array().at(1)["node"].as_string());
+  CHECK(task["steps"].as_array().at(0)["finished"].as_double() >= task["steps"].as_array().at(0)["started"].as_double());
 }
 
 SRF_TEST(coordinator_runs_tasks_in_order) {
   Cell cell({"can", "can"});
-  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","where":"here"},{"task":"press","button":"supply"}])");
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can"},{"task":"press","button":"supply"}])");
   FakeVlm vlm(cell.context, cell.world);
   srf_recycling_ws::Coordinator coordinator(cell.context);
   srf_recycling_ws::PromptInput prompt(cell.context);
@@ -460,8 +461,8 @@ SRF_TEST(coordinator_runs_tasks_in_order) {
 
   const srf::Json status = run_prompt(cell.context, "앞에 있는 캔 넣고 리필 요청해");
   CHECK_EQ(std::string("done"), status["stage"].as_string());
-  // where=here: 매트로 가지 않고 하나만 → 그다음 호출 패널에서 리필 버튼
-  CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "place", "press:supply"}));
+  // 바닥의 캔 둘을 다 넣고 → 그다음 호출 패널에서 리필 버튼
+  CHECK((cell.vla.kinds() == std::vector<std::string>{"pick", "place", "pick", "place", "press:supply"}));
   std::lock_guard<std::mutex> lock(cell.nav.mutex);
   CHECK((cell.nav.xs == std::vector<double>{2.0, 4.0}));
 }
@@ -536,7 +537,7 @@ SRF_TEST(coordinator_replan_recovers_full_bin) {
 
 SRF_TEST(coordinator_failed_pick_is_retried_from_fresh_observation) {
   Cell cell({"can"});
-  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","where":"here"}])");
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can"}])");
   FakeVlm vlm(cell.context, cell.world);
   cell.vla.fail_next = 1;
   srf_recycling_ws::Coordinator coordinator(cell.context);
@@ -553,7 +554,7 @@ SRF_TEST(coordinator_failed_pick_is_retried_from_fresh_observation) {
   const auto work = chain(status["job"]);
   for (std::size_t i = 0; i < work.size(); ++i) {
     for (const auto& e : (*work[i])["events"].as_array()) saw_event = saw_event || e["kind"].as_string() == "retry";
-    if (i + 1 < work.size() && (*work[i])["type"].as_string() == "step" && (*work[i + 1])["type"].as_string() == "step" &&
+    if (!saw_attempts && i + 1 < work.size() && (*work[i])["type"].as_string() == "step" && (*work[i + 1])["type"].as_string() == "step" &&
         (*work[i + 1])["attempt"].as_int() == 2) {
       saw_attempts = true;
       CHECK_EQ(1, (*work[i])["attempt"].as_int());
@@ -649,7 +650,7 @@ SRF_TEST(coordinator_preview_plans_without_running) {
 
 SRF_TEST(coordinator_retries_vlm_step_and_records_fallback) {
   Cell cell({"can"});
-  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","where":"here"}])");
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can"}])");
   FakeVlm vlm(cell.context, cell.world);
   vlm.scripted.push_back(R"({"ok":false,"error":"sidecar busy"})");  // 한 번 실패 → 다시
   vlm.scripted.push_back(R"({"ok":true,"source":"rule_fallback","model_error":"답이 JSON 이 아니다",
@@ -667,7 +668,7 @@ SRF_TEST(coordinator_retries_vlm_step_and_records_fallback) {
 
 SRF_TEST(coordinator_guard_stops_same_failing_step) {
   Cell cell({"can"});
-  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","where":"here"}])");
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can"}])");
   FakeVlm vlm(cell.context, cell.world);
   cell.vla.fail_next = 100;
   srf_recycling_ws::Coordinator coordinator(cell.context, {{"max_replans", 0.0}});
@@ -682,7 +683,7 @@ SRF_TEST(coordinator_guard_stops_same_failing_step) {
 
 SRF_TEST(coordinator_failed_pick_then_absent_is_not_success) {
   Cell cell({"can"});
-  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can","where":"here"}])");
+  FakeLlm llm(cell.context, R"([{"task":"sort","target":"can"}])");
   FakeVlm vlm(cell.context, cell.world);
   cell.vla.fail_next = 1;  // 집기 실패 → 그 사이 물체를 못 보게 된다 (검출이 놓침)
   vlm.scripted.push_back(R"({"ok":true,"source":"rule","steps":[{"step":"pick","category":"can","bbox":[0,0,10,500],"target_xyz":[0.2,0,0.03]}]})");
@@ -919,7 +920,7 @@ SRF_TEST(object_marker_merges_same_spot_across_categories) {
   }
 }
 
-// 바구니·매트: 이름 마커 + 접근 자세, 자리가 바뀌면 따라가고, 지도에 원래 있던 같은 이름 마커는 건드리지 않는다
+// 바구니: 이름 마커 + 접근 자세, 자리가 바뀌면 따라가고, 지도에 원래 있던 같은 이름 마커는 건드리지 않는다
 SRF_TEST(object_marker_tracks_moved_bin_and_leaves_foreign_marker) {
   srf::Context context;
   srf::nodes::MapMarker markers(context, "map_marker");
@@ -927,9 +928,9 @@ SRF_TEST(object_marker_tracks_moved_bin_and_leaves_foreign_marker) {
   srf::Node vlm(context, "vlm");
   srf::msgs::MapMarkers own;
   own.header = srf::msgs::Header{vlm.now(), "map"};
-  srf::msgs::MapMarker mat;  // 사람이 만든 매트 (owner 없음)
-  mat.name = "work_mat";
-  mat.kind = "pick";
+  srf::msgs::MapMarker mat;  // 사람이 만든 바구니 (owner 없음)
+  mat.name = "bin_pet";
+  mat.kind = "drop";
   mat.frame_id = "map";
   mat.pose.position = {9.0, 9.0, 0.0};
   own.markers.push_back(mat);
@@ -941,7 +942,7 @@ SRF_TEST(object_marker_tracks_moved_bin_and_leaves_foreign_marker) {
     seen["objects"] = srf::Json::array();
     seen["fixtures"] = srf::Json::array();
     seen["fixtures"].push(J(R"({"name":"bin_can","map_xyz":[)" + std::to_string(x) + "," + std::to_string(y) + R"(,0.1],"robot_xy":[0,0]})"));
-    seen["fixtures"].push(J(R"({"name":"work_mat","map_xyz":[1,1,0],"robot_xy":[0,0]})"));
+    seen["fixtures"].push(J(R"({"name":"bin_pet","map_xyz":[1,1,0],"robot_xy":[0,0]})"));
     observe(context, seen);
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
   };
@@ -955,7 +956,7 @@ SRF_TEST(object_marker_tracks_moved_bin_and_leaves_foreign_marker) {
     CHECK_NEAR(2.0, bin->pose.position.x, 1e-6);
     CHECK_NEAR(1.58, approach->pose.position.x, 1e-6);  // 로봇(원점) 쪽으로 0.42 m
   }
-  const auto* foreign = srf::nodes::find_marker(all, "work_mat");
+  const auto* foreign = srf::nodes::find_marker(all, "bin_pet");
   if (foreign != nullptr) CHECK_NEAR(9.0, foreign->pose.position.x, 1e-9);
   see(2.0, 3.0);  // 0.3 m 넘게 옮겨졌다
   all = markers.markers();

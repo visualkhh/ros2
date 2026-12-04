@@ -18,6 +18,7 @@ find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs)
 
 set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/main.cpp
+  engine/run.cpp
   engine/engine.cpp
   engine/nodes/robot_status/robot_status.cpp
   engine/nodes/llm/llm.cpp
@@ -198,6 +199,26 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 endif()
 target_compile_options(srf_recycling_ws_real PRIVATE -Wall -Wextra -Wpedantic)
 
+# data-maker Pi 엔진: 같은 engine 라이브러리 소스를 쓰고 main 만 data-maker/engine/main.cpp.
+# run_engine(..., true) 가 EngineOptions 노드 조합을 데이터 수집용으로 바꾼다.
+set(SRF_RECYCLING_WS_ENGINE_SOURCES ${SRF_RECYCLING_WS_REAL_SOURCES})
+list(REMOVE_ITEM SRF_RECYCLING_WS_ENGINE_SOURCES engine/main.cpp)
+add_executable(srf_recycling_ws_data_engine
+  data-maker/engine/main.cpp
+  ${SRF_RECYCLING_WS_ENGINE_SOURCES})
+foreach(_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES LINK_OPTIONS)
+  get_target_property(_value srf_recycling_ws_real ${_prop})
+  if(_value)
+    set_target_properties(srf_recycling_ws_data_engine PROPERTIES ${_prop} "${_value}")
+  endif()
+endforeach()
+foreach(_prop BUILD_RPATH INSTALL_RPATH)
+  get_target_property(_value srf_recycling_ws_real ${_prop})
+  if(_value)
+    set_target_properties(srf_recycling_ws_data_engine PROPERTIES ${_prop} "${_value}")
+  endif()
+endforeach()
+
 # PC 전용 시뮬레이터. Pi(ARM)에서는 타깃을 만들지 않는다.
 if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|armv.*)$"))
   add_subdirectory(../srf/simulator simulator_build)
@@ -247,6 +268,12 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf"
       SRF_RECYCLING_WS_MARKERS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/maps/recycling_facility/markers.yaml")
   endif()
+
+  # 실사진 라벨(labeler) → VLM step 샘플: Qt·시뮬레이터 없이 엔진의 step_prompt / rule_steps 만 쓴다
+  add_executable(srf_recycling_ws_real_steps simulator/tools/real_steps.cpp
+    engine/nodes/ai/vocabulary.cpp engine/nodes/ai/step_policy.cpp)
+  target_include_directories(srf_recycling_ws_real_steps PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engine)
+  target_link_libraries(srf_recycling_ws_real_steps PRIVATE srf::core)
 
   # 헤드리스 VLA 시범 데이터: 조교가 진실값으로 바퀴·팔·그리퍼·부저를 움직이고 관측·행동을 기록
   add_executable(srf_recycling_ws_vla_demos

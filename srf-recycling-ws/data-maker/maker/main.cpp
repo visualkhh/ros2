@@ -35,12 +35,13 @@ void print_usage(const char* program) {
       "  --out DIR                저장 폴더 (기본 artifacts/data-maker)\n"
       "  --session NAME           세션 폴더 이름 (비우면 session_YYYYmmdd_HHMMSS)\n"
       "  --forward-distance M     전진 거리 (기본 1.5)\n"
-      "  --forward-count N        전진 중 사진 수 (기본 50)\n"
-      "  --arm-count N            팔 올리며 찍는 사진 수 (기본 100)\n"
-      "  --yaw-deg DEG            좌/우 회전 각도 (기본 60)\n"
-      "  --yaw-count N            좌/우 각각 사진 수 (기본 50)\n"
+      "  --approach-distance M    팔 스텝 뒤 몸통 회전 전에 더 전진할 거리 (기본 0.5)\n"
+      "  --forward-count N        전진 중 사진 수 (기본 5)\n"
+      "  --arm-count N            팔 올리며 찍는 사진 수 (기본 5)\n"
+      "  --yaw-deg DEG            좌/우 회전 각도 (기본 30)\n"
+      "  --yaw-count N            좌/우 각각 사진 수 (기본 5)\n"
       "  --speed MPS              전진 속도 (기본 0.05)\n"
-      "  --settle SEC             한 장 찍기 전 정지 대기 (기본 0.2)\n"
+      "  --settle SEC             한 장 찍기 전 정지 대기 (기본 1.0)\n"
       "  --color-topic TOPIC      D435 color (기본 camera/color/image_raw)\n"
       "  --depth-topic TOPIC      D435 depth (기본 camera/depth/image_rect_raw)\n"
       "  --pi-topic TOPIC         Pi camera (기본 pi_camera/image_raw)\n"
@@ -91,6 +92,7 @@ int main(int argc, char** argv) {
     options.output_dir = args.get("--out", options.output_dir);
     options.session = args.get("--session", options.session);
     options.forward_distance = args.get("--forward-distance", options.forward_distance);
+    options.approach_distance = args.get("--approach-distance", options.approach_distance);
     options.forward_count = args.get("--forward-count", options.forward_count);
     options.arm_count = args.get("--arm-count", options.arm_count);
     options.yaw_deg = args.get("--yaw-deg", options.yaw_deg);
@@ -130,6 +132,8 @@ int main(int argc, char** argv) {
     srf::net::PeerNetworkOptions network;
     network.name = "data_maker";
     network.rpc_timeout_sec = 3.0;
+    network.fragment_threshold = 32 * 1024;
+    network.socket_send_buffer = 128 * 1024;
     if (!options.robot.empty()) {
       network.add_server(server_host(options.robot), server_port(options.robot));
     }

@@ -8,3 +8,10 @@ compile_commands.json
 simulator/assets/photos/*
 !simulator/assets/photos/apriltag-36h11/
 snapshot/
+
+# labeler 전용 venv / 내려받은 YOLO 가중치
+data-maker/labeler/.venv/
+artifacts/models/yolo/
+yolo*.pt
+artifacts/models/sam2/
+artifacts/models/sam/

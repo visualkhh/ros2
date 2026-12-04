@@ -4,6 +4,7 @@ import io
 import json
 import math
 import os
+import threading
 from pathlib import Path
 
 import sys
@@ -38,14 +39,45 @@ class Detector:
         options.inter_op_num_threads = 1
         # cuda → gpu(mps·rocm·directml) → cpu 순서로 쓴다 (SRF_RECYCLING_WS_AI_DEVICE=cuda|gpu|mps|cpu 로 지정). 모델이 작아 GPU 메모리는 수십 MB
         self.device = device or os.environ.get("SRF_RECYCLING_WS_AI_DEVICE", "auto")
-        providers = devices.ort_providers(self.device)
-        self.session = ort.InferenceSession(str(Path(folder) / "detector.onnx"), sess_options=options, providers=providers)
+        self._model_path = str(Path(folder) / "detector.onnx")
+        self._options = options
+        self._lock = threading.Lock()  # 세션 실행과 CPU 폴백 교체를 한 번에 하나만
+        try:
+            self.session = self._session(self.device)
+        except Exception as error:  # 세션을 못 만들면 (CUDA 라이브러리·메모리 문제) CPU 로 내려간다
+            if self.device == "cpu":
+                raise
+            print(f"[detector] {self.device} 세션 실패 → cpu: {error}", flush=True)
+            self.device = "cpu"
+            self.session = self._session("cpu")
         self.provider = self.session.get_providers()[0]
         self.name = Path(folder).name
 
+    def _session(self, device):
+        import onnxruntime as ort
+        return ort.InferenceSession(self._model_path, sess_options=self._options, providers=devices.ort_providers(device))
+
+    def _fallback_cpu(self, error):
+        """CUDA 실행 중 에러 (예: cuBLAS 메모리 부족) → CPU 세션으로 바꾼다. 이미 CPU 면 아무것도 안 한다."""
+        if self.provider == "CPUExecutionProvider":
+            return
+        print(f"[detector] {self.provider} 실행 실패 → cpu: {error}", flush=True)
+        with self._lock:
+            if self.provider == "CPUExecutionProvider":
+                return
+            self.session = self._session("cpu")
+            self.device = "cpu"
+            self.provider = self.session.get_providers()[0]
+
     def answer(self, image):
         x = np.asarray(image.resize((self.width, self.height), Image.BILINEAR), dtype=np.float32).transpose(2, 0, 1)[None] / 255.0
-        heat, size, offset = (t[0] for t in self.session.run(None, {"image": x}))
+        try:
+            with self._lock:
+                heat, size, offset = (t[0] for t in self.session.run(None, {"image": x}))
+        except Exception as error:
+            self._fallback_cpu(error)
+            with self._lock:
+                heat, size, offset = (t[0] for t in self.session.run(None, {"image": x}))
         classes, gh, gw = heat.shape
         pad = np.pad(heat, ((0, 0), (1, 1), (1, 1)), constant_values=0.0)
         local_max = np.max([pad[:, dy:dy + gh, dx:dx + gw] for dy in range(3) for dx in range(3)], axis=0)

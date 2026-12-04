@@ -46,17 +46,16 @@ srf::Json build_tasks() {
   srf::Json list = srf::Json::array();
   // ---- vision: VLM 이 장면을 보고 step 을 만든다 ----
   list.push(task("sort", "vision",
-                 "recycling: pick recyclables and put each into its bin. where=work_mat: go to the work mat and repeat "
-                 "until none is left; where=here: only the one in front of the robot now. when_bin_full: what to do "
+                 "recycling: find recyclables lying on the floor, drive to each, pick it and put it into its bin; "
+                 "repeat until none is left (looks around before giving up). when_bin_full: what to do "
                  "if the bin for an item is full (request_empty = press the empty button to call a worker, then "
                  "continue; stop = stop and tell)",
                  fields({{"target", arg("string", "", {"can", "pet", "paper", "all"}, true)},
-                         {"where", arg("string", "default work_mat", {"work_mat", "here"})},
                          {"when_bin_full", arg("string", "default stop", {"stop", "request_empty"})}}),
                  {{"캔 분리수거해", R"([{"task":"sort","target":"can"}])"},
                   {"페트병 정리해", R"([{"task":"sort","target":"pet"}])"},
                   {"전부 분리수거해", R"([{"task":"sort","target":"all"}])"},
-                  {"앞에 있는 캔을 주워 분리수거해", R"([{"task":"sort","target":"can","where":"here"}])"},
+                  {"앞에 있는 캔을 주워 분리수거해", R"([{"task":"sort","target":"can"}])"},
                   {"분리수거하다가 통이 꽉 차면 치워 달라고 요청해",
                    R"([{"task":"sort","target":"all","when_bin_full":"request_empty"}])"}}));
   list.push(task("press", "vision",
@@ -79,7 +78,7 @@ srf::Json build_tasks() {
                   {"오늘 날씨 어때?", R"([{"task":"reply","text":"날씨는 알 수 없어요."}])"}}));
   list.push(task("go_to", "direct", "navigate to a known place (a name from the known places list)",
                  fields({{"place", arg("string", "a map marker name from the known places", {}, true)}}),
-                 {{"작업 매트로 가", R"([{"task":"go_to","place":"work_mat"}])"},
+                 {{"캔 회수통으로 가", R"([{"task":"go_to","place":"bin_can"}])"},
                   {"캔 다 넣고 충전소로 가", R"([{"task":"sort","target":"can"},{"task":"go_to","place":"충전소"}])"}}));
   list.push(task("remember_place", "direct",
                  "remember the robot's current position as a NEW named place. role start = the initial position of "
@@ -146,7 +145,7 @@ srf::Json build_tasks() {
 
 srf::Json build_steps() {
   srf::Json list = srf::Json::array();
-  list.push(step("navigate", "drive to a map marker with Nav2 (use the _approach markers in front of mats, bins, panels)",
+  list.push(step("navigate", "drive to a map marker with Nav2 (use the _approach markers in front of bins, panels)",
                  fields({{"marker", arg("string", "map marker name", {}, true)}})));
   list.push(step("pick", "grasp one object seen in the image",
                  fields({{"category", arg("string", "", {"can", "pet", "paper"}, true)},
@@ -156,8 +155,7 @@ srf::Json build_steps() {
   list.push(step("press", "press a call button on the call panel",
                  fields({{"button", arg("string", "", {"supply", "empty"}, true)}})));
   list.push(step("turn", "turn the base in place to look elsewhere (positive = left)",
-                 fields({{"degrees", arg("number", "-180 to 180", {}, true)}})));
-  list.push(step("wait", "wait and look again (a person is in the way, the view is unclear)",
+                 fields({{"degrees", arg("number", "-180 to 180", {}, true)}})));  list.push(step("wait", "wait and look again (a person is in the way, the view is unclear)",
                  fields({{"seconds", arg("number", "0.5 to 10", {}, true)}, {"reason", arg("string", "")}})));
   list.push(step("done", "the task is finished", fields({{"reason", arg("string", "")}})));
   list.push(step("fail", "the task cannot go on; a person must help",

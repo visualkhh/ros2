@@ -1,6 +1,10 @@
-# data-maker labeler (ml/vlm/.venv 에 이미 있는 것들)
-torch
-transformers>=4.38
-torchvision
+# data-maker/labeler 의존성 (setting-venv.sh 가 설치한다)
+# torch/transformers 는 ml/.venv 것을 .pth 로 재사용한다.
+ultralytics
 Pillow
 numpy
+pyyaml
+requests
+# 선택: SAM1(segment-anything) / SAM2(facebookresearch/sam2)
+#   ./data-maker/labeler/setting-venv.sh --with-sam
+#   ./data-maker/labeler/setting-venv.sh --with-sam2

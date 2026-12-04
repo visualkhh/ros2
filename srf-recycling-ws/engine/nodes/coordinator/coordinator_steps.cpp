@@ -87,7 +87,8 @@ srf::msgs::MapMarker Coordinator::derive_approach(const srf::msgs::MapMarker& bi
 Coordinator::Outcome Coordinator::navigate(Job& job, const std::string& requested) {
   srf::msgs::MapMarker target;
   std::string marker = requested;
-  {
+  const auto resolve = [&]() -> bool {
+    marker = requested;
     std::lock_guard<std::mutex> lock(state_mutex_);
     // 매트·바구니·패널 중심은 로봇이 들어갈 수 없다 → 앞(_approach) 마커가 있으면 그리로
     const std::string suffix = "_approach";
@@ -105,8 +106,22 @@ Coordinator::Outcome Coordinator::navigate(Job& job, const std::string& requeste
       target = *base_marker;
       marker = base;
     } else {
-      return {false, "지도 마커가 없다: " + requested, {}};
+      return false;
     }
+    return true;
+  };
+  // 회수통은 지도에 아직 없을 수 있다: VLM 이 보면 object_marker 가 마커를 만든다 → 제자리에서 돌며 찾는다 (다른 이름은 돌아도 생기지 않는다)
+  if (!resolve()) {
+    if (requested.rfind("bin_", 0) != 0) return {false, "지도 마커가 없다: " + requested, {}};
+    bool found = false;
+    for (int turn = 1; turn <= 5 && !found && !cancelled(job); ++turn) {
+      event(job, "retry", "지도에 " + requested + " 가 아직 없다 → 제자리에서 72° 돌며 찾는다 (" + std::to_string(turn) + "/5)",
+            make({{"marker", requested}}));
+      (void)move_base(job, 0.0, 72.0);
+      (void)wait(job, 6.0);  // VLM 관찰 주기(5 s) 한 번은 지나야 새로 본 회수통이 마커가 된다
+      found = resolve();
+    }
+    if (!found) return {false, "지도 마커가 없다: " + requested + " (한 바퀴 돌며 찾았지만 못 봤다)", {}};
   }
   Outcome outcome;
   for (int attempt = 1; attempt <= 3; ++attempt) {

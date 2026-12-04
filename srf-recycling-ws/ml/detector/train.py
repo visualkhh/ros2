@@ -25,6 +25,10 @@ CLASSES = [
     "paper/choco_emong_190ml", "paper/matcha_emong_190ml", "obstacle/cardboard_box",
     # 회수통(바구니)과 그 안쪽 뒷벽의 AprilTag: 지도 마커 bin_<종류>·tag_<번호> 의 3D 상자를 투영한 bbox 가 정답이다
     "bin/can", "bin/pet", "bin/paper", "tag/30", "tag/31", "tag/32",
+    # 손목 D435 아래에 늘 보이는 그립퍼 (실사진 labeler 라벨로만 배운다, 시뮬 데이터에는 없다). 기존 인덱스를 지키려고 맨 뒤에 둔다
+    "obstacle/gripper",
+    # 찌그러진 종이팩 (실사진 labeler 라벨로만 배운다). 기존 인덱스를 지키려고 맨 뒤에 둔다
+    "paper/crushed_choco_emong_190ml", "paper/crushed_matcha_emong_190ml",
 ]
 MARKER_CLASS = {"bin": "bin/", "tag": "tag/"}  # 마커 이름 접두사 → 클래스 접두사 (bin_can → bin/can, tag_30 → tag/30)
 MIN_PIXELS = 6  # 마커 상자가 이보다 작으면 정답에서 뺀다 (태그는 멀면 아주 작다)

@@ -23,6 +23,8 @@ VLA_BATCH="${VLA_BATCH:-256}"
 VLA_LR="${VLA_LR:-1e-3}"
 VLA_VAL_RATIO="${VLA_VAL_RATIO:-0.1}"
 VLA_TEST_RATIO="${VLA_TEST_RATIO:-0.1}"
+# 특징 추출 프로세스 수. auto = 남은 GPU 메모리 / 1.8GB (1~4), GPU 가 없으면 1
+VLA_FEATURE_JOBS="${VLA_FEATURE_JOBS:-auto}"
 VLM_MODEL="${VLM_MODEL:-artifacts/ml/vlm/runs/$VERSION/merged}"
 V="${VLA_DATA:-artifacts/datasets/vla/$VERSION}"
 H="${VLA_OUT:-artifacts/ml/vla/runs/$VERSION}"
@@ -39,6 +41,7 @@ usage() {
   VLA_EPOCHS (기본 40) = $VLA_EPOCHS
   VLA_BATCH (기본 256) = $VLA_BATCH
   VLA_LR (기본 1e-3) = $VLA_LR
+  VLA_FEATURE_JOBS (기본 auto) = $VLA_FEATURE_JOBS   특징 추출 병렬 수 (auto: 남은 GPU 메모리 / 1.8GB, 1~4)
   VLA_VAL_RATIO (기본 0.1) = $VLA_VAL_RATIO
   VLA_TEST_RATIO (기본 0.1) = $VLA_TEST_RATIO
   VLA_DATA_JOBS (기본 2) = ${VLA_DATA_JOBS:-2}   데모 생성 프로세스 수
@@ -72,7 +75,19 @@ log() { echo "[train-vla $(date '+%m-%d %H:%M')] $*"; }
 
 # 2) VLM 특징 (회차 features.npz, 있으면 건너뛴다)
 log "VLA 특징 (VLM $VLM_MODEL, device=$VLA_DEVICE)"
-"$P" ml/vla/features.py "$V" --vlm "$VLM_MODEL" --device "$VLA_DEVICE"
+jobs="$VLA_FEATURE_JOBS"
+if [ "$jobs" = auto ]; then
+  free_mb="$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 || true)"
+  [[ "$free_mb" =~ ^[0-9]+$ ]] || free_mb=0
+  jobs=$(( ${free_mb:-0} / 1800 )); [ "$jobs" -lt 1 ] && jobs=1; [ "$jobs" -gt 4 ] && jobs=4
+fi
+log "특징 프로세스 $jobs 개 (--shard K/$jobs)"
+pids=()
+for ((k = 0; k < jobs; k++)); do
+  "$P" ml/vla/features.py "$V" --vlm "$VLM_MODEL" --device "$VLA_DEVICE" --shard "$k/$jobs" &
+  pids+=($!)
+done
+for pid in "${pids[@]}"; do wait "$pid"; done  # 하나라도 실패하면 set -e 로 멈춘다
 
 # 3) 헤드 학습
 if [ ! -f "$H/head.pt" ]; then

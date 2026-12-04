@@ -516,6 +516,39 @@ std::optional<srf::msgs::Vector3> Vlm::locate_on_ground(const srf::msgs::Image& 
   }
 }
 
+std::optional<srf::msgs::Vector3> Vlm::locate_by_scan(const srf::msgs::Image& color, const std::array<double, 4>& bbox,
+                                                      const std::vector<std::pair<double, double>>& points) {
+  constexpr double kPi = 3.14159265358979323846;
+  if (color.width == 0 || points.empty()) return std::nullopt;
+  const double cw = color.width;
+  const double fx = (cw * 0.5) / std::tan(camera_.color_hfov_deg * kPi / 360.0);
+  // 가장자리는 배경이 섞인다 → bbox 가운데 70 % 폭만
+  const double x0 = bbox[0] / 1000.0 * cw, x1 = bbox[2] / 1000.0 * cw, inset = (x1 - x0) * 0.15;
+  try {
+    const auto transform = tf_buffer_.lookup_transform("base_link", camera_.color_frame,
+                                                       color.header.stamp > 0.0 ? color.header.stamp - 0.05 : now());
+    const auto origin = srf::tfmath::apply(transform.transform, srf::msgs::Vector3{0, 0, 0});
+    const auto bearing = [&](double px) {
+      const auto tip = srf::tfmath::apply(transform.transform, srf::msgs::Vector3{(px - cw * 0.5) / fx, 0.0, 1.0});
+      return std::atan2(tip.y - origin.y, tip.x - origin.x);
+    };
+    const double a0 = bearing(x1 - inset), a1 = bearing(x0 + inset);  // 화면 오른쪽 = 로봇 오른쪽(음의 각)
+    const double lo = std::min(a0, a1), hi = std::max(a0, a1);
+    std::vector<double> ranges;
+    for (const auto& [x, y] : points) {
+      const double a = std::atan2(y - origin.y, x - origin.x), r = std::hypot(x - origin.x, y - origin.y);
+      if (a >= lo && a <= hi && r > 0.1 && r < 4.0) ranges.push_back(r);
+    }
+    if (ranges.size() < 2) return std::nullopt;
+    std::sort(ranges.begin(), ranges.end());
+    const double r = ranges[ranges.size() / 4] + 0.05;  // 앞면 (가까운 쪽 1/4) + 반 두께쯤
+    const double a = 0.5 * (lo + hi);
+    return srf::msgs::Vector3{origin.x + r * std::cos(a), origin.y + r * std::sin(a), camera_.floor_z + 0.10};
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+}
+
 bool Vlm::depth_mm_ok(const srf::msgs::Image& depth) const { return depth.encoding == "16UC1" && depth.width > 0 && depth.height > 0; }
 
 // blob=false: 솟은 덩어리 찾기를 건너뛰고 bbox 가운데 깊이만 쓴다 (매트처럼 평평한 것). half_width=false: 앞면 → 중심 보정을 뺀다 (매트)
@@ -829,7 +862,11 @@ srf::Json Vlm::detect(const srf::msgs::Image& image, bool with_fixtures) {
     object["label"] = item["label"].as_string();
     object["bbox"] = item["bbox"];
     const std::array<double, 4> bbox{box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()};
-    const auto base = locate(image, bbox);
+    const std::string category = object["category"].as_string();
+    // 상자·회수통은 라이다 높이까지 솟아 있다: Pi 바닥 투영(멀수록 크게 틀린다) 대신 그 방향의 라이다 거리
+    std::optional<srf::msgs::Vector3> base;
+    if (camera_.ground_plane && (category == "obstacle" || category == "bin")) base = locate_by_scan(image, bbox, scan_points);
+    if (!base) base = locate(image, bbox);
     if (!base) {
       ++dropped;  // 깊이로 확인 못 한 검출은 믿지 않는다
       continue;
@@ -906,11 +943,10 @@ srf::Json Vlm::fixtures(const srf::msgs::Image& image) {
   for (const auto& item : reply.as_array()) {
     const std::string name = item["name"].as_string();
     const auto& box = item["bbox"].as_array();
-    if ((name != "bin_can" && name != "bin_pet" && name != "bin_paper" && name != "work_mat") || !seen_names.insert(name).second) continue;
+    if ((name != "bin_can" && name != "bin_pet" && name != "bin_paper") || !seen_names.insert(name).second) continue;
     if (box.size() != 4 || !(box[2].as_double() > box[0].as_double()) || !(box[3].as_double() > box[1].as_double())) continue;
     const std::array<double, 4> bbox{box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()};
-    const bool mat = name == "work_mat";
-    const auto base = locate(image, bbox, !mat, !mat);  // 바구니(낮은 상자)는 솟은 덩어리 → 없으면 앞면 깊이, 매트는 바닥 깊이
+    const auto base = locate(image, bbox, true, true);  // 바구니(낮은 상자)는 솟은 덩어리 → 없으면 앞면 깊이
     if (!base) continue;
     srf::Json fixture = srf::Json::object();
     fixture["name"] = name;

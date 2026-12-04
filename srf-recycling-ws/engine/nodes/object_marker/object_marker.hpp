@@ -23,7 +23,7 @@ namespace srf_recycling_ws {
 //     · 같은 자리(merge_radius 안, 종류가 달라도)면 같은 물체 → 위치는 이번 관찰로 덮어쓰고 (camera/fov 가 없으면 이동 평균), 종류는 많이 본 쪽 (VLM 이 캔/기타/불명을 오가도 마커는 하나)
 //     · 새 자리면 새 마커 seen_<종류>_<번호>
 //     · 깊이는 쓰지 않는다. 마커를 만들고 갱신하고 지우는 것은 VLM 이 본 카메라(Pi)의 검출뿐이다 (아래 화각 콘 동기화).
-//   vlm/objects 의 fixtures (바구니 bin_can·bin_pet·bin_paper, 매트 work_mat) 도 같은 이름의 마커 + <이름>_approach 접근 자세로 유지한다
+//   vlm/objects 의 fixtures (바구니 bin_can·bin_pet·bin_paper) 도 같은 이름의 마커 + <이름>_approach 접근 자세로 유지한다
 //     (kind drop/pick, owner=object_marker, dynamic=true). 자리가 바뀌면 따라가고, 지도에 원래 있던 같은 이름 마커는 건드리지 않는다.
 //     시설은 고정이라 사라졌다고 지우지 않는다 (자리가 바뀌면 같은 이름 마커가 따라간다).
 //   지도를 불러오면 그 안의 내 (owner=object_marker) dynamic 마커를 이어받는다. 옛날에 본 것이라 오늘은 달라져 있을 수 있으니, 그 공간이 화각 콘에
@@ -59,7 +59,7 @@ class ObjectMarkers final : public srf::Node {
     int count = 0;
     int missed = 0;  // VLM 이 시야(콘) 안에서 못 잡은 연속 횟수
     double created = 0.0;
-    std::string fixture;  // 바구니·매트 (이름이 정해진 고정 시설)면 "bin"/"mat", 물체면 빈 문자열
+    std::string fixture;  // 바구니 (이름이 정해진 고정 시설)면 "bin", 물체면 빈 문자열
     double ax = 0.0, ay = 0.0, ayaw = 0.0;  // 시설 앞 접근 자세 (map)
   };
 

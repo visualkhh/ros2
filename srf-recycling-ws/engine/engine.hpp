@@ -79,6 +79,8 @@ struct EngineOptions {
   bool slam = false;
   bool enable_moveit = true;
   bool enable_map = true;
+  bool enable_nav2 = true;   // Nav2/costmap/planner/controller/explorer
+  bool enable_collision_monitor = true;  // 텔레옵/주행 cmd_vel 충돌 감시
   bool enable_rl = true;
   bool enable_arm = true;
   bool enable_status = true;

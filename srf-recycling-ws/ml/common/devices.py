@@ -73,7 +73,9 @@ def ort_providers(device="auto"):
                 providers.append(provider)
     if "CPUExecutionProvider" not in providers:
         providers.append("CPUExecutionProvider")
-    return providers
+    # 기본(kNextPowerOfTwo + cuDNN EXHAUSTIVE)은 KV 캐시처럼 매 스텝 크기가 바뀌면 VRAM 을 2 배씩 미리 잡아 둔다 → 다른 서버(Ollama)가 못 올라온다
+    cuda = {"arena_extend_strategy": "kSameAsRequested", "cudnn_conv_algo_search": "HEURISTIC"}
+    return [(p, cuda) if p == "CUDAExecutionProvider" else p for p in providers]
 
 
 def session_options(threads=0, spin=True):
