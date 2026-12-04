@@ -55,6 +55,7 @@ srf::Json build_tasks() {
                  {{"캔 분리수거해", R"([{"task":"sort","target":"can"}])"},
                   {"페트병 정리해", R"([{"task":"sort","target":"pet"}])"},
                   {"전부 분리수거해", R"([{"task":"sort","target":"all"}])"},
+                  {"분리수거해", R"([{"task":"sort","target":"all"}])"},  // 종류를 말하지 않으면 전부
                   {"앞에 있는 캔을 주워 분리수거해", R"([{"task":"sort","target":"can"}])"},
                   {"분리수거하다가 통이 꽉 차면 치워 달라고 요청해",
                    R"([{"task":"sort","target":"all","when_bin_full":"request_empty"}])"}}));

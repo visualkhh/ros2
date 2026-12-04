@@ -85,6 +85,12 @@ SRF_TEST(ai_rule_sort_cycle) {
   obs["objects"] = J(R"([{"category":"can","bbox":[0,0,10,500],"base_xyz":[0.5,0.0,0.03]}])");
   CHECK_EQ(std::string("look"), first_step(rule_steps(task, srf::Json::array(), obs)));
   CHECK_EQ(std::string("drive"), first_step(rule_steps(task, J(R"([{"step":{"step":"look","pose":"floor"},"ok":true}])"), obs)));
+  // 지금 영상엔 없고 지도에 기억된 것: 멀면 다가가고, 팔 닿는 데서도 안 보이면 집지 않고 다시 본다
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,0,0],"base_xyz":[1.0,0.0,0.03],"camera":"map"}])");
+  CHECK_EQ(std::string("drive"), first_step(rule_steps(task, srf::Json::array(), obs)));
+  obs["objects"] = J(R"([{"category":"can","bbox":[0,0,0,0],"base_xyz":[0.2,0.0,0.03],"camera":"map"}])");
+  CHECK_EQ(std::string("look"), first_step(rule_steps(task, srf::Json::array(), obs)));
+  CHECK_EQ(std::string("wait"), first_step(rule_steps(task, J(R"([{"step":{"step":"look","pose":"floor"},"ok":true}])"), obs)));
   obs["objects"] = J(R"([{"category":"can","bbox":[0,400,10,600],"base_xyz":[0.5,0.0,0.03],"camera":"RealSense"}])");
   CHECK_EQ(std::string("drive"), first_step(rule_steps(task, srf::Json::array(), obs)));
   // 손목 화면 아래쪽에 있으면 다가가기 전에 손목을 숙여 가운데로 (계속 보며 간다)
@@ -126,6 +132,7 @@ SRF_TEST(ai_rule_sort_absent_bin_full_and_retries) {
   // 없으면 두 번 다시 보고 끝
   CHECK_EQ(std::string("wait"), first_step(rule_steps(task, srf::Json::array(), obs)));
   const srf::Json looked = J(R"([{"step":{"step":"wait","seconds":0.5,"reason":"look_again"},"ok":true},
+                                 {"step":{"step":"wait","seconds":0.5,"reason":"look_again"},"ok":true},
                                  {"step":{"step":"wait","seconds":0.5,"reason":"look_again"},"ok":true}])");
   const srf::Json& went = looked;
   srf::Json steps = rule_steps(task, went, obs);
@@ -138,6 +145,7 @@ SRF_TEST(ai_rule_sort_absent_bin_full_and_retries) {
     turned.push(J(R"({"step":{"step":"turn","degrees":72},"ok":true})"));
     turned.push(looked.as_array()[0]);
     turned.push(looked.as_array()[1]);
+    turned.push(looked.as_array()[2]);
   }
   steps = rule_steps(task, turned, obs);
   CHECK_EQ(std::string("absent"), steps.as_array()[0]["reason"].as_string());

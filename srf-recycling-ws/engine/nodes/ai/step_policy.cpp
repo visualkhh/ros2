@@ -18,7 +18,12 @@ namespace {
 bool better_target(const srf::Json& a, const srf::Json& b) {
   const bool a_lidar = a["lidar"].as_bool(false), b_lidar = b["lidar"].as_bool(false);
   if (a_lidar != b_lidar) return a_lidar;
-  return a["bbox"].as_array()[3].as_double() > b["bbox"].as_array()[3].as_double();
+  const double ab = a["bbox"].as_array()[3].as_double(), bb = b["bbox"].as_array()[3].as_double();
+  if (ab != bb) return ab > bb;
+  const auto& ax = a["base_xyz"].as_array();  // 같으면 (지도 기억은 bbox 가 없다) 가까운 것
+  const auto& bx = b["base_xyz"].as_array();
+  if (ax.size() != 3 || bx.size() != 3) return false;
+  return std::hypot(ax[0].as_double(), ax[1].as_double()) < std::hypot(bx[0].as_double(), bx[1].as_double());
 }
 
 
@@ -133,7 +138,7 @@ srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf:
     if (best == nullptr || better_target(o, *best)) best = &o;
   }
   if (best == nullptr) {
-    if (trailing_looks(history) < 2) return one(make({{"step", "wait"}, {"seconds", 0.5}, {"reason", "look_again"}}));
+    if (trailing_looks(history) < 3) return one(make({{"step", "wait"}, {"seconds", 0.5}, {"reason", "look_again"}}));  // 검출이 프레임마다 들쭉날쭉
     // 시야 밖일 수 있다: 제자리에서 돌며 다섯 방향 (0 → +72 → +144 → -72 → -144) 을 보고 나서야 "없다".
     // 한쪽으로만 돌면 유선 전원 선이 꼬인다: 좌우로 번갈아 (한쪽 최대 144°)
     const int turns = trailing_turns(history);
@@ -168,9 +173,17 @@ srf::Json sort_steps(const srf::Json& task, const srf::Json& history, const srf:
   // 낮은 Pi 카메라로만 보이는데 가까워졌다: 팔을 내려 손목 RealSense 로 바닥을 본다 (가까이 붙으면 Pi 화면 아래로 빠지고, 깊이로 정확히 집는다)
   bool looked = false;
   for (const auto& h : history.as_array()) looked = looked || (h["step"]["step"].as_string() == "look" && h["ok"].as_bool());
-  if (!(*best).contains("camera") && distance > kPickReach && distance < kLookRange && !looked) return one(make({{"step", "look"}, {"pose", "floor"}}));
+  const std::string seen_by = (*best)["camera"].as_string();  // "": Pi 영상, "map": 기억 (지금 영상엔 없다), 그 밖: 손목 카메라
+  if (seen_by.empty() || seen_by == "map") {
+    if (distance > (seen_by == "map" ? 0.0 : kPickReach) && distance < kLookRange && !looked) return one(make({{"step", "look"}, {"pose", "floor"}}));
+  }
+  // 기억만 있고 팔 닿는 데까지 왔는데 영상엔 안 보인다: 집지 않고 다시 본다 (기억 위치는 수 cm~20 cm 어긋난다)
+  if (seen_by == "map" && distance <= kPickReach) {
+    if (trailing_looks(history) < 3) return one(make({{"step", "wait"}, {"seconds", 0.5}, {"reason", "look_again"}}));
+    return one(make({{"step", "done"}, {"reason", "absent"}}));
+  }
   // 손목 카메라로 잡은 물체: 다가가는 동안 화면 가운데에 두게 손목(joint4)을 숙인다/든다 (화면 아래 = 더 숙인다). 놓치지 않고 계속 본다
-  if ((*best).contains("camera") && distance > kPickReach) {
+  if (!seen_by.empty() && seen_by != "map" && distance > kPickReach) {
     const double v = (box[1].as_double() + box[3].as_double()) / 2000.0;  // 0 위 ~ 1 아래
     if (std::abs(v - 0.5) > 0.2) return one(make({{"step", "look"}, {"pose", "tilt"}, {"degrees", std::round((v - 0.5) * kWristVfovDeg)}}));
   }

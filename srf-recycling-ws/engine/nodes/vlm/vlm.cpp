@@ -727,6 +727,40 @@ srf::Json Vlm::wrist_objects() {
   return out;
 }
 
+// 이번 영상에 집을 물체가 없으면 지도에 기억된 물체 (object_marker 의 seen_*: 여러 번 본 것을 합친 위치) 를 넣는다.
+// 검출은 같은 장면에서도 됐다 안 됐다 한다: 한 번 안 보였다고 떠나지 않고 그 자리로 다가가 (가까우면 손목 카메라로) 다시 본다.
+srf::Json Vlm::with_memory(srf::Json objects) {
+  for (const auto& o : objects.as_array()) {
+    const std::string c = o["category"].as_string();
+    if (c == "can" || c == "pet" || c == "paper") return objects;
+  }
+  srf::msgs::MapMarkers markers;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    markers = markers_;
+  }
+  try {
+    const auto t = tf_buffer_.lookup_transform("base_link", "map", now());
+    for (const auto& m : markers.markers) {
+      const std::string category = srf::nodes::marker_property(m.properties, "category").value_or("");
+      if (m.kind != "dynamic" || (category != "can" && category != "pet" && category != "paper")) continue;
+      const auto p = srf::tfmath::apply(t.transform, m.pose.position);
+      if (std::hypot(p.x, p.y) > 2.5) continue;
+      srf::Json object = srf::Json::object();
+      object["category"] = category;
+      object["label"] = m.name;
+      object["bbox"] = srf::Json::parse("[0,0,0,0]").value_or(srf::Json());
+      object["camera"] = "map";  // 영상이 아니라 기억: 방향·거리만 쓴다 (손목 기울이기·집기에는 안 쓴다)
+      object["base_xyz"].push(p.x);
+      object["base_xyz"].push(p.y);
+      object["base_xyz"].push(p.z);
+      objects.push(std::move(object));
+    }
+  } catch (const std::exception&) {
+  }
+  return objects;
+}
+
 srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
   const srf::Json goal = srf::Json::parse(request.data).value_or(srf::Json::object());
   const srf::Json& task = goal["task"];
@@ -763,6 +797,7 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
               srf::Json with_objects = obs;
               with_objects["objects"] = seen["objects"];
               if (srf::Json wrist = wrist_objects(); !wrist.as_array().empty()) with_objects["objects"] = std::move(wrist);  // 가까이는 손목 카메라
+              with_objects["objects"] = with_memory(with_objects["objects"]);
               const srf::Json by_rule = ai::rule_steps(task, history, with_objects);
               const std::string rule_first = by_rule.as_array().front()["step"].as_string();
               if (first == "pick" && rule_first == "pick") {
@@ -798,6 +833,7 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
     }
     obs["objects"] = seen["objects"];
     if (srf::Json wrist = wrist_objects(); !wrist.as_array().empty()) obs["objects"] = std::move(wrist);  // 가까이는 손목 카메라
+    obs["objects"] = with_memory(obs["objects"]);
     steps = ai::rule_steps(task, history, obs);
   }
   // 첫 step 이 pick 이면 bbox 안 깊이 → base_link 3D
@@ -809,7 +845,7 @@ srf::msgs::String Vlm::handle_step(const srf::msgs::String& request) {
     if (i == 0 && s["step"].as_string() == "pick" && box.size() == 4) {
       bool from_wrist = false;  // 손목 카메라에서 고른 물체면 bbox 가 그 영상 기준이다: 이미 구한 3D 를 쓴다
       for (const auto& o : obs["objects"].as_array()) {
-        if (!from_wrist && o.contains("camera") && o["bbox"].dump() == readonly["bbox"].dump() && o["base_xyz"].as_array().size() == 3) {
+        if (!from_wrist && o.contains("camera") && o["camera"].as_string() != "map" && o["bbox"].dump() == readonly["bbox"].dump() && o["base_xyz"].as_array().size() == 3) {
           s["target_xyz"] = o["base_xyz"];
           from_wrist = true;
         }

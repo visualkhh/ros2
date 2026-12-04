@@ -138,6 +138,7 @@ class Vlm final : public srf::Node {
   std::optional<srf::msgs::Vector3> locate_depth(const srf::msgs::Image& color, const std::array<double, 4>& bbox, bool blob, bool half_width,
                                                  const std::string& frame, double color_hfov_deg);
   srf::Json wrist_objects();
+  srf::Json with_memory(srf::Json objects);
   std::optional<srf::msgs::Vector3> locate(const srf::msgs::Image& color, const std::array<double, 4>& bbox, bool blob = true,
                                                 bool half_width = true);
   void status(const std::string& stage, srf::Json fields);
