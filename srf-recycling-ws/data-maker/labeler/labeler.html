@@ -46,6 +46,7 @@
   .boxRow .sw { width:10px; height:10px; border-radius:2px; flex:none; }
   .boxRow select { flex:1; min-width:0; font-size:11px; padding:2px; }
   .boxRow button { padding:1px 6px; }
+  .boxRow button.axis { min-width:44px; color:#ff6bd6; }
   #ctxMenu { position:fixed; z-index:10; background:#111823; border:1px solid #31425a; border-radius:6px; padding:3px 0; box-shadow:0 6px 20px rgba(0,0,0,.5); font-size:12px; max-height:80vh; overflow:auto; }
   #ctxMenu div { padding:4px 12px 4px 8px; cursor:pointer; white-space:nowrap; display:flex; gap:6px; align-items:center; }
   #ctxMenu div:hover { background:#24344a; }
@@ -174,6 +175,7 @@
       <b>Tab</b> 다음 박스 선택 · <b>Shift+화살표</b> 박스 1px 이동<br>
       <b>A</b> 자동 · <b>Shift+A</b> 미라벨·미검수 전체 자동 · <b>R</b> SAM · <b>S</b> 저장 · <b>Del</b> 삭제<br>
       <b>←/→</b> 이전/다음 사진<br>
+      <b>L</b> 누움/서 있음 · <b>[ / ]</b> 긴 축 ∓5° · <b>Shift+L</b> 각도 지움 · <b>분홍 끝점</b> 끌어 돌리기<br>
       <b>휠</b> 확대/축소 · <b>가운데 버튼·Space+드래그</b> 이동 · <b>F</b> 원래 크기<br>
       <span>점: <span style="color:var(--good)">●</span> 검수 <span style="color:var(--warn)">●</span> 자동(미검수) <span style="color:#3a4658">●</span> 없음</span><br>
       <span>많이 가림: 학습에서 뺀다 (visible_ratio 0.2 &lt; 0.3)</span>
@@ -539,6 +541,53 @@ function viewBox(box) {
   return [(x0 - state.panX) * k, (y0 - state.panY) * k, (x1 - state.panX) * k, (y1 - state.panY) * k];
 }
 
+// 방향: lying(누움) + axis_deg(화면 속 긴 축, 화면 +x 에서 아래로 +, (-90, 90]). 서 있거나 모르면 null.
+const AXIS_COLOR = "#ff6bd6";
+function normAxis(deg) {
+  const a = ((deg % 180) + 180) % 180;
+  return Math.round((a > 90 ? a - 180 : a) * 10) / 10;
+}
+function boxLongAxis(box) { return box.bbox[2] - box.bbox[0] >= box.bbox[3] - box.bbox[1] ? 0 : 90; }  // 손으로 누일 때 시작 각도
+// 선택 박스 긴 축 끝 손잡이 (화면 px). 박스 모서리 핸들과 겹치지 않게 대각선 절반보다 짧게.
+function axisHandle(index) {
+  const box = state.boxes[index];
+  if (!box || box.axis_deg == null) return null;
+  const [x0, y0, x1, y1] = viewBox(box.bbox);
+  const r = Math.max(18, 0.35 * Math.hypot(x1 - x0, y1 - y0));
+  const a = box.axis_deg * Math.PI / 180;
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  return { cx, cy, x: cx + r * Math.cos(a), y: cy + r * Math.sin(a), bx: cx - r * Math.cos(a), by: cy - r * Math.sin(a) };
+}
+function setLying(index, lying) {
+  const box = state.boxes[index];
+  if (!box) return;
+  pushUndo();
+  box.lying = lying;
+  box.axis_deg = lying ? (box.axis_deg != null ? box.axis_deg : boxLongAxis(box)) : null;
+  markDirty();
+  draw();
+  showStatus(lying ? `누움 · 긴 축 ${box.axis_deg}° — 분홍 끝점을 끌거나 [ ] 로 돌린다` : "서 있음 (방향 없음)");
+}
+function rotateAxis(index, delta) {
+  const box = state.boxes[index];
+  if (!box) return;
+  pushUndo();
+  box.lying = true;
+  box.axis_deg = normAxis((box.axis_deg != null ? box.axis_deg : boxLongAxis(box)) + delta);
+  markDirty();
+  draw();
+}
+function clearAxis(index) {  // 누움은 두고 각도만 모름으로
+  const box = state.boxes[index];
+  if (!box || box.axis_deg == null) return;
+  pushUndo();
+  box.axis_deg = null;
+  markDirty();
+  draw();
+  showStatus("각도 지움 (누움 · 방향 모름)");
+}
+function axisText(box) { return box.lying ? (box.axis_deg != null ? `${Math.round(box.axis_deg)}°` : "누움") : "서"; }
+
 function colorFor(variant) {
   let hash = 0;
   for (const character of String(variant)) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
@@ -585,7 +634,14 @@ function draw(panel = true) {
     if (box.visible_ratio != null && box.visible_ratio < 0.3) {  // 학습에서 빠지는 박스
       ctx.setLineDash([3, 3]); ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)); ctx.setLineDash([]);
     }
-    const label = `${index + 1}. ${shortVariant(box.variant)}` + (typeof box.score === "number" ? ` ${box.score.toFixed(2)}` : "") + (lowScore ? " ?" : "");
+    const axis = axisHandle(index);
+    if (axis) {
+      ctx.strokeStyle = AXIS_COLOR;
+      ctx.lineWidth = selected ? 2.5 : 1.8;
+      ctx.beginPath(); ctx.moveTo(axis.bx, axis.by); ctx.lineTo(axis.x, axis.y); ctx.stroke();
+      if (selected) { ctx.fillStyle = AXIS_COLOR; ctx.beginPath(); ctx.arc(axis.x, axis.y, 5, 0, 2 * Math.PI); ctx.fill(); }
+    }
+    const label = `${index + 1}. ${shortVariant(box.variant)}` + (typeof box.score === "number" ? ` ${box.score.toFixed(2)}` : "") + (lowScore ? " ?" : "") + (box.lying ? ` ∠${axisText(box)}` : "");
     ctx.font = "12px -apple-system, 'Apple SD Gothic Neo', sans-serif";
     const textWidth = ctx.measureText(label).width;
     const textY = Math.max(12, y0 - 4);
@@ -686,6 +742,12 @@ canvas.addEventListener("mousedown", (event) => {
   const p = point(event);
   const imagePoint = toImage(p);
   if (state.selected >= 0) {
+    const axis = axisHandle(state.selected);
+    if (axis && Math.hypot(p.x - axis.x, p.y - axis.y) <= 8) {
+      pushUndo();
+      state.drag = { mode: "rotate" };
+      return;
+    }
     const handle = handleAt(p, state.selected);
     if (handle >= 0) {
       pushUndo();
@@ -730,6 +792,15 @@ canvas.addEventListener("mousemove", (event) => {
     state.boxes[state.selected].bbox = clampBBox([x0 + dx, y0 + dy, x1 + dx, y1 + dy]);
     markDirty();
     draw(false);
+  } else if (state.drag.mode === "rotate") {
+    const box = state.boxes[state.selected];
+    const p = point(event);
+    const axis = axisHandle(state.selected);
+    box.axis_deg = normAxis(Math.atan2(p.y - axis.cy, p.x - axis.cx) * 180 / Math.PI);
+    box.lying = true;
+    markDirty();
+    draw();
+    showStatus(`긴 축 ${box.axis_deg}°`);
   } else if (state.drag.mode === "resize") {
     const [x0, y0, x1, y1] = state.drag.original;
     let next;
@@ -873,6 +944,8 @@ async function saveLabel(silent = false, reviewed = statusOf(state.currentKey) =
     visible: box.visible !== false,
     visible_ratio: box.visible_ratio == null ? 1.0 : box.visible_ratio,
     ...(typeof box.score === "number" ? { score: box.score } : {}),
+    lying: !!box.lying,
+    axis_deg: box.lying && box.axis_deg != null ? box.axis_deg : null,
   }));
   const data = await api("/api/label", {
     method: "POST",
@@ -978,9 +1051,11 @@ async function refineSelected() {
     pushUndo();
     box.bbox = data.bbox;
     if (typeof data.score === "number") box.score = data.score;
+    if (typeof data.lying === "boolean") { box.lying = data.lying; box.axis_deg = data.axis_deg; }  // 마스크가 없으면 방향은 그대로
     markDirty();
     draw();
-    showStatus(`SAM ${data.kind} · ${data.elapsed_ms}ms · ${data.bbox.map((v) => Math.round(v)).join(",")}`, "good");
+    showStatus(`SAM ${data.kind} · ${data.elapsed_ms}ms · ${data.bbox.map((v) => Math.round(v)).join(",")}` +
+      (typeof data.lying === "boolean" ? ` · ${data.lying ? `누움 ${data.axis_deg}°` : "서 있음"} (길쭉함 ${data.elongation})` : ""), "good");
   } catch (error) { fail(error); }
   finally { setBusy(false); }
 }
@@ -1120,11 +1195,21 @@ function renderBoxes() {
       markDirty();
       draw();
     });
+    const axis = document.createElement("button");
+    axis.className = "axis";
+    axis.textContent = axisText(box);
+    axis.title = "누움/서 있음 (L) — 누우면 분홍 선 끝을 끌거나 [ ] 로 긴 축을 돌린다";
+    axis.addEventListener("click", (event) => { event.stopPropagation(); state.selected = index; setLying(index, !box.lying); });
+    const clear = document.createElement("button");
+    clear.textContent = "∅";
+    clear.title = "각도 지움 (Shift+L) — 누움은 두고 방향 모름";
+    clear.hidden = box.axis_deg == null;
+    clear.addEventListener("click", (event) => { event.stopPropagation(); state.selected = index; clearAxis(index); });
     const del = document.createElement("button");
     del.textContent = "✕";
     del.title = "삭제";
     del.addEventListener("click", (event) => { event.stopPropagation(); state.selected = index; deleteSelected(); });
-    row.append(swatch, `${index + 1}`, select, hidden, del);
+    row.append(swatch, `${index + 1}`, select, hidden, axis, clear, del);
     row.addEventListener("click", (event) => {
       if (event.target.tagName !== "SELECT") document.activeElement.blur();
       state.selected = index; updateClassSelect(); draw();
@@ -1257,6 +1342,14 @@ document.addEventListener("keydown", (event) => {
   else if (letter === "s") { event.preventDefault(); saveLabel(false, true).catch(fail); }
   else if (letter === "a") { event.preventDefault(); if (state.busy) return; if (event.shiftKey) autoAll(); else autoLabel(false, false); }
   else if (letter === "r") { event.preventDefault(); refineSelected().catch(fail); }
+  else if (letter === "l" && state.selected >= 0) {
+    event.preventDefault();
+    if (event.shiftKey) clearAxis(state.selected); else setLying(state.selected, !state.boxes[state.selected].lying);
+  }
+  else if ((event.code === "BracketLeft" || event.code === "BracketRight") && state.selected >= 0 && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    rotateAxis(state.selected, event.code === "BracketLeft" ? -5 : 5);
+  }
   else if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); deleteSelected(); }
   else if (event.key === "Escape") { closeMenu(); state.selected = -1; draw(); }
   else if (letter === "f") { event.preventDefault(); state.zoom = 1; state.panX = 0; state.panY = 0; draw(false); showStatus("원래 크기"); }

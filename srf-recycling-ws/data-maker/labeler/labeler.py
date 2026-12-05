@@ -7,11 +7,13 @@
 
 - data-maker 세션 폴더(artifacts/data-maker/session_...)를 고르면 rs_color/pi_color 사진을 읽는다.
 - 처음 보는 사진은 Grounding DINO 또는 YOLO가 bbox 초안을 잡고, 사람이 박스를 고치고 클래스를 바꾼다.
-- 선택한 박스는 SAM2(없으면 SAM1)로 마스크를 뽑아 bbox를 다듬을 수 있다.
+- 선택한 박스는 SAM2(없으면 SAM1)로 마스크를 뽑아 bbox를 다듬고, 마스크 PCA 로 누움·긴 축 방향(axis_deg)도 채운다.
 - 저장: <세션>/labels.jsonl  (ml/detector/train.py 가 그대로 읽는 형식)
     {"image":"01_forward/rs_color/0001.jpg","width":640,"height":480,
      "objects":[{"category":"can","variant":"can/coca_cola_250ml","bbox":[x0,y0,x1,y1],
-                 "visible":true,"visible_ratio":1.0,"score":0.42}]}
+                 "visible":true,"visible_ratio":1.0,"score":0.42,
+                 "lying":true,"axis_deg":30.0}]}
+  lying = 바닥에 누움(방향이 뜻이 있다) / axis_deg = 화면 속 긴 축, 화면 +x 에서 +y(아래)로 도, (-90, 90]. 서 있거나 모르면 null.
 
 모델은 처음 사용할 때 내려받는다. 장치는 CUDA → MPS → CPU 순서로 내려간다.
 브라우저는 표준 라이브러리 http.server 로만 띄운다.
@@ -21,6 +23,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import math
 import mimetypes
 import os
 import re
@@ -322,6 +325,30 @@ def clamp_box(bbox, width: int, height: int):
     return [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)]
 
 
+def norm_axis(deg: float) -> float:
+    """축 방향(앞뒤 구분 없음) → (-90, 90] 도."""
+    deg = float(deg) % 180.0
+    return round(deg - 180.0 if deg > 90.0 else deg, 1)
+
+
+ELONGATION_LYING = 1.6  # 마스크 긴 축/짧은 축(표준편차 비) 이 이 이상이면 누워 있다고 본다
+
+
+def mask_axis(mask) -> dict | None:
+    """SAM 마스크 픽셀 좌표의 PCA → {"lying", "axis_deg", "elongation"}. 픽셀이 너무 적으면 None (추측하지 않는다).
+    axis_deg 는 큰 고유벡터 방향 (화면 +x 에서 +y(아래)로, (-90, 90])."""
+    import numpy as np
+    ys, xs = np.nonzero(np.asarray(mask) > 0.5)
+    if len(xs) < 20:
+        return None
+    values, vectors = np.linalg.eigh(np.cov(np.stack([xs, ys]).astype(np.float64)))  # 오름차순
+    elongation = float(np.sqrt(values[1] / max(values[0], 1e-9)))
+    if elongation < ELONGATION_LYING:
+        return {"lying": False, "axis_deg": None, "elongation": round(elongation, 2)}
+    vx, vy = vectors[:, 1]
+    return {"lying": True, "axis_deg": norm_axis(np.degrees(np.arctan2(vy, vx))), "elongation": round(elongation, 2)}
+
+
 def normalize_objects(objects, classes: list[str], width: int, height: int) -> list[dict]:
     out = []
     for item in objects if isinstance(objects, list) else []:
@@ -333,6 +360,10 @@ def normalize_objects(objects, classes: list[str], width: int, height: int) -> l
         bbox = clamp_box(item.get("bbox"), width, height)
         if bbox is None:
             continue
+        # 옛 라벨(필드 없음)은 서 있음·모름. 서 있으면 방향은 뜻이 없어 null.
+        lying = bool(item.get("lying", False))
+        axis = item.get("axis_deg")
+        axis = norm_axis(axis) if lying and isinstance(axis, (int, float)) and math.isfinite(axis) else None
         out.append(
             {
                 "category": variant.split("/", 1)[0],
@@ -341,6 +372,8 @@ def normalize_objects(objects, classes: list[str], width: int, height: int) -> l
                 "visible": bool(item.get("visible", True)),
                 "visible_ratio": float(item.get("visible_ratio", 1.0) or 1.0),
                 **({"score": round(float(item["score"]), 4)} if isinstance(item.get("score"), (int, float)) else {}),
+                "lying": lying,
+                "axis_deg": axis,
             }
         )
     return out
@@ -777,7 +810,7 @@ class SamRefiner:
         self.checkpoint = checkpoint
         self.error = ""
 
-    def refine(self, image: Image.Image, bbox: list[float]) -> tuple[list[float], float]:
+    def refine(self, image: Image.Image, bbox: list[float]) -> tuple[list[float], float, dict | None]:
         import numpy as np
         with self.lock:
             try:
@@ -800,7 +833,7 @@ class SamRefiner:
             )
             if refined is None:
                 raise RuntimeError("SAM 마스크가 너무 작다")
-            return refined, float(scores[0] if len(scores) else 0.0)
+            return refined, float(scores[0] if len(scores) else 0.0), mask_axis(mask)
 
 
 class LabelerModels:
@@ -1072,7 +1105,7 @@ class Handler(BaseHTTPRequestHandler):
                 started = time.time()
                 with Image.open(image_path) as image:
                     rgb = image.convert("RGB")
-                    refined, score = self.server.models.sam.refine(rgb, [float(v) for v in bbox])
+                    refined, score, axis = self.server.models.sam.refine(rgb, [float(v) for v in bbox])
                     width, height = image.size
                 self._send_json(
                     {
@@ -1082,6 +1115,7 @@ class Handler(BaseHTTPRequestHandler):
                         "width": width,
                         "height": height,
                         "kind": self.server.models.sam.kind,
+                        **(axis or {}),  # lying·axis_deg·elongation (마스크 PCA). 없으면 UI 가 방향을 건드리지 않는다
                         "elapsed_ms": round((time.time() - started) * 1000.0),
                     }
                 )
