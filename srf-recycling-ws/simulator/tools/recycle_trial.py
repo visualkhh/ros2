@@ -7,6 +7,10 @@ pick: 장면을 비우고 (물품·박스 없음) 로봇 앞 distance m 에 물�
       "<종류> 분리수거해" 를 보내고, 진실값(recycling/truth)에서 그 물품이 held 가 되면 성공 (그 자리에서 미션을 멈춘다).
 결과: 경우마다 성공/실패와 recycler 의 마지막 단계·사유, 끝에 성공률.
 
+deliver: 물품 하나를 놓고 미션을 끝까지 — 맞는 회수통 안에 들어갔나.
+mission: 무작위 장면 (--seed, --items 개, 박스 포함) 에서 종류마다 "<종류> 분리수거해" 를 차례로 —
+         그 종류가 다 맞는 회수통에 들어갔나 · 출발 자리로 돌아왔나 · 감점.
+
 서비스·토픽은 srf 명령줄 도구 (srf service call · srf topic echo), 미션은 웹 viz RPC (recycle/start|stop) 로 부른다.
 """
 import argparse
@@ -180,9 +184,64 @@ def trial_deliver(viz, category, distance, yaw, lying, limit=600.0):
     return item, status, after["collisions"] - before["collisions"], time.time() - started
 
 
+SIM_LOG = Path("/tmp/srf_recycling_ws_simulator.log")
+
+
+def trial_mission(viz, seed, items, categories, scene, obstacles, log_dir, limit=1800.0):
+    call("recycling/reset", {"seed": seed, "scene": scene, "target": "none", "items": items, "obstacles": obstacles})
+    time.sleep(2.0)
+    truth = latest("recycling/truth")
+    print(f"장면 seed {seed} {scene} · 물품 {' '.join(i['category'] for i in truth['items'])} · 박스 {len(truth['obstacles'])}", flush=True)
+    ok_all = True
+    for category in categories:
+        log_from = SIM_LOG.stat().st_size if SIM_LOG.exists() else 0
+        truth = latest("recycling/truth")
+        start, before = truth["robot"], truth["summary"]
+        try:
+            old_goal = latest("recycle/status", 3.0).get("goal_id")
+        except TimeoutError:
+            old_goal = None
+        viz.rpc("recycle/start", {"text": KOREAN[category] + " 분리수거해"})
+        started = time.time()
+        status = {}
+        while time.time() - started < limit:
+            time.sleep(2.0)
+            try:
+                status = latest("recycle/status", 3.0)
+            except TimeoutError:
+                pass
+            if status.get("goal_id") != old_goal and status.get("state") in ("done", "failed", "stopped"):
+                break
+        viz.rpc("recycle/stop", {})
+        time.sleep(2.0)
+        truth = latest("recycling/truth")
+        mine = [i for i in truth["items"] if i["category"] == category]
+        good = sum(1 for i in mine if i["state"] == "bin" and i.get("correct"))
+        r = truth["robot"]
+        home = math.hypot(r["x"] - start["x"], r["y"] - start["y"])
+        hits = truth["summary"]["collisions"] - before["collisions"]
+        if log_dir:  # 이번 미션 동안의 시뮬레이터 로그만 따로 (하나씩 면밀히 본다)
+            Path(log_dir).mkdir(parents=True, exist_ok=True)
+            with open(SIM_LOG, "rb") as f:
+                f.seek(log_from)
+                (Path(log_dir) / f"seed{seed}_box{obstacles}_{category}.log").write_bytes(f.read())
+        done = good == len(mine) and home < 0.25
+        ok_all = ok_all and done
+        print(f"{'성공' if done else '실패'}  {category:5s} 넣음 {good}/{len(mine)}  "
+              f"{' '.join(i['state'] + ('(' + str(i.get('bin')) + ')' if i.get('bin') else '') for i in mine)}  "
+              f"복귀 {home:.2f} m  감점 {hits}  {time.time() - started:4.0f}s  · {status.get('state')}/{status.get('phase', '-')}: {status.get('detail', '')}",
+              flush=True)
+    return ok_all
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=["pick", "deliver"])
+    parser.add_argument("what", choices=["pick", "deliver", "mission"])
+    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--items", type=int, default=3)
+    parser.add_argument("--scene", default="normal")
+    parser.add_argument("--obstacles", type=int, default=0, help="박스 수 (-1 = seed 로 1~3)")
+    parser.add_argument("--log-dir", default="")
     parser.add_argument("--distance", type=float, default=0.45)
     parser.add_argument("--categories", default="can,pet,paper")
     parser.add_argument("--repeat", type=int, default=1)
@@ -190,6 +249,10 @@ def main():
     global FREE
     FREE = load_map()
     viz = Viz()
+    if args.what == "mission":
+        results = [trial_mission(viz, args.seed + k, args.items, args.categories.split(","), args.scene, args.obstacles, args.log_dir) for k in range(args.repeat)]
+        print(f"미션 성공 {sum(results)}/{len(results)}")
+        return 0
     cases = []
     for category in args.categories.split(","):
         for lying in (False, True):

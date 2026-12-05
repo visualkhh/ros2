@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
                  "         [--camera 640x360] [--no-noise] [--slam] [--arm] [--screenshot PATH] [--headless]\n"
                  "         [--speed 1.0]   (실시간 배속: 0=일시정지, 2=두 배. 창의 << | > >> 로도 바꾼다)\n"
                  "         [--map NAME | --no-map]   (기본: 마지막 지도, 없으면 recycling_facility. 지도 마커·구역·시작 위치도)\n"
-                 "  재배치: srf/recycling/reset 서비스 (String JSON {\"seed\":7,\"scene\":\"multi\",\"target\":\"can\",\"items\":5})\n"
+                 "  재배치: srf/recycling/reset 서비스 (String JSON {\"seed\":7,\"scene\":\"multi\",\"target\":\"can\",\"items\":5,\"obstacles\":2})\n"
                  "  진실값: recycling/truth 토픽 (String JSON, 2Hz)\n";
     return 0;
   }
@@ -347,6 +347,7 @@ int main(int argc, char** argv) {
           config.people = static_cast<int>(r["people"].as_int(config.people));
           config.forklifts = static_cast<int>(r["forklifts"].as_int(config.forklifts));
           config.bin_capacity = static_cast<int>(r["bin_capacity"].as_int(config.bin_capacity));
+          config.obstacles = static_cast<int>(r["obstacles"].as_int(config.obstacles));  // 박스 수 (-1 = seed 로 1~3개)
           recycling.randomize(config);
           truth.next_time = 0.0;  // 다음 스텝에 진실값을 다시 만든다
         });

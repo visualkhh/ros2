@@ -75,6 +75,8 @@ class Recycler final : public srf::Node {
   std::optional<recycler::Detection> find(const std::string& what, Look& view, std::string& error);
   bool skipped_here(const srf::msgs::Vector3& odom) const;
   std::optional<recycler::Detection> choose(const std::string& what, const Look& view);  // 지금 본 것 중 가장 가까운 것
+  bool in_bin(const recycler::Detection& item, const Look& view) const;
+  std::optional<recycler::Detection> blocking_box(const Look& view) const;  // 앞을 막은 라이다 점 = 카메라가 본 박스  // 같은 영상에서 회수통 안에 든 물체
   // 추종 접근: target 을 영상마다 다시 찾아 고개로 붙들고 (lock on) 천천히 다가가 stop_x 에서 선다. 길이 막히면 blocked_
   bool approach(const std::string& what, recycler::Detection& target, Look& view, double stop_x, double max_y,
                 srf::msgs::Vector3& where, std::string& error);
@@ -86,7 +88,7 @@ class Recycler final : public srf::Node {
   bool pick_item(const recycler::Detection& target, const Look& view, const srf::msgs::Vector3& where, std::string& error);
   bool verify_pick(const srf::msgs::Vector3& where, std::string& error);
   bool deliver(std::string& error);  // 회수통 찾기 → 접근 → 태그 → 넣기
-  bool push_box(const recycler::Detection& box, double side, std::string& error);
+  bool push_box(const recycler::Detection& box, double side, bool holding, std::string& error);
 
   // ---- 감각 ----
   std::optional<Look> look(std::string& error);  // 지금 이후에 찍힌 영상으로 검출 + 3D
@@ -101,6 +103,8 @@ class Recycler final : public srf::Node {
   Joints joints() const;
   // 로봇이 곧게 지나갈 폭 안 라이다 점까지 앞 거리 (자기 팔은 뺀다). target(base_link) 이 있으면 그 둘레 점도 뺀다
   //   (라이다가 바닥 위 13 cm 라 서 있는 캔·페트는 라이다에 보인다 — 집으러 가는 물체를 장애물로 보지 않게)
+  std::vector<std::pair<std::array<double, 4>, std::string>> rejected_;  // 마지막 choose 가 고르지 않은 대상 종류 (bbox, 까닭)
+  mutable std::optional<srf::msgs::Vector3> block_point_;  // front_clearance 가 찾은 앞을 막은 점 (base_link)
   double front_clearance(const std::optional<srf::msgs::Vector3>& target = std::nullopt, double margin = 0.09) const;
   double side_clearance(bool left) const;  // 옆 60~120° 라이다 최소 거리
   double around_clearance() const;         // 사방 라이다 최소 거리 (자기 팔은 뺀다) — 제자리에서 돌아도 되나

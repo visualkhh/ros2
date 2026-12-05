@@ -408,7 +408,10 @@ export function init(host) {
     try { data = JSON.parse(message.data); } catch { return; }
     // 회수통 lock on 은 집은 물체를 넣으러 가는 중 — 분리수거 대상(LOCK)과 헷갈리지 않게 '넣을 곳' 으로
     const lockText = (o) => (!o.locked ? '' : o.category === 'bin' ? '넣을 곳 ' : 'LOCK ');
-    const objects = (Array.isArray(data.objects) ? data.objects : []).map((o) => ({ ...o, label: `${lockText(o)}${o.label || ''}` }));
+    // rejected: 대상 종류인데 고르지 않은 까닭 (넘긴 물체 · 회수통 안 · 3D 자리 없음) — 상자는 있는데 lock on 이 안 되는 까닭이 보이게
+    const objects = (Array.isArray(data.objects) ? data.objects : []).map((o) => ({
+      ...o, label: `${lockText(o)}${o.label || ''}${o.rejected ? ` · 제외: ${o.rejected}` : ''}`,
+    }));
     for (const t of Array.isArray(data.tags) ? data.tags : []) objects.push({ category: 'tag', label: String(t.id), bbox: t.bbox });
     // camera: 어느 카메라 영상의 검출인가 (pi = 차체 Pi 카메라 — 회수통 찾기·다가가기, 없으면 손목 RealSense)
     const topic = data.camera === 'pi' ? PI_TOPIC : COLOR_TOPIC;
