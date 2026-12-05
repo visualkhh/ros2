@@ -420,14 +420,15 @@ bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std:
 bool Recycler::push_box(const Detection& box, double side, std::string& error) {
   const double x = box.base->x + 0.04;                     // 앞면에서 4 cm 안쪽 (박스를 걸고 민다)
   const double from = box.base->y - side * 0.17, to = box.base->y + side * 0.20;
-  const double high = kBoxHeight + 0.04, low = kBoxHeight * 0.45;
-  const std::vector<double> pitches{20.0, 10.0, 0.0, 30.0, 40.0};
+  // 박스(20.5 cm)는 팔이 넘어갈 수 없을 만큼 높다 → 위로 넘지 않고 박스 옆 낮은 곳으로 바로 내려가 옆으로 쓴다
+  const double low = kBoxHeight * 0.4;
+  const std::vector<double> pitches{20.0, 10.0, 0.0, 30.0, 40.0, 50.0};
   set_phase("push_box", std::string("박스가 길을 막았다 → 그리퍼로 ") + (side > 0 ? "왼쪽" : "오른쪽") + "으로 민다");
   if (!grip(kGripClosed, error)) return false;
-  if (!move_pose({x, from, high}, pitches, -1.0, error)) return false;
+  if (!move_pose({x - 0.06, from, low}, pitches, -1.0, error)) return false;  // 박스 옆, 앞면보다 조금 앞
   if (!move_pose({x, from, low}, pitches, -1.0, error)) return false;
   if (!move_pose({x, to, low}, pitches, -1.0, error, 0.5)) return false;
-  return move_pose({x, to, high}, pitches, -1.0, error);
+  return move_pose({x - 0.06, to, low}, pitches, -1.0, error);
 }
 
 // 옆(왼쪽 +60~120° · 오른쪽 -60~-120°) 라이다 최소 거리 — 비켜 갈 쪽을 고른다
