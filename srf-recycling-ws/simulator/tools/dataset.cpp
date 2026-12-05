@@ -158,11 +158,12 @@ int main(int argc, char** argv) {
     scene.scene = r < 0.40 ? Scene::Normal : r < 0.60 ? Scene::Multi : r < 0.87 ? Scene::Ambiguous : Scene::Absent;
     const std::array<Category, 3> kinds{Category::Can, Category::Pet, Category::Paper};
     if (pick(0.7)) scene.target = kinds[static_cast<std::size_t>(rng() % 3)];
-    scene.items = 2 + static_cast<int>(rng() % 6);
+    scene.items = 1 + static_cast<int>(rng() % 10);  // 1~10 개 (드문드문 ~ 빽빽)
     scene.distractors = static_cast<int>(rng() % 4);
     scene.people = static_cast<int>(rng() % 5);
     scene.forklifts = pick(0.6) ? 1 : 0;
-    scene.lying_ratio = 0.2 + u(rng) * 0.6;
+    scene.lying_ratio = u(rng);  // 다 서 있는 장면부터 다 누운 장면까지 (방향·굴림·찌그러짐은 물품마다 무작위)
+    scene.obstacles = static_cast<int>(rng() % 4);  // 다이나믹 벽 0~3 개 (아무 방향)
     scene.seed = seed * 100003U + static_cast<std::uint32_t>(sample);
     world.randomize(scene);
     const int warm = 0;  // 움직이는 것이 없다
@@ -177,21 +178,18 @@ int main(int argc, char** argv) {
     const auto& L = world.layout();
     srf::msgs::Pose2D robot;
     bool placed = false;
-    const auto marker_pose = [&](const std::string& name) -> std::optional<srf::msgs::Pose2D> {
-      const auto* m = srf::nodes::find_marker(markers, name);
-      if (m == nullptr) return std::nullopt;
-      const auto& q = m->pose.orientation;
-      return srf::msgs::Pose2D{m->pose.position.x, m->pose.position.y,
-                               std::atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))};
-    };
     for (int attempt = 0; attempt < 200 && !placed; ++attempt) {
+      // 트랙 안 여러 곳: 물품을 보는 자리(45 %) · 회수통 앞(15 %) · 트랙 안 아무 데 아무 방향(40 %)
       const double v = u(rng);
-      const char* bins_approach[] = {"bin_can_approach", "bin_pet_approach", "bin_paper_approach"};
-      const auto at = v < 0.10 ? marker_pose("robot_home") : v < 0.25 ? marker_pose("work_mat_approach")
-                    : v < 0.35 ? marker_pose(bins_approach[rng() % 3]) : std::nullopt;
-      if (at) {  // 출발·접근 자세 ± Nav 오차
-        robot = {at->x + (u(rng) - 0.5) * 0.16, at->y + (u(rng) - 0.5) * 0.16, at->theta + (u(rng) - 0.5) * 0.4};
-      } else if (!items.empty()) {  // 미로 안 물품 하나를 보는 자리: 0.3~0.8 m 앞, ±25°
+      if (v < 0.15) {  // 회수통 앞 0.35~0.9 m, 회수통 쪽을 본다 (±30°)
+        const auto& bin = L.bins[rng() % L.bins.size()];
+        const double azimuth = kPi + (u(rng) - 0.5) * 1.4;  // 회수통 입구(서쪽) 쪽에서
+        const double distance = 0.35 + u(rng) * 0.55;
+        robot = {bin.x + distance * std::cos(azimuth), bin.y + distance * std::sin(azimuth), azimuth + kPi + (u(rng) - 0.5) * 1.0};
+      } else if (v < 0.55 || items.empty()) {  // 트랙 안 아무 데
+        robot = {L.work_area.min_x + u(rng) * (L.work_area.max_x - L.work_area.min_x),
+                 L.work_area.min_y + u(rng) * (L.work_area.max_y - L.work_area.min_y), u(rng) * 2 * kPi};
+      } else if (!items.empty()) {  // 물품 하나를 보는 자리: 0.2~1.2 m, 아무 방위에서, ±25°
         const auto* target = items[rng() % items.size()];
         const double azimuth = u(rng) * 2 * kPi;
         const double distance = 0.2 + u(rng) * 1.0;  // 바로 앞(집기·정렬)부터 서치 거리까지
