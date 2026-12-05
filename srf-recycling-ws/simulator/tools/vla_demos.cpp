@@ -380,8 +380,7 @@ int main(int argc, char** argv) {
   const auto spot_ok = [&](double x, double y, double margin) {
     if (world.layout().wall_clearance(x, y) < margin) return false;
     for (const auto& o : world.obstacles()) {
-      const double dx = std::max(std::abs(x - o.x) - o.half_x(), 0.0), dy = std::max(std::abs(y - o.y) - o.half_y(), 0.0);
-      if (std::hypot(dx, dy) < margin) return false;
+      if (o.distance(x, y) < margin) return false;
     }
     return true;
   };

@@ -202,11 +202,11 @@ SRF_TEST(recycling_maze_layout_and_scattered_items) {
     for (const auto& o : obstacles) {
       CHECK(L.wall_clearance(o.x, o.y) > 0.30);
       CHECK(!L.robot_cell.contains(o.x, o.y));
-      CHECK_NEAR(0.07, std::min(o.half_x(), o.half_y()) * 2, 1e-9);
-      CHECK_NEAR(0.205, std::max(o.half_x(), o.half_y()) * 2, 1e-9);
+      CHECK_NEAR(0.07, o.half_t() * 2, 1e-9);
+      CHECK_NEAR(0.205, o.half_w() * 2, 1e-9);
     }
     for (const auto* item : world.items()) {
-      for (const auto& o : obstacles) CHECK(std::abs(item->pose.x - o.x) > o.half_x() || std::abs(item->pose.y - o.y) > o.half_y());
+      for (const auto& o : obstacles) CHECK(o.distance(item->pose.x, item->pose.y) > 0.0);
     }
   }
   CHECK(counts.size() >= 2);  // 개수도 seed 로 달라진다
@@ -361,13 +361,12 @@ SRF_TEST(recycling_hand_lift_and_rotate) {
   CHECK(world.rotate_item(id, 1.2) && std::abs(world.items().front()->pose.theta - 1.2) < 1e-9);
   CHECK(!world.lift_item(99999, 0.1, true));
 
-  CHECK(world.add_obstacle(1.0, 1.0, true));
+  CHECK(world.add_obstacle(1.0, 1.0, 0.0));
   const int index = static_cast<int>(world.obstacles().size()) - 1;
-  const double hx = world.walls().back().half_x;
-  CHECK(world.rotate_obstacle(index, false));
-  CHECK(!world.obstacles().back().along_x);
-  CHECK(std::abs(world.walls().back().half_x - world.walls().back().half_y) > 0.0 && world.walls().back().half_x != hx);  // 충돌 벽도 돌았다
-  CHECK(!world.rotate_obstacle(99, true));
+  CHECK(world.rotate_obstacle(index, 0.7));  // 다이나믹 벽도 아무 각도로
+  CHECK_NEAR(0.7, world.obstacles().back().yaw, 1e-9);
+  CHECK_NEAR(0.7, world.walls().back().yaw, 1e-9);  // 충돌 벽도 같이 돌았다
+  CHECK(!world.rotate_obstacle(99, 0.0));
 }
 
 // 눕히기·세우기: 눕는 물품만, 바닥에 닿는 크기(반지름·높이)가 바뀐다
@@ -396,18 +395,24 @@ SRF_TEST(recycling_hand_tip_item) {
 // 다이나믹 벽(가벼운 골판지): 로봇 몸이 닿으면 밀려나고, 새로 닿을 때만 충돌 1회 (감점)
 SRF_TEST(recycling_dynamic_wall_is_pushed_and_counted) {
   RecyclingWorld world;
-  world.randomize({Scene::Normal, std::nullopt, 3, 7});
-  if (world.obstacles().empty()) return;
-  const auto o = world.obstacles().front();
+  SceneConfig config{Scene::Normal, std::nullopt, 0, 7};
+  config.obstacles = 0;  // 이 상자 하나만
+  world.randomize(config);
+  CHECK(world.add_obstacle(1.0, 1.0, 0.0));  // 넓은 면이 x 방향 (반폭 0.1025, 반두께 0.035)
+  const std::size_t i = world.obstacles().size() - 1;
   const double radius = 0.15;
-  // 상자의 -x 면에 5 cm 파고든 로봇
-  const double x = o.x - o.half_x() - radius + 0.05, y = o.y;
+  // 상자 가운데의 -y 면에 2 cm 파고든 로봇 → +y 로 밀리고 거의 돌지 않는다
+  const double x = 1.0, y = 1.0 - 0.035 - radius + 0.02;
   CHECK(world.bump_obstacles(x, y, radius));
   CHECK_EQ(1, world.obstacle_collisions());
-  CHECK_NEAR(o.x + 0.05, world.obstacles().front().x, 1e-6);  // 파고든 만큼 +x 로 밀렸다
-  CHECK(!world.bump_obstacles(x, y, radius) || world.obstacle_collisions() == 1);  // 붙어 있는 동안은 다시 세지 않는다
-  CHECK_EQ(1, world.obstacle_collisions());
-  CHECK(!world.bump_obstacles(x - 0.5, y, radius));  // 떨어지면
-  CHECK(world.bump_obstacles(world.obstacles().front().x - world.obstacles().front().half_x() - radius + 0.02, y, radius));
-  CHECK_EQ(2, world.obstacle_collisions());  // 다시 닿으면 한 번 더
+  CHECK(world.obstacles()[i].y > 1.0 + 0.01);
+  CHECK(std::abs(world.obstacles()[i].yaw) < 0.05);
+  CHECK(world.bump_obstacles(x, y, radius) || world.obstacle_collisions() == 1);
+  CHECK_EQ(1, world.obstacle_collisions());  // 붙어 있는 동안은 다시 세지 않는다
+  CHECK(!world.bump_obstacles(x - 1.0, y, radius));  // 떨어지면
+  // 끝(+x 쪽)을 밀면 돈다
+  const auto& o = world.obstacles()[i];
+  CHECK(world.bump_obstacles(o.x + 0.09, o.y - 0.035 - radius + 0.02, radius));
+  CHECK_EQ(2, world.obstacle_collisions());
+  CHECK(std::abs(world.obstacles()[i].yaw) > 0.02);
 }

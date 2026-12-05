@@ -209,8 +209,7 @@ int main(int argc, char** argv) {
         placed = placed && std::hypot(bin.x - robot.x, bin.y - robot.y) > 0.35;
       }
       for (const auto& o : world.obstacles()) {  // 장애물 상자 위·바로 앞에 서지 않는다 (상자 가장자리에서 0.3 m)
-        const double dx = std::max(std::abs(robot.x - o.x) - o.half_x(), 0.0), dy = std::max(std::abs(robot.y - o.y) - o.half_y(), 0.0);
-        placed = placed && std::hypot(dx, dy) > 0.30;
+        placed = placed && o.distance(robot.x, robot.y) > 0.30;
       }
     }
     if (!placed) continue;
@@ -357,7 +356,7 @@ int main(int argc, char** argv) {
       const double ratio = all.pixels > 0 ? std::min(1.0, static_cast<double>(vis.pixels) / all.pixels) : 0.0;
       const bool truncated = all.valid() && (all.x0 == 0 || all.y0 == 0 || all.x1 == frame.width - 1 || all.y1 == frame.height - 1);
       line << (first ? "" : ",") << "{\"id\":" << id << ",\"category\":\"obstacle\",\"variant\":\"obstacle/cardboard_box\",\"lying\":false"
-           << ",\"world\":[" << num(o.x) << "," << num(o.y) << ",0],\"yaw\":" << num(o.along_x ? 0.0 : kPi / 2) << ",\"camera_xyz\":["
+           << ",\"world\":[" << num(o.x) << "," << num(o.y) << ",0],\"yaw\":" << num(o.yaw) << ",\"camera_xyz\":["
            << num(c.x) << "," << num(c.y) << "," << num(c.z) << "],\"distance\":" << num(std::sqrt(c.x * c.x + c.y * c.y + c.z * c.z))
            << ",\"bbox\":" << vis.json() << ",\"bbox_full\":" << all.json() << ",\"pixels\":" << vis.pixels
            << ",\"visible_ratio\":" << num(ratio, 3) << ",\"visible\":" << (vis.pixels >= min_pixels ? "true" : "false")

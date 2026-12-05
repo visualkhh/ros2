@@ -81,7 +81,7 @@ void SimulatorRealSense::render(double time) {
   } else {
     for (const auto& wall : world->walls()) {
       instances_.push_back({render::make_box(wall.half_x * 2, wall.half_y * 2, wall.height),
-                            render::Pose::translation(wall.center_x, wall.center_y, wall.height / 2),
+                            render::Pose::translation(wall.center_x, wall.center_y, wall.height / 2) * render::Pose::yaw(wall.yaw),
                             render::solid({0.85F, 0.84F, 0.80F})});
     }
     instances_.push_back({render::make_box(20.0, 20.0, 0.01), render::Pose::translation(0, 0, -0.005),

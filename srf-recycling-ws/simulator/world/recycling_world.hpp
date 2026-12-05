@@ -235,9 +235,15 @@ class RecyclingWorld final : public srf::simulator::World {
   static constexpr double kObstacleWidth = 0.205, kObstacleThickness = 0.07, kObstacleHeight = 0.205;
   struct Obstacle {
     double x = 0.0, y = 0.0;
-    bool along_x = true;  // 넓은 면이 x 방향 (두께 7 cm 가 y 방향)이면 true
-    [[nodiscard]] double half_x() const { return (along_x ? kObstacleWidth : kObstacleThickness) / 2; }
-    [[nodiscard]] double half_y() const { return (along_x ? kObstacleThickness : kObstacleWidth) / 2; }
+    double yaw = 0.0;  // 넓은 면(20.5 cm)이 향하는 방향 (rad). 다른 물품처럼 아무 각도로 돈다
+    [[nodiscard]] static constexpr double half_w() { return kObstacleWidth / 2; }
+    [[nodiscard]] static constexpr double half_t() { return kObstacleThickness / 2; }
+    // 점 (px, py) 에서 상자 바깥면까지 거리 (안쪽이면 0)
+    [[nodiscard]] double distance(double px, double py) const {
+      const double c = std::cos(yaw), s = std::sin(yaw);
+      const double lx = c * (px - x) + s * (py - y), ly = -s * (px - x) + c * (py - y);
+      return std::hypot(std::max(std::abs(lx) - half_w(), 0.0), std::max(std::abs(ly) - half_t(), 0.0));
+    }
   };
   [[nodiscard]] const std::vector<Obstacle>& obstacles() const { return obstacles_; }
   static constexpr int kObstacleIdBase = 10000;  // 렌더 물체 번호: 물품은 1.., 장애물 상자는 10000 + 순번 (학습 데이터가 정답 상자를 뽑는다)
@@ -250,14 +256,14 @@ class RecyclingWorld final : public srf::simulator::World {
   bool lift_item(int id, double z, bool hold);
   bool rotate_item(int id, double yaw);
   bool tip_item(int id, bool lying);  // 눕히기 / 세우기 (눕는 물품만: 원기둥·우유팩). 바닥에 닿는 크기가 바뀐다
-  bool rotate_obstacle(int index, bool along_x);
+  bool rotate_obstacle(int index, double yaw);
   bool move_obstacle(int index, double x, double y);
   // 로봇 몸(원)이 다이나믹 벽(가벼운 골판지)에 닿으면 벽이 밀려난다. 새로 닿을 때마다 충돌 1회 (규칙상 감점).
   //   로봇은 밀어낸 만큼 막히지 않고 지나간다 (실물도 가벼워서 밀린다). 닿은 벽이 있으면 true.
   bool bump_obstacles(double x, double y, double radius);
   [[nodiscard]] int obstacle_collisions() const { return obstacle_collisions_; }
   bool remove_obstacle(int index);
-  bool add_obstacle(double x, double y, bool along_x = true);
+  bool add_obstacle(double x, double y, double yaw = 0.0);
   [[nodiscard]] const SceneConfig& scene() const { return scene_; }
   [[nodiscard]] std::vector<const RecyclableItem*> items() const;
   [[nodiscard]] const BinSpec* bin_containing(const RecyclableItem& item) const;

@@ -289,7 +289,7 @@ void RecyclingWorld::place_obstacles(const SceneConfig& config, std::mt19937& rn
   for (int i = 0; i < count; ++i) {
     for (int attempt = 0; attempt < 300; ++attempt) {
       Obstacle o;
-      o.along_x = unit(rng) < 0.5;
+      o.yaw = (unit(rng) * 2 - 1) * kPi;  // 다른 물품처럼 아무 방향
       o.x = area.min_x + unit(rng) * (area.max_x - area.min_x);
       o.y = area.min_y + unit(rng) * (area.max_y - area.min_y);
       bool ok = layout_.wall_clearance(o.x, o.y) > 0.30 && !layout_.robot_cell.contains(o.x, o.y, -0.25);
@@ -297,7 +297,7 @@ void RecyclingWorld::place_obstacles(const SceneConfig& config, std::mt19937& rn
       for (const auto& other : obstacles_) ok = ok && std::hypot(o.x - other.x, o.y - other.y) > 0.45;
       if (!ok) continue;
       obstacles_.push_back(o);
-      add_wall({o.x, o.y, o.half_x(), o.half_y(), kObstacleHeight});
+      add_wall({o.x, o.y, o.half_w(), o.half_t(), kObstacleHeight, true, o.yaw});
       break;
     }
   }
@@ -305,7 +305,7 @@ void RecyclingWorld::place_obstacles(const SceneConfig& config, std::mt19937& rn
 
 void RecyclingWorld::rebuild_obstacle_walls() {
   truncate_walls(fixed_wall_count_);
-  for (const auto& o : obstacles_) add_wall({o.x, o.y, o.half_x(), o.half_y(), kObstacleHeight});
+  for (const auto& o : obstacles_) add_wall({o.x, o.y, o.half_w(), o.half_t(), kObstacleHeight, true, o.yaw});
 }
 
 RecyclableItem* RecyclingWorld::find_item(int id) {
@@ -358,9 +358,9 @@ bool RecyclingWorld::tip_item(int id, bool lying) {
   return true;
 }
 
-bool RecyclingWorld::rotate_obstacle(int index, bool along_x) {
+bool RecyclingWorld::rotate_obstacle(int index, double yaw) {
   if (index < 0 || index >= static_cast<int>(obstacles_.size())) return false;
-  obstacles_[static_cast<std::size_t>(index)].along_x = along_x;
+  obstacles_[static_cast<std::size_t>(index)].yaw = yaw;
   rebuild_obstacle_walls();
   return true;
 }
@@ -393,9 +393,12 @@ bool RecyclingWorld::bump_obstacles(double x, double y, double radius) {
   bool moved = false;
   for (std::size_t i = 0; i < obstacles_.size(); ++i) {
     auto& o = obstacles_[i];
-    // 원 중심에서 상자까지 가장 가까운 점
-    const double cx = std::clamp(x, o.x - o.half_x(), o.x + o.half_x()), cy = std::clamp(y, o.y - o.half_y(), o.y + o.half_y());
-    double nx = cx - x, ny = cy - y;
+    // 상자 좌표에서 원 중심에 가장 가까운 상자 위의 점 → 월드
+    const double c = std::cos(o.yaw), s = std::sin(o.yaw);
+    const double lx = c * (x - o.x) + s * (y - o.y), ly = -s * (x - o.x) + c * (y - o.y);
+    const double qx = std::clamp(lx, -o.half_w(), o.half_w()), qy = std::clamp(ly, -o.half_t(), o.half_t());
+    const double wx = o.x + c * qx - s * qy, wy = o.y + s * qx + c * qy;  // 닿는 점 (월드)
+    double nx = wx - x, ny = wy - y;
     const double distance = std::hypot(nx, ny);
     const bool touching = distance < radius;
     if (touching && !obstacle_touching_[i]) {
@@ -410,8 +413,15 @@ bool RecyclingWorld::bump_obstacles(double x, double y, double radius) {
     }
     const double norm = std::max(1e-9, std::hypot(nx, ny));
     const double depth = radius - distance;
-    o.x += nx / norm * depth;
-    o.y += ny / norm * depth;
+    const double dx = nx / norm * depth, dy = ny / norm * depth;  // 상자가 밀려날 만큼
+    // 일반 물품처럼: 중심에서 벗어난 곳을 밀면 덜 밀리고 돈다 (상자 관성 (W²+T²)/12)
+    const double rx = wx - o.x, ry = wy - o.y;
+    const double lever2 = rx * rx + ry * ry;
+    const double inertia = (kObstacleWidth * kObstacleWidth + kObstacleThickness * kObstacleThickness) / 12.0;
+    const double share = lever2 / (inertia + lever2);
+    o.x += dx * (1.0 - share);
+    o.y += dy * (1.0 - share);
+    if (lever2 > 1e-9) o.yaw = std::atan2(std::sin(o.yaw + share * (rx * dy - ry * dx) / lever2), std::cos(o.yaw + share * (rx * dy - ry * dx) / lever2));
     moved = true;
   }
   if (moved) rebuild_obstacle_walls();
@@ -433,11 +443,11 @@ bool RecyclingWorld::remove_obstacle(int index) {
   return true;
 }
 
-bool RecyclingWorld::add_obstacle(double x, double y, bool along_x) {
+bool RecyclingWorld::add_obstacle(double x, double y, double yaw) {
   Obstacle o;
   o.x = x;
   o.y = y;
-  o.along_x = along_x;
+  o.yaw = yaw;
   obstacles_.push_back(o);
   rebuild_obstacle_walls();
   return true;
@@ -462,6 +472,7 @@ void RecyclingWorld::place_items(const std::vector<Category>& list, std::mt19937
     build_item(*item, rng);
     item->lying = item->can_lie && unit(rng) < scene_.lying_ratio;
     if (item->lying && item->lay_thin > 0.0) item->lay_roll = static_cast<int>(unit(rng) * 4.0) * kPi / 2;  // 우유팩: 네 면 중 아무 면으로
+    if (item->lying && item->lay_thin <= 0.0) item->lay_roll = unit(rng) * 2 * kPi;  // 캔·페트: 긴 축을 아무 각도로 굴러 있다 (라벨이 보이는 면이 매번 다르다)
     const double lying_thickness = item->lay_thin > 0.0 ? (std::abs(std::sin(item->lay_roll)) < 0.5 ? item->lay_thin : item->lay_wide) : item->diameter;
     item->radius = item->lying ? item->length / 2 : item->diameter / 2 * std::sqrt(2.0) * 0.85;
     item->height = item->lying ? lying_thickness : item->length;
@@ -484,7 +495,7 @@ void RecyclingWorld::place_items(const std::vector<Category>& list, std::mt19937
         ok = ok && std::hypot(pose.x - bin.x, pose.y - bin.y) > 0.35;
       }
       for (const auto& o : obstacles_) {  // 상자 가장자리에서 떨어진다
-        ok = ok && (std::abs(pose.x - o.x) > o.half_x() + item->radius + 0.08 || std::abs(pose.y - o.y) > o.half_y() + item->radius + 0.08);
+        ok = ok && o.distance(pose.x, pose.y) > item->radius + 0.08;
       }
       if (!ok) continue;
       for (std::size_t i = 0; i < placed.size(); ++i) {
@@ -709,7 +720,7 @@ std::string RecyclingWorld::truth_json(double time) const {
   out << "],\"obstacles\":[";
   for (std::size_t i = 0; i < obstacles_.size(); ++i) {
     out << (i ? "," : "") << "{\"i\":" << i << ",\"x\":" << fixed(obstacles_[i].x, 4) << ",\"y\":" << fixed(obstacles_[i].y, 4)
-        << ",\"along_x\":" << (obstacles_[i].along_x ? "true" : "false") << "}";
+        << ",\"yaw\":" << fixed(obstacles_[i].yaw, 4) << "}";
   }
   out << "],\"robot\":" << robot_json << ",\"summary\":{\"collisions\":" << obstacle_collisions_ << ",\"total\":" << items().size() << ",\"correct\":" << correct << ",\"wrong\":" << wrong
       << ",\"dropped\":" << dropped << ",\"held\":" << held << ",\"remaining\":" << remaining << "}";
@@ -821,7 +832,7 @@ void RecyclingWorld::add_obstacle_instances(std::vector<render::Instance>& out) 
     int index = 0;
     for (const auto& o : obstacles_) {
       const int id = kObstacleIdBase + index++;
-      const Pose base = Pose::translation(o.x, o.y, 0.0) * Pose::yaw(o.along_x ? 0.0 : kPi / 2);
+      const Pose base = Pose::translation(o.x, o.y, 0.0) * Pose::yaw(o.yaw);
       out.push_back({big, base * Pose::translation(0, t - 0.001, kObstacleHeight / 2), big_m, id});
       out.push_back({big, base * Pose::translation(0, -t + 0.001, kObstacleHeight / 2), big_m, id});
       out.push_back({side, base * Pose::translation(w - 0.001, 0, kObstacleHeight / 2), side_m, id});

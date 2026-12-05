@@ -370,7 +370,7 @@ int main(int argc, char** argv) {
   // 진실 화면: 카메라와 같은 장면 데이터를 그린다(GPU/CPU). 장면은 시뮬레이션 스레드가 실시간 60Hz로 복사해 둔다.
   srf_recycling_ws::sim::SharedScene shared_scene;
   // 사람이 장면을 손으로 고친다 (시뮬레이터 진실 화면에서 Ctrl+드래그 · GUI 스레드가 부르고 시뮬레이션 스레드에서 처리한다).
-  // {"action":"move|lift|rotate|tip|remove|add","kind":"item|obstacle","id":3|"index":0,"x":..,"y":..,"z":..,"hold":true,"yaw":..,"along_x":true,"category":"can"}
+  // {"action":"move|lift|rotate|tip|remove|add","kind":"item|obstacle","id":3|"index":0,"x":..,"y":..,"z":..,"hold":true,"yaw":..,"category":"can"}
   shared_scene.edit = [&simulator, &truth](const std::string& text) {
     const srf::Json r = srf::Json::parse(text).value_or(srf::Json::object());
     simulator.runner().post([r, &truth](srf::simulator::World& current) {
@@ -379,10 +379,10 @@ int main(int argc, char** argv) {
       const double x = r["x"].as_double(), y = r["y"].as_double();
       if (kind == "obstacle") {
         const int index = static_cast<int>(r["index"].as_int(-1));
-        if (action == "rotate") world.rotate_obstacle(index, r["along_x"].as_bool(true));
+        if (action == "rotate") world.rotate_obstacle(index, r["yaw"].as_double(0.0));
         else if (action == "move") world.move_obstacle(index, x, y);
         else if (action == "remove") world.remove_obstacle(index);
-        else if (action == "add") world.add_obstacle(x, y, r["along_x"].as_bool(true));
+        else if (action == "add") world.add_obstacle(x, y, r["yaw"].as_double(0.0));
       } else {
         const int id = static_cast<int>(r["id"].as_int(0));
         if (action == "move") world.move_item(id, x, y);
