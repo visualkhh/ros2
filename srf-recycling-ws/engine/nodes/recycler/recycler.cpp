@@ -42,7 +42,7 @@ constexpr double kPickX = 0.20;       // 물체 중심이 이 거리면 팔이 �
 constexpr double kGraspMaxX = 0.23;   // 바닥 물체를 잡을 수 있는 가장 먼 손끝 거리
 constexpr double kPickMinX = 0.12;    // 너무 가까우면 팔이 몸에 걸린다 → 물러난다
 constexpr double kPickMaxY = 0.10;    // 옆으로 이보다 벗어나면 몸을 돌려 맞춘다
-constexpr double kBinStop = 0.20;     // 회수통 앞면이 이 거리면 멈춰 넣는다
+constexpr double kBinStop = 0.17;     // 회수통 앞면이 이 거리면 멈춰 넣는다
 constexpr double kItemRadius = 0.033; // 물품: 깊이 보이는 면 → 중심
 constexpr double kAngleConfidence = 0.5;  // 검출기 긴 축 각도를 믿는 확신 (cos 2θ·sin 2θ 크기)
 constexpr double kLyingAxisZ = 0.025;     // 누운 물품 긴 축 높이 (반지름쯤, m)
@@ -541,6 +541,25 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
   return finish(false);
 }
 
+// 앞이 막혔다 (라이다): 넓은 쪽으로 (둘이 비슷하면 아무 쪽) 돌아 한 걸음 비켜 간 뒤 goal(odom) 을 다시 본다 (aim_x: 그 점을 볼 축의 x 자리).
+//   각도·거리는 조금씩 다르게 (같은 막힘을 되풀이하지 않게). 그쪽으로 못 돌면 반대쪽
+bool Recycler::detour(const Vector3& goal, double aim_x, const std::string& phase, std::string& error) {
+  const double left = side_clearance(true), right = side_clearance(false);
+  double side = std::abs(left - right) < 0.1 ? (jitter(0.0, 1.0) < 0.5 ? 1.0 : -1.0) : (left > right ? 1.0 : -1.0);
+  const double angle = jitter(50.0, 80.0), step = jitter(0.8, 1.3) * kDetourStep;
+  set_phase(phase, std::string("앞이 막혔다 (라이다) → ") + (side > 0 ? "왼쪽" : "오른쪽") + "으로 " + fixed(angle, 0) + "° · " + fixed(step) +
+                       " m 비켜 간다");
+  std::string ignore;
+  (void)move_base(-0.10, 0.0, true, ignore);  // 막은 것에서 조금 물러나야 제자리에서 돌 틈이 난다
+  if (!move_base(0.0, angle * side, false, ignore)) {
+    side = -side;
+    if (!move_base(0.0, 2.0 * angle * side, false, error)) return false;
+  }
+  (void)move_base(step, 0.0, false, ignore);  // 충돌 감시를 받는다
+  const auto here = to_base(goal);
+  return here && move_base(0.0, std::atan2(here->y, here->x + aim_x) / kDeg, false, error);
+}
+
 // 물체 접근: 길이 막히면 막은 것이 박스면 그리퍼로 밀어 길을 내고 (최대 kMaxPushes), 아니면 넓은 쪽으로 비켜 간 뒤 다시 (최대 kMaxDetours).
 bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std::string& error) {
   set_phase("approach", "lock on 접근");
@@ -563,20 +582,7 @@ bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std:
       if (!push_box(*box, side, error)) return false;
     } else if (detours < kMaxDetours) {
       ++detours;
-      // 넓은 쪽으로 (둘이 비슷하면 아무 쪽), 각도·거리는 조금씩 다르게. 그쪽으로 못 돌면 반대쪽
-      const double left = side_clearance(true), right = side_clearance(false);
-      double side = std::abs(left - right) < 0.1 ? (jitter(0.0, 1.0) < 0.5 ? 1.0 : -1.0) : (left > right ? 1.0 : -1.0);
-      const double angle = jitter(50.0, 80.0), step = jitter(0.8, 1.3) * kDetourStep;
-      set_phase("approach", std::string("앞이 막혔다 → ") + (side > 0 ? "왼쪽" : "오른쪽") + "으로 " + fixed(angle, 0) + "° · " +
-                                fixed(step) + " m 비켜 간다");
-      std::string ignore;
-      if (!move_base(0.0, angle * side, false, ignore)) {
-        side = -side;
-        if (!move_base(0.0, 2.0 * angle * side, false, error)) return false;
-      }
-      (void)move_base(step, 0.0, false, ignore);  // 충돌 감시를 받는다
-      const auto here = to_base(*goal);
-      if (!here || !move_base(0.0, std::atan2(here->y, here->x + kArmYawX) / kDeg, false, error)) return false;
+      if (!detour(*goal, kArmYawX, "approach", error)) return false;
     } else {
       return false;
     }
@@ -621,10 +627,12 @@ bool Recycler::deliver(std::string& error) {
       (void)move_base(-0.3, 0.0, true, ignore);
       continue;
     }
-    // 넣기: 회수통 안쪽 가까운 절반 위 (앞면에서 8 cm 안, 테두리 + 10 cm)
+    // 넣기: 먼저 몸 가까이에서 높이 들고 (쥔 물체가 앞 테두리에 걸리지 않게), 회수통 안 앞면에서 7 cm 위로 내민다.
+    //   팔이 닿는 끝: 높이 28 cm 면 x 0.26 까지 (손목 거의 수평) — 그래서 앞면에 가까이(kBinStop) 선다
     set_phase("place", "태그 " + std::to_string(*tag) + " 확인 → 넣기");
-    const Vector3 over{std::min(front.x + kBinDepth, 0.34), front.y, kBinHeight + 0.10};
-    if (!move_pose(over, {45.0, 30.0, 60.0, 20.0, 0.0}, -1.0, error, kCarrySpeed)) return false;
+    if (!move_pose({0.12, front.y, kBinHeight + 0.12}, {20.0, 30.0, 10.0, 40.0, 0.0}, -1.0, error, kCarrySpeed)) return false;
+    const Vector3 over{std::min(front.x + 0.07, 0.25), front.y, kBinHeight + 0.085};
+    if (!move_pose(over, {15.0, 10.0, 5.0, 0.0, -10.0}, -1.0, error, kCarrySpeed)) return false;
     if (!grip(kGripOpen, error) || !wait(0.5)) return false;
     if (!move_joints(kSearchPose, kGripOpen, error)) return false;
     if (const auto odom = to_odom({front.x + kBinDepth, front.y, 0.0}); odom && !near_known(bins_, *odom, kBinRadius)) bins_.push_back(*odom);
@@ -703,7 +711,7 @@ std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
 //   안 보이면 기억한 자리(odom)로. 가는 동안 상자 안 태그를 읽는다
 bool Recycler::approach_bin(Detection& bin, Look& view, Vector3& front, std::optional<int>& tag, std::string& error) {
   auto remembered = to_odom(*bin.base);
-  int blind = 0;
+  int blind = 0, blocked = 0, detours = 0;
   for (int step = 0; step < kServoMaxSteps; ++step) {
     if (stopping()) return false;
     auto seen = look_pi(error);
@@ -739,7 +747,22 @@ bool Recycler::approach_bin(Detection& bin, Look& view, Vector3& front, std::opt
     twist.angular.z = std::clamp(1.5 * bearing, -0.4, 0.4);
     const double ahead = front.x - kBinStop;
     if (std::abs(bearing) < 0.25 && ahead > 0.0) twist.linear.x = std::clamp(0.5 * ahead, 0.015, ahead > 0.3 ? 0.15 : 0.06);
-    if (twist.linear.x > 0.0 && front_clearance(front, kBinMargin) < kFrontStop) twist.linear.x = 0.0;  // 박스·벽
+    if (twist.linear.x > 0.0 && front_clearance(front, kBinMargin) < kFrontStop) {  // 박스·벽 → 비켜 간다
+      twist.linear.x = 0.0;
+      if (++blocked >= 3) {
+        if (detours >= kMaxDetours || !remembered) {
+          error = "회수통 가는 길이 막혔다 (라이다)";
+          return false;
+        }
+        ++detours;
+        blocked = 0;
+        blind = 0;
+        if (!detour(*remembered, -kPiMountX, "bin_approach", error)) return false;
+        continue;
+      }
+    } else {
+      blocked = 0;
+    }
     publish<srf::msgs::Twist>("cmd_vel_recycle", twist);
     if (!wait(kServoStep)) return false;
     stop_base();
@@ -1340,13 +1363,21 @@ double Recycler::front_clearance(const std::optional<Vector3>& target, double ma
   };
   std::lock_guard<std::mutex> lock(mutex_);
   if (!scan_seen_ || scan_.angle_increment == 0.0) return 10.0;
-  double best = 10.0;
+  double best = 10.0, bx = 0.0, by = 0.0;
   for (std::size_t i = 0; i < scan_.ranges.size(); ++i) {
     const double angle = scan_.angle_min + static_cast<double>(i) * scan_.angle_increment;
     const double r = scan_.ranges[i];
     if (!std::isfinite(r) || r <= scan_.range_min) continue;
     const double x = r * std::cos(angle), y = r * std::sin(angle);
-    if (x > 0.0 && std::abs(y) < kCorridor && !near_arm(x, y)) best = std::min(best, x);
+    if (x > 0.0 && std::abs(y) < kCorridor && !near_arm(x, y) && x < best) {
+      best = x;
+      bx = x; by = y;
+    }
+  }
+  if (std::getenv("SIM_DEBUG_GRASP") && best < kFrontStop) {
+    std::string arm_text;
+    for (const auto& a : arm) arm_text += " " + xyz(a);
+    const_cast<Recycler*>(this)->logger().info("Recycler: [clear] 앞 막힘 %.3f 점 (%.3f,%.3f) 팔%s", best, bx, by, arm_text.c_str());
   }
   return best;
 }

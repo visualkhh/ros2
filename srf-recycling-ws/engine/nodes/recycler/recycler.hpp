@@ -79,6 +79,7 @@ class Recycler final : public srf::Node {
   bool approach(const std::string& what, recycler::Detection& target, Look& view, double stop_x, double max_y,
                 srf::msgs::Vector3& where, std::string& error);
   // 물체 접근: 길이 막히면 박스는 그리퍼로 밀고, 아니면 옆으로 비켜 간 뒤 다시 (최대 몇 번)
+  bool detour(const srf::msgs::Vector3& goal, double aim_x, const std::string& phase, std::string& error);
   bool approach_item(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, std::string& error);
   bool align_item(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, std::string& error);
   bool reposition_along_axis(recycler::Detection& target, srf::msgs::Vector3& where, double diff, std::string& error);
