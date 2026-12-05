@@ -85,7 +85,9 @@ class Recycler final : public srf::Node {
   std::optional<srf::msgs::Vector3> to_base(const srf::msgs::Vector3& odom_point) const;
   bool near_known(const std::vector<srf::msgs::Vector3>& places, const srf::msgs::Vector3& odom_point, double radius) const;
   Joints joints() const;
-  double front_clearance() const;          // 로봇이 곧게 지나갈 폭 안 라이다 점까지 앞 거리 (자기 팔은 뺀다)
+  // 로봇이 곧게 지나갈 폭 안 라이다 점까지 앞 거리 (자기 팔은 뺀다). target(base_link) 이 있으면 그 둘레 점도 뺀다
+  //   (라이다가 바닥 위 13 cm 라 서 있는 캔·페트는 라이다에 보인다 — 집으러 가는 물체를 장애물로 보지 않게)
+  double front_clearance(const std::optional<srf::msgs::Vector3>& target = std::nullopt) const;
   double side_clearance(bool left) const;  // 옆 60~120° 라이다 최소 거리
   double around_clearance() const;         // 사방 라이다 최소 거리 (자기 팔은 뺀다) — 제자리에서 돌아도 되나
   std::optional<srf::msgs::Point> next_spot();  // 아직 안 둘러본 지도 자리

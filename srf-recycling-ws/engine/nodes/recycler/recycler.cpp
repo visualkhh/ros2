@@ -46,6 +46,7 @@ constexpr double kBinRadius = 0.30;   // 회수통 자리 (그 안의 물체는 
 constexpr double kFrontStop = 0.24;   // 바로 앞 접근: 로봇이 지나갈 폭 안 라이다 점이 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 + 10 cm)
 constexpr double kCorridor = 0.16;    // 로봇이 지나갈 폭의 절반 (몸 반폭 0.14 + 2 cm)
 constexpr double kArmMargin = 0.06;   // 라이다 점이 팔 링크 선분에서 이 안이면 자기 팔이다
+constexpr double kTargetMargin = 0.09; // 라이다 점이 대상 물체 중심에서 이 안이면 그 물체다 (반지름 + 여유)
 constexpr double kTurnClear = 0.24;   // 제자리에서 돌려면 사방 라이다가 이보다 멀어야 한다 (몸 대각 반경 ~0.2 + 여유)
 
 // ---- 추종 접근 ----
@@ -373,11 +374,11 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
     const double ahead = where.x - stop_x;
     if (std::abs(q[0]) < 0.25 && ahead > 0.0) twist.linear.x = std::clamp(0.8 * ahead, 0.015, 0.06);
     if (where.x < kPickMinX) twist.linear.x = -0.03;
-    if (twist.linear.x > 0.0 && front_clearance() < kFrontStop) {  // 박스·벽 (닿으면 감점)
+    if (twist.linear.x > 0.0 && front_clearance(where) < kFrontStop) {  // 박스·벽 (닿으면 감점). 대상 물체 자신은 뺀다
       twist.linear.x = 0.0;
       if (blocked_since < 0.0) blocked_since = now();
       if (now() - blocked_since > 3.0) {
-        error = "앞이 막혔다 (라이다 " + fixed(front_clearance()) + " m)";
+        error = "앞이 막혔다 (라이다 " + fixed(front_clearance(where)) + " m)";
         blocked_ = true;
         return finish(false);
       }
@@ -922,7 +923,7 @@ Recycler::Joints Recycler::joints() const {
 
 // 로봇이 곧게 나아갈 길(폭 ±kCorridor) 안에서 가장 가까운 라이다 점까지 앞 거리 (라이다 좌표). 옆으로 지나치는 벽은 세지 않는다.
 //   고개를 숙이면 팔·그리퍼가 라이다 높이로 내려와 자기 몸을 장애물로 본다 → 팔 링크 둘레 점은 뺀다.
-double Recycler::front_clearance() const {
+double Recycler::front_clearance(const std::optional<Vector3>& target) const {
   // 팔 링크 위치 (라이다 좌표). 링크 사이 선분 둘레 kArmMargin 안의 점은 팔이다
   std::vector<Vector3> arm;
   for (const char* link : {"link3", "link4", "link5", "end_effector_link"}) {
@@ -931,7 +932,15 @@ double Recycler::front_clearance() const {
     } catch (const std::exception&) {
     }
   }
+  std::optional<Vector3> ignore;  // 대상 물체 (라이다 좌표)
+  if (target) {
+    try {
+      ignore = srf::tfmath::apply(tf_buffer_.lookup_transform("base_scan", "base_link").transform, *target);
+    } catch (const std::exception&) {
+    }
+  }
   const auto near_arm = [&](double x, double y) {
+    if (ignore && std::hypot(x - ignore->x, y - ignore->y) < kTargetMargin) return true;
     for (std::size_t k = 0; k + 1 < arm.size(); ++k) {
       const double ax = arm[k].x, ay = arm[k].y, bx = arm[k + 1].x, by = arm[k + 1].y;
       const double len2 = (bx - ax) * (bx - ax) + (by - ay) * (by - ay);
