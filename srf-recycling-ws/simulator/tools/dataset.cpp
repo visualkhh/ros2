@@ -95,12 +95,11 @@ int main(int argc, char** argv) {
   std::uint32_t seed = 1;
   // 손목 RealSense D435 color (640x360, 16:9) 만 찍는다 — recycler 가 보는 유일한 카메라
   bool save_depth = false;
-  std::string markers_path = SRF_RECYCLING_WS_MARKERS_PATH;
   int min_pixels = 40;  // 이보다 적게 보이면 visible=false
   const srf::Args args(argc, argv);
   const auto print_usage = [&] {
     std::printf(
-          "usage: %s [--out DIR] [--count N] [--seed N] [--size W,H] [--depth] [--markers markers.yaml]\n"
+          "usage: %s [--out DIR] [--count N] [--seed N] [--size W,H] [--depth]\n"
           "          [--min-pixels N]   (항상 헤드리스)\n"
           "  출력: DIR/images/*.png, DIR/labels.jsonl (물품·지도 마커·구역 정답, 카메라)\n",
           argv[0]);
@@ -114,7 +113,6 @@ int main(int argc, char** argv) {
     count = args.get("--count", count);
     seed = args.get("--seed", seed);
     save_depth = args.flag("--depth");
-    markers_path = args.get("--markers", markers_path);
     min_pixels = args.get("--min-pixels", min_pixels);
     (void)args.flag("--headless");  // 항상 헤드리스다 (옵션은 호환용)
   } catch (const std::invalid_argument& error) {
@@ -129,8 +127,8 @@ int main(int argc, char** argv) {
   if (save_depth) std::filesystem::create_directories(std::filesystem::path(out_dir) / "depth");
 
   RecyclingWorld world;
-  srf::msgs::MapMarkers markers =
-      std::filesystem::exists(markers_path) ? srf::nodes::load_markers(markers_path) : world.default_markers();
+  // 회수통·태그·구역의 정답 상자는 월드 배치(진실)에서 만든다 — 지도 파일의 마커는 쓰지 않는다 (지도에는 마커가 없다)
+  const srf::msgs::MapMarkers markers = world.default_markers();
   render::RobotMesh robot_mesh(SRF_RECYCLING_WS_URDF_PATH);
   robot_mesh.hide_link("end_effector_link");  // 실물 카메라와 같게
 

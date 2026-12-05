@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
   QGuiApplication application(argc, argv);
   SceneConfig scene;
   double run_seconds = 0.0;   // 월드를 이만큼 돌린 뒤 찍는다 (작업자·지게차가 움직인다)
-  std::string export_map;     // 진실 지도 + 기본 마커를 이 폴더에 (map.yaml, map.pgm, markers.yaml)
+  std::string export_map;     // 진실 지도를 이 폴더에 (map.yaml, map.pgm, 빈 markers.yaml)
   std::string out_dir = "snapshot";
   std::string urdf = SRF_RECYCLING_WS_URDF_PATH;
   int width = 640, height = 480;
@@ -97,8 +97,8 @@ int main(int argc, char** argv) {
   world.randomize(scene);
   if (!export_map.empty()) {
     srf::nodes::save_map(world.truth_map(), (std::filesystem::path(export_map) / "map").string());
-    srf::nodes::save_markers(world.default_markers(), (std::filesystem::path(export_map) / "markers.yaml").string());
-    std::printf("exported %s/{map.yaml,map.pgm,markers.yaml}\n", export_map.c_str());
+    srf::nodes::save_markers(srf::msgs::MapMarkers{}, (std::filesystem::path(export_map) / "markers.yaml").string());  // 지도에 마커·구역은 두지 않는다 (recycler 는 보고 바로 처리한다)
+    std::printf("exported %s/{map.yaml,map.pgm,markers.yaml(빈)}\n", export_map.c_str());
     return 0;
   }
   for (int i = 0; i < static_cast<int>(run_seconds / 0.01); ++i) {

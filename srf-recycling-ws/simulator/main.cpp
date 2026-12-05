@@ -457,8 +457,21 @@ int main(int argc, char** argv) {
     simulator.stop();
     return 1;
   }
-  // 지도: map_catalog 가 켜질 때 불러온다 (--map > 마지막 지도(maps/map.json) > recycling_facility) + 출발 마커로 initialpose.
+  // 지도: map_catalog 가 켜질 때 불러온다 (--map > 마지막 지도(maps/map.json) > recycling_facility).
   //   --slam 이면 지도를 새로 만든다 (이어 받지 않는다).
+  //   지도에는 마커가 없다 → 출발 자세는 시뮬레이터가 아는 진짜 출발 자리로 initialpose (실기에서 사람이 2D Pose Estimate 를 찍는 것과 같다).
+  //   지도를 불러온 뒤에 받도록 조금 기다렸다 보낸다.
+  std::thread initial_pose([&ui_node, &context, start = world->layout().robot_start, slam] {
+    if (slam) return;
+    std::this_thread::sleep_for(std::chrono::seconds(3));
+    srf::msgs::PoseWithCovarianceStamped pose;
+    pose.header = srf::msgs::Header{context.now(), "map"};
+    pose.pose.pose.position = srf::msgs::Point{start.x, start.y, 0.0};
+    pose.pose.pose.orientation = srf::tfmath::from_yaw(start.theta);
+    ui_node.publish<srf::msgs::PoseWithCovarianceStamped>("initialpose", pose);
+    std::printf("[srf_recycling_ws_sim] initialpose = 출발 자리 (%.2f, %.2f, %.0f°)\n", start.x, start.y, start.theta * 180.0 / 3.141592653589793);
+  });
+  initial_pose.detach();
   std::printf("[srf_recycling_ws_sim] noise: body[%s] opencr[%s] lds[%s] camera[%s]\n",
               robot_model->noise_summary().c_str(), opencr.noise_summary().c_str(),
               lds.noise_summary().c_str(), camera.noise_summary().c_str());
