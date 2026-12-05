@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "recycle_codec.hpp"
+#include "srf/control/controller_manager.hpp"
 #include "srf/qos.hpp"
 #include "srf/tf/math.hpp"
 #include "srf/util/http.hpp"
@@ -42,6 +43,13 @@ constexpr double kFloorZ = -0.010;
 constexpr double kSkipRadius = 0.12;  // 넘긴 물체와 같은 자리로 보는 거리
 constexpr double kBinRadius = 0.30;   // 회수통 자리 (그 안의 물체는 대상이 아니다)
 
+constexpr double kNavRange = 0.75;     // 이보다 멀면 Nav2 로 물체 앞까지 (벽을 돌아간다)
+constexpr double kNavStandoff = 0.45;  // Nav2 로 설 자리: 물체에서 이만큼 앞
+constexpr double kServoGain = 0.5;     // 추종: 한 영상에 화면 중앙까지의 몇 할을 맞추나
+constexpr double kTurnGain = 1.2;      // 추종: 고개 각(rad) → 몸 회전 속도(rad/s)
+constexpr double kServoTimeout = 60.0; // 추종 접근 시간 상한 (s)
+constexpr int kServoLost = 8;          // 이만큼 연달아 못 보면 놓쳤다
+
 constexpr int kMaxTaps = 6;           // 정렬: 쳐서 돌리기 최대 횟수
 constexpr int kMaxAttempts = 3;       // 한 물체를 다시 집어 보는 횟수
 
@@ -75,6 +83,8 @@ Recycler::Recycler(srf::Context& context, Options options)
     : Node(context, "recycler"), options_(std::move(options)) {
   register_recycle_action_codec();  // viz-web 등 다른 프로세스가 recycle goal 을 보낸다
   move_ = std::make_unique<MoveClient>(context, srf::msgs::moveit::MOVE_ACTION);
+  nav_ = std::make_unique<srf::ActionClient<srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback,
+                                            srf::msgs::nav2::NavigateToPoseResult>>(context, srf::msgs::nav2::NAVIGATE_TO_POSE_ACTION);
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   color_subscription_ = subscribe<srf::msgs::Image>(options_.color_topic, [this](const srf::msgs::Image& m) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -303,49 +313,166 @@ bool Recycler::lock_on(const std::string& what, Detection& target, Look& view, s
   return recycler::centered(target, 0.2) || (error = "lock on: 화면 중앙에 맞추지 못했다", false);
 }
 
-// lock on 접근: 몸을 물체 쪽으로 돌리고 (팔 고개는 정면으로) 조금씩 다가가며 다시 lock on. 집을 거리면 멈춘다.
+// 접근: 멀면 (또는 벽 너머면) Nav2 로 물체 앞 자리까지 → 연속 추종(servo)으로 집을 거리까지.
 bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std::string& error) {
-  set_phase("approach", "lock on 접근");
-  for (int step = 0; step < 30; ++step) {
-    if (!lock_on(category_, target, view, error)) return false;
-    const auto at = recycler::locate_object(view.frame, target.bbox, kItemRadius);
-    if (!at) {
-      error = "접근: 깊이로 물체 위치를 못 구했다";
+  set_phase("approach", "접근");
+  const auto at = recycler::locate_object(view.frame, target.bbox, kItemRadius);
+  if (!at) {
+    error = "접근: 깊이로 물체 위치를 못 구했다";
+    return false;
+  }
+  where = *at;
+  if (std::hypot(where.x, where.y) > kNavRange) {
+    set_phase("approach", "Nav2 로 물체 앞까지 " + xyz(where));
+    if (!navigate_near(where, kNavStandoff, error)) return false;
+    // 다시 찾는다: 물체 쪽을 보고 섰다 → 서치 자세에서 가장 큰 것
+    if (!move_joints(kSearchPose, kGripOpen, error, 1.5) || !wait(0.3)) return false;
+    auto seen = look(error);
+    if (!seen) return false;
+    view = std::move(*seen);
+    const auto again = recycler::largest(view.seen.objects, category_);
+    publish_seen(view, again);
+    if (!again) {
+      error = "접근: Nav2 로 온 뒤 물체를 다시 못 찾았다";
       return false;
     }
-    where = *at;
-    set_phase("approach", "물체 " + xyz(where));
-    // 몸을 물체 쪽으로: 팔 고개가 옆을 보고 있으면 그만큼 몸을 돌리고 고개는 정면으로
-    const double bearing = std::atan2(where.y, where.x + kArmYawX);
-    const bool close = where.x < kCloseRange;
-    if (std::abs(where.y) > kPickMaxY || std::abs(bearing) > 0.35) {
-      Joints pose = joints();
-      pose[0] = 0.0;
-      if (!move_base(0.0, bearing / kDeg, close, error)) return false;
-      if (!move_joints(pose, -1.0, error, 1.5)) return false;
-      if (!wait(0.2)) return false;
-      auto seen = look(error);
-      if (!seen) return false;
-      view = std::move(*seen);
-      const auto next = recycler::nearest(view.seen.objects, category_, 500.0, target.cy());
-      if (!next) {
-        error = "접근: 몸을 돌린 뒤 물체를 놓쳤다";
-        return false;
-      }
-      target = *next;
-      continue;
-    }
-    if (where.x < kPickMinX) {
-      if (!move_base(-(kPickX - where.x), 0.0, true, error)) return false;
-      continue;
-    }
-    if (where.x <= kPickX) return true;
-    // 남은 거리만큼, 가까울수록 짧게 (멀면 0.25 m 씩)
-    const double remaining = where.x - kPickX;
-    if (!move_base(std::min(remaining + 0.01, close ? 0.12 : 0.25), 0.0, close, error)) return false;
+    target = *again;
   }
-  error = "접근: 30번 움직여도 집을 거리에 오지 못했다";
-  return false;
+  return servo_approach(target, view, where, error);
+}
+
+bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std::string& error) {
+  set_phase("approach", "lock on 추종 접근");
+  if (!manual_arm(true)) {
+    error = "팔: arm_command_controller 로 바꾸지 못했다";
+    return false;
+  }
+  Joints q = joints();
+  const double started = now();
+  double stamp = color_stamp();
+  int lost = 0;
+  bool have_where = false;
+  const auto finish = [&](bool ok) {
+    stop_base();
+    return ok;
+  };
+  while (now() - started < kServoTimeout) {
+    if (stopping()) return finish(false);
+    // 새 영상을 기다린다 (카메라 주기마다 한 번 본다)
+    const double until = now() + 1.0;
+    while (color_stamp() <= stamp && now() < until) {
+      if (!wait(0.01)) return finish(false);
+    }
+    stamp = color_stamp();
+    auto seen = look(error);
+    if (!seen) return finish(false);
+    view = std::move(*seen);
+    const auto next = recycler::nearest(view.seen.objects, category_, target.cx(), target.cy());
+    publish_seen(view, next);
+    if (!next || std::hypot(next->cx() - target.cx(), next->cy() - target.cy()) > 300.0) {
+      stop_base();
+      if (++lost >= kServoLost) {
+        error = "lock on: 물체를 놓쳤다";
+        return finish(false);
+      }
+      continue;
+    }
+    lost = 0;
+    target = *next;
+    // 팔 고개: 화면 중앙으로
+    const auto aim = recycler::aim_correction(target, options_.camera.color_hfov_deg, options_.camera.color_hfov_deg * 0.5625, kServoGain);
+    q[0] = std::clamp(q[0] + aim.pan, -kPanLimit, kPanLimit);
+    q[3] = std::clamp(q[3] + aim.tilt, kTiltMin, kTiltMax);
+    command_arm(q, kGripOpen);
+    if (const auto at = recycler::locate_object(view.frame, target.bbox, kItemRadius)) {
+      where = *at;
+      have_where = true;
+    }
+    // 바퀴: 고개가 돌아간 만큼 몸을 돌린다 (고개는 다시 정면으로 돌아온다), 정면이면 깊이 거리만큼 천천히
+    srf::msgs::Twist twist;
+    twist.angular.z = std::clamp(kTurnGain * q[0], -0.4, 0.4);
+    if (have_where) {
+      const double ahead = where.x - kPickX;
+      if (std::abs(q[0]) < 0.25 && ahead > 0.0) twist.linear.x = std::clamp(0.8 * ahead, 0.015, 0.06);
+      if (where.x < kPickMinX) twist.linear.x = -0.03;
+      if (twist.linear.x > 0.0 && front_clearance() < 0.10) twist.linear.x = 0.0;
+      set_phase("approach", "추종 물체 " + xyz(where) + " 고개 " + fixed(q[0]) + "," + fixed(q[3]));
+      if (where.x <= kPickX + 0.01 && where.x >= kPickMinX && std::abs(where.y) < kPickMaxY && std::abs(q[0]) < 0.15) {
+        return finish(true);
+      }
+    }
+    publish<srf::msgs::Twist>("cmd_vel_recycle", twist);
+  }
+  error = "lock on 추종: 시간 안에 집을 거리에 오지 못했다";
+  return finish(false);
+}
+
+bool Recycler::navigate_near(const Vector3& target, double standoff, std::string& error) {
+  srf::msgs::TransformStamped map_from_base;
+  try {
+    map_from_base = tf_buffer_.lookup_transform("map", "base_link");
+  } catch (const std::exception& e) {
+    error = std::string("Nav2: map TF 없음: ") + e.what();
+    return false;
+  }
+  const auto& t = map_from_base.transform;
+  const auto p = srf::tfmath::apply(t, target);
+  const double rx = t.translation.x, ry = t.translation.y;
+  const double heading = std::atan2(p.y - ry, p.x - rx);
+  srf::msgs::nav2::NavigateToPoseGoal goal;
+  goal.pose.header.frame_id = "map";
+  goal.pose.header.stamp = now();
+  goal.pose.pose.position = srf::msgs::Point{p.x - standoff * std::cos(heading), p.y - standoff * std::sin(heading), 0.0};
+  goal.pose.pose.orientation = srf::tfmath::from_yaw(heading);
+  std::shared_ptr<srf::ClientGoalHandle<srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback,
+                                        srf::msgs::nav2::NavigateToPoseResult>> handle;
+  try {
+    handle = nav_->send_goal(goal);
+  } catch (const std::exception& e) {
+    error = std::string("Nav2 없음: ") + e.what();
+    return false;
+  }
+  const double started = now();
+  srf::ActionResult result{srf::GoalStatus::Accepted, {}};
+  while (true) {
+    result = handle->result(0.05);
+    if (result.status != srf::GoalStatus::Accepted) break;
+    if (stopping() || now() - started > 90.0) {
+      try {
+        (void)handle->cancel();
+      } catch (const std::exception&) {
+      }
+      if (!stopping()) error = "Nav2: 90 s 안에 못 갔다";
+      else error = "중지";
+      return false;
+    }
+  }
+  const auto* r = std::any_cast<srf::msgs::nav2::NavigateToPoseResult>(&result.result);
+  if (result.status != srf::GoalStatus::Succeeded) {
+    error = "Nav2 실패" + (r != nullptr && !r->error_msg.empty() ? ": " + r->error_msg : std::string{});
+    return false;
+  }
+  return true;
+}
+
+bool Recycler::manual_arm(bool on) {
+  srf::control::SwitchControllerRequest request;
+  request.start_controllers = {on ? "arm_command_controller" : "joint_trajectory_controller"};
+  request.stop_controllers = {on ? "joint_trajectory_controller" : "arm_command_controller"};
+  try {
+    return context().services().call<srf::control::SwitchControllerRequest, srf::control::SwitchControllerResponse>(
+        "controller_manager/switch_controller", request).ok;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+void Recycler::command_arm(const Joints& q, double grip) {
+  srf::msgs::JointState command;
+  command.header.stamp = now();
+  command.name = {"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"};
+  command.position = {q[0], q[1], q[2], q[3], grip};
+  publish<srf::msgs::JointState>("arm_joint_command", command);
 }
 
 // 정렬: 그리퍼는 화면 가로로만 벌어진다 → 물체가 화면에 가로로 누워 있으면 한쪽 끝을 쳐서 세로로 돌린다.
@@ -397,7 +524,7 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   const double bearing = std::atan2(where.y, where.x + kArmYawX);
   const double shift = std::min(0.03, length * 0.25);  // 중심에서 먼 쪽으로 (그리퍼가 물체 중심 5 cm 안이어야 문다)
   Vector3 grasp{where.x + shift * std::cos(bearing), where.y + shift * std::sin(bearing), std::max(0.02, where.z)};
-  const std::vector<double> pitches{70.0, 60.0, 80.0, 50.0, 45.0};
+  const std::vector<double> pitches{70.0, 60.0, 80.0, 50.0, 40.0, 30.0, 25.0, 20.0};  // 멀수록 덜 숙여야 닿는다 (IK 가 못 풀면 다음)
   if (!grip(kGripOpen, error)) return false;
   if (!move_pose({grasp.x, grasp.y, grasp.z + 0.08}, pitches, kGripOpen, error)) return false;
   if (!move_pose(grasp, pitches, kGripOpen, error, 0.5)) return false;
@@ -536,8 +663,13 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
   }
   out.frame.model = options_.camera;
   try {
+    // 영상 시각의 팔 자세. 영상이 관절 TF 보다 몇 ms 앞서 오면 (외삽 안 함) 가장 최근 자세를 쓴다
     const double stamp = out.frame.color.header.stamp;
-    out.frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.camera_frame, stamp > 0.0 ? stamp : now()).transform;
+    try {
+      out.frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.camera_frame, stamp).transform;
+    } catch (const std::exception&) {
+      out.frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.camera_frame).transform;
+    }
   } catch (const std::exception& e) {
     error = std::string("TF base_link<-") + options_.camera_frame + ": " + e.what();
     return std::nullopt;
@@ -578,6 +710,11 @@ bool Recycler::near_known(const std::vector<Vector3>& places, const Vector3& p, 
 Recycler::Joints Recycler::joints() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return joints_seen_ ? joints_ : kSearchPose;
+}
+
+double Recycler::color_stamp() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return color_seen_ ? color_.header.stamp : 0.0;
 }
 
 double Recycler::front_clearance() const {

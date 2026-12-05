@@ -191,13 +191,13 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   std::string camera_serial;
   double scan_rate = 10.0;
   double imu_rate = 50.0;
-  double camera_rate = 10.0;
-  double camera_depth_rate = 10.0;
+  double camera_rate = 15.0;  // D435 스트림 15 fps 그대로: recycler 가 영상마다 검출해 추종한다
+  double camera_depth_rate = 15.0;
   int camera_width = 424;
   int camera_height = 240;
   int camera_color_width = 640;  // 분리수거: 검출기는 color 640x360 (16:9)
   int camera_color_height = 360;
-  int camera_fps = 15;  // D435 color 640x360 · depth 424x240 모두 6/15/30/60/90 Hz 가 있다. 발행은 color 10 Hz · depth 10 Hz
+  int camera_fps = 15;  // D435 color 640x360 · depth 424x240 모두 6/15/30/60/90 Hz 가 있다. 발행도 15 Hz
   [[maybe_unused]] int camera_quality = 70;
   int camera_color_decimation = 1;
   int camera_depth_decimation = 1;  // depth 424x240 그대로: 낮은 해상도라 가까이(min-Z ~10 cm)까지 잰다. 손목 카메라가 물체 바로 위로 간다

@@ -83,7 +83,7 @@ class WafflePiArm final : public srf::simulator::SimulatorRobot {
   static constexpr double kScanRangeMin = 0.12;
   static constexpr double kScanRangeMax = 3.5;
   static constexpr double kImuPeriod = 0.01;
-  static constexpr double kCameraPeriod = 0.2;  // 5Hz (웹/Qt 표시용, 저해상도)
+  static constexpr double kCameraPeriod = 1.0 / 15.0;  // 15Hz (실기 D435 와 같다: recycler 가 영상마다 검출해 추종한다)
 
  private:
   struct Noise {

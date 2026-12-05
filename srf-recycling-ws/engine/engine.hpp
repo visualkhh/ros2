@@ -97,8 +97,8 @@ struct EngineOptions {
   double camera_color_hfov_deg = 69.0;
   double camera_depth_hfov_deg = 87.0;
   double camera_depth_vfov_deg = 58.0;
-  double camera_period = 0.1;        // color 10Hz
-  double camera_depth_period = 0.1;  // depth 10Hz (212x120)
+  double camera_period = 1.0 / 15.0;        // color 15Hz (D435 스트림 그대로)
+  double camera_depth_period = 1.0 / 15.0;  // depth 15Hz (424x240)
   double control_read_period = 0.02;
   double control_write_period = 0.02;
   double control_period = 0.01;

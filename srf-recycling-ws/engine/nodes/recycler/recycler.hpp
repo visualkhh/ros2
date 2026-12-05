@@ -13,6 +13,7 @@
 #include "srf/action.hpp"
 #include "srf/msgs.hpp"
 #include "srf/msgs/moveit_msgs.hpp"
+#include "srf/msgs/nav2_msgs.hpp"
 #include "srf/node.hpp"
 #include "srf/tf/tf.hpp"
 #include "srf/tf/tf_ros.hpp"
@@ -66,7 +67,7 @@ class Recycler final : public srf::Node {
   // what: 물체 종류 또는 "bin". 찾으면 그 검출과 관측을 돌려준다
   std::optional<recycler::Detection> search(const std::string& what, Look& look, std::string& error);
   bool lock_on(const std::string& what, recycler::Detection& target, Look& look, std::string& error);
-  // 물체 바로 앞(집을 거리)까지: 끝나면 target·where(base_link 물체 중심)
+  // 물체 바로 앞(집을 거리)까지: 멀면 Nav2 로 물체 앞 자리까지, 가까우면 연속 추종(servo) — 끝나면 target·where(base_link 물체 중심)
   bool approach_item(recycler::Detection& target, Look& look, srf::msgs::Vector3& where, std::string& error);
   bool align_item(recycler::Detection& target, Look& look, srf::msgs::Vector3& where, std::string& error);
   bool pick_item(const recycler::Detection& target, const Look& look, const srf::msgs::Vector3& where, std::string& error);
@@ -80,6 +81,7 @@ class Recycler final : public srf::Node {
   bool near_known(const std::vector<srf::msgs::Vector3>& places, const srf::msgs::Vector3& odom_point, double radius) const;
   Joints joints() const;
   double front_clearance() const;  // 라이다 앞 ±20° 최소 거리 (m), 모르면 큰 값
+  double color_stamp() const;      // 마지막 color 영상 시각 (새 영상을 기다릴 때)
 
   // ---- 움직임 ----
   bool move_joints(const Joints& goal, double grip, std::string& error, double speed = 1.0);
@@ -87,6 +89,12 @@ class Recycler final : public srf::Node {
                  double speed = 1.0);
   bool grip(double width, std::string& error);
   bool move_base(double meters, double degrees, bool close_range, std::string& error);
+  // 물체(base_link) 앞 standoff 만큼 떨어진 자리로 Nav2 (벽을 돌아간다). 물체 쪽을 보고 선다.
+  bool navigate_near(const srf::msgs::Vector3& target, double standoff, std::string& error);
+  // 연속 추종: 새 영상마다 검출 → 팔 고개(joint1·joint4)로 화면 중앙 + 몸을 돌리고 깊이 거리만큼 전진. 집을 거리면 멈춘다
+  bool servo_approach(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, std::string& error);
+  bool manual_arm(bool on);  // arm_command_controller (관절 명령을 바로) ↔ joint_trajectory_controller (MoveIt)
+  void command_arm(const Joints& q, double grip);
   void stop_base();
   bool wait(double seconds);  // 시뮬레이션 시각으로 (배속에도 맞는다). 중지되면 false
   bool stopping() const;
@@ -94,6 +102,8 @@ class Recycler final : public srf::Node {
   Options options_;
   std::unique_ptr<Server> server_;
   std::unique_ptr<MoveClient> move_;
+  std::unique_ptr<srf::ActionClient<srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback,
+                                    srf::msgs::nav2::NavigateToPoseResult>> nav_;
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
   srf::Subscription<srf::msgs::Image> color_subscription_;
