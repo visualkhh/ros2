@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -27,7 +28,6 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
-constexpr double kMaxSubstep = 0.05;
 
 double wrap(double angle) { return std::atan2(std::sin(angle), std::cos(angle)); }
 
@@ -38,69 +38,17 @@ std::pair<double, double> wheel_speeds(const msgs::Twist& command, double wheel_
           (command.linear.x + command.angular.z * half) / wheel_radius};
 }
 
-struct Mat34 {
-  double m[3][4]{};
-};
-
-Mat34 multiply(const Mat34& a, const Mat34& b) {
-  Mat34 result;
-  for (int row = 0; row < 3; ++row) {
-    for (int column = 0; column < 3; ++column) {
-      result.m[row][column] = a.m[row][0] * b.m[0][column] +
-                              a.m[row][1] * b.m[1][column] +
-                              a.m[row][2] * b.m[2][column];
-    }
-    result.m[row][3] = a.m[row][0] * b.m[0][3] + a.m[row][1] * b.m[1][3] +
-                       a.m[row][2] * b.m[2][3] + a.m[row][3];
-  }
-  return result;
-}
-
-Mat34 translate(double x, double y, double z) {
-  Mat34 matrix;
-  matrix.m[0][0] = 1.0;
-  matrix.m[1][1] = 1.0;
-  matrix.m[2][2] = 1.0;
-  matrix.m[0][3] = x;
-  matrix.m[1][3] = y;
-  matrix.m[2][3] = z;
-  return matrix;
-}
-
-Mat34 rotate_y(double angle) {
-  Mat34 matrix;
-  const double c = std::cos(angle);
-  const double s = std::sin(angle);
-  matrix.m[0][0] = c;
-  matrix.m[0][2] = s;
-  matrix.m[1][1] = 1.0;
-  matrix.m[2][0] = -s;
-  matrix.m[2][2] = c;
-  return matrix;
-}
-
-Mat34 rotate_z(double angle) {
-  Mat34 matrix;
-  const double c = std::cos(angle);
-  const double s = std::sin(angle);
-  matrix.m[0][0] = c;
-  matrix.m[0][1] = -s;
-  matrix.m[1][0] = s;
-  matrix.m[1][1] = c;
-  matrix.m[2][2] = 1.0;
-  return matrix;
-}
-
 }  // namespace
 
 WafflePiArm::WafflePiArm(bool noisy, std::optional<std::uint32_t> seed,
                          std::string urdf_path, std::string srdf_path)
-    : noisy_(noisy), rng_(seed ? *seed : std::random_device{}()) {
+    : noisy_(noisy), rng_(seed ? *seed : std::random_device{}()), urdf_path_(urdf_path) {
   radius = kBodyRadius;
   height = kBodyHeight;
   mass = 1.8;
   friction = 0.3;
   movable = false;
+  body = "base_footprint";  // 3D 물리에서 이 로봇의 뿌리 몸 (attach_physics)
 
   if (urdf_path.empty()) {
     return;
@@ -126,7 +74,131 @@ WafflePiArm::WafflePiArm(bool noisy, std::optional<std::uint32_t> seed,
   }
 }
 
-WafflePiArm::~WafflePiArm() = default;
+WafflePiArm::~WafflePiArm() {
+  if (robot_spec_ != nullptr) mj_deleteSpec(robot_spec_);
+}
+
+// URDF 를 MuJoCo 몸으로 (srf::simulator::Physics 의 spec 에 붙인다).
+//   충돌 형상·질량·관절·한계는 URDF 그대로. URDF 에 없는 실물 값만 여기서 넣는다:
+//   - 바퀴: 속도 모터 (Dynamixel XM430-W210, 정지 토크 3.0 Nm), 고무 마찰
+//   - 볼 캐스터 2개: 구, 마찰 거의 없음 (URDF 는 작은 상자)
+//   - 팔 관절: 위치 모터 (XM430-W350, 4.1 Nm), 그리퍼 손가락 2개: 위치 모터 + 힘 한도 — 물체에 닿으면 그 폭에서 멈춘다
+//   - base_link 무게 중심: URDF 는 바퀴 축(0,0,0) 으로 적혀 있어 앞으로 넘어진다 → 몸체 상자 가운데 (-0.064, 0, 0.047)
+void WafflePiArm::attach_physics(srf::simulator::Physics& physics) {
+  attached_ = true;
+  std::ifstream stream(urdf_path_);
+  std::ostringstream buffer;
+  buffer << stream.rdbuf();
+  std::string urdf = buffer.str();
+  const std::string package = "package://turtlebot3_manipulation_description/";
+  const std::string root = urdf_path_.substr(0, urdf_path_.rfind("/urdf/")) + "/";
+  for (std::size_t at = urdf.find(package); at != std::string::npos; at = urdf.find(package, at)) {
+    urdf.replace(at, package.size(), root);
+  }
+  if (const std::size_t robot = urdf.find("<robot"); robot != std::string::npos) {
+    urdf.insert(urdf.find('>', robot) + 1,
+                "<mujoco><compiler strippath=\"false\" discardvisual=\"true\" fusestatic=\"false\" balanceinertia=\"true\"/></mujoco>");
+  }
+  char error[1024] = "";
+  robot_spec_ = mj_parseXMLString(urdf.c_str(), nullptr, error, sizeof(error));
+  if (robot_spec_ == nullptr) {
+    std::fprintf(stderr, "[waffle_pi_arm] MuJoCo URDF 파싱 실패: %s\n", error);
+    return;
+  }
+  mjsBody* base = mjs_findBody(robot_spec_, "base_footprint");
+  if (base == nullptr) {
+    std::fprintf(stderr, "[waffle_pi_arm] URDF 에 base_footprint 가 없다\n");
+    return;
+  }
+  mjs_addFreeJoint(base);
+  if (mjsBody* base_link = mjs_findBody(robot_spec_, "base_link")) {
+    base_link->ipos[0] = -0.064;
+    base_link->ipos[1] = 0.0;
+    base_link->ipos[2] = 0.047;
+  }
+  for (mjsElement* e = mjs_firstElement(robot_spec_, mjOBJ_GEOM); e != nullptr; e = mjs_nextElement(robot_spec_, e)) {
+    mjsGeom* g = mjs_asGeom(e);
+    g->contype = srf::simulator::kRobotContype;
+    g->conaffinity = srf::simulator::kRobotConaffinity;
+    g->group = srf::simulator::kRobotGroup;
+    g->condim = 3;
+    g->friction[0] = 0.6;
+  }
+  const auto first_geom = [&](const char* link) -> mjsGeom* {
+    mjsBody* b = mjs_findBody(robot_spec_, link);
+    return b ? mjs_asGeom(mjs_firstChild(b, mjOBJ_GEOM, false)) : nullptr;
+  };
+  for (const char* wheel : {"wheel_left_link", "wheel_right_link"}) {
+    if (mjsGeom* g = first_geom(wheel)) g->friction[0] = 1.0;  // 고무 바퀴 · 카펫
+  }
+  for (const char* caster : {"caster_back_right_link", "caster_back_left_link"}) {
+    if (mjsGeom* g = first_geom(caster)) {
+      g->type = mjGEOM_SPHERE;
+      g->size[0] = 0.0049;  // 캐스터 링크 아래 끝이 바닥에 닿는다 (URDF 상자 아래면과 같다)
+      g->friction[0] = 0.001;
+      g->friction[1] = g->friction[2] = 0.0;
+    }
+  }
+  for (const char* finger : {"gripper_left_link", "gripper_right_link"}) {
+    if (mjsGeom* g = first_geom(finger)) {
+      g->condim = 4;  // 비틀림 마찰까지 — 쥔 물체가 손가락 사이에서 돌지 않게
+      g->friction[0] = 1.0;
+      g->friction[1] = 0.01;
+      g->solref[0] = 0.005;  // 단단한 접촉 (기본 0.02 는 물러서 조이면 파고들었다가 튕겨 낸다)
+    }
+  }
+  for (mjsElement* e = mjs_firstElement(robot_spec_, mjOBJ_JOINT); e != nullptr; e = mjs_nextElement(robot_spec_, e)) {
+    mjsJoint* j = mjs_asJoint(e);
+    if (j->type == mjJNT_FREE) continue;
+    j->armature = 0.01;  // 감속기를 거친 모터 회전자 관성
+    j->damping = 0.05;
+    // URDF effort="1" 을 MuJoCo 는 관절 토크 한도로 읽는다 (1 N·m 이면 팔이 제 무게도 못 든다). 한도는 모터 (실물 값) 에만 둔다
+    j->actfrclimited = mjLIMITED_FALSE;
+  }
+  // 관절 범위: URDF 의 joint2~4 상한(1.12 · 0.25 · 0.35)과 joint4 하한(-1.30)은 바닥 집기 계획용 (xacro floor_pick — MoveIt 이 쓴다).
+  //   srf 엔진은 관절 명령을 그 범위로 자르지 않으니 실물 팔은 기계 범위 (xacro floor_pick=false 값) 까지 간다 → 물리도 기계 범위
+  const auto range = [&](const char* name, double lower, double upper) {
+    if (mjsJoint* j = mjs_asJoint(mjs_findElement(robot_spec_, mjOBJ_JOINT, name))) {
+      j->range[0] = lower;
+      j->range[1] = upper;
+    }
+  };
+  range("joint2", -kPi * 0.57, kPi * 0.5);
+  range("joint3", -kPi * 0.3, kPi * 0.44);
+  range("joint4", -kPi * 0.57, kPi * 0.65);
+
+  mjsFrame* frame = mjs_addFrame(physics.world_body(), nullptr);
+  frame->pos[0] = pose.x;
+  frame->pos[1] = pose.y;
+  frame->quat[0] = std::cos(pose.theta / 2.0);
+  frame->quat[3] = std::sin(pose.theta / 2.0);
+  if (mjs_attachBody(frame, base, "", "") == nullptr) {
+    std::fprintf(stderr, "[waffle_pi_arm] MuJoCo: 로봇을 붙이지 못했다: %s\n", mjs_getError(physics.spec()));
+    return;
+  }
+  mjSpec* spec = physics.spec();
+  const auto motor = [spec](const char* name, const char* joint, double kp, double kv, double force) {
+    mjsActuator* a = mjs_addActuator(spec, nullptr);
+    mjs_setString(a->name, name);
+    mjs_setString(a->target, joint);
+    a->trntype = mjTRN_JOINT;
+    a->gaintype = mjGAIN_FIXED;
+    a->biastype = mjBIAS_AFFINE;
+    a->gainprm[0] = kp > 0.0 ? kp : kv;  // 위치 모터: kp·(목표 - q) - kv·q̇,  속도 모터: kv·(목표 - q̇)
+    a->biasprm[0] = 0.0;
+    a->biasprm[1] = -kp;
+    a->biasprm[2] = -kv;
+    a->forcelimited = 1;
+    a->forcerange[0] = -force;
+    a->forcerange[1] = force;
+  };
+  motor("wheel_left", "wheel_left_joint", 0.0, 2.0, kWheelStallTorque);
+  motor("wheel_right", "wheel_right_joint", 0.0, 2.0, kWheelStallTorque);
+  for (const char* joint : {"joint1", "joint2", "joint3", "joint4"}) motor(joint, joint, kArmKp, kArmKv, kArmStallTorque);
+  motor("gripper_left", "gripper_left_joint", kGripKp, kGripKv, kGripForce);
+  motor("gripper_right", "gripper_right_joint", kGripKp, kGripKv, kGripForce);
+  physics.changed();
+}
 
 void WafflePiArm::set_command(const msgs::Twist& command) {
   std::lock_guard<std::mutex> lock(command_mutex_);
@@ -142,34 +214,48 @@ void WafflePiArm::tick(double time, double dt) {
   if (dt <= 0.0) {
     return;
   }
+  srf::simulator::Physics* physics = world != nullptr ? world->physics() : nullptr;
+  if (physics != nullptr && !attached_) attach_physics(*physics);
   msgs::Twist command;
   {
     std::lock_guard<std::mutex> lock(command_mutex_);
     command = command_;
   }
+  // 바퀴: 차동 구동 목표 속도 → 바퀴 속도 모터 (실제로 얼마나 굴렀나·미끄러졌나는 물리가 정한다)
   const auto [left_target, right_target] = wheel_speeds(command, kWheelRadius, kWheelSeparation);
 
+  std::array<double, 5> arm_target{};
   {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    left_velocity_ = left_target;
-    right_velocity_ = right_target;
-    left_angle_ += left_velocity_ * dt;
-    right_angle_ += right_velocity_ * dt;
-    left_position_ = left_angle_;
-    right_position_ = right_angle_;
+    std::lock_guard<std::mutex> lock(arm_mutex_);
+    auto& position = manual_ ? manual_position_ : controller_position_;
+    const auto& target = manual_ ? manual_target_ : controller_target_;
+    auto next = position;
+    if (manual_) {
+      step_towards(next, target, dt);
+    } else {
+      next = target;
+    }
+    move_arm(position, next);  // 자기 몸에 닿는 명령은 멈춘다 (물리에서 로봇끼리는 부딪히지 않는다)
+    arm_target = position;
   }
-
-  // 정지 중에는 바퀴 슬립 잡음을 넣지 않는다. 실제 바퀴도 구동하지 않으면
-  // 제자리에서 랜덤하게 굴러가지 않는다.
-  const double contact_left =
-      noisy_ && std::abs(left_velocity_) > 1e-6 ? left_slip_.apply(left_velocity_, rng_)
-                                                : left_velocity_;
-  const double contact_right =
-      noisy_ && std::abs(right_velocity_) > 1e-6 ? right_slip_.apply(right_velocity_, rng_)
-                                                 : right_velocity_;
-  const double linear = kWheelRadius * (contact_left + contact_right) / 2.0;
-  const double angular = kWheelRadius * (contact_right - contact_left) / kWheelSeparation;
-  apply_motion(dt, linear, angular);
+  if (physics == nullptr) {  // 물리 없는 월드 (도구·단위 시험): 명령한 곳에 그대로 있다
+    std::lock_guard<std::mutex> lock(arm_mutex_);
+    measured_ = arm_target;
+  }
+  if (physics != nullptr && physics->model() != nullptr) {
+    mjData* d = physics->data();
+    const auto set = [&](const char* name, double value) {
+      if (const int id = physics->actuator(name); id >= 0) d->ctrl[id] = value;
+    };
+    set("wheel_left", left_target);
+    set("wheel_right", right_target);
+    set("joint1", arm_target[0]);
+    set("joint2", arm_target[1]);
+    set("joint3", arm_target[2]);
+    set("joint4", arm_target[3]);
+    set("gripper_left", arm_target[4]);
+    set("gripper_right", arm_target[4]);
+  }
 
   camera_accum_ += dt;
   if (camera_accum_ + 1e-12 >= kCameraPeriod) {
@@ -190,231 +276,79 @@ void WafflePiArm::tick(double time, double dt) {
     scan_accum_ = 0.0;
     sample_scan(time);
   }
+}
 
+// 물리 한 step 뒤: 몸 자세 · 바퀴 엔코더 · 관절 · 모터 힘 · 무엇을 쥐었나 (손가락 둘 다 닿은 물체)
+void WafflePiArm::sync(const srf::simulator::Physics& physics) {
+  srf::simulator::WorldObject::sync(physics);
+  const mjModel* m = physics.model();
+  const mjData* d = physics.data();
+  if (m == nullptr) return;
+  const auto joint_q = [&](const char* name) {
+    const int j = physics.joint(name);
+    return j >= 0 ? d->qpos[m->jnt_qposadr[j]] : 0.0;
+  };
+  const auto joint_v = [&](const char* name) {
+    const int j = physics.joint(name);
+    return j >= 0 ? d->qvel[m->jnt_dofadr[j]] : 0.0;
+  };
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    left_position_ = joint_q("wheel_left_joint");
+    right_position_ = joint_q("wheel_right_joint");
+    left_velocity_ = joint_v("wheel_left_joint");
+    right_velocity_ = joint_v("wheel_right_joint");
+    // 몸의 실제 속도 (IMU): 자유 관절 속도 — 선속도는 월드, 각속도는 몸 기준
+    const int root = physics.body("base_footprint");
+    if (const int j = root >= 0 ? m->body_jntadr[root] : -1; j >= 0) {
+      const mjtNum* v = d->qvel + m->jnt_dofadr[j];
+      last_linear_velocity_ = v[0] * std::cos(pose.theta) + v[1] * std::sin(pose.theta);
+      last_angular_velocity_ = v[5];
+    }
+  }
   {
     std::lock_guard<std::mutex> lock(arm_mutex_);
-    auto& position = manual_ ? manual_position_ : controller_position_;
-    const auto& target = manual_ ? manual_target_ : controller_target_;
-    const auto before = position;
-    auto next = position;
-    if (manual_) {
-      step_towards(next, target, dt);
-    } else {
-      next = target;
-    }
-    move_arm(position, next);
+    const char* names[5] = {"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"};
+    const char* motors[5] = {"joint1", "joint2", "joint3", "joint4", "gripper_left"};
     for (std::size_t i = 0; i < 5; ++i) {
-      arm_velocity_[i] = (position[i] - before[i]) / dt;
-      arm_stalled_[i] = std::abs(next[i] - position[i]) > 1e-6;
+      measured_[i] = joint_q(names[i]);
+      arm_velocity_[i] = joint_v(names[i]);
+      const int a = physics.actuator(motors[i]);
+      effort_[i] = a >= 0 ? d->actuator_force[a] : 0.0;
     }
   }
-  update_grasp();
-  update_payload();
-}
-
-// 접촉: 닫힌 그리퍼 끝(반지름 12 mm 원)이 바닥 물품의 발자국에 파고들면 물품을 밀어낸다.
-//   누운 물품은 긴 축 선분(+ 굵기 반지름)으로 보고, 끝을 밀수록 덜 밀리고 더 돈다 (막대의 관성: 중심 L²/12).
-//   recycler 의 정렬("쳐서 세로로")을 시뮬레이터에서 시험하기 위한 것이다. 열린 그리퍼(집으러 내려갈 때)는 밀지 않는다.
-// ponytail: 마찰·속도 없이 파고든 만큼만 밀어낸다 (위치 기반). 물품끼리·벽과의 접촉은 월드 물리가 따로 한다.
-void WafflePiArm::push_items(const Tcp& tcp, double grip) {
-  constexpr double kFinger = 0.012;
-  if (world == nullptr || grip > 0.004) return;
-  // 박스: 닫힌 그리퍼 끝이 박스 높이 안에서 파고들면 박스가 밀리고 돈다 (일부러 미는 것 — 충돌 감점이 아니다)
-  if (auto* recycling = dynamic_cast<RecyclingWorld*>(world); recycling != nullptr && tcp.z > 0.0 && tcp.z < RecyclingWorld::kObstacleHeight) {
-    recycling->bump_obstacles(tcp.x, tcp.y, kFinger + 0.01, false);
-  }
-  for (auto& object : world->objects()) {
-    auto* item = dynamic_cast<srf_recycling_ws::sim::RecyclableItem*>(object.get());
-    if (item == nullptr || item->held || item->on_robot || item->z > 0.02) continue;
-    if (tcp.z < item->z - 0.01 || tcp.z > item->z + item->height + 0.005) continue;
-    const double half = item->lying ? item->length / 2.0 : 0.0;
-    const double ux = std::cos(item->pose.theta), uy = std::sin(item->pose.theta);
-    const double px = tcp.x - item->pose.x, py = tcp.y - item->pose.y;
-    const double along = std::clamp(px * ux + py * uy, -half, half);
-    const double qx = item->pose.x + along * ux, qy = item->pose.y + along * uy;  // 긴 축에서 가장 가까운 점
-    double nx = qx - tcp.x, ny = qy - tcp.y;
-    const double distance = std::hypot(nx, ny);
-    const double depth = item->diameter / 2.0 + kFinger - distance;
-    if (depth <= 0.0) continue;
-    if (distance < 1e-6) {
-      nx = -uy;  // 축 위에 정확히 있으면 옆으로
-      ny = ux;
-    } else {
-      nx /= distance;
-      ny /= distance;
-    }
-    const double dx = nx * depth, dy = ny * depth;  // 물품이 밀려날 만큼
-    if (!item->lying) {
-      item->pose.x += dx;
-      item->pose.y += dy;
-      continue;
-    }
-    // 끝을 밀면 돈다: 회전 몫 = s² / (L²/12 + s²)
-    const double inertia = item->length * item->length / 12.0;
-    const double share = along * along / (inertia + along * along);
-    item->pose.x += dx * (1.0 - share);
-    item->pose.y += dy * (1.0 - share);
-    if (std::abs(along) > 1e-6) {
-      const double torque = along * ux * dy - along * uy * dx;  // (s·u) × d
-      item->pose.theta = std::atan2(std::sin(item->pose.theta + share * torque / (along * along)),
-                                    std::cos(item->pose.theta + share * torque / (along * along)));
+  // 쥐었나: 두 손가락이 다 닿은 물체. 상판에 실렸나: 몸통 위(8 cm 넘게)에 닿은 물체
+  const int left = physics.body("gripper_left_link"), right = physics.body("gripper_right_link");
+  const int base_link = physics.body("base_link");
+  std::map<int, std::pair<bool, bool>> fingers;
+  std::set<int> on_deck;
+  for (int c = 0; c < d->ncon; ++c) {
+    const int b1 = m->geom_bodyid[d->contact[c].geom[0]], b2 = m->geom_bodyid[d->contact[c].geom[1]];
+    for (const auto& [mine, other] : {std::pair{b1, b2}, std::pair{b2, b1}}) {
+      if (mine == left) fingers[other].first = true;
+      if (mine == right) fingers[other].second = true;
+      if (mine == base_link) on_deck.insert(other);
     }
   }
-}
-
-WafflePiArm::Tcp WafflePiArm::tcp_pose(const std::array<double, 5>& joints) const {
-  // URDF 체인: base_footprint -> base_link -> arm_base -> link1..link5 -> TCP
-  Mat34 transform = translate(pose.x, pose.y, 0.0);
-  transform = multiply(transform, rotate_z(pose.theta));
-  transform = multiply(transform, translate(0.0, 0.0, 0.010));
-  transform = multiply(transform, translate(-0.092, 0.0, 0.091));
-  transform = multiply(transform, translate(0.012, 0.0, 0.017));
-  transform = multiply(transform, rotate_z(joints[0]));
-  transform = multiply(transform, translate(0.0, 0.0, 0.0595));
-  transform = multiply(transform, rotate_y(joints[1]));
-  transform = multiply(transform, translate(0.024, 0.0, 0.128));
-  transform = multiply(transform, rotate_y(joints[2]));
-  transform = multiply(transform, translate(0.124, 0.0, 0.0));
-  transform = multiply(transform, rotate_y(joints[3]));
-  transform = multiply(transform, translate(0.126, 0.0, 0.0));
-  return {transform.m[0][3], transform.m[1][3], transform.m[2][3],
-          pose.theta + joints[0]};
+  held_ = nullptr;
+  if (world != nullptr) {
+    for (auto& object : world->objects()) {
+      if (!object || object.get() == this || object->body.empty() || !object->graspable) continue;
+      const int id = physics.body(object->body);
+      const auto f = fingers.find(id);
+      object->held = f != fingers.end() && f->second.first && f->second.second;
+      object->on_robot = !object->held && on_deck.count(id) > 0 && object->z > 0.08;
+      if (object->held) held_ = object.get();
+    }
+  }
 }
 
 std::array<double, 3> WafflePiArm::tcp_world() const {
-  std::array<double, 5> joints{};
-  {
-    std::lock_guard<std::mutex> lock(arm_mutex_);
-    joints = manual_ ? manual_position_ : controller_position_;
+  if (const auto* physics = world != nullptr ? world->physics() : nullptr; physics != nullptr && physics->model() != nullptr) {
+    const auto p = physics->body_pose(physics->body("end_effector_link"));
+    return {p.x, p.y, p.z};
   }
-  const Tcp tcp = tcp_pose(joints);
-  return {tcp.x, tcp.y, tcp.z};
-}
-
-void WafflePiArm::update_grasp() {
-  std::array<double, 5> joints{};
-  {
-    std::lock_guard<std::mutex> lock(arm_mutex_);
-    joints = manual_ ? manual_position_ : controller_position_;
-  }
-  const Tcp tcp = tcp_pose(joints);
-  // 쥔 물체·상판에 실은 물체가 월드에서 지워졌으면 (장면 재배치·사람이 치움) 잊는다 — 지워진 물체를 가리키면 죽는다
-  if (world != nullptr && (held_ != nullptr || !payloads_.empty())) {
-    const auto alive = [this](const srf::simulator::WorldObject* object) {
-      for (const auto& o : world->objects()) {
-        if (o.get() == object) return true;
-      }
-      return false;
-    };
-    if (held_ != nullptr && !alive(held_)) held_ = nullptr;
-    payloads_.erase(std::remove_if(payloads_.begin(), payloads_.end(), [&](const Payload& p) { return !alive(p.object); }),
-                    payloads_.end());
-  }
-  if (held_ == nullptr) {
-    // 닫히는 손가락 사이에 물품이 있으면 먼저 문다 — 미는 것(push_items)은 못 물었을 때만 (닫힌 끝으로 친 것)
-    if (joints[4] > 0.012 || world == nullptr) {
-      push_items(tcp, joints[4]);
-      return;
-    }
-    for (auto& object : world->objects()) {
-      if (!object || !object->graspable || object->held) {
-        continue;
-      }
-      const double dx = object->pose.x - tcp.x;
-      const double dy = object->pose.y - tcp.y;
-      if (std::hypot(dx, dy) > 0.05) {
-        continue;
-      }
-      if (tcp.z < object->z - 0.03 || tcp.z > object->z + object->height + 0.03) {
-        continue;
-      }
-      // 눕거나 모난 물품은 손가락이 닫히는 방향의 폭이 그리퍼 최대 열림(약 70 mm)보다 크면 못 문다 (팔 방향과 나란해야 한다)
-      if (const auto* item = dynamic_cast<const srf_recycling_ws::sim::RecyclableItem*>(object.get());
-          item != nullptr && item->jaw_width(tcp.yaw) > kMaxJawOpening) {
-        continue;
-      }
-      held_ = object.get();
-      held_->held = true;
-      held_->on_robot = false;
-      payloads_.erase(
-          std::remove_if(payloads_.begin(), payloads_.end(),
-                         [&](const Payload& payload) {
-                           return payload.object == held_;
-                         }),
-          payloads_.end());
-      const double c = std::cos(tcp.yaw);
-      const double s = std::sin(tcp.yaw);
-      held_dx_ = c * dx + s * dy;
-      held_dy_ = -s * dx + c * dy;
-      held_dz_ = object->z - tcp.z;
-      held_dyaw_ = object->pose.theta - tcp.yaw;
-      return;
-    }
-    push_items(tcp, joints[4]);
-    return;
-  }
-  if (joints[4] > 0.015) {
-    const double c = std::cos(pose.theta);
-    const double s = std::sin(pose.theta);
-    const double tx = tcp.x - pose.x;
-    const double ty = tcp.y - pose.y;
-    const double local_x = c * tx + s * ty;
-    const double local_y = -s * tx + c * ty;
-    // 상판 위(로봇 base_link x/y, deck 높이)에서 열면 payload로 로봇에 붙인다.
-    const bool on_body = local_x > -0.20 && local_x < 0.07 &&
-                         std::abs(local_y) < 0.14 && tcp.z > 0.11;
-    held_->held = false;
-    if (on_body) {
-      held_->on_robot = true;
-      payloads_.push_back(Payload{held_, local_x, local_y, 0.104,
-                                  held_->pose.theta - pose.theta});
-    } else {
-      held_->z = std::max(0.0, held_->z);  // 그 높이에서 놓는다 → RecyclableItem::tick 이 떨어뜨리고 낙하를 판정
-    }
-    held_ = nullptr;
-    return;
-  }
-  const double c = std::cos(tcp.yaw);
-  const double s = std::sin(tcp.yaw);
-  held_->pose.x = tcp.x + c * held_dx_ - s * held_dy_;
-  held_->pose.y = tcp.y + s * held_dx_ + c * held_dy_;
-  held_->pose.theta = tcp.yaw + held_dyaw_;
-  held_->z = std::max(0.0, tcp.z + held_dz_);
-}
-
-void WafflePiArm::update_payload() {
-  const double c = std::cos(pose.theta);
-  const double s = std::sin(pose.theta);
-  for (const Payload& payload : payloads_) {
-    if (payload.object == nullptr) {
-      continue;
-    }
-    payload.object->pose.x = pose.x + c * payload.dx - s * payload.dy;
-    payload.object->pose.y = pose.y + s * payload.dx + c * payload.dy;
-    payload.object->pose.theta = pose.theta + payload.dyaw;
-    payload.object->z = payload.dz;
-  }
-}
-
-void WafflePiArm::apply_motion(double dt, double linear, double angular) {
-  const int steps = std::max(1, static_cast<int>(std::ceil(std::abs(linear) * dt / kMaxSubstep)));
-  const double h = dt / static_cast<double>(steps);
-  for (int i = 0; i < steps; ++i) {
-    const double middle = pose.theta + angular * h / 2.0;
-    double x = pose.x + linear * std::cos(middle) * h;
-    double y = pose.y + linear * std::sin(middle) * h;
-    if (world != nullptr) {
-      if (auto* recycling = dynamic_cast<RecyclingWorld*>(world)) recycling->bump_obstacles(x, y, radius);  // 가벼운 골판지 벽은 밀린다
-      const auto [px, py] = world->push_out(x, y, radius);
-      x = px;
-      y = py;
-    }
-    pose.x = x;
-    pose.y = y;
-    pose.theta = wrap(pose.theta + angular * h);
-  }
-  last_linear_velocity_ = linear;
-  last_angular_velocity_ = angular;
+  return {pose.x, pose.y, 0.0};
 }
 
 msgs::Pose2D WafflePiArm::scan_pose() const {
@@ -431,12 +365,12 @@ std::map<std::string, double> WafflePiArm::joint_positions() const {
   }
   {
     std::lock_guard<std::mutex> lock(arm_mutex_);
-    result["joint1"] = manual_ ? manual_position_[0] : controller_position_[0];
-    result["joint2"] = manual_ ? manual_position_[1] : controller_position_[1];
-    result["joint3"] = manual_ ? manual_position_[2] : controller_position_[2];
-    result["joint4"] = manual_ ? manual_position_[3] : controller_position_[3];
-    result["gripper_left_joint"] = manual_ ? manual_position_[4] : controller_position_[4];
-    result["gripper_right_joint"] = result["gripper_left_joint"];
+    result["joint1"] = measured_[0];  // 물리에서 잰 관절 (명령이 아니라 실제로 간 곳)
+    result["joint2"] = measured_[1];
+    result["joint3"] = measured_[2];
+    result["joint4"] = measured_[3];
+    result["gripper_left_joint"] = measured_[4];
+    result["gripper_right_joint"] = measured_[4];
   }
   return result;
 }
@@ -477,15 +411,22 @@ void WafflePiArm::set_camera_callback(std::function<void(double)> callback) {
 
 void WafflePiArm::sample_scan(double time) {
   const double inc = kTwoPi / kScanBeams;
-  const double sensor_x = pose.x + kLidarMountX * std::cos(pose.theta);
-  const double sensor_y = pose.y + kLidarMountX * std::sin(pose.theta);
+  double sensor_x = pose.x + kLidarMountX * std::cos(pose.theta);
+  double sensor_y = pose.y + kLidarMountX * std::sin(pose.theta);
+  double sensor_z = kLidarMountHeight;
+  if (const auto* physics = world != nullptr ? world->physics() : nullptr; physics != nullptr && physics->model() != nullptr) {
+    const auto p = physics->body_pose(physics->body("base_scan"));  // 실제 라이다 자리 (몸이 기울면 같이)
+    sensor_x = p.x;
+    sensor_y = p.y;
+    sensor_z = p.z;
+  }
   std::vector<double> angles(static_cast<std::size_t>(kScanBeams));
   for (int i = 0; i < kScanBeams; ++i) {
     angles[static_cast<std::size_t>(i)] = pose.theta + static_cast<double>(i) * inc;
   }
   std::vector<float> hits;
   if (world != nullptr) {
-    world->ray_distances(sensor_x, sensor_y, angles, kLidarMountHeight, hits);
+    world->ray_distances(sensor_x, sensor_y, angles, sensor_z, hits);
   } else {
     hits.assign(static_cast<std::size_t>(kScanBeams), std::numeric_limits<float>::infinity());
   }
@@ -571,15 +512,12 @@ void WafflePiArm::set_controller_arm_target(const std::array<double, 5>& target)
 ArmStatus WafflePiArm::arm_status() const {
   std::lock_guard<std::mutex> lock(arm_mutex_);
   ArmStatus status;
-  status.position = manual_ ? manual_position_ : controller_position_;
+  status.position = measured_;
   status.velocity = arm_velocity_;
-  // 전류(A) 근사: 대기 + 속도 비례, 충돌로 걸리면 정지 전류, 그리퍼가 물체를 쥐면 쥐는 전류.
-  // ponytail: 중력 토크·가속을 안 본다. 실물 Dynamixel 로그로 맞출 때 계수를 바꾼다.
+  // 전류(A): 모터가 내는 힘 / 토크 상수 + 대기 전류 (XM430: 약 1.8 Nm/A, 그리퍼는 랙 반경 ~ 1 cm 로 N → Nm)
   for (std::size_t i = 0; i < 5; ++i) {
-    status.current[i] = arm_stalled_[i] ? 0.9 : 0.05 + std::abs(arm_velocity_[i]) * (i == 4 ? 4.0 : 0.15);
-  }
-  if (held_ != nullptr) {
-    status.current[4] = 0.45;
+    const double torque = i == 4 ? effort_[i] * 0.01 : effort_[i];
+    status.current[i] = 0.05 + std::abs(torque) / 1.8;
   }
   status.present = true;
   return status;
@@ -669,15 +607,8 @@ void WafflePiArm::move_arm(std::array<double, 5>& position, const std::array<dou
 }
 
 void WafflePiArm::release_all() {
-  std::lock_guard<std::mutex> lock(arm_mutex_);
-  if (held_ != nullptr) {
-    held_->held = false;
-    held_ = nullptr;
-  }
-  for (auto& payload : payloads_) {
-    payload.object->on_robot = false;
-  }
-  payloads_.clear();
+  // 물리에서는 놓을 것이 없다 (쥔 것은 손가락 마찰로만 붙어 있다). 월드 물체를 지우기 전 표시만 지운다
+  held_ = nullptr;
 }
 
 std::string WafflePiArm::arm_blocked_by() const {

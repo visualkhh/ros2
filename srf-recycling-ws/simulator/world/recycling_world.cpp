@@ -71,7 +71,118 @@ std::optional<Scene> parse_scene(const std::string& text) {
 
 // ---- 물품 ----
 
+namespace {
+
+// 3D 물리 자세 ↔ 렌더 자세
+Pose pose_of(const srf::simulator::Pose3D& p) {
+  mjtNum m[9];
+  mju_quat2Mat(m, p.q.data());
+  Pose out = Pose::translation(p.x, p.y, p.z);
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) out.r[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)] = m[3 * r + c];
+  }
+  return out;
+}
+
+srf::simulator::Pose3D pose3d_of(const Pose& p) {
+  mjtNum m[9];
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) m[3 * r + c] = p.r[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)];
+  }
+  srf::simulator::Pose3D out;
+  out.x = p.t.x;
+  out.y = p.t.y;
+  out.z = p.t.z;
+  mju_mat2Quat(out.q.data(), m);
+  return out;
+}
+
+}  // namespace
+
+srf::simulator::Pose3D RecyclableItem::rest_pose() const {
+  const Pose base = Pose::translation(pose.x, pose.y, 0.0) * Pose::yaw(pose.theta);
+  if (!lying) return pose3d_of(base * up(z + length / 2));
+  const double thickness = lay_thin > 0.0 ? (std::abs(std::sin(lay_roll)) < 0.5 ? lay_thin : lay_wide) : diameter;
+  return pose3d_of(base * up(z + thickness / 2) * Pose::axis_angle({0, 1, 0}, kPi / 2) * Pose::axis_angle({0, 0, 1}, lay_roll));
+}
+
+void RecyclableItem::add_body(srf::simulator::Physics& physics) const {
+  mjSpec* spec = physics.spec();
+  mjsBody* b = mjs_addBody(physics.world_body(), nullptr);
+  mjs_setString(b->name, body.c_str());
+  mjs_addFreeJoint(b);
+  // 무게: 빈 통 (알루미늄 캔 15 g · PET 20 g · 종이팩 10 g) + 든 액체 (물 1 g/cm³). 관성은 같은 무게의 원기둥
+  const double shell = category == Category::Can ? 0.015 : category == Category::Pet ? 0.020 : 0.010;
+  const double liquid = fill * kPi * fill_radius * fill_radius * fill_length * 1000.0;
+  const double total = shell + liquid;
+  // 충돌 형상: 부품 메시마다 볼록 껍질 (캔 몸통·페트 5각 몸통·어깨·목·뚜껑·종이팩 상자·찌그러진 모양 그대로).
+  //   무게는 부품 부피(경계 상자) 비율로 나눈다 — 관성·무게 중심은 MuJoCo 가 형상에서 계산한다
+  std::vector<double> volumes(parts.size(), 0.0);
+  double volume_sum = 0.0;
+  for (std::size_t k = 0; k < parts.size(); ++k) {
+    double lo[3] = {1e9, 1e9, 1e9}, hi[3] = {-1e9, -1e9, -1e9};
+    for (const auto& triangle : parts[k].mesh->positions) {
+      for (const auto& v : triangle) {
+        const float xyz[3] = {v.x, v.y, v.z};
+        for (int a = 0; a < 3; ++a) {
+          lo[a] = std::min(lo[a], static_cast<double>(xyz[a]));
+          hi[a] = std::max(hi[a], static_cast<double>(xyz[a]));
+        }
+      }
+    }
+    volumes[k] = std::max(1e-9, (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]));
+    volume_sum += volumes[k];
+  }
+  for (std::size_t k = 0; k < parts.size(); ++k) {
+    const auto& part = parts[k];
+    std::vector<float> vertices;
+    vertices.reserve(part.mesh->positions.size() * 9);
+    for (const auto& triangle : part.mesh->positions) {
+      for (const auto& v : triangle) {
+        const auto w = part.offset.apply({v.x, v.y, v.z});
+        vertices.push_back(static_cast<float>(w.x));
+        vertices.push_back(static_cast<float>(w.y));
+        vertices.push_back(static_cast<float>(w.z - length / 2));  // 몸 원점 = 가운데
+      }
+    }
+    if (vertices.size() < 12) continue;
+    const std::string mesh_name = body + "_part" + std::to_string(k);
+    mjsMesh* mesh = mjs_addMesh(spec, nullptr);
+    mjs_setString(mesh->name, mesh_name.c_str());
+    mjs_setFloat(mesh->uservert, vertices.data(), static_cast<int>(vertices.size()));
+    mjsGeom* g = mjs_addGeom(b, nullptr);
+    g->type = mjGEOM_MESH;
+    mjs_setString(g->meshname, mesh_name.c_str());
+    g->contype = srf::simulator::kEnvironmentContype;
+    g->conaffinity = srf::simulator::kEnvironmentConaffinity;
+    g->group = srf::simulator::kEnvironmentGroup;
+    g->friction[0] = 0.5;
+    g->solref[0] = 0.005;  // 단단한 통 (기본 0.02 는 물러서 손가락이 조이면 파고들었다가 튕겨 낸다)
+    g->mass = total * volumes[k] / volume_sum;
+  }
+  physics.changed();
+}
+
+void RecyclableItem::sync(const srf::simulator::Physics& physics) {
+  const int id = physics.body(body);
+  if (id < 0) return;
+  const auto p = physics.body_pose(id);
+  orientation = p.q;
+  center_z = p.z;
+  pose.x = p.x;
+  pose.y = p.y;
+  mjtNum m[9];
+  mju_quat2Mat(m, p.q.data());
+  const double ax = m[2], ay = m[5], az = m[8];  // 물품 축 (아래면 → 윗면) 의 월드 방향
+  lying = std::abs(az) < 0.7;
+  pose.theta = lying ? std::atan2(ay, ax) : std::atan2(m[3], m[0]);
+  // 아래 끝 높이: 축 방향 반길이 + 굵기 방향 반지름의 수직 성분
+  z = std::max(0.0, center_z - std::abs(az) * length / 2 - std::sqrt(std::max(0.0, 1 - az * az)) * diameter / 2);
+  synced = true;
+}
+
 render::Pose RecyclableItem::world_pose() const {
+  if (synced) return pose_of({pose.x, pose.y, center_z, orientation}) * up(-length / 2);
   const Pose base = Pose::translation(pose.x, pose.y, z) * Pose::yaw(pose.theta);
   if (!lying) {
     return base;
@@ -79,12 +190,6 @@ render::Pose RecyclableItem::world_pose() const {
   // 옆으로 눕힘: 물품 +z 축이 월드 x로, 바닥에 닿도록 반지름만큼 올리고 길이 중심을 원점에.
   const double thickness = lay_thin > 0.0 ? (std::abs(std::sin(lay_roll)) < 0.5 ? lay_thin : lay_wide) : diameter;
   return base * up(thickness / 2) * Pose::axis_angle({0, 1, 0}, kPi / 2) * Pose::axis_angle({0, 0, 1}, lay_roll) * up(-length / 2);
-}
-
-double RecyclableItem::jaw_width(double heading) const {
-  if (!lying) return diameter;
-  const double angle = heading - pose.theta;  // 긴 축은 월드 yaw = pose.theta 방향
-  return diameter * std::abs(std::cos(angle)) + length * std::abs(std::sin(angle));
 }
 
 void RecyclableItem::add_render(std::vector<render::Instance>& out, double time) const {
@@ -114,6 +219,25 @@ void RecyclableItem::add_render(std::vector<render::Instance>& out, double time)
 
 void RecyclableItem::tick(double time, double dt) {
   (void)time;
+  if (!body.empty() && world != nullptr && world->physics() != nullptr) {
+    // 물리가 떨어뜨린다. 여기서는 낙하만 기록한다: 손에서 놓인 높이 → 바닥(회수통 밖)에 닿으면 떨어뜨림
+    if (held) {
+      was_held = true;
+      return;
+    }
+    if (was_held) {
+      was_held = false;
+      ++releases;
+      last_release_height = z;
+      fall_speed = 1.0;  // 낙하 확인 중
+    }
+    if (fall_speed > 0.0 && z < 0.01) {
+      fall_speed = 0.0;
+      const auto* recycling = dynamic_cast<const RecyclingWorld*>(world);
+      if (!(recycling != nullptr && recycling->bin_containing(*this) != nullptr) && last_release_height > kDropHeight) dropped = true;
+    }
+    return;
+  }
   if (held || on_robot) {
     was_held = was_held || held;
     velocity = {0.0, 0.0};
@@ -142,6 +266,7 @@ void RecyclableItem::tick(double time, double dt) {
 // ---- 월드 ----
 
 RecyclingWorld::RecyclingWorld(RecyclingLayout layout) : layout_(std::move(layout)) {
+  enable_physics();  // 3D 물리 (MuJoCo): 벽·회수통은 고정 상자, 물품·박스는 자유 몸, 로봇은 URDF
   build_facility();
   // 미션 수거 바구니: 벽 4개(충돌·라이다) + 라벨 텍스처 + 바닥
   for (const auto& bin : layout_.bins) {
@@ -174,6 +299,8 @@ RecyclingWorld::RecyclingWorld(RecyclingLayout layout) : layout_(std::move(layou
   }
   buttons_.resize(layout_.call_buttons.size());
   fixed_wall_count_ = walls().size();
+  std::string error;
+  if (!physics()->compile(error)) std::fprintf(stderr, "[recycling_world] MuJoCo 컴파일 실패: %s\n", error.c_str());
 }
 
 void RecyclingWorld::touch(double x, double y, double z) {
@@ -217,9 +344,13 @@ void RecyclingWorld::add_box(double cx, double cy, double cz, double sx, double 
 
 void RecyclingWorld::randomize(const SceneConfig& config) {
   obstacle_collisions_ = 0;
-  obstacle_touching_.clear();
+  wall_collisions_ = 0;
+  last_touch_.clear();
   scene_ = config;
   auto& all = objects();
+  for (const auto& object : all) {
+    if (object && object->kind() == "recyclable") forget_item_body(static_cast<const RecyclableItem&>(*object));
+  }
   all.erase(std::remove_if(all.begin(), all.end(),
                            [](const auto& object) {
                              return object && (object->kind() == "recyclable" || object->kind() == "worker" ||
@@ -281,7 +412,6 @@ void RecyclingWorld::randomize(const SceneConfig& config) {
 
 // 박스(골판지 상자)을 seed 로 1~3개 놓는다: 벽·기둥·다른 상자·수거함 앞·출발 구역에서 떨어진 임의 자리.
 void RecyclingWorld::place_obstacles(const SceneConfig& config, std::mt19937& rng) {
-  truncate_walls(fixed_wall_count_);
   obstacles_.clear();
   std::uniform_real_distribution<double> unit(0.0, 1.0);
   const int count = config.obstacles >= 0 ? config.obstacles : 1 + static_cast<int>(rng() % 3);
@@ -297,15 +427,132 @@ void RecyclingWorld::place_obstacles(const SceneConfig& config, std::mt19937& rn
       for (const auto& other : obstacles_) ok = ok && std::hypot(o.x - other.x, o.y - other.y) > 0.45;
       if (!ok) continue;
       obstacles_.push_back(o);
-      add_wall({o.x, o.y, o.half_w(), o.half_t(), kObstacleHeight, true, o.yaw});
       break;
     }
   }
+  rebuild_obstacle_walls();
 }
 
+// 박스 = 자유 상자 몸 (골판지 150 g). 편집·재배치 뒤에는 몸을 모두 지우고 지금 자리에 다시 놓는다
 void RecyclingWorld::rebuild_obstacle_walls() {
-  truncate_walls(fixed_wall_count_);
-  for (const auto& o : obstacles_) add_wall({o.x, o.y, o.half_w(), o.half_t(), kObstacleHeight, true, o.yaw});
+  auto& physics = *this->physics();
+  for (auto& o : obstacles_) {
+    if (!o.body.empty()) {
+      if (mjsBody* b = mjs_findBody(physics.spec(), o.body.c_str())) mjs_detachBody(physics.spec(), b);
+    }
+  }
+  // 지운 것 (obstacles_ 에서 빠진 박스) 도: box 로 시작하는 몸 중 남은 것
+  std::vector<mjsBody*> stale;
+  for (mjsElement* e = mjs_firstElement(physics.spec(), mjOBJ_BODY); e != nullptr; e = mjs_nextElement(physics.spec(), e)) {
+    if (std::string(mjs_getString(mjs_asBody(e)->name)).rfind("box", 0) == 0) stale.push_back(mjs_asBody(e));
+  }
+  for (mjsBody* b : stale) mjs_detachBody(physics.spec(), b);
+  for (auto& o : obstacles_) {
+    o.body = "box" + std::to_string(next_box_serial_++);
+    mjsBody* b = mjs_addBody(physics.world_body(), nullptr);
+    mjs_setString(b->name, o.body.c_str());
+    mjs_addFreeJoint(b);
+    mjsGeom* g = mjs_addGeom(b, nullptr);
+    g->type = mjGEOM_BOX;
+    g->size[0] = o.half_w();
+    g->size[1] = o.half_t();
+    g->size[2] = kObstacleHeight / 2;
+    g->mass = 0.15;
+    g->friction[0] = 0.5;
+    g->contype = srf::simulator::kEnvironmentContype;
+    g->conaffinity = srf::simulator::kEnvironmentConaffinity;
+    g->group = srf::simulator::kEnvironmentGroup;
+  }
+  physics.changed();
+  std::string error;
+  if (!physics.compile(error)) {
+    std::fprintf(stderr, "[recycling_world] MuJoCo 컴파일 실패: %s\n", error.c_str());
+    return;
+  }
+  for (const auto& o : obstacles_) {
+    srf::simulator::Pose3D p;
+    p.x = o.x;
+    p.y = o.y;
+    p.z = kObstacleHeight / 2;
+    p.q = {std::cos(o.yaw / 2), 0.0, 0.0, std::sin(o.yaw / 2)};
+    physics.place(o.body, p);
+  }
+}
+
+void RecyclingWorld::forget_item_body(const RecyclableItem& item) {
+  auto& physics = *this->physics();
+  if (item.body.empty()) return;
+  if (mjsBody* b = mjs_findBody(physics.spec(), item.body.c_str())) mjs_detachBody(physics.spec(), b);  // 몸은 detach 로 지운다
+  for (std::size_t k = 0;; ++k) {  // 부품 메시도
+    mjsElement* mesh = mjs_findElement(physics.spec(), mjOBJ_MESH, (item.body + "_part" + std::to_string(k)).c_str());
+    if (mesh == nullptr) break;
+    mjs_delete(mesh);
+  }
+  physics.changed();
+}
+
+void RecyclingWorld::place_item_body(RecyclableItem& item) {
+  auto& physics = *this->physics();
+  if (item.body.empty()) {
+    item.body = "item" + std::to_string(item.id) + "_" + std::to_string(next_box_serial_++);
+    item.add_body(physics);
+  }
+  std::string error;
+  if (!physics.compile(error)) {
+    std::fprintf(stderr, "[recycling_world] MuJoCo 컴파일 실패: %s\n", error.c_str());
+    return;
+  }
+  physics.place(item.body, item.rest_pose());
+  item.sync(physics);
+}
+
+void RecyclingWorld::after_step() {
+  const auto* physics = this->physics();
+  if (physics == nullptr || physics->model() == nullptr) return;
+  for (auto& o : obstacles_) {  // 박스가 밀린 자리
+    const int id = physics->body(o.body);
+    if (id < 0) continue;
+    const auto p = physics->body_pose(id);
+    o.x = p.x;
+    o.y = p.y;
+    o.yaw = p.yaw();
+  }
+  // 감점: 로봇 몸 (팔 끝·그리퍼·손목 카메라 빼고) 이 박스·벽·기둥·회수통에 새로 닿을 때마다 1회.
+  //   그리퍼로 일부러 미는 것은 감점이 아니다 (규칙)
+  const mjModel* m = physics->model();
+  const mjData* d = physics->data();
+  static const std::set<std::string> kArmTip{"link5", "gripper_left_link", "gripper_right_link", "wrist_bracket",
+                                             "camera_link", "end_effector_link"};
+  std::set<std::string> now;
+  const int floor = mj_name2id(m, mjOBJ_GEOM, "floor");
+  for (int c = 0; c < d->ncon; ++c) {
+    const int g1 = d->contact[c].geom[0], g2 = d->contact[c].geom[1];
+    for (const auto& [robot_geom, other_geom] : {std::pair{g1, g2}, std::pair{g2, g1}}) {
+      if (m->geom_group[robot_geom] != srf::simulator::kRobotGroup || other_geom == floor) continue;
+      if (m->geom_group[other_geom] == srf::simulator::kRobotGroup) continue;
+      const char* link = mj_id2name(m, mjOBJ_BODY, m->geom_bodyid[robot_geom]);
+      if (link != nullptr && kArmTip.count(link)) continue;
+      const int other_body = m->geom_bodyid[other_geom];
+      const char* name = mj_id2name(m, mjOBJ_BODY, other_body);
+      const std::string what = other_body == 0 ? "wall" + std::to_string(other_geom) : (name ? name : "");
+      if (what.rfind("box", 0) == 0 || other_body == 0) now.insert(what);
+    }
+  }
+  // 접촉은 스텝마다 붙었다 떨어졌다 한다 → 0.5 s 넘게 떨어졌다가 다시 닿을 때만 새로 센다
+  for (const auto& what : now) {
+    const auto last = last_touch_.find(what);
+    const bool fresh = last == last_touch_.end() || time() - last->second > 0.5;
+    last_touch_[what] = time();
+    if (!fresh) continue;
+    if (what.rfind("box", 0) == 0) {
+      ++obstacle_collisions_;
+      std::fprintf(stderr, "[recycling_world] 로봇 몸이 박스(%s)에 부딪힘 (박스 %d회 · 벽 %d회 — 감점)\n", what.c_str(), obstacle_collisions_,
+                   wall_collisions_);
+    } else {
+      ++wall_collisions_;
+      std::fprintf(stderr, "[recycling_world] 로봇 몸이 벽에 부딪힘 (박스 %d회 · 벽 %d회 — 감점)\n", obstacle_collisions_, wall_collisions_);
+    }
+  }
 }
 
 RecyclableItem* RecyclingWorld::find_item(int id) {
@@ -325,6 +572,7 @@ bool RecyclingWorld::move_item(int id, double x, double y) {
   item->pose.y = y;
   item->z = 0.0;  // 놓은 자리의 바닥에 선다 (옛 높이가 남아 떠 있지 않게)
   item->velocity = {0.0, 0.0};
+  place_item_body(*item);
   return true;
 }
 
@@ -332,9 +580,11 @@ bool RecyclingWorld::lift_item(int id, double z, bool hold) {
   RecyclableItem* item = find_item(id);
   if (!item || item->on_robot || (item->held && !manual_hold_.count(id))) return false;  // 로봇 그리퍼가 든 것은 안 건드린다
   item->z = std::clamp(z, 0.0, 0.6);
-  item->held = hold;
   item->velocity = {0.0, 0.0};
-  if (hold) manual_hold_.insert(id); else manual_hold_.erase(id);
+  // 물리에서는 그 높이에 놓으면 곧 떨어진다 (손으로 띄워 두는 것은 없다)
+  (void)hold;
+  manual_hold_.erase(id);
+  place_item_body(*item);
   return true;
 }
 
@@ -342,6 +592,8 @@ bool RecyclingWorld::rotate_item(int id, double yaw) {
   RecyclableItem* item = find_item(id);
   if (!item || (item->held && !manual_hold_.count(id)) || item->on_robot) return false;
   item->pose.theta = yaw;
+  item->z = 0.0;
+  place_item_body(*item);
   return true;
 }
 
@@ -355,6 +607,7 @@ bool RecyclingWorld::tip_item(int id, bool lying) {
   item->height = lying ? thickness : item->length;
   item->z = 0.0;
   item->velocity = {0.0, 0.0};
+  place_item_body(*item);
   return true;
 }
 
@@ -371,6 +624,7 @@ bool RecyclingWorld::remove_item(int id) {
     if (*it && (*it)->kind() == "recyclable" && static_cast<RecyclableItem*>(it->get())->id == id) {
       if (((*it)->held && !manual_hold_.count(id)) || (*it)->on_robot) return false;
       manual_hold_.erase(id);
+      forget_item_body(*static_cast<RecyclableItem*>(it->get()));
       list.erase(it);
       return true;
     }
@@ -386,48 +640,6 @@ int RecyclingWorld::add_item(Category category, double x, double y) {
   const int id = next_item_id_ - 1;
   if (!move_item(id, x, y)) return 0;
   return id;
-}
-
-bool RecyclingWorld::bump_obstacles(double x, double y, double radius, bool by_body) {
-  obstacle_touching_.resize(obstacles_.size(), false);
-  bool moved = false;
-  for (std::size_t i = 0; i < obstacles_.size(); ++i) {
-    auto& o = obstacles_[i];
-    // 상자 좌표에서 원 중심에 가장 가까운 상자 위의 점 → 월드
-    const double c = std::cos(o.yaw), s = std::sin(o.yaw);
-    const double lx = c * (x - o.x) + s * (y - o.y), ly = -s * (x - o.x) + c * (y - o.y);
-    const double qx = std::clamp(lx, -o.half_w(), o.half_w()), qy = std::clamp(ly, -o.half_t(), o.half_t());
-    const double wx = o.x + c * qx - s * qy, wy = o.y + s * qx + c * qy;  // 닿는 점 (월드)
-    double nx = wx - x, ny = wy - y;
-    const double distance = std::hypot(nx, ny);
-    const bool touching = distance < radius;
-    if (by_body) {
-      if (touching && !obstacle_touching_[i]) {
-        ++obstacle_collisions_;
-        std::fprintf(stderr, "[recycling_world] 박스 %zu 에 부딪힘 (누적 %d회 — 감점)\n", i, obstacle_collisions_);
-      }
-      obstacle_touching_[i] = touching;
-    }
-    if (!touching) continue;
-    if (distance < 1e-9) {  // 중심이 상자 안: 상자 중심 반대쪽으로
-      nx = o.x - x;
-      ny = o.y - y;
-    }
-    const double norm = std::max(1e-9, std::hypot(nx, ny));
-    const double depth = radius - distance;
-    const double dx = nx / norm * depth, dy = ny / norm * depth;  // 상자가 밀려날 만큼
-    // 일반 물품처럼: 중심에서 벗어난 곳을 밀면 덜 밀리고 돈다 (상자 관성 (W²+T²)/12)
-    const double rx = wx - o.x, ry = wy - o.y;
-    const double lever2 = rx * rx + ry * ry;
-    const double inertia = (kObstacleWidth * kObstacleWidth + kObstacleThickness * kObstacleThickness) / 12.0;
-    const double share = lever2 / (inertia + lever2);
-    o.x += dx * (1.0 - share);
-    o.y += dy * (1.0 - share);
-    if (lever2 > 1e-9) o.yaw = std::atan2(std::sin(o.yaw + share * (rx * dy - ry * dx) / lever2), std::cos(o.yaw + share * (rx * dy - ry * dx) / lever2));
-    moved = true;
-  }
-  if (moved) rebuild_obstacle_walls();
-  return moved;
 }
 
 bool RecyclingWorld::move_obstacle(int index, double x, double y) {
@@ -513,7 +725,8 @@ void RecyclingWorld::place_items(const std::vector<Category>& list, std::mt19937
     }
     placed.emplace_back(pose.x, pose.y);
     radii.push_back(item->radius);
-    add(std::move(item), pose);
+    auto* added = static_cast<RecyclableItem*>(add(std::move(item), pose));
+    place_item_body(*added);
   }
 }
 
@@ -724,7 +937,8 @@ std::string RecyclingWorld::truth_json(double time) const {
     out << (i ? "," : "") << "{\"i\":" << i << ",\"x\":" << fixed(obstacles_[i].x, 4) << ",\"y\":" << fixed(obstacles_[i].y, 4)
         << ",\"yaw\":" << fixed(obstacles_[i].yaw, 4) << "}";
   }
-  out << "],\"robot\":" << robot_json << ",\"summary\":{\"collisions\":" << obstacle_collisions_ << ",\"total\":" << items().size() << ",\"correct\":" << correct << ",\"wrong\":" << wrong
+  out << "],\"robot\":" << robot_json << ",\"summary\":{\"collisions\":" << obstacle_collisions_ + wall_collisions_ << ",\"box_collisions\":" << obstacle_collisions_
+      << ",\"wall_collisions\":" << wall_collisions_ << ",\"total\":" << items().size() << ",\"correct\":" << correct << ",\"wrong\":" << wrong
       << ",\"dropped\":" << dropped << ",\"held\":" << held << ",\"remaining\":" << remaining << "}";
   // 바구니 채움 (VLM·규칙 정책이 쓴다)
   out << ",\"bins\":[";

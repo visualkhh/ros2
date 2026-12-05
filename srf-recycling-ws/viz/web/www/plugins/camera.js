@@ -387,7 +387,9 @@ export function init(host) {
   host.onTopic('recycle/seen', (message) => {
     let data;
     try { data = JSON.parse(message.data); } catch { return; }
-    const objects = (Array.isArray(data.objects) ? data.objects : []).map((o) => ({ ...o, label: `${o.locked ? 'LOCK ' : ''}${o.label || ''}` }));
+    // 회수통 lock on 은 집은 물체를 넣으러 가는 중 — 분리수거 대상(LOCK)과 헷갈리지 않게 '넣을 곳' 으로
+    const lockText = (o) => (!o.locked ? '' : o.category === 'bin' ? '넣을 곳 ' : 'LOCK ');
+    const objects = (Array.isArray(data.objects) ? data.objects : []).map((o) => ({ ...o, label: `${lockText(o)}${o.label || ''}` }));
     for (const t of Array.isArray(data.tags) ? data.tags : []) objects.push({ category: 'tag', label: String(t.id), bbox: t.bbox });
     detections[COLOR_TOPIC] = { objects, received: performance.now(), gripper: Array.isArray(data.gripper) ? data.gripper : null };
     boxStat.textContent = `검출 ${objects.length}`;

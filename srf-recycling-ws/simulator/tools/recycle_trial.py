@@ -129,10 +129,18 @@ def trial_pick(viz, category, distance, lateral, yaw, lying, limit=150.0):
     started = time.time()
     status = {}
     held = False  # 한 번이라도 들었나 (진실값)
+    start = None  # 놓인 자리 — 들기 전에 얼마나 밀렸나 (로봇 몸·그리퍼가 밀고 나가면 커진다)
+    pushed = 0.0
     while time.time() - started < limit:
         time.sleep(1.0)
         truth = latest("recycling/truth")
-        held = held or any(i["id"] == item_id and i["state"] == "held" for i in truth["items"])
+        for i in truth["items"]:
+            if i["id"] != item_id:
+                continue
+            held = held or i["state"] == "held"
+            if not held:
+                start = start or (i["x"], i["y"])
+                pushed = max(pushed, math.hypot(i["x"] - start[0], i["y"] - start[1]))
         try:
             status = latest("recycle/status", 3.0)
         except TimeoutError:
@@ -141,7 +149,7 @@ def trial_pick(viz, category, distance, lateral, yaw, lying, limit=150.0):
             break
     viz.rpc("recycle/stop", {})
     time.sleep(2.0)
-    return held, status
+    return held, status, pushed
 
 
 def main():
@@ -163,10 +171,10 @@ def main():
     total = 0
     for _ in range(args.repeat):
         for category, lying, yaw in cases:
-            held, status = trial_pick(viz, category, args.distance, 0.0, yaw, lying)
+            held, status, pushed = trial_pick(viz, category, args.distance, 0.0, yaw, lying)
             total += 1
             ok += held
-            print(f"{'성공' if held else '실패'}  {category:5s} {'누움' if lying else '서 있음'} 방향 {math.degrees(yaw):4.0f}°"
+            print(f"{'성공' if held else '실패'}  {category:5s} {'누움' if lying else '서 있음'} 방향 {math.degrees(yaw):4.0f}°  밀림 {pushed * 100:4.1f} cm"
                   f"  · {status.get('phase', '-')}: {status.get('detail', '')}", flush=True)
     print(f"집기 성공 {ok}/{total}")
 

@@ -171,7 +171,7 @@ class VisualObject : public srf::simulator::WorldObject {
   virtual void add_render(std::vector<render::Instance>& out, double time) const = 0;
 };
 
-// 재활용품. 물리는 원(radius)으로 단순화하고, 보이는 모양은 여러 부품 메시(텍스처 재질)로 그린다.
+// 재활용품. 보이는 모양은 여러 부품 메시(텍스처 재질)이고, 3D 물리(MuJoCo)에서는 그 부품마다의 볼록 껍질이 충돌 형상이다.
 class RecyclableItem final : public VisualObject {
  public:
   struct Part {
@@ -207,11 +207,14 @@ class RecyclableItem final : public VisualObject {
 
   [[nodiscard]] std::string kind() const override { return "recyclable"; }
   void tick(double time, double dt) override;
+  void sync(const srf::simulator::Physics& physics) override;  // 몸 자세 → pose(중심)·z(아래 끝)·lying
+  void add_body(srf::simulator::Physics& physics) const;      // 부품 볼록 껍질 + 실제 무게 (빈 통 + 든 액체)
+  // 지금 필드(pose·lying·lay_roll) 대로 놓을 몸 자세 (몸 원점 = 물품 가운데: 아래면 중심에서 축으로 length/2)
+  [[nodiscard]] srf::simulator::Pose3D rest_pose() const;
+  bool synced = false;    // 물리 자세를 받았다 (world_pose 가 물리 자세를 쓴다)
+  double center_z = 0.0;  // 몸 원점 높이
   void add_render(std::vector<render::Instance>& out, double time) const override;
   [[nodiscard]] render::Pose world_pose() const;
-  // 그리퍼가 heading(월드 yaw) 방향으로 팔을 뻗어 집을 때 손가락이 닫히는 (옆) 방향의 물품 폭.
-  // 누운 원기둥은 긴 축이 팔과 나란해야 지름만 문다 (직각이면 길이 전체).
-  [[nodiscard]] double jaw_width(double heading) const;
 
  private:
   mutable std::shared_ptr<const render::Mesh> fill_mesh_;  // add_render 가 처음 만든 액체 모양 (fill·눕힘은 바뀌지 않는다)
@@ -236,6 +239,7 @@ class RecyclingWorld final : public srf::simulator::World {
   struct Obstacle {
     double x = 0.0, y = 0.0;
     double yaw = 0.0;  // 넓은 면(20.5 cm)이 향하는 방향 (rad). 다른 물품처럼 아무 각도로 돈다
+    std::string body;  // 3D 물리 몸 이름 (자유 상자 — 밀리면 밀린다)
     [[nodiscard]] static constexpr double half_w() { return kObstacleWidth / 2; }
     [[nodiscard]] static constexpr double half_t() { return kObstacleThickness / 2; }
     // 점 (px, py) 에서 상자 바깥면까지 거리 (안쪽이면 0)
@@ -258,11 +262,8 @@ class RecyclingWorld final : public srf::simulator::World {
   bool tip_item(int id, bool lying);  // 눕히기 / 세우기 (눕는 물품만: 원기둥·우유팩). 바닥에 닿는 크기가 바뀐다
   bool rotate_obstacle(int index, double yaw);
   bool move_obstacle(int index, double x, double y);
-  // 로봇 몸(원)이 박스(가벼운 골판지 상자)에 닿으면 박스가 밀려난다. 새로 닿을 때마다 충돌 1회 (규칙상 감점).
-  //   로봇은 밀어낸 만큼 막히지 않고 지나간다 (실물도 가벼워서 밀린다). 닿은 벽이 있으면 true.
-  //   by_body=false: 그리퍼 끝(팔)이 일부러 미는 것 — 박스는 밀리지만 충돌(감점)로 세지 않는다
-  bool bump_obstacles(double x, double y, double radius, bool by_body = true);
   [[nodiscard]] int obstacle_collisions() const { return obstacle_collisions_; }
+  [[nodiscard]] int wall_collisions() const { return wall_collisions_; }
   bool remove_obstacle(int index);
   bool add_obstacle(double x, double y, double yaw = 0.0);
   [[nodiscard]] const SceneConfig& scene() const { return scene_; }
@@ -313,7 +314,10 @@ class RecyclingWorld final : public srf::simulator::World {
   void build_facility();                                                // facility.cpp
   void add_conveyor_render(std::vector<render::Instance>& out) const;  // facility.cpp
   void place_obstacles(const SceneConfig& config, std::mt19937& rng);  // recycling_world.cpp
-  void rebuild_obstacle_walls();  // obstacles_ → 충돌 벽 (고정 벽 뒤를 다시 채운다)
+  void rebuild_obstacle_walls();  // obstacles_ → 물리 상자 몸 (편집·재배치 뒤 다시 놓는다)
+  void after_step() override;     // 물리 뒤: 박스 자리를 받아 오고, 로봇 몸이 박스·벽에 새로 닿으면 감점
+  void forget_item_body(const RecyclableItem& item);  // 물품을 지우기 전에 물리 몸도 지운다
+  void place_item_body(RecyclableItem& item);          // 필드대로 몸을 놓는다 (속도 0)
   RecyclableItem* find_item(int id);
   void spawn_agents(const SceneConfig& config);                         // agents.cpp
   void place_items(const std::vector<Category>& list, std::mt19937& rng);
@@ -346,8 +350,10 @@ class RecyclingWorld final : public srf::simulator::World {
   SceneConfig scene_;
   std::vector<render::Instance> static_instances_;
   std::vector<Obstacle> obstacles_;      // randomize 가 seed 마다 다시 놓는다
-  std::vector<bool> obstacle_touching_;  // 로봇이 지금 닿아 있나 (새로 닿을 때만 센다)
-  int obstacle_collisions_ = 0;          // 로봇이 박스에 부딪힌 횟수 (감점)
+  std::map<std::string, double> last_touch_;  // 로봇 몸이 박스·벽에 마지막으로 닿은 시각 (새로 닿을 때만 센다)
+  int obstacle_collisions_ = 0;          // 로봇 몸이 박스에 부딪힌 횟수 (감점)
+  int wall_collisions_ = 0;              // 로봇 몸이 벽·기둥·회수통에 부딪힌 횟수 (감점)
+  int next_box_serial_ = 0;
   std::set<int> manual_hold_;            // 사람이 Shift+끌기로 띄워 둔 물품 (로봇이 든 것과 구분한다)
   std::size_t fixed_wall_count_ = 0;     // 고정 벽(미로·수거함) 수: 그 뒤는 장애물
   struct ConveyorItem {

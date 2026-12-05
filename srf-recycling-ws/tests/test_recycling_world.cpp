@@ -107,34 +107,29 @@ SRF_TEST(recycling_judges_bins_and_drops) {
   const BinSpec& can_bin = world.layout().bins[0];
   CHECK(can_bin.category == Category::Can);
 
-  // 수거함 위 8 cm에서 놓으면 떨어져 수거함 안 → 정답, 낙하 아님
-  can->held = true;
-  world.step(0.01);
-  can->pose.x = can_bin.x;
-  can->pose.y = can_bin.y;
-  can->z = 0.08;
-  can->held = false;
-  for (int i = 0; i < 100; ++i) world.step(0.01);
-  CHECK_EQ(0.0, can->z);
+  // 그리퍼가 수거함 위 8 cm 에서 놓으면 (물리로) 떨어져 수거함 안 → 정답, 낙하 아님
+  const auto release = [&](RecyclableItem* item, double x, double y, double z) {
+    item->held = true;  // 그리퍼가 들고 있었다 (로봇 없이: 표시만)
+    world.step(0.01);
+    item->held = false;
+    CHECK(world.move_item(item->id, x, y));
+    CHECK(world.lift_item(item->id, z, false));
+    for (int i = 0; i < 150; ++i) world.step(0.01);
+  };
+  release(can, can_bin.x, can_bin.y, 0.08);
+  CHECK(can->z < 0.01);
   CHECK(world.bin_containing(*can) == &can_bin);
   CHECK(!can->dropped);
   CHECK_EQ(1, can->releases);
   CHECK(world.truth_json(0).find("\"correct\":1,\"wrong\":0") != std::string::npos);
 
   // 다른 종류를 캔 수거함에 → 오분류
-  other->pose.x = can_bin.x + 0.05;
-  other->pose.y = can_bin.y;
+  CHECK(world.move_item(other->id, can_bin.x + 0.05, can_bin.y));
   world.step(0.01);
   CHECK(world.truth_json(0).find("\"wrong\":1") != std::string::npos);
 
   // 그리퍼에서 수거함 밖 20 cm 높이로 떨어뜨림 → 낙하
-  other->held = true;
-  world.step(0.01);
-  other->pose.x = 1.0;
-  other->pose.y = 1.0;
-  other->z = 0.20;
-  other->held = false;
-  for (int i = 0; i < 100; ++i) world.step(0.01);
+  release(other, 1.0, 1.0, 0.20);
   CHECK(other->dropped);
   CHECK(world.bin_containing(*other) == nullptr);
 }
@@ -337,38 +332,37 @@ SRF_TEST(recycling_hand_edit_items_and_obstacles) {
   CHECK(world.items().size() == before - 1);
   CHECK(!world.remove_item(id));  // 이미 치웠다
 
-  const std::size_t walls = world.walls().size(), obstacles = world.obstacles().size();
+  const std::size_t obstacles = world.obstacles().size();
   CHECK(world.add_obstacle(1.0, 1.0));
-  CHECK(world.obstacles().size() == obstacles + 1 && world.walls().size() == walls + 1);
+  CHECK(world.obstacles().size() == obstacles + 1);
   CHECK(world.move_obstacle(static_cast<int>(obstacles), 1.2, 0.7));
-  CHECK(std::abs(world.obstacles().back().x - 1.2) < 1e-9);
-  CHECK(std::abs(world.walls().back().center_x - 1.2) < 1e-9);  // 충돌 벽도 같이 옮겨졌다
+  world.step(0.01);  // 물리 몸 (상자) 이 그 자리에 있다
+  CHECK(std::abs(world.obstacles().back().x - 1.2) < 1e-3);
   CHECK(world.remove_obstacle(static_cast<int>(obstacles)));
-  CHECK(world.obstacles().size() == obstacles && world.walls().size() == walls);
+  CHECK(world.obstacles().size() == obstacles);
   CHECK(!world.remove_obstacle(99));
 }
 
-// Shift+끌기로 든 물품은 놓을 때까지 떠 있고 (물리 제외), 놓으면 hold 가 풀린다. Alt+끌기로 방향을 돌린다 (물품 yaw, 상자 가로·세로)
+// Shift+끌기로 든 물품: 그 높이에 놓이고 (물리에서는 손으로 띄워 둘 수 없다) 곧 떨어진다. Alt+끌기로 방향을 돌린다 (물품·상자)
 SRF_TEST(recycling_hand_lift_and_rotate) {
   RecyclingWorld world;
   world.randomize({Scene::Normal, std::nullopt, 3, 7});
   const int id = world.items().front()->id;
   CHECK(world.lift_item(id, 0.25, true));
   const RecyclableItem* item = world.items().front();
-  CHECK(std::abs(item->z - 0.25) < 1e-9 && item->held);
-  CHECK(!world.move_item(id, 1.0, 1.0));  // 든 동안은 옮기기가 아니라 들기만
-  CHECK(world.lift_item(id, 0.25, false));
-  CHECK(!world.items().front()->held);
-  CHECK(world.lift_item(id, 5.0, true) && std::abs(world.items().front()->z - 0.6) < 1e-9);  // 너무 높이는 안 든다
+  CHECK(std::abs(item->z - 0.25) < 0.01);
+  for (int i = 0; i < 100; ++i) world.step(0.01);
+  CHECK(item->z < 0.01);  // 떨어졌다
+  CHECK(world.lift_item(id, 5.0, true) && std::abs(world.items().front()->z - 0.6) < 0.01);  // 너무 높이는 안 든다
   CHECK(world.lift_item(id, 0.0, false));
-  CHECK(world.rotate_item(id, 1.2) && std::abs(world.items().front()->pose.theta - 1.2) < 1e-9);
+  CHECK(world.rotate_item(id, 1.2) && std::abs(world.items().front()->pose.theta - 1.2) < 1e-3);
   CHECK(!world.lift_item(99999, 0.1, true));
 
   CHECK(world.add_obstacle(1.0, 1.0, 0.0));
   const int index = static_cast<int>(world.obstacles().size()) - 1;
   CHECK(world.rotate_obstacle(index, 0.7));  // 박스도 아무 각도로
-  CHECK_NEAR(0.7, world.obstacles().back().yaw, 1e-9);
-  CHECK_NEAR(0.7, world.walls().back().yaw, 1e-9);  // 충돌 벽도 같이 돌았다
+  world.step(0.01);
+  CHECK_NEAR(0.7, world.obstacles().back().yaw, 1e-3);
   CHECK(!world.rotate_obstacle(99, 0.0));
 }
 
@@ -395,27 +389,3 @@ SRF_TEST(recycling_hand_tip_item) {
   CHECK(checked > 0);
 }
 
-// 박스(가벼운 골판지 상자): 로봇 몸이 닿으면 밀려나고, 새로 닿을 때만 충돌 1회 (감점)
-SRF_TEST(recycling_dynamic_wall_is_pushed_and_counted) {
-  RecyclingWorld world;
-  SceneConfig config{Scene::Normal, std::nullopt, 0, 7};
-  config.obstacles = 0;  // 이 상자 하나만
-  world.randomize(config);
-  CHECK(world.add_obstacle(1.0, 1.0, 0.0));  // 넓은 면이 x 방향 (반폭 0.1025, 반두께 0.035)
-  const std::size_t i = world.obstacles().size() - 1;
-  const double radius = 0.15;
-  // 상자 가운데의 -y 면에 2 cm 파고든 로봇 → +y 로 밀리고 거의 돌지 않는다
-  const double x = 1.0, y = 1.0 - 0.035 - radius + 0.02;
-  CHECK(world.bump_obstacles(x, y, radius));
-  CHECK_EQ(1, world.obstacle_collisions());
-  CHECK(world.obstacles()[i].y > 1.0 + 0.01);
-  CHECK(std::abs(world.obstacles()[i].yaw) < 0.05);
-  CHECK(world.bump_obstacles(x, y, radius) || world.obstacle_collisions() == 1);
-  CHECK_EQ(1, world.obstacle_collisions());  // 붙어 있는 동안은 다시 세지 않는다
-  CHECK(!world.bump_obstacles(x - 1.0, y, radius));  // 떨어지면
-  // 끝(+x 쪽)을 밀면 돈다
-  const auto& o = world.obstacles()[i];
-  CHECK(world.bump_obstacles(o.x + 0.09, o.y - 0.035 - radius + 0.02, radius));
-  CHECK_EQ(2, world.obstacle_collisions());
-  CHECK(std::abs(world.obstacles()[i].yaw) > 0.02);
-}
