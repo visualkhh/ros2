@@ -81,6 +81,8 @@ struct Frame {
 std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::array<double, 4>& bbox, double radius);
 // bbox 안 한 점(0~1000)의 3D: 그 둘레 깊이의 percentile (0~1). 회수통처럼 큰 것의 앞면·윗면에 쓴다.
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile);
+// base_link 의 점 → 컬러 영상 좌표 (0~1000). 카메라 뒤면 nullopt (화면 밖이어도 값은 준다: 0~1000 밖)
+std::optional<std::array<double, 2>> project(const Frame& frame, const srf::msgs::Vector3& base_point);
 // bbox 의 가로·세로 실제 길이 (m): 거리 z 에서 화소 → m
 std::array<double, 2> metric_size(const Frame& frame, const std::array<double, 4>& bbox, double distance);
 

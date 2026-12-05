@@ -208,6 +208,14 @@ export function init(host) {
     ctx.lineWidth = line;
     ctx.font = `${Math.max(11, Math.round(width / 28))}px sans-serif`;
     ctx.textBaseline = 'bottom';
+    if (found.gripper) {  // 그리퍼 끝이 화면에 비친 자리 (카메라 중심과 다르다): 십자
+      const gx = (found.gripper[0] / 1000) * width, gy = (found.gripper[1] / 1000) * height, r = Math.max(8, width / 40);
+      ctx.strokeStyle = '#ffe14d';
+      ctx.lineWidth = line;
+      ctx.beginPath();
+      ctx.moveTo(gx - r, gy); ctx.lineTo(gx + r, gy); ctx.moveTo(gx, gy - r); ctx.lineTo(gx, gy + r);
+      ctx.stroke();
+    }
     for (const object of found.objects) {
       const b = object.bbox;
       if (!Array.isArray(b) || b.length !== 4) continue;
@@ -382,7 +390,7 @@ export function init(host) {
     const target = Array.isArray(data.target) ? data.target.join(',') : '';
     for (const o of objects) o.target = target !== '' && o.bbox.join(',') === target;
     for (const t of Array.isArray(data.tags) ? data.tags : []) objects.push({ category: 'tag', label: String(t.id), bbox: t.bbox });
-    detections[COLOR_TOPIC] = { objects, received: performance.now() };
+    detections[COLOR_TOPIC] = { objects, received: performance.now(), gripper: Array.isArray(data.gripper) ? data.gripper : null };
     boxStat.textContent = `검출 ${objects.length}`;
   });
   host.onTopic(DEPTH_TOPIC, (message) => {

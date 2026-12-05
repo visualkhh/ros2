@@ -394,15 +394,17 @@ bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std
     }
     lost = 0;
     target = *next;
-    // 팔 고개: 화면 중앙으로
-    const auto aim = recycler::aim_correction(target, options_.camera.color_hfov_deg, options_.camera.color_hfov_deg * 0.5625, kServoGain);
-    q[0] = std::clamp(q[0] + aim.pan, -kPanLimit, kPanLimit);
-    q[3] = std::clamp(q[3] + aim.tilt, kTiltMin, kTiltMax);
-    command_arm(q, kGripOpen);
     if (const auto at = recycler::locate_object(view.frame, target.bbox, kItemRadius)) {
       where = *at;
       have_where = true;
     }
+    // 팔 고개: 좌우(joint1)는 화면 중앙이 아니라 그리퍼가 내려갈 선 = 팔이 향하는 방향이 물체를 지나게 (카메라는 그리퍼 옆에 붙어 있다).
+    //   깊이로 물체 위치를 알면 그 방위로, 모르면 화면 중앙으로. 위아래(joint4)는 물체가 화면에 계속 보이게 화면 기준.
+    const auto aim = recycler::aim_correction(target, options_.camera.color_hfov_deg, options_.camera.color_hfov_deg * 0.5625, kServoGain);
+    const double pan = have_where ? kServoGain * (std::atan2(where.y, where.x + kArmYawX) - q[0]) : aim.pan;
+    q[0] = std::clamp(q[0] + pan, -kPanLimit, kPanLimit);
+    q[3] = std::clamp(q[3] + aim.tilt, kTiltMin, kTiltMax);
+    command_arm(q, kGripOpen);
     // 바퀴: 고개가 돌아간 만큼 몸을 돌린다 (고개는 다시 정면으로 돌아온다), 정면이면 깊이 거리만큼 천천히
     srf::msgs::Twist twist;
     twist.angular.z = std::clamp(kTurnGain * q[0], -0.4, 0.4);
@@ -539,9 +541,32 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   const double bearing = std::atan2(where.y, where.x + kArmYawX);
   const double shift = std::min(0.03, length * 0.25);  // 중심에서 먼 쪽으로 (그리퍼가 물체 중심 5 cm 안이어야 문다)
   Vector3 grasp{std::min(kGraspMaxX, where.x + shift * std::cos(bearing)), where.y + shift * std::sin(bearing), std::max(0.02, where.z)};
-  const std::vector<double> pitches{70.0, 60.0, 80.0, 50.0, 40.0, 30.0, 25.0, 20.0};  // 멀수록 덜 숙여야 닿는다 (IK 가 못 풀면 다음)
+  // 팔 각도: 손목 카메라는 그리퍼보다 30° 더 숙여 붙어 있다 → 60~70° 면 카메라가 거의 바로 아래(물체)를 본다. 안 닿으면 덜 숙인다
+  const std::vector<double> pitches{60.0, 70.0, 50.0, 80.0, 40.0, 30.0, 25.0, 20.0};
   if (!grip(kGripOpen, error)) return false;
   if (!move_pose({grasp.x, grasp.y, grasp.z + 0.08}, pitches, kGripOpen, error)) return false;
+  // 물체 바로 위에서 다시 본다: 가까이서 깊이로 다시 재고, 어긋났으면 고쳐서 내려간다 (그리퍼가 물체를 담는지 화면으로 확인)
+  if (wait(0.3)) {
+    std::string look_error;
+    if (auto seen = look(look_error)) {
+      const auto expected = recycler::project(seen->frame, where);
+      const auto near = expected ? recycler::nearest(seen->seen.objects, category_, (*expected)[0], (*expected)[1]) : std::nullopt;
+      publish_seen(*seen, near);
+      if (near) {
+        if (const auto at = recycler::locate_object(seen->frame, near->bbox, kItemRadius); at && std::hypot(at->x - where.x, at->y - where.y) < 0.06) {
+          const double dx = at->x - where.x, dy = at->y - where.y;
+          if (std::hypot(dx, dy) > 0.008) {
+            set_phase("pick", "가까이서 다시 잰 위치로 고침 (" + fixed(dx * 100, 1) + "," + fixed(dy * 100, 1) + " cm)");
+            grasp.x = std::min(kGraspMaxX, grasp.x + dx);
+            grasp.y += dy;
+            if (!move_pose({grasp.x, grasp.y, grasp.z + 0.08}, pitches, kGripOpen, error)) return false;
+          }
+        }
+      } else {
+        set_phase("pick", "물체 위에서 물체가 화면에 안 보인다 — 처음 잰 위치로 내려간다");
+      }
+    }
+  }
   if (!move_pose(grasp, pitches, kGripOpen, error, 0.5)) return false;
   if (!grip(kGripClosed, error)) return false;
   if (!wait(0.3)) return false;
@@ -995,6 +1020,16 @@ void Recycler::publish_seen(const Look& view, const std::optional<Detection>& ta
     out["tags"].push(std::move(o));
   }
   out["target"] = target ? box_json(target->bbox) : srf::Json();
+  // 그리퍼 끝(end_effector_link)이 화면 어디인가 — 카메라는 그리퍼 옆에 붙어 있어 화면 중앙과 다르다 (viz 가 표시한다)
+  try {
+    const auto tcp = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation;
+    if (const auto at = recycler::project(view.frame, tcp)) {
+      out["gripper"] = srf::Json::array();
+      out["gripper"].push(static_cast<std::int64_t>(std::lround((*at)[0])));
+      out["gripper"].push(static_cast<std::int64_t>(std::lround((*at)[1])));
+    }
+  } catch (const std::exception&) {
+  }
   out["width"] = static_cast<std::int64_t>(view.frame.color.width);
   out["height"] = static_cast<std::int64_t>(view.frame.color.height);
   publish<srf::msgs::String>("recycle/seen", srf::msgs::String{out.dump()});

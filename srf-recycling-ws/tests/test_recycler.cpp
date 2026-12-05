@@ -149,3 +149,21 @@ SRF_TEST(recycler_locates_object_on_floor_from_depth) {
   CHECK_NEAR(0.0, at->y, 0.02);
   CHECK(at->z > 0.0 && at->z < 0.06);
 }
+
+// base_link 점 → 영상 좌표: 위 합성 카메라(0.3,0,0.5 에서 바로 아래)의 바로 아래 점은 화면 가운데, +y(왼쪽)는 화면 왼쪽
+SRF_TEST(recycler_projects_base_point_to_image) {
+  using namespace srf_recycling_ws::recycler;
+  Frame frame;
+  frame.color.width = 640;
+  frame.color.height = 360;
+  frame.model.color_hfov_deg = 69.0;
+  frame.base_from_camera.translation = {0.3, 0.0, 0.5};
+  frame.base_from_camera.rotation = srf::tfmath::from_rpy(M_PI, 0.0, -M_PI / 2.0);
+  const auto center = project(frame, {0.3, 0.0, 0.0});
+  CHECK(center.has_value());
+  CHECK_NEAR(500.0, (*center)[0], 1e-6);
+  CHECK_NEAR(500.0, (*center)[1], 1e-6);
+  const auto left = project(frame, {0.3, 0.1, 0.0});
+  CHECK((*left)[0] < 500.0);
+  CHECK(!project(frame, {0.3, 0.0, 0.9}));  // 카메라 위(뒤)
+}

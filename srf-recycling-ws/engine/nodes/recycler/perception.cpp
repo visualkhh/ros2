@@ -279,6 +279,16 @@ std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::ar
   return ray_point(frame, *p, u, v, depths[at]);
 }
 
+std::optional<std::array<double, 2>> project(const Frame& frame, const srf::msgs::Vector3& base_point) {
+  if (frame.color.width == 0 || frame.color.height == 0) return std::nullopt;
+  const auto p = srf::tfmath::apply(srf::tfmath::inverse(frame.base_from_camera), base_point);  // 광학 좌표 (+z 앞)
+  if (p.z <= 1e-3) return std::nullopt;
+  const double cw = frame.color.width, ch = frame.color.height;
+  const double f = (cw * 0.5) / std::tan(frame.model.color_hfov_deg * kPi / 360.0);
+  const double u = cw * 0.5 + f * p.x / p.z, v = ch * 0.5 + f * p.y / p.z;
+  return std::array<double, 2>{u / cw * 1000.0, v / ch * 1000.0};
+}
+
 std::array<double, 2> metric_size(const Frame& frame, const std::array<double, 4>& bbox, double distance) {
   const auto p = pinhole(frame);
   if (!p) return {0.0, 0.0};
