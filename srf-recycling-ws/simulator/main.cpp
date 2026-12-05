@@ -65,6 +65,7 @@ struct TruthCache {
   std::string json;
   srf::msgs::Path items;
   double next_time = 0.0;
+  double next_log = 0.0;  // 다음 [truth] 로그 시각 (SIM_DEBUG_GRASP)
 };
 
 // 상판 빈 자리. 시뮬레이션 스레드(listener)가 갱신하고 서비스는 이 값만 읽는다.
@@ -327,6 +328,25 @@ int main(int argc, char** argv) {
       items.poses.push_back(pose);
     }
     std::string json = recycling.truth_json(current.time());
+    // 진단 (SIM_DEBUG_GRASP): 1 s 마다 진실값을 로그에 — recycler 로그 (로봇이 믿은 것) 와 시간 순서로 섞여 실제와 비교할 수 있다 (월드 = map 좌표)
+    if (std::getenv("SIM_DEBUG_GRASP") != nullptr && current.time() >= truth.next_log) {
+      truth.next_log = current.time() + 1.0;
+      if (const auto parsed = srf::Json::parse(json)) {
+        const srf::Json& t = *parsed;
+        std::string line;
+        char buffer[160];
+        std::snprintf(buffer, sizeof buffer, "[truth] t=%.1f 로봇 (%.2f,%.2f) %.0f° |", current.time(), t["robot"]["x"].as_double(), t["robot"]["y"].as_double(),
+                      t["robot"]["yaw"].as_double() * 57.2958);
+        line = buffer;
+        for (const srf::Json& i : t["items"].as_array()) {
+          std::snprintf(buffer, sizeof buffer, " %s#%lld %s (%.2f,%.2f,%.2f)", i["category"].as_string().c_str(), static_cast<long long>(i["id"].as_int()),
+                        (i["state"].as_string() + (i["bin"].is_string() ? "(" + i["bin"].as_string() + ")" : std::string())).c_str(), i["x"].as_double(),
+                        i["y"].as_double(), i["z"].as_double());
+          line += buffer;
+        }
+        std::fprintf(stderr, "%s\n", line.c_str());
+      }
+    }
     std::lock_guard<std::mutex> lock(truth.mutex);
     truth.json = std::move(json);
     truth.items = std::move(items);

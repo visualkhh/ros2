@@ -90,8 +90,11 @@ class Recycler final : public srf::Node {
   bool deliver(std::string& error);  // 회수통 찾기 → 접근 → 태그 → 넣기
   bool creep_to(double stop_x, double& front);
   bool still_holding(std::string& error);
+  bool pick_from_deck(const recycler::Detection& target, const srf::msgs::Vector3& where, std::string& error);  // 상판에 떨어진 것
   void guard_turn(srf::msgs::Twist& twist) const;
-  double rear_clearance() const;  // 몸 뒤 끝에서 바로 뒤 라이다 점까지  // 둘레가 좁으면 제자리 돌기 대신 조금 물러난다
+  double rear_clearance() const;
+  bool would_hit(const srf::msgs::Twist& twist, double dt, const std::optional<srf::msgs::Vector3>& target, double margin) const;
+  bool safe_twist(srf::msgs::Twist& twist, const std::optional<srf::msgs::Vector3>& target, double margin) const;  // 몸 뒤 끝에서 바로 뒤 라이다 점까지  // 둘레가 좁으면 제자리 돌기 대신 조금 물러난다
   bool nudge_item(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, double diff, double length, double width, std::string& error);
   std::optional<std::array<double, 3>> staging_pose(const srf::msgs::Vector3& front_base);  // 회수통 앞 대기 자리 (지도 x, y, yaw)  // 쥔 물체가 빠졌으면 false (dropped_)
   bool dropped_ = false;
@@ -199,6 +202,7 @@ class Recycler final : public srf::Node {
   std::map<std::string, srf::msgs::Vector3> known_bins_;
   std::vector<srf::msgs::Vector3> boxes_;  // 본 박스 앞면 자리 (odom) — 화면에 없어도 막은 라이다 점이 박스인지 안다  // 확인한 회수통: 종류 → 안쪽 가운데 (odom)
   void remember(const Look& view);
+  std::string map_text(const srf::msgs::Vector3& base_point) const;  // 로그용 지도 좌표
   bool on_body(const srf::msgs::Vector3& p) const;  // base_link 점이 로봇 몸 위인가
   std::optional<int> tag_of(const Look& view, const std::array<double, 4>& bbox) const;  // 회수통 상자 안 태그 (해독 또는 검출기)                       // 영상마다: 검출을 기억에 더하고, 보일 자리인데 없으면 지운다
   std::optional<Memory> recall(const std::string& what);  // 지금 갈 기억 (가까운 것, 넘긴 것·회수통 안은 빼고)
