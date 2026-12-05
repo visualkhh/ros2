@@ -199,6 +199,13 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
   wrong_bins_.clear();
   visited_spots_.clear();
   start_.reset();
+  {
+    std::lock_guard<std::mutex> lock(status_mutex_);
+    holding_.clear();
+    focus_kind_.clear();
+    focus_label_.clear();
+    focus_at_.reset();
+  }
   try {  // 출발 자리 (지도) — 다 끝나면 돌아온다
     const auto t = tf_buffer_.lookup_transform("map", "base_link").transform;
     start_ = std::array<double, 3>{t.translation.x, t.translation.y, srf::tfmath::yaw_of(t.rotation)};
@@ -293,6 +300,10 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
       break;
     }
     ++placed_;
+    {
+      std::lock_guard<std::mutex> lock(status_mutex_);
+      holding_.clear();
+    }
     set_phase("placed", std::to_string(placed_) + "개 넣음");
   }
   stop_base();
@@ -301,6 +312,7 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
     std::string tail_error;
     (void)move_joints(kSearchPose, -1.0, tail_error);
     if (start_) {
+      set_focus("home", "출발 자리 (지도 " + fixed((*start_)[0]) + "," + fixed((*start_)[1]) + ")", std::nullopt);
       set_phase("return", "출발 자리로 돌아간다");
       if (!navigate_to((*start_)[0], (*start_)[1], (*start_)[2], tail_error) && !stopping()) {
         logger().warn("Recycler: 복귀 실패: %s", tail_error.c_str());
@@ -346,6 +358,7 @@ std::optional<Detection> Recycler::find(const std::string& what, Look& view, std
         }
         if (auto found = choose(what, view)) {
           publish_seen(view, found);
+          set_focus(bin ? "bin" : "item", found->category + "/" + found->label, found->base);
           set_phase(bin ? "bin_found" : "found", found->category + "/" + found->label + " " + xyz(*found->base));
           return found;
         }
@@ -364,6 +377,7 @@ std::optional<Detection> Recycler::find(const std::string& what, Look& view, std
       if (bin) error = "트랙을 다 둘러봤는데 맞는 회수통이 없다";
       return std::nullopt;
     }
+    set_focus("spot", "안 둘러본 자리 (지도 " + fixed(spot->x) + "," + fixed(spot->y) + ")", std::nullopt);
     set_phase(bin ? "bin_search" : "search", "안 둘러본 자리로 " + fixed(spot->x) + "," + fixed(spot->y));
     std::string ignore;
     if (!navigate_to(spot->x, spot->y, std::nullopt, ignore) && stopping()) return std::nullopt;
@@ -651,7 +665,18 @@ std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
         }
       }
       publish_seen(view, best);
+      {  // 진단: Pi 카메라로 본 것
+        std::string list;
+        for (const auto& d : view.seen.objects) list += " " + d.category + (d.base ? xyz(*d.base) : "(바닥점 없음)");
+        const auto& t = view.frame.base_from_camera;
+        const auto ahead = srf::tfmath::apply(t, Vector3{0.0, 0.0, 1.0});
+        logger().info("Recycler: [bin_look] Pi %ux%u 카메라 (%.3f,%.3f,%.3f) 시선 (%.2f,%.2f,%.2f) 검출%s 태그 %zu", view.frame.color.width,
+                      view.frame.color.height, t.translation.x, t.translation.y, t.translation.z, ahead.x - t.translation.x, ahead.y - t.translation.y,
+                      ahead.z - t.translation.z, list.empty() ? " 없음" : list.c_str(), view.seen.tags.size());
+        for (const auto& d : view.seen.objects) logger().info("Recycler: [bin_look]   %s bbox %.0f %.0f %.0f %.0f", d.category.c_str(), d.bbox[0], d.bbox[1], d.bbox[2], d.bbox[3]);
+      }
       if (best) {
+        set_focus("bin", "회수통 " + best->label, best->base);
         set_phase("bin_found", "bin/" + best->label + " " + xyz(*best->base));
         return best;
       }
@@ -666,6 +691,7 @@ std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
       error = "트랙을 다 둘러봤는데 맞는 회수통이 없다";
       return std::nullopt;
     }
+    set_focus("spot", "안 둘러본 자리 (지도 " + fixed(spot->x) + "," + fixed(spot->y) + ")", std::nullopt);
     set_phase("bin_search", "안 둘러본 자리로 " + fixed(spot->x) + "," + fixed(spot->y));
     std::string ignore;
     if (!navigate_to(spot->x, spot->y, std::nullopt, ignore) && stopping()) return std::nullopt;
@@ -847,6 +873,7 @@ std::optional<Recycler::Look> Recycler::look_pi(std::string& error) {
       return std::nullopt;
     }
   }
+  out.pi = true;
   out.frame.model.color_hfov_deg = options_.pi_hfov_deg;
   try {
     out.frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.pi_frame, out.frame.color.header.stamp).transform;
@@ -877,6 +904,7 @@ std::optional<Recycler::Look> Recycler::look_pi(std::string& error) {
 
 void Recycler::publish_seen(const Look& view, const std::optional<Detection>& locked) {
   srf::Json out = srf::Json::object();
+  out["camera"] = view.pi ? "pi" : "realsense";  // viz 가 그 카메라 화면에 그린다
   out["objects"] = srf::Json::array();
   for (const auto& d : view.seen.objects) {
     srf::Json o = srf::Json::object();
@@ -1247,6 +1275,10 @@ bool Recycler::verify_pick(const Vector3& where, std::string& error) {
       return false;
     }
   }
+  {
+    std::lock_guard<std::mutex> lock(status_mutex_);
+    holding_ = focus_label_;
+  }
   set_phase("picked", "집었다");
   return move_joints(kSearchPose, -1.0, error, kCarrySpeed);
 }
@@ -1532,6 +1564,13 @@ bool Recycler::wait(double seconds) {
   return !stopping();
 }
 
+void Recycler::set_focus(const std::string& kind, const std::string& label, const std::optional<Vector3>& base_point) {
+  std::lock_guard<std::mutex> lock(status_mutex_);
+  focus_kind_ = kind;
+  focus_label_ = label;
+  focus_at_ = base_point ? to_odom(*base_point) : std::nullopt;
+}
+
 void Recycler::set_phase(const std::string& phase, const std::string& detail) {
   {
     std::lock_guard<std::mutex> lock(status_mutex_);
@@ -1562,6 +1601,27 @@ void Recycler::publish_status(const std::string& state) {
   out["goal_id"] = goal_id_;
   out["placed"] = static_cast<std::int64_t>(placed_);
   out["time"] = now();
+  // 자세히 (viz 분리수거 탭): 쥔 것 · 향하는 곳 · 시도 · 넘긴 것 · 틀렸던 회수통 · 그리퍼 폭
+  {
+    std::lock_guard<std::mutex> lock(status_mutex_);
+    out["holding"] = holding_;
+    srf::Json focus = srf::Json::object();
+    focus["kind"] = focus_kind_;
+    focus["label"] = focus_label_;
+    if (focus_at_) {
+      focus["x"] = focus_at_->x;
+      focus["y"] = focus_at_->y;
+      if (const auto here = to_base(*focus_at_)) focus["distance"] = std::hypot(here->x, here->y);
+    }
+    out["focus"] = std::move(focus);
+  }
+  out["attempt"] = static_cast<std::int64_t>(attempt_);
+  out["skipped"] = static_cast<std::int64_t>(skipped_.size());
+  out["wrong_bins"] = static_cast<std::int64_t>(wrong_bins_.size());
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!std::isnan(gripper_)) out["gripper_mm"] = gripper_ * 1000.0;
+  }
   publish<srf::msgs::String>("recycle/status", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);
 }
 

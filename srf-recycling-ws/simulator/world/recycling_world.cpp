@@ -1015,7 +1015,8 @@ srf::msgs::MapMarkers RecyclingWorld::default_markers() const {
   marker("work_mat_approach", "waypoint", L.work_approach.x, L.work_approach.y, 0, L.work_approach.theta, {}, {{"for", "work_mat"}});
   for (const auto& bin : L.bins) {
     const std::string c = category_name(bin.category);
-    marker("bin_" + c, "drop", bin.x, bin.y, bin.height, 0, {bin.inner_x, bin.inner_y, bin.height},
+    // 자세 = 상자 가운데 (크기의 반씩 위아래) — 윗면 높이를 넣으면 라벨 상자가 통 위 허공까지 반 칸 올라간다
+    marker("bin_" + c, "drop", bin.x, bin.y, bin.height / 2, 0, {bin.inner_x, bin.inner_y, bin.height},
            {{"category", c}, {"capacity", std::to_string(scene_.bin_capacity)}});
     // bin_<종류>_approach 는 적지 않는다: coordinator 가 통 위치에서 계산한다 (통 앞면에서 로봇 앞끝이 5 cm)
   }

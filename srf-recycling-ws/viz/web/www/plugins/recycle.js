@@ -12,7 +12,7 @@ const COMMANDS = [
 ];
 const STATE = { idle: ['대기', ''], running: ['진행 중', 'warn'], done: ['끝', 'ok'], failed: ['실패', 'bad'], stopped: ['중지됨', 'warn'] };
 const PHASE = {
-  search: '서치', found: '찾음', approach: 'lock on 접근', align: '정렬 (쳐서 세로로)', pick: '집기', verify: '집었나 확인',
+  search: '서치', found: '찾음', approach: 'lock on 접근', align: '정렬 (축 위로 돌아가 섬)', pick: '집기', verify: '집었나 확인',
   picked: '집음', retry: '다시', bin_search: '회수통 서치', bin_found: '회수통 찾음', bin_approach: '회수통 접근',
   tag: '태그 읽기', wrong_bin: '다른 회수통', place: '넣기', placed: '넣음',
 };
@@ -40,6 +40,10 @@ export function init(host) {
   const phaseRow = row(body, '단계');
   const detailRow = row(body, '설명');
   const placedRow = row(body, '넣은 개수');
+  const holdingRow = row(body, '쥔 것');
+  const focusRow = row(body, '향하는 곳');
+  const attemptRow = row(body, '시도');
+  const gripRow = row(body, '그리퍼');
   const truthRow = row(body, '진실 (시뮬)');
 
   const historyTitle = element('div', 'muted', '단계 기록 (최신이 위)');
@@ -72,6 +76,15 @@ export function init(host) {
     setLevel(phaseRow, PHASE[s.phase] || s.phase || '-');
     setLevel(detailRow, s.detail || '-');
     setLevel(placedRow, String(s.placed ?? 0), s.placed > 0 ? 'ok' : '');
+    setLevel(holdingRow, s.holding ? s.holding : '없음', s.holding ? 'ok' : '');
+    const FOCUS = { item: '물품', bin: '회수통', spot: '둘러볼 자리', home: '출발 자리' };
+    const f = s.focus || {};
+    const where = typeof f.x === 'number' ? ` · 지도 (${f.x.toFixed(2)}, ${f.y.toFixed(2)})` : '';
+    const far = typeof f.distance === 'number' ? ` · ${(f.distance * 100).toFixed(0)} cm 앞` : '';
+    setLevel(focusRow, f.kind ? `${FOCUS[f.kind] || f.kind} — ${f.label || ''}${where}${far}` : '-');
+    setLevel(attemptRow, `${s.attempt ?? 0}번째 · 넘긴 물품 ${s.skipped ?? 0} · 틀렸던 회수통 ${s.wrong_bins ?? 0}`,
+             (s.attempt ?? 0) > 1 ? 'warn' : '');
+    setLevel(gripRow, typeof s.gripper_mm === 'number' ? `${s.gripper_mm.toFixed(1)} mm (관절)` : '-');
     const text = `${PHASE[s.phase] || s.phase || s.state} · ${s.detail || ''}`;
     if (s.phase && text !== lastLine) {
       lastLine = text;

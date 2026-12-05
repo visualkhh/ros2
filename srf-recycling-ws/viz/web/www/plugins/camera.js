@@ -204,7 +204,7 @@ export function init(host) {
   // 영상을 그린 직후에 부른다. topic = 이 화면의 영상 토픽.
   function drawBoxes(target, topic) {
     const found = detections[topic];
-    if (topic !== COLOR_TOPIC || !rsBoxes.input.checked || !found || performance.now() - found.received > BOX_TTL_MS) return;
+    if (!rsBoxes.input.checked || !found || performance.now() - found.received > BOX_TTL_MS) return;
     const ctx = target.context;
     const width = target.canvas.width;
     const height = target.canvas.height;
@@ -410,7 +410,9 @@ export function init(host) {
     const lockText = (o) => (!o.locked ? '' : o.category === 'bin' ? '넣을 곳 ' : 'LOCK ');
     const objects = (Array.isArray(data.objects) ? data.objects : []).map((o) => ({ ...o, label: `${lockText(o)}${o.label || ''}` }));
     for (const t of Array.isArray(data.tags) ? data.tags : []) objects.push({ category: 'tag', label: String(t.id), bbox: t.bbox });
-    detections[COLOR_TOPIC] = { objects, received: performance.now(), gripper: Array.isArray(data.gripper) ? data.gripper : null };
+    // camera: 어느 카메라 영상의 검출인가 (pi = 차체 Pi 카메라 — 회수통 찾기·다가가기, 없으면 손목 RealSense)
+    const topic = data.camera === 'pi' ? PI_TOPIC : COLOR_TOPIC;
+    detections[topic] = { objects, received: performance.now(), gripper: Array.isArray(data.gripper) ? data.gripper : null };
     boxStat.textContent = `검출 ${objects.length}`;
   });
   host.onTopic(PI_TOPIC, (message) => {

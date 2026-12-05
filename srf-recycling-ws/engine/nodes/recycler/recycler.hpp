@@ -65,6 +65,7 @@ class Recycler final : public srf::Node {
   struct Look {
     recycler::Frame frame;
     recycler::Seen seen;
+    bool pi = false;  // 차체 Pi 카메라 영상 (아니면 손목 RealSense)
   };
 
   srf::msgs::String run(srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>& handle);
@@ -121,6 +122,8 @@ class Recycler final : public srf::Node {
   bool stopping() const;
 
   void set_phase(const std::string& phase, const std::string& detail = {});
+  // 상태 (viz 분리수거 탭): 향하는 곳 — kind: item|bin|spot|home, 자리는 지도(odom) 좌표로 남긴다 (base_link 는 움직이면 바뀐다)
+  void set_focus(const std::string& kind, const std::string& label, const std::optional<srf::msgs::Vector3>& base_point);
   void publish_status(const std::string& state);
 
   Options options_;
@@ -174,6 +177,9 @@ class Recycler final : public srf::Node {
   std::optional<std::array<double, 3>> start_;  // 출발 자리 (지도 x, y, yaw) — 다 끝나면 돌아온다
   std::mutex status_mutex_;
   std::string phase_, detail_, state_ = "idle";
+  std::string holding_;                         // 쥔 물체 (종류/이름, 없으면 빈 글자)
+  std::string focus_kind_, focus_label_;        // 향하는 곳
+  std::optional<srf::msgs::Vector3> focus_at_;  // 향하는 곳 (odom)
 };
 
 }  // namespace srf_recycling_ws
