@@ -88,6 +88,8 @@ class Recycler final : public srf::Node {
   bool pick_item(const recycler::Detection& target, const Look& view, const srf::msgs::Vector3& where, std::string& error);
   bool verify_pick(const srf::msgs::Vector3& where, std::string& error);
   bool deliver(std::string& error);  // 회수통 찾기 → 접근 → 태그 → 넣기
+  bool creep_to(double stop_x, double& front);
+  std::optional<double> front_wall() const;  // 바로 정면 라이다 가운데값 (회수통 앞 벽)  // 앞 라이다 점이 stop_x 가 될 때까지 천천히 붙는다
   bool push_box(const recycler::Detection& box, double side, bool holding, std::string& error);
 
   // ---- 감각 ----
@@ -164,7 +166,8 @@ class Recycler final : public srf::Node {
   std::mutex arm_mutex_;
 
   // 미션 상태 (run 스레드만 쓴다; status 는 status_mutex_)
-  std::string category_;
+  std::string category_;  // 명령 (can · pet · paper · all)
+  std::string kind_;      // 지금 다루는 물체의 종류
   std::string goal_id_;
   int placed_ = 0;
   int attempt_ = 1;  // 지금 물체를 몇 번째 해 보나 — 2 부터는 같은 방법을 그대로 되풀이하지 않고 조건을 조금씩 바꾼다

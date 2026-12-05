@@ -35,6 +35,11 @@ std::optional<std::string> category_of_command(const std::string& text) {
       break;
     }
   }
+  // 종류 없이 "분리수거해" · "모두/전부/다 분리수거해" → 세 종류 모두 (집은 물체의 종류대로 회수통에 넣는다)
+  if (!found && (t.find("분리수거") != std::string::npos || t.find("모두") != std::string::npos || t.find("전부") != std::string::npos ||
+                 t.find("all") != std::string::npos)) {
+    return std::string("all");
+  }
   return found;
 }
 

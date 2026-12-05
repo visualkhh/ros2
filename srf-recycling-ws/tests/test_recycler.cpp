@@ -32,6 +32,8 @@ SRF_TEST(recycler_command_picks_one_of_three_categories) {
   // 미션 밖: 다른 일 · 두 종류 섞임
   CHECK(!category_of_command("춤춰"));
   CHECK(!category_of_command("캔이랑 종이 분리수거해"));
+  CHECK(category_of_command("분리수거해") == std::optional<std::string>("all"));
+  CHECK(category_of_command("모두 분리수거해") == std::optional<std::string>("all"));
 }
 
 SRF_TEST(recycler_tag_ids_name_bins) {

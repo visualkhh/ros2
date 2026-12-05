@@ -25,7 +25,7 @@ import websocket
 
 ROOT = Path(__file__).resolve().parents[2]
 SRF = ROOT.parent / "srf" / "build-mac" / "tools" / "srf" / "srf"
-KOREAN = {"can": "캔", "pet": "페트", "paper": "종이"}
+KOREAN = {"can": "캔 ", "pet": "페트 ", "paper": "종이 ", "all": ""}  # all: "분리수거해" (세 종류 모두 한 번에)
 MAP = ROOT / "artifacts" / "maps" / "recycling_facility"
 
 
@@ -129,7 +129,7 @@ def place(category, distance, lateral, yaw, lying):
 
 def trial_pick(viz, category, distance, lateral, yaw, lying, limit=150.0):
     item_id = place(category, distance, lateral, yaw, lying)
-    viz.rpc("recycle/start", {"text": KOREAN[category] + " 분리수거해"})
+    viz.rpc("recycle/start", {"text": KOREAN[category] + "분리수거해"})
     started = time.time()
     status = {}
     held = False  # 한 번이라도 들었나 (진실값)
@@ -164,7 +164,7 @@ def trial_deliver(viz, category, distance, yaw, lying, limit=600.0):
         old_goal = latest("recycle/status", 3.0).get("goal_id")
     except TimeoutError:
         old_goal = None
-    viz.rpc("recycle/start", {"text": KOREAN[category] + " 분리수거해"})
+    viz.rpc("recycle/start", {"text": KOREAN[category] + "분리수거해"})
     started = time.time()
     status, item = {}, {}
     while time.time() - started < limit:
@@ -201,7 +201,7 @@ def trial_mission(viz, seed, items, categories, scene, obstacles, log_dir, limit
             old_goal = latest("recycle/status", 3.0).get("goal_id")
         except TimeoutError:
             old_goal = None
-        viz.rpc("recycle/start", {"text": KOREAN[category] + " 분리수거해"})
+        viz.rpc("recycle/start", {"text": KOREAN[category] + "분리수거해"})
         started = time.time()
         status = {}
         while time.time() - started < limit:
@@ -215,7 +215,7 @@ def trial_mission(viz, seed, items, categories, scene, obstacles, log_dir, limit
         viz.rpc("recycle/stop", {})
         time.sleep(2.0)
         truth = latest("recycling/truth")
-        mine = [i for i in truth["items"] if i["category"] == category]
+        mine = [i for i in truth["items"] if category == "all" or i["category"] == category]
         good = sum(1 for i in mine if i["state"] == "bin" and i.get("correct"))
         r = truth["robot"]
         home = math.hypot(r["x"] - start["x"], r["y"] - start["y"])

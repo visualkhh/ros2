@@ -1,11 +1,12 @@
 import { button, buttonRow, element, row, setLevel } from './util.js';
 
 // 분리수거 패널: recycler 노드 (documents/strategy-1v.md).
-//   하는 것: 명령 3개 (캔·종이·페트 분리수거해) · 중지
+//   하는 것: 명령 4개 (모두 · 캔 · 종이 · 페트 분리수거해) · 중지
 //   보는 것: recycle/status (단계·설명·넣은 개수) · 단계 기록 · 시뮬레이터 진실 (recycling/truth: 맞게 넣었나)
 // 브라우저는 srf action 을 직접 못 부르므로 viz-web RPC (recycle/start|stop) 를 거친다.
 
 const COMMANDS = [
+  { text: '분리수거해', label: '모두 (캔·종이·페트)' },
   { text: '캔 분리수거해', label: '캔 (can)' },
   { text: '종이 분리수거해', label: '종이 (paper)' },
   { text: '페트 분리수거해', label: '페트 (pet)' },
@@ -72,7 +73,9 @@ export function init(host) {
     let s;
     try { s = JSON.parse(message.data); } catch { return; }
     const [stateText, level] = STATE[s.state] || [s.state, ''];
-    setLevel(stateRow, `${stateText}${s.category ? ` · ${s.category}` : ''}`, level);
+    // all 미션: 명령은 모두, 지금 다루는 물체의 종류(kind)를 함께
+    const what = s.category === 'all' ? `모두${s.kind ? ` (지금 ${s.kind})` : ''}` : s.category;
+    setLevel(stateRow, `${stateText}${what ? ` · ${what}` : ''}`, level);
     setLevel(phaseRow, PHASE[s.phase] || s.phase || '-');
     setLevel(detailRow, s.detail || '-');
     setLevel(placedRow, String(s.placed ?? 0), s.placed > 0 ? 'ok' : '');
