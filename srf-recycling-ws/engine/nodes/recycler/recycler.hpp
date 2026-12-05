@@ -72,6 +72,8 @@ class Recycler final : public srf::Node {
   std::optional<srf::msgs::Vector3> to_base(const srf::msgs::Vector3& odom_point) const;
   bool near_known(const std::vector<srf::msgs::Vector3>& places, const srf::msgs::Vector3& odom_point, double radius) const;
   Joints joints() const;
+  bool push_box(const recycler::Detection& box, double side, std::string& error);  // 길을 막은 박스를 그리퍼로 옆으로 민다
+  double side_clearance(bool left) const;  // 옆 60~120° 라이다 최소 거리 (비켜 갈 쪽)
   double front_clearance() const;  // 로봇이 곧게 지나갈 폭 안 라이다 점까지 앞 거리 (m), 모르면 큰 값
 
   // ---- 움직임 ----

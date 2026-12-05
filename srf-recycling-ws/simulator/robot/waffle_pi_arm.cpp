@@ -219,6 +219,10 @@ void WafflePiArm::tick(double time, double dt) {
 void WafflePiArm::push_items(const Tcp& tcp, double grip) {
   constexpr double kFinger = 0.012;
   if (world == nullptr || grip > 0.004) return;
+  // 박스: 닫힌 그리퍼 끝이 박스 높이 안에서 파고들면 박스가 밀리고 돈다 (일부러 미는 것 — 충돌 감점이 아니다)
+  if (auto* recycling = dynamic_cast<RecyclingWorld*>(world); recycling != nullptr && tcp.z > 0.0 && tcp.z < RecyclingWorld::kObstacleHeight) {
+    recycling->bump_obstacles(tcp.x, tcp.y, kFinger + 0.01, false);
+  }
   for (auto& object : world->objects()) {
     auto* item = dynamic_cast<srf_recycling_ws::sim::RecyclableItem*>(object.get());
     if (item == nullptr || item->held || item->on_robot || item->z > 0.02) continue;

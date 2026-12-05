@@ -40,7 +40,11 @@ constexpr double kPickMaxY = 0.10;    // 옆으로 이보다 벗어나면 몸을
 constexpr double kCloseRange = 0.55;  // 이 안부터는 충돌 감시를 끈 입력(cmd_vel_recycle)으로 아주 느리게
 constexpr double kBinStop = 0.20;     // 회수통 앞면이 이 거리면 멈춰 넣는다
 constexpr double kFloorZ = -0.010;
-constexpr double kSkipRadius = 0.12;  // 넘긴 물체와 같은 자리로 보는 거리
+constexpr double kSkipRadius = 0.20;  // 넘긴 물체와 같은 자리로 보는 거리 (보는 각도에 따라 잰 자리가 10 cm 넘게 달라진다)
+constexpr int kMaxDetours = 2;
+constexpr int kMaxPushes = 2;          // 길을 막은 박스를 그리퍼로 밀어 보는 횟수
+constexpr double kBoxHeight = 0.205;  // 박스 높이 (m, 실측 20.5 cm)        // 한 물체에 옆으로 비켜 가 보는 횟수
+constexpr double kDetourStep = 0.30;  // 비켜 갈 때 옆으로 가는 거리 (m)
 constexpr double kBinRadius = 0.30;   // 회수통 자리 (그 안의 물체는 대상이 아니다)
 
 constexpr double kFrontStop = 0.24;    // 충돌 감시를 끈 바로 앞 접근에서도, 로봇이 지나갈 폭 안의 라이다 점이 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 m + 10 cm)
@@ -343,7 +347,101 @@ bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std:
     return false;
   }
   where = *target.base;
-  return servo_approach(target, view, where, error);
+  int pushes = 0;
+  for (int detour = 0;; ++detour) {
+    if (servo_approach(target, view, where, error)) return true;
+    if (!blocked_ || stopping()) return false;
+    // 막은 것이 박스면 그리퍼로 옆으로 밀어 길을 낸다 (최대 kMaxPushes 번). 박스가 아니거나 안 비켜지면 옆으로 비켜 간다
+    std::optional<Detection> box;
+    for (const auto& d : view.seen.objects) {
+      if (d.category == "obstacle" && d.base && d.base->x < 0.55 && std::abs(d.base->y) < 0.25 && (!box || d.base->x < box->base->x)) box = d;
+    }
+    if (box && pushes < kMaxPushes) {
+      ++pushes;
+      --detour;  // 미는 것은 비켜 가기 횟수에 세지 않는다
+      const double side = std::abs(box->base->y) > 0.03 ? (box->base->y > 0.0 ? 1.0 : -1.0)
+                                                         : (side_clearance(true) >= side_clearance(false) ? 1.0 : -1.0);
+      if (!push_box(*box, side, error)) return false;
+      const auto goal = to_odom(where);
+      if (!move_joints(kSearchPose, kGripOpen, error, 1.5)) return false;
+      auto seen = look(error);
+      if (!seen) return false;
+      view = std::move(*seen);
+      const auto again = goal ? to_base(*goal) : std::nullopt;
+      std::optional<Detection> found;
+      for (const auto& d : view.seen.objects) {
+        if (d.category != category_ || !d.base || !again) continue;
+        const double distance = std::hypot(d.base->x - again->x, d.base->y - again->y);
+        if (distance < 0.25 && (!found || distance < std::hypot(found->base->x - again->x, found->base->y - again->y))) found = d;
+      }
+      if (!found) {
+        error = "박스를 민 뒤 그 물체를 다시 못 찾았다";
+        return false;
+      }
+      target = *found;
+      where = *target.base;
+      continue;
+    }
+    if (detour >= kMaxDetours) return false;
+    // 곧게 가는 길이 막혔다 (박스 등, 닿으면 감점): 라이다로 넓은 쪽을 골라 옆으로 비켜 간 뒤, 그 물체 쪽을 다시 보고 lock on
+    const auto goal = to_odom(where);
+    if (!goal) return false;
+    const double left = side_clearance(true), right = side_clearance(false);
+    const double side = left >= right ? 1.0 : -1.0;
+    set_phase("approach", std::string("앞이 막혔다 → ") + (side > 0 ? "왼쪽" : "오른쪽") + "으로 비켜 간다 (" + std::to_string(detour + 1) + "번째)");
+    std::string ignore;
+    if (!move_base(0.0, 70.0 * side, false, error)) return false;
+    (void)move_base(kDetourStep, 0.0, false, ignore);  // 충돌 감시를 받는다 (막히면 간 만큼만)
+    const auto here = to_base(*goal);
+    if (!here) return false;
+    if (!move_base(0.0, std::atan2(here->y, here->x + kArmYawX) / kDeg, false, error)) return false;
+    if (!move_joints(kSearchPose, kGripOpen, error, 1.5)) return false;
+    auto seen = look(error);
+    if (!seen) return false;
+    view = std::move(*seen);
+    const auto again = to_base(*goal);
+    std::optional<Detection> found;
+    for (const auto& d : view.seen.objects) {  // 같은 물체 = 기억한 자리에서 가장 가까운 그 종류 (25 cm 안)
+      if (d.category != category_ || !d.base || !again) continue;
+      const double distance = std::hypot(d.base->x - again->x, d.base->y - again->y);
+      if (distance < 0.25 && (!found || distance < std::hypot(found->base->x - again->x, found->base->y - again->y))) found = d;
+    }
+    if (!found) {
+      error = "비켜 간 뒤 그 물체를 다시 못 찾았다";
+      return false;
+    }
+    target = *found;
+    where = *target.base;
+  }
+}
+
+// 박스(분리수거 대상 아닌 골판지 상자)를 그리퍼로 옆으로 쓸어 민다: 그리퍼를 닫고 박스 옆으로 내려가 박스 높이 중간에서
+//   반대쪽(side: +1 왼쪽 · -1 오른쪽)으로 쓸고 다시 든다. box.base 는 박스 앞면 (추적기).
+bool Recycler::push_box(const Detection& box, double side, std::string& error) {
+  const double x = box.base->x + 0.04;                     // 앞면에서 4 cm 안쪽 (박스를 걸고 민다)
+  const double from = box.base->y - side * 0.17, to = box.base->y + side * 0.20;
+  const double high = kBoxHeight + 0.04, low = kBoxHeight * 0.45;
+  const std::vector<double> pitches{20.0, 10.0, 0.0, 30.0, 40.0};
+  set_phase("push_box", std::string("박스가 길을 막았다 → 그리퍼로 ") + (side > 0 ? "왼쪽" : "오른쪽") + "으로 민다");
+  if (!grip(kGripClosed, error)) return false;
+  if (!move_pose({x, from, high}, pitches, -1.0, error)) return false;
+  if (!move_pose({x, from, low}, pitches, -1.0, error)) return false;
+  if (!move_pose({x, to, low}, pitches, -1.0, error, 0.5)) return false;
+  return move_pose({x, to, high}, pitches, -1.0, error);
+}
+
+// 옆(왼쪽 +60~120° · 오른쪽 -60~-120°) 라이다 최소 거리 — 비켜 갈 쪽을 고른다
+double Recycler::side_clearance(bool left) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!scan_seen_ || scan_.angle_increment == 0.0) return 0.0;
+  double best = 10.0;
+  for (std::size_t i = 0; i < scan_.ranges.size(); ++i) {
+    double angle = scan_.angle_min + static_cast<double>(i) * scan_.angle_increment;
+    angle = std::atan2(std::sin(angle), std::cos(angle)) * (left ? 1.0 : -1.0);
+    const double r = scan_.ranges[i];
+    if (angle >= 60.0 * kDeg && angle <= 120.0 * kDeg && std::isfinite(r) && r > scan_.range_min) best = std::min(best, static_cast<double>(r));
+  }
+  return best;
 }
 
 bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std::string& error) {

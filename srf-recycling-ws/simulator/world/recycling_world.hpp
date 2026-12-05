@@ -260,7 +260,8 @@ class RecyclingWorld final : public srf::simulator::World {
   bool move_obstacle(int index, double x, double y);
   // 로봇 몸(원)이 박스(가벼운 골판지 상자)에 닿으면 박스가 밀려난다. 새로 닿을 때마다 충돌 1회 (규칙상 감점).
   //   로봇은 밀어낸 만큼 막히지 않고 지나간다 (실물도 가벼워서 밀린다). 닿은 벽이 있으면 true.
-  bool bump_obstacles(double x, double y, double radius);
+  //   by_body=false: 그리퍼 끝(팔)이 일부러 미는 것 — 박스는 밀리지만 충돌(감점)로 세지 않는다
+  bool bump_obstacles(double x, double y, double radius, bool by_body = true);
   [[nodiscard]] int obstacle_collisions() const { return obstacle_collisions_; }
   bool remove_obstacle(int index);
   bool add_obstacle(double x, double y, double yaw = 0.0);

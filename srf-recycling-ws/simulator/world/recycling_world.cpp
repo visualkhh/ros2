@@ -388,7 +388,7 @@ int RecyclingWorld::add_item(Category category, double x, double y) {
   return id;
 }
 
-bool RecyclingWorld::bump_obstacles(double x, double y, double radius) {
+bool RecyclingWorld::bump_obstacles(double x, double y, double radius, bool by_body) {
   obstacle_touching_.resize(obstacles_.size(), false);
   bool moved = false;
   for (std::size_t i = 0; i < obstacles_.size(); ++i) {
@@ -401,11 +401,13 @@ bool RecyclingWorld::bump_obstacles(double x, double y, double radius) {
     double nx = wx - x, ny = wy - y;
     const double distance = std::hypot(nx, ny);
     const bool touching = distance < radius;
-    if (touching && !obstacle_touching_[i]) {
-      ++obstacle_collisions_;
-      std::fprintf(stderr, "[recycling_world] 박스 %zu 에 부딪힘 (누적 %d회 — 감점)\n", i, obstacle_collisions_);
+    if (by_body) {
+      if (touching && !obstacle_touching_[i]) {
+        ++obstacle_collisions_;
+        std::fprintf(stderr, "[recycling_world] 박스 %zu 에 부딪힘 (누적 %d회 — 감점)\n", i, obstacle_collisions_);
+      }
+      obstacle_touching_[i] = touching;
     }
-    obstacle_touching_[i] = touching;
     if (!touching) continue;
     if (distance < 1e-9) {  // 중심이 상자 안: 상자 중심 반대쪽으로
       nx = o.x - x;
