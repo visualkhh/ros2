@@ -351,6 +351,7 @@ void WafflePiArm::sync(const srf::simulator::Physics& physics) {
       if (mine == base_link) on_deck.insert(other);
     }
   }
+  const auto* was_held = held_;
   held_ = nullptr;
   if (world != nullptr) {
     for (auto& object : world->objects()) {
@@ -361,6 +362,11 @@ void WafflePiArm::sync(const srf::simulator::Physics& physics) {
       object->on_robot = !object->held && on_deck.count(id) > 0 && object->z > 0.08;
       if (object->held) held_ = object.get();
     }
+  }
+  if (std::getenv("SIM_DEBUG_GRASP") != nullptr && was_held != held_) {  // DEBUG grasp: 쥠·놓침 순간
+    const auto tip = physics.body_pose(physics.body("end_effector_link"));
+    std::fprintf(stderr, "[DEBUG hold] %s t=%.2f 손끝 (%.3f,%.3f,%.3f) 그리퍼 %.4f 관절 %.2f %.2f %.2f %.2f\n", held_ ? "쥠" : "놓침", d->time, tip.x, tip.y,
+                 tip.z, measured_[4], measured_[0], measured_[1], measured_[2], measured_[3]);
   }
 }
 

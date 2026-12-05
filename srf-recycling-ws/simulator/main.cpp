@@ -255,6 +255,7 @@ int main(int argc, char** argv) {
   srf_recycling_ws::sim::SimulatorLds lds(*robot_model, noisy, seed);
   srf_recycling_ws::sim::SimulatorRealSense camera(*robot_model, SRF_RECYCLING_WS_URDF_PATH, noisy, seed,
                                                    camera_width, camera_height);
+  srf_recycling_ws::sim::SimulatorPiCamera pi_camera(camera);  // 차체 Pi 카메라 (같은 렌더 워커가 pi_camera_optical_frame 에서 그린다)
 
   srf_recycling_ws::EngineOptions options;
   options.urdf_path = SRF_RECYCLING_WS_URDF_PATH;
@@ -293,7 +294,7 @@ int main(int argc, char** argv) {
   options.control_write_period = 0.02;
   options.control_period = 0.01;
 
-  srf_recycling_ws::Engine engine(context, opencr, &lds, options, &camera);
+  srf_recycling_ws::Engine engine(context, opencr, &lds, options, &camera, &pi_camera);
   // 상판 빈 자리는 시뮬레이션 스레드에서 매 스텝 계산해 두고, 서비스는 캐시만 읽는다.
   // (서비스 핸들러가 world.objects()를 직접 읽으면 시뮬레이션 스레드와 경쟁한다.)
   DeckFreeSpot deck_free;

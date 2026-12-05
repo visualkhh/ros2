@@ -43,7 +43,6 @@ constexpr double kGraspMaxX = 0.23;   // 바닥 물체를 잡을 수 있는 가�
 constexpr double kPickMinX = 0.12;    // 너무 가까우면 팔이 몸에 걸린다 → 물러난다
 constexpr double kPickMaxY = 0.10;    // 옆으로 이보다 벗어나면 몸을 돌려 맞춘다
 constexpr double kBinStop = 0.20;     // 회수통 앞면이 이 거리면 멈춰 넣는다
-constexpr double kBinMaxY = 0.08;
 constexpr double kItemRadius = 0.033; // 물품: 깊이 보이는 면 → 중심
 constexpr double kAngleConfidence = 0.5;  // 검출기 긴 축 각도를 믿는 확신 (cos 2θ·sin 2θ 크기)
 constexpr double kLyingAxisZ = 0.025;     // 누운 물품 긴 축 높이 (반지름쯤, m)
@@ -63,10 +62,16 @@ constexpr double kTurnClear = 0.24;   // 제자리에서 돌려면 사방 라이
 // ---- 추종 접근 ----
 constexpr double kServoGain = 0.5;     // 한 영상에 화면 중앙까지의 몇 할을 맞추나
 constexpr double kTurnGain = 1.2;      // 고개 각(rad) → 몸 회전 속도(rad/s)
-constexpr double kServoTimeout = 60.0; // 접근 시간 상한 (s)
+constexpr int kServoMaxSteps = 150;   // 접근 걸음 상한 — 시간이 아니라 걸음으로 센다 (검출기 응답은 벽시계라 배속을 올리면 시뮬레이터 시간이 더 흐른다)
 constexpr double kServoStep = 0.4;     // 추종 한 걸음 (s, 로봇 시간) — 움직이고 멈춘 뒤 다시 본다
 constexpr int kServoLost = 8;          // 이만큼 연달아 못 보면 놓쳤다
 constexpr double kServoGateMeters = 0.12;  // 같은 물체로 보는 바닥 거리 (m)
+constexpr double kBinGateMeters = 0.30;
+constexpr int kBinBlindSteps = 40;
+constexpr double kPiMountX = 0.073;        // Pi 카메라가 base_link 에서 앞으로 (URDF pi_mount_xyz)
+constexpr double kBinHeight = 0.195;       // 회수통 높이 (실측 19.5 cm)         // 회수통이 안 보여도 기억한 자리로 가는 걸음 (연달아)    // 회수통은 크고 앞면 자리가 흔들린다
+constexpr double kBinMargin = 0.25;        // 회수통에 다가갈 때 라이다에서 빼는 앞면 둘레 (m)
+constexpr double kNearGripper = 0.15;      // 그리퍼 끝에서 이 안의 검출은 무시한다 (쥔 물체·손목에 비친 그리퍼 — 바닥 대상이 아니다)
 constexpr double kServoGate = 250.0;   // 같은 물체로 보는 화면 거리 (0~1000)
 
 // ---- 막혔을 때 · 다시 ----
@@ -119,6 +124,11 @@ Recycler::Recycler(srf::Context& context, Options options)
   move_ = std::make_unique<MoveClient>(context, srf::msgs::moveit::MOVE_ACTION);
   nav_ = std::make_unique<NavClient>(context, srf::msgs::nav2::NAVIGATE_TO_POSE_ACTION);
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
+  pi_subscription_ = subscribe<srf::msgs::Image>(options_.pi_topic, [this](const srf::msgs::Image& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pi_ = m;
+    pi_seen_ = true;
+  }, srf::QOS_SENSOR_DATA);
   color_subscription_ = subscribe<srf::msgs::Image>(options_.color_topic, [this](const srf::msgs::Image& m) {
     std::lock_guard<std::mutex> lock(mutex_);
     color_ = m;
@@ -400,9 +410,9 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
     return false;
   }
   Joints q = joints();
-  const double started = now();
   double blocked_since = -1.0;
   int lost = 0;
+  int blind = 0;  // 회수통을 못 보고 기억한 자리로 간 걸음 수
   double last_x = 1e9;
   int stalled = 0;  // 더 다가가지지 않은 걸음 수
   // 그 물체의 바닥 자리 (odom). 다가가면 그리퍼가 화면 아래를 가려 색 검출이 놓친다 → 이 자리를 지금 화면에 비춰 깊이로 붙든다
@@ -411,7 +421,7 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
     stop_base();
     return ok;
   };
-  while (now() - started < kServoTimeout) {
+  for (int step = 0; step < kServoMaxSteps; ++step) {
     if (stopping()) return finish(false);
     auto seen = look(error);  // 새로 찍힌 영상마다 (15 Hz)
     if (!seen) return finish(false);
@@ -420,7 +430,7 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
     //   3D 가 없으면 화면 좌표로
     const auto expected = remembered ? to_base(*remembered) : std::nullopt;
     const auto gap = [&](const Detection& d) {
-      return expected && d.base ? std::hypot(d.base->x - expected->x, d.base->y - expected->y) / kServoGateMeters * kServoGate
+      return expected && d.base ? std::hypot(d.base->x - expected->x, d.base->y - expected->y) / (what == "bin" ? kBinGateMeters : kServoGateMeters) * kServoGate
                                 : std::hypot(d.cx() - target.cx(), d.cy() - target.cy());
     };
     std::optional<Detection> next;
@@ -445,6 +455,17 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
           }
         }
       }
+      // 회수통은 움직이지 않는다: 안 보여도 (쥔 물체가 화면을 가리기도 한다) 기억한 바닥 자리(odom)로 계속 다가간다.
+      //   다시 보이면 그 검출로 고친다 (오도메트리 = 추적)
+      if (!next && what == "bin" && remembered && ++blind <= kBinBlindSteps) {
+        if (const auto here = to_base(*remembered)) {
+          next = target;
+          next->base = *here;
+          next->detected = false;
+        }
+      }
+    } else {
+      blind = 0;
     }
     if (!next) {
       publish_seen(view, std::nullopt);
@@ -474,13 +495,16 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
     srf::msgs::Twist twist;
     twist.angular.z = std::clamp(kTurnGain * q[0], -0.4, 0.4);
     const double ahead = where.x - stop_x;
-    if (std::abs(q[0]) < 0.25 && ahead > 0.0) twist.linear.x = std::clamp(0.8 * ahead, 0.015, 0.06);
+    // 멀면 빠르게 (회수통 1~1.5 m 를 시간 안에), 가까우면 천천히 — 걸음마다 멈춰 다시 보니 빨라도 지나치지 않는다
+    if (std::abs(q[0]) < 0.25 && ahead > 0.0) twist.linear.x = std::clamp(0.5 * ahead, 0.015, ahead > 0.3 ? 0.15 : 0.06);
     if (where.x < kPickMinX) twist.linear.x = -0.03;
-    if (twist.linear.x > 0.0 && front_clearance(where) < kFrontStop) {  // 박스·벽 (닿으면 감점). 대상 물체 자신은 뺀다
+    // 다가가는 대상 자신은 라이다 판단에서 뺀다 — 회수통은 앞면 둘레 넓게 (24.5 cm 폭 상자를 장애물로 보면 앞에 서지 못한다)
+    const double own = what == "bin" ? kBinMargin : kTargetMargin;
+    if (twist.linear.x > 0.0 && front_clearance(where, own) < kFrontStop) {  // 박스·벽 (닿으면 감점)
       twist.linear.x = 0.0;
       if (blocked_since < 0.0) blocked_since = now();
       if (now() - blocked_since > 3.0) {
-        error = "앞이 막혔다 (라이다 " + fixed(front_clearance(where)) + " m)";
+        error = "앞이 막혔다 (라이다 " + fixed(front_clearance(where, own)) + " m)";
         blocked_ = true;
         return finish(false);
       }
@@ -562,45 +586,30 @@ bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std:
   }
 }
 
-// 회수통: 찾기 → 추종 접근 (앞면 kBinStop) → 태그 (다른 종류면 다른 회수통) → 넣기
+// 회수통 (Pi 카메라): 찾기 → 다가가기 (앞면 kBinStop, 가는 동안 태그) → 종류가 다르면 그 통을 기억하고 다른 통 → 넣기.
+//   손목 카메라는 쓰지 않는다 — 쥔 물체에 가리고 아래를 본다. Pi 카메라는 몸 앞에서 정면을 낮게 봐서 회수통·태그가 잘 보인다
 bool Recycler::deliver(std::string& error) {
   for (int tries = 0; tries < 4; ++tries) {
     Look view;
-    set_phase("bin_search", "회수통 찾기");
-    auto bin = find("bin", view, error);
+    set_phase("bin_search", "회수통 찾기 (Pi 카메라)");
+    auto bin = find_bin(view, error);
     if (!bin) return false;
     Vector3 front;
-    set_phase("bin_approach", "회수통 lock on 접근");
-    if (!approach("bin", *bin, view, kBinStop, kBinMaxY, front, error)) return false;
-    // 태그: 회수통 안쪽 뒷벽. 고개를 조금씩 들며 본다
-    set_phase("tag", "회수통 태그 읽기");
     std::optional<int> tag;
-    for (const double lift : {0.0, -0.25, -0.5}) {
-      Joints pose = joints();
-      pose[3] = std::clamp(pose[3] + lift, kTiltMin, kTiltMax);
-      if (!move_joints(pose, -1.0, error, 1.5)) return false;
-      auto seen = look(error);
-      if (!seen) return false;
-      view = std::move(*seen);
-      publish_seen(view, std::nullopt);
-      const auto box = recycler::nearest(view.seen.objects, "bin", 500.0, 500.0);
-      tag = box ? recycler::tag_in(view.seen.tags, box->bbox) : std::nullopt;
-      if (!tag && view.seen.tags.size() == 1) tag = view.seen.tags.front().id;
-      if (tag) break;
-    }
+    set_phase("bin_approach", "회수통으로 (Pi 카메라)");
+    if (!approach_bin(*bin, view, front, tag, error)) return false;
     const std::string kind = tag ? recycler::category_of_tag(*tag) : std::string{};
     if (kind != category_) {
       set_phase("wrong_bin", tag ? "태그 " + std::to_string(*tag) + " = " + (kind.empty() ? "모름" : kind) + " → 다른 회수통"
                                  : "태그를 못 읽었다 → 다른 회수통");
-      if (const auto odom = to_odom(front)) wrong_bins_.push_back(*odom);
+      if (const auto odom = to_odom({front.x + kBinDepth, front.y, 0.0})) wrong_bins_.push_back(*odom);
       std::string ignore;
       (void)move_base(-0.3, 0.0, true, ignore);
       continue;
     }
     // 넣기: 회수통 안쪽 가까운 절반 위 (앞면에서 8 cm 안, 테두리 + 10 cm)
     set_phase("place", "태그 " + std::to_string(*tag) + " 확인 → 넣기");
-    const double rim = bin->size[1] > 0.0 ? front.z + bin->size[1] / 2 : front.z + 0.08;
-    const Vector3 over{std::min(front.x + 0.08, 0.34), front.y, std::min(rim + 0.10, 0.40)};
+    const Vector3 over{std::min(front.x + kBinDepth, 0.34), front.y, kBinHeight + 0.10};
     if (!move_pose(over, {45.0, 30.0, 60.0, 20.0, 0.0}, -1.0, error, kCarrySpeed)) return false;
     if (!grip(kGripOpen, error) || !wait(0.5)) return false;
     if (!move_joints(kSearchPose, kGripOpen, error)) return false;
@@ -610,6 +619,106 @@ bool Recycler::deliver(std::string& error) {
     return true;
   }
   error = "맞는 회수통을 찾지 못했다";
+  return false;
+}
+
+// Pi 카메라로 회수통 찾기: 제자리에서 화각 (62° - 겹침) 씩 몸을 돌리며 멈춘 뒤 찍은 영상마다. 바라는 종류 (이름표·태그) 를 먼저,
+//   틀렸던 통은 뺀다. 한 바퀴에 없으면 안 둘러본 자리로
+std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
+  error.clear();
+  const double step = options_.pi_hfov_deg - kViewOverlap;
+  while (!stopping()) {
+    const int turns = static_cast<int>(std::ceil(360.0 / step));
+    for (int turn = 0; turn < turns; ++turn) {
+      auto seen = look_pi(error);
+      if (!seen) return std::nullopt;
+      view = std::move(*seen);
+      std::optional<Detection> best;
+      double best_score = 1e18;
+      for (const auto& d : view.seen.objects) {
+        if (d.category != "bin" || !d.base) continue;
+        const auto odom = to_odom({d.base->x + kBinDepth, d.base->y, 0.0});
+        if (!odom || near_known(wrong_bins_, *odom, kBinRadius)) continue;
+        const auto tag = recycler::tag_in(view.seen.tags, d.bbox);
+        if (tag && recycler::category_of_tag(*tag) != category_) {  // 멀리서도 태그가 읽히면 바로 거른다
+          wrong_bins_.push_back(*odom);
+          continue;
+        }
+        const double score = std::hypot(d.base->x, d.base->y) - (tag ? 2.0 : 0.0) + (d.label == category_ ? 0.0 : 1.0);
+        if (score < best_score) {
+          best_score = score;
+          best = d;
+        }
+      }
+      publish_seen(view, best);
+      if (best) {
+        set_phase("bin_found", "bin/" + best->label + " " + xyz(*best->base));
+        return best;
+      }
+      if (!turn_safely(step, error)) {
+        if (stopping()) return std::nullopt;
+        error.clear();
+        break;
+      }
+    }
+    const auto spot = next_spot();
+    if (!spot) {
+      error = "트랙을 다 둘러봤는데 맞는 회수통이 없다";
+      return std::nullopt;
+    }
+    set_phase("bin_search", "안 둘러본 자리로 " + fixed(spot->x) + "," + fixed(spot->y));
+    std::string ignore;
+    if (!navigate_to(spot->x, spot->y, std::nullopt, ignore) && stopping()) return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+// Pi 카메라로 회수통에 다가간다 (폐루프: 걸음마다 멈춰 찍고 검출): 앞면 아래 끝 가운데로 몸을 돌리고 다가가 앞면이 kBinStop 이면 선다.
+//   안 보이면 기억한 자리(odom)로. 가는 동안 상자 안 태그를 읽는다
+bool Recycler::approach_bin(Detection& bin, Look& view, Vector3& front, std::optional<int>& tag, std::string& error) {
+  auto remembered = to_odom(*bin.base);
+  int blind = 0;
+  for (int step = 0; step < kServoMaxSteps; ++step) {
+    if (stopping()) return false;
+    auto seen = look_pi(error);
+    if (!seen) return false;
+    view = std::move(*seen);
+    const auto expected = remembered ? to_base(*remembered) : std::nullopt;
+    std::optional<Detection> next;
+    for (const auto& d : view.seen.objects) {
+      if (d.category != "bin" || !d.base || !expected) continue;
+      const double gap = std::hypot(d.base->x - expected->x, d.base->y - expected->y);
+      if (gap < kBinGateMeters && (!next || gap < std::hypot(next->base->x - expected->x, next->base->y - expected->y))) next = d;
+    }
+    publish_seen(view, next);
+    if (next) {
+      blind = 0;
+      bin = *next;
+      front = *bin.base;
+      remembered = to_odom(front);
+      if (const auto t = recycler::tag_in(view.seen.tags, bin.bbox)) tag = t;
+    } else if (expected && ++blind <= kBinBlindSteps) {
+      front = *expected;
+    } else {
+      error = "회수통을 놓쳤다";
+      return false;
+    }
+    const double bearing = std::atan2(front.y, front.x - kPiMountX);
+    set_phase("bin_approach", "회수통 앞면 " + xyz(front) + (tag ? " 태그 " + std::to_string(*tag) : ""));
+    if (front.x <= kBinStop + 0.03 && std::abs(bearing) < 0.12) {
+      stop_base();
+      return true;
+    }
+    srf::msgs::Twist twist;
+    twist.angular.z = std::clamp(1.5 * bearing, -0.4, 0.4);
+    const double ahead = front.x - kBinStop;
+    if (std::abs(bearing) < 0.25 && ahead > 0.0) twist.linear.x = std::clamp(0.5 * ahead, 0.015, ahead > 0.3 ? 0.15 : 0.06);
+    if (twist.linear.x > 0.0 && front_clearance(front, kBinMargin) < kFrontStop) twist.linear.x = 0.0;  // 박스·벽
+    publish<srf::msgs::Twist>("cmd_vel_recycle", twist);
+    if (!wait(kServoStep)) return false;
+    stop_base();
+  }
+  error = "회수통에 다가가지 못했다";
   return false;
 }
 
@@ -642,15 +751,18 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
     }
   }
   out.frame.model = options_.camera;
+  Vector3 tip{0.0, 0.0, 10.0};  // 그 영상 시각의 그리퍼 끝 (base_link)
   try {
     const double stamp = out.frame.color.header.stamp;
     try {
       out.frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.camera_frame, stamp).transform;
-      out.frame.gripper_z = tf_buffer_.lookup_transform("base_link", "end_effector_link", stamp).transform.translation.z;
+      tip = tf_buffer_.lookup_transform("base_link", "end_effector_link", stamp).transform.translation;
+      out.frame.gripper_z = tip.z;
       out.frame.base_from_depth = tf_buffer_.lookup_transform("base_link", kDepthFrame, stamp).transform;
     } catch (const std::exception&) {  // 영상이 TF 보다 몇 ms 앞서면 가장 최근 자세
       out.frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.camera_frame).transform;
-      out.frame.gripper_z = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation.z;
+      tip = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation;
+      out.frame.gripper_z = tip.z;
       out.frame.base_from_depth = tf_buffer_.lookup_transform("base_link", kDepthFrame).transform;
     }
   } catch (const std::exception& e) {
@@ -704,6 +816,61 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
       const double distance = std::hypot(d.base->x - camera.x, d.base->y - camera.y, d.base->z - camera.z);
       d.size = recycler::metric_size(out.frame, d.bbox, distance);
     }
+  }
+  // 그리퍼 끝 둘레의 검출은 버린다: 쥔 물체 (회수통으로 잘못 보기도 했다) · 손목 카메라에 비친 그리퍼
+  out.seen.objects.erase(std::remove_if(out.seen.objects.begin(), out.seen.objects.end(),
+                                        [&](const Detection& d) {
+                                          return d.base && std::hypot(d.base->x - tip.x, d.base->y - tip.y, d.base->z - tip.z) < kNearGripper;
+                                        }),
+                         out.seen.objects.end());
+  return out;
+}
+
+std::optional<Recycler::Look> Recycler::look_pi(std::string& error) {
+  Look out;
+  const double after = now();
+  const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(3);  // 벽시계 (배속과 무관)
+  while (true) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (pi_seen_ && pi_.header.stamp >= after) {
+        out.frame.color = pi_;
+        break;
+      }
+    }
+    if (std::chrono::steady_clock::now() > give_up) {
+      error = "Pi 카메라: 3 s 동안 새 영상이 오지 않았다";
+      return std::nullopt;
+    }
+    if (!wait(0.005)) {
+      error = "중지";
+      return std::nullopt;
+    }
+  }
+  out.frame.model.color_hfov_deg = options_.pi_hfov_deg;
+  try {
+    out.frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.pi_frame, out.frame.color.header.stamp).transform;
+  } catch (const std::exception&) {
+    try {
+      out.frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.pi_frame).transform;
+    } catch (const std::exception& e) {
+      error = std::string("TF base_link<-") + options_.pi_frame + ": " + e.what();
+      return std::nullopt;
+    }
+  }
+  const auto response = srf::http::post_json(options_.detect_url, recycler::detect_request(out.frame.color), options_.detect_timeout);
+  if (!response.ok) {
+    error = "검출기 서버(" + options_.detect_url + "): " + (response.error.empty() ? "http " + std::to_string(response.status) : response.error);
+    return std::nullopt;
+  }
+  auto seen = recycler::parse_detect_reply(response.body, error);
+  if (!seen) return std::nullopt;
+  out.seen = std::move(*seen);
+  for (auto& d : out.seen.objects) {
+    d.detected = true;
+    if (d.category == "tag") continue;
+    // 상자 아래 끝 가운데 = 바닥에 닿는 앞쪽 (Pi 카메라는 낮게 정면이라 아래 끝이 바닥 접점이다). 화면 아래로 잘렸으면 못 쓴다
+    if (d.bbox[3] < 990.0) d.base = recycler::floor_point(out.frame, d.cx(), d.bbox[3]);
   }
   return out;
 }
@@ -1113,7 +1280,7 @@ Recycler::Joints Recycler::joints() const {
 
 // 로봇이 곧게 나아갈 길(폭 ±kCorridor) 안에서 가장 가까운 라이다 점까지 앞 거리 (라이다 좌표). 옆으로 지나치는 벽은 세지 않는다.
 //   고개를 숙이면 팔·그리퍼가 라이다 높이로 내려와 자기 몸을 장애물로 본다 → 팔 링크 둘레 점은 뺀다.
-double Recycler::front_clearance(const std::optional<Vector3>& target) const {
+double Recycler::front_clearance(const std::optional<Vector3>& target, double margin) const {
   // 팔 링크 위치 (라이다 좌표). 링크 사이 선분 둘레 kArmMargin 안의 점은 팔이다
   std::vector<Vector3> arm;
   for (const char* link : {"link3", "link4", "link5", "end_effector_link"}) {
@@ -1130,7 +1297,7 @@ double Recycler::front_clearance(const std::optional<Vector3>& target) const {
     }
   }
   const auto near_arm = [&](double x, double y) {
-    if (ignore && std::hypot(x - ignore->x, y - ignore->y) < kTargetMargin) return true;
+    if (ignore && std::hypot(x - ignore->x, y - ignore->y) < margin) return true;
     for (std::size_t k = 0; k + 1 < arm.size(); ++k) {
       const double ax = arm[k].x, ay = arm[k].y, bx = arm[k + 1].x, by = arm[k + 1].y;
       const double len2 = (bx - ax) * (bx - ax) + (by - ay) * (by - ay);

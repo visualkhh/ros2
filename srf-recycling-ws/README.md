@@ -4,7 +4,7 @@ SRF로 만드는 미션 워크스페이스. 로봇이 작업 영역의 캔·페�
 
 - 미션 명세서(초안): [documents/mission.md](documents/mission.md)
 - 프로젝트 3 발제 정리: [documents/brief.md](documents/brief.md)
-- 로봇: ROBOTIS TurtleBot3 Manipulation(Waffle Pi + OpenMANIPULATOR-X) + 전방 RealSense D435 — [`engine/description/turtlebot3_manipulation_description`](engine/description/turtlebot3_manipulation_description/README.md) (`waffle-mpx-lyrical`의 xacro·메시를 그대로, xacro로 펼친 URDF)
+- 로봇: ROBOTIS TurtleBot3 Manipulation(Waffle Pi + OpenMANIPULATOR-X) + 손목 RealSense D435 + 차체 정면 Pi Camera V2 (IMX219) — [`engine/description/turtlebot3_manipulation_description`](engine/description/turtlebot3_manipulation_description/README.md) (`waffle-mpx-lyrical`의 xacro·메시를 그대로, xacro로 펼친 URDF)
 
 로봇 스택(`engine/`), 하드웨어 스텁(`simulator/hardwares/`), OpenCR 펌웨어(`firmware/`), 웹 Viz(`viz/web/`)는 `srf-default-ws`에서 복사해 시작했다 (이 프로젝트에서 따로 관리).
 
@@ -88,6 +88,7 @@ SRF로 만드는 미션 워크스페이스. 로봇이 작업 영역의 캔·페�
 - 텍스처는 Qt로 절차 생성 (`simulator/render/textures.cpp`): 콘크리트·에폭시·골판·브랜드 라벨(한글)·표지판·형광 조끼·베일 등. 외부 이미지 없음, 같은 이름이면 같은 그림
 - 로봇은 URDF 메시를 관절 FK로 (팔·그리퍼가 카메라에 보인다). URDF의 `end_effector_link` 빨간 표시 상자는 실물에 없어서 뺀다
 - 카메라: `camera/color/image_raw`(RGB8), `camera/depth/image_rect_raw`(16UC1 mm), 기본 424×240 @ 10 Hz (depth 212×120), 수평 69°, `--no-noise`가 아니면 깊이 σ 5 mm·영상 잡음
+- 차체 Pi 카메라: `pi_camera/image_raw`(JPEG 400×300, 수평 62.2°, `pi_camera_optical_frame` 에서 정면). 멀리 있는 수거함·상자를 찾는 데 쓴다 — 손목 RealSense 는 아래를 보고, 물건을 쥐면 그 물건에 가린다. 실기는 `rpicam-vid` (`--no-pi-camera` 로 끈다)
 
 | 진실 화면 (`./run-simulator.sh`) | 팔을 내린 카메라 | 사람 눈높이 |
 |---|---|---|
@@ -122,7 +123,7 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 ## 데이터 수집 (data-maker)
 
 학습용 사진·깊이를 모으는 Qt 앱. 로봇을 정해진 스텝(전진 → 로봇 좌/우 → stow 좌/우 → 팔 올리기 → 올려 좌/우 → 물건 좌/우 → 낮은 좌/우 → 앞아래 좌/우)으로
-조금씩 움직이며 손목 **D435 color·depth** 를 파일로 저장한다.
+조금씩 움직이며 **D435 color·depth** 와 **Pi camera color** 를 파일로 저장한다.
 
 ```bash
 ./build.sh data-maker

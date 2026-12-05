@@ -41,6 +41,10 @@ class Recycler final : public srf::Node {
     std::string color_topic = "camera/color/image_raw";
     std::string depth_topic = "camera/depth/image_rect_raw";
     std::string camera_frame = "camera_color_optical_frame";
+    // 차체 앞 Pi 카메라 (정면, 렌즈 높이 ~5.6 cm): 회수통 찾기·다가가기·태그 — 손목 카메라는 쥔 물체에 가리고 아래를 본다
+    std::string pi_topic = "pi_camera/image_raw";
+    std::string pi_frame = "pi_camera_optical_frame";
+    double pi_hfov_deg = 62.2;  // Pi 카메라 V2 (IMX219)
     recycler::CameraModel camera;
   };
 
@@ -84,6 +88,10 @@ class Recycler final : public srf::Node {
 
   // ---- 감각 ----
   std::optional<Look> look(std::string& error);  // 지금 이후에 찍힌 영상으로 검출 + 3D
+  // Pi 카메라: 지금 이후에 찍힌 영상으로 검출 + 태그. 3D 는 상자 아래 끝 가운데를 바닥에 투영 (깊이 없음 · 낮게 정면이라 정확하다)
+  std::optional<Look> look_pi(std::string& error);
+  std::optional<recycler::Detection> find_bin(Look& view, std::string& error);  // 몸을 Pi 화각씩 돌리며
+  bool approach_bin(recycler::Detection& bin, Look& view, srf::msgs::Vector3& front, std::optional<int>& tag, std::string& error);
   void publish_seen(const Look& view, const std::optional<recycler::Detection>& locked);
   std::optional<srf::msgs::Vector3> to_odom(const srf::msgs::Vector3& base_point) const;
   std::optional<srf::msgs::Vector3> to_base(const srf::msgs::Vector3& odom_point) const;
@@ -91,7 +99,7 @@ class Recycler final : public srf::Node {
   Joints joints() const;
   // 로봇이 곧게 지나갈 폭 안 라이다 점까지 앞 거리 (자기 팔은 뺀다). target(base_link) 이 있으면 그 둘레 점도 뺀다
   //   (라이다가 바닥 위 13 cm 라 서 있는 캔·페트는 라이다에 보인다 — 집으러 가는 물체를 장애물로 보지 않게)
-  double front_clearance(const std::optional<srf::msgs::Vector3>& target = std::nullopt) const;
+  double front_clearance(const std::optional<srf::msgs::Vector3>& target = std::nullopt, double margin = 0.09) const;
   double side_clearance(bool left) const;  // 옆 60~120° 라이다 최소 거리
   double around_clearance() const;         // 사방 라이다 최소 거리 (자기 팔은 뺀다) — 제자리에서 돌아도 되나
   std::optional<srf::msgs::Point> next_spot();  // 아직 안 둘러본 지도 자리
@@ -123,12 +131,14 @@ class Recycler final : public srf::Node {
   std::unique_ptr<srf::TransformListener> tf_listener_;
   srf::Subscription<srf::msgs::Image> color_subscription_;
   srf::Subscription<srf::msgs::Image> depth_subscription_;
+  srf::Subscription<srf::msgs::Image> pi_subscription_;
   srf::Subscription<srf::msgs::JointState> joint_subscription_;
   srf::Subscription<srf::msgs::LaserScan> scan_subscription_;
   srf::Subscription<srf::msgs::OccupancyGrid> map_subscription_;
 
   mutable std::mutex mutex_;
-  srf::msgs::Image color_, depth_;
+  srf::msgs::Image color_, depth_, pi_;
+  bool pi_seen_ = false;
   bool color_seen_ = false, depth_seen_ = false;
   Joints joints_{};
   bool joints_seen_ = false;

@@ -16,6 +16,9 @@ if [ ! -x "$bin" ]; then
 fi
 mkdir -p "$out"
 extra=()
+if [ "${PI_CAMERA:-1}" != "1" ]; then
+  extra+=(--no-pi)
+fi
 if [ -n "${SETTLE_SEC:-}" ]; then
   extra+=(--settle "$SETTLE_SEC")
 fi

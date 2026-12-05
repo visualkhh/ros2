@@ -1,6 +1,6 @@
 #pragma once
 
-// data-maker 창: 미리보기 2개(D435 color · depth) + 스텝 설정 + 진행/로그.
+// data-maker 창: 미리보기 3개(D435 color · depth · Pi) + 스텝 설정 + 진행/로그.
 
 #include <QMainWindow>
 #include <QSet>
@@ -10,6 +10,7 @@
 
 #include "data_maker.hpp"
 
+class QCheckBox;
 class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
@@ -57,6 +58,7 @@ class MainWindow final : public QMainWindow {
   QDoubleSpinBox* yaw_deg_ = nullptr;
   QSpinBox* yaw_count_ = nullptr;
   QDoubleSpinBox* speed_ = nullptr;
+  QCheckBox* pi_required_ = nullptr;
   QPushButton* start_ = nullptr;
   QPushButton* full_ = nullptr;
   QPushButton* stop_ = nullptr;
@@ -68,8 +70,10 @@ class MainWindow final : public QMainWindow {
   QProgressBar* progress_ = nullptr;
   QLabel* color_title_ = nullptr;
   QLabel* depth_title_ = nullptr;
+  QLabel* pi_title_ = nullptr;
   QLabel* color_view_ = nullptr;
   QLabel* depth_view_ = nullptr;
+  QLabel* pi_view_ = nullptr;
   QPlainTextEdit* log_ = nullptr;
   QTimer* refresh_timer_ = nullptr;
   QPushButton* pause_ = nullptr;

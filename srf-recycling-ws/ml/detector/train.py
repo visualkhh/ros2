@@ -258,6 +258,7 @@ def main():
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--init", type=Path, help="이 detector.pt 에서 이어 학습한다 (새 카메라·데이터를 더할 때 빨리)")
     args = parser.parse_args()
     device = "cuda" if args.device == "auto" and torch.cuda.is_available() else ("cpu" if args.device == "auto" else args.device)
     root = [Path(d) for d in args.data]
@@ -267,7 +268,11 @@ def main():
     if args.limit:
         train_rows, val_rows, test_rows = train_rows[: args.limit], val_rows[: args.limit // 4], test_rows[: args.limit // 4]
     print(f"[detector] train {len(train_rows)} · val {len(val_rows)} · test {len(test_rows)} · device {device}", flush=True)
-    net = Net().to(device)
+    net = Net()
+    if args.init:
+        net.load_state_dict(torch.load(args.init, map_location="cpu"))
+        print(f"[detector] {args.init} 에서 이어 학습", flush=True)
+    net = net.to(device)
     print(f"[detector] 파라미터 {sum(p.numel() for p in net.parameters()) / 1e6:.2f} M", flush=True)
     loader = torch.utils.data.DataLoader(Data(train_rows, True), batch_size=args.batch, shuffle=True, num_workers=args.workers,
                                          drop_last=True, persistent_workers=args.workers > 0)

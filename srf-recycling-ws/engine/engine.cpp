@@ -53,6 +53,8 @@
 #include "sensors/realsense/realsense_sensor.hpp"
 
 #include "hardwares/realsense/realsense_camera.hpp"
+#include "hardwares/picamera/pi_camera.hpp"
+#include "sensors/picamera/pi_camera_sensor.hpp"
 
 #ifdef SRF_RECYCLING_WS_ENABLE_RL_NAV
 #include "nodes/rl_nav/rl_nav_controller.hpp"
@@ -85,8 +87,8 @@ std::vector<bool> ekf_config(std::initializer_list<int> enabled) {
 }  // namespace
 
 Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
-               EngineOptions options, RealSenseCamera* camera)
-    : context_(context), opencr_(opencr), lidar_(lidar), camera_(camera),
+               EngineOptions options, RealSenseCamera* camera, PiCamera* pi_camera)
+    : context_(context), opencr_(opencr), lidar_(lidar), camera_(camera), pi_camera_(pi_camera),
       options_(std::move(options)), urdf_(read_text(options_.urdf_path)) {
   if (urdf_.empty()) {
     throw std::runtime_error("Engine: URDF를 읽지 못했다: " + options_.urdf_path);
@@ -98,6 +100,10 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   }
   if (camera_ != nullptr && options_.enable_camera) {
     camera_->start();
+  }
+  if (pi_camera_ != nullptr) {
+    pi_camera_->start();
+    pi_camera_sensor_ = std::make_unique<PiCameraSensor>(context_, *pi_camera_, options_.pi_camera_topic);
   }
 
   control_ = std::make_unique<OpenCrControl>(opencr_, options_.wheel_radius, options_.wheel_separation);
@@ -402,6 +408,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   if (camera_sensor_) {
     (void)sensors_->add(*camera_sensor_, "realsense", options_.camera_period);
   }
+  if (pi_camera_sensor_) {
+    (void)sensors_->add(*pi_camera_sensor_, "pi_camera", options_.pi_camera_period);
+  }
   controls_ = std::make_unique<srf::control::ControlManager>();
   controls_->set_time_source(&context_.time_source());
   (void)controls_->add(*control_, "opencr_control", options_.control_read_period,
@@ -416,6 +425,9 @@ Engine::~Engine() {
   // start()가 실패해 started_가 false여도 카메라 스트림은 정리한다.
   if (camera_ != nullptr) {
     camera_->stop();
+  }
+  if (pi_camera_ != nullptr) {
+    pi_camera_->stop();
   }
 }
 
@@ -498,6 +510,9 @@ void Engine::stop() {
   }
   if (camera_ != nullptr) {
     camera_->stop();
+  }
+  if (pi_camera_ != nullptr) {
+    pi_camera_->stop();
   }
   opencr_.stop();
   started_ = false;

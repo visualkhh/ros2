@@ -33,7 +33,8 @@ using namespace srf_recycling_ws::sim;
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kD435Fov = 69.0 * kPi / 180.0;  // D435 color 수평 화각 (손목 카메라, recycler 가 보는 유일한 카메라)
+constexpr double kD435Fov = 69.0 * kPi / 180.0;      // D435 color 수평 화각 (손목 카메라)
+constexpr double kPiCameraFov = 62.2 * kPi / 180.0;  // Pi 카메라 V2 (IMX219) 수평 화각 (차체 앞, 정면)
 
 std::string esc(const std::string& s) {
   std::string out;
@@ -94,13 +95,14 @@ int main(int argc, char** argv) {
   std::string out_dir = "dataset";
   int count = 100;
   std::uint32_t seed = 1;
-  // 손목 RealSense D435 color (640x360, 16:9) 만 찍는다 — recycler 가 보는 유일한 카메라
+  // 카메라: d435 = 손목 RealSense color (640x360, 16:9) · picam = 차체 앞 Pi 카메라 V2 (400x300, 정면 — 회수통·박스를 멀리서 본다)
+  std::string sensor = "d435";
   bool save_depth = false;
   int min_pixels = 40;  // 이보다 적게 보이면 visible=false
   const srf::Args args(argc, argv);
   const auto print_usage = [&] {
     std::printf(
-          "usage: %s [--out DIR] [--count N] [--seed N] [--size W,H] [--depth]\n"
+          "usage: %s [--out DIR] [--count N] [--seed N] [--sensor d435|picam] [--depth]\n"
           "          [--min-pixels N]   (항상 헤드리스)\n"
           "  출력: DIR/images/*.png, DIR/labels.jsonl (물품·지도 마커·구역 정답, 카메라)\n",
           argv[0]);
@@ -115,6 +117,8 @@ int main(int argc, char** argv) {
     seed = args.get("--seed", seed);
     save_depth = args.flag("--depth");
     min_pixels = args.get("--min-pixels", min_pixels);
+    sensor = args.get("--sensor", sensor);
+    if (sensor != "d435" && sensor != "picam") throw std::invalid_argument("--sensor 는 d435 | picam");
     (void)args.flag("--headless");  // 항상 헤드리스다 (옵션은 호환용)
   } catch (const std::invalid_argument& error) {
     std::fprintf(stderr, "%s\n", error.what());
@@ -180,11 +184,41 @@ int main(int argc, char** argv) {
     srf::msgs::Pose2D robot;
     bool placed = false;
     // 가까이 (35 %): recycler 가 집으러 다가간 뒤의 시점 — 물품 하나에서 0.16~0.35 m, 그쪽을 보고 팔은 그 물품으로 (아래 arm)
-    const RecyclableItem* close_target = !items.empty() && u(rng) < 0.35 ? items[rng() % items.size()] : nullptr;
+    const bool picam = sensor == "picam";
+    const RecyclableItem* close_target = !picam && !items.empty() && u(rng) < 0.35 ? items[rng() % items.size()] : nullptr;
     for (int attempt = 0; attempt < 200 && !placed; ++attempt) {
       // 트랙 안 여러 곳: 물품을 보는 자리(45 %) · 회수통 앞(15 %) · 트랙 안 아무 데 아무 방향(40 %)
       const double v = u(rng);
-      if (close_target != nullptr) {
+      if (picam) {  // Pi 카메라 (몸 앞, 정면): 회수통 (50 %) · 박스·물품 (25 %) 을 0.3~2 m 앞에서 (±25°), 나머지는 트랙 안 아무 데
+        const double w = u(rng);
+        double tx = 0.0, ty = 0.0;
+        bool aimed = true;
+        if (w < 0.5) {
+          const auto& bin = L.bins[rng() % L.bins.size()];
+          tx = bin.x;
+          ty = bin.y;
+        } else if (w < 0.75 && (!items.empty() || !world.obstacles().empty())) {
+          if (!world.obstacles().empty() && (items.empty() || u(rng) < 0.4)) {
+            const auto& o = world.obstacles()[rng() % world.obstacles().size()];
+            tx = o.x;
+            ty = o.y;
+          } else {
+            const auto* item = items[rng() % items.size()];
+            tx = item->pose.x;
+            ty = item->pose.y;
+          }
+        } else {
+          aimed = false;
+        }
+        if (aimed) {
+          const double azimuth = (w < 0.5 ? kPi : u(rng) * 2 * kPi) + (w < 0.5 ? (u(rng) - 0.5) * 1.6 : 0.0);  // 회수통은 입구(서쪽) 쪽에서
+          const double distance = 0.3 + u(rng) * 1.7;
+          robot = {tx + distance * std::cos(azimuth), ty + distance * std::sin(azimuth), azimuth + kPi + (u(rng) - 0.5) * 0.9};
+        } else {
+          robot = {L.work_area.min_x + u(rng) * (L.work_area.max_x - L.work_area.min_x),
+                   L.work_area.min_y + u(rng) * (L.work_area.max_y - L.work_area.min_y), u(rng) * 2 * kPi};
+        }
+      } else if (close_target != nullptr) {
         const double azimuth = u(rng) * 2 * kPi, distance = 0.16 + u(rng) * 0.19;
         robot.x = close_target->pose.x - distance * std::cos(azimuth);
         robot.y = close_target->pose.y - distance * std::sin(azimuth);
@@ -267,10 +301,10 @@ int main(int argc, char** argv) {
 
     // 4) 그린다: 전체(보이는 것) + 물품만(가리지 않았을 때 넓이)
     render::Camera camera;
-    camera.width = 640;
-    camera.height = 360;
-    camera.set_fov(kD435Fov);
-    camera.world_from_optical = robot_mesh.link_pose("camera_color_optical_frame", robot, joints);
+    camera.width = picam ? 400 : 640;
+    camera.height = picam ? 300 : 360;
+    camera.set_fov(picam ? kPiCameraFov : kD435Fov);
+    camera.world_from_optical = robot_mesh.link_pose(picam ? "pi_camera_optical_frame" : "camera_color_optical_frame", robot, joints);
     std::vector<render::Instance> scene_instances;
     world.add_render_instances(scene_instances);
     robot_mesh.add_instances(robot, joints, scene_instances);
@@ -342,7 +376,7 @@ int main(int argc, char** argv) {
     }
     const render::Pose optical_from_world = camera.world_from_optical.inverse();
     std::ostringstream line;
-    line << "{\"image\":\"images/" << stem << ".png\",\"sensor\":\"d435\"" << (save_depth ? ",\"depth\":\"depth/" + stem + ".png\"" : "")
+    line << "{\"image\":\"images/" << stem << ".png\",\"sensor\":\"" << sensor << "\"" << (save_depth ? ",\"depth\":\"depth/" + stem + ".png\"" : "")
          << ",\"width\":" << frame.width << ",\"height\":" << frame.height << ",\"camera\":{\"fx\":" << num(camera.fx, 3)
          << ",\"fy\":" << num(camera.fy, 3) << ",\"cx\":" << num(camera.cx, 3) << ",\"cy\":" << num(camera.cy, 3)
          << ",\"world_from_optical\":{\"t\":[" << num(camera.world_from_optical.t.x) << ","

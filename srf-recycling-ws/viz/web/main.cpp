@@ -250,6 +250,7 @@ int main(int argc, char** argv) {
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
       {"camera/color/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
       {"camera/depth/image_rect_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
+      {"pi_camera/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
   };
 
   srf::net::PeerNetworkOptions network;

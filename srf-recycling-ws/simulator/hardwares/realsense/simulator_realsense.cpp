@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "hardwares/realsense/frame_encode.hpp"
 #include "world/recycling_world.hpp"
 
 namespace srf_recycling_ws::sim {
@@ -23,6 +24,9 @@ constexpr double kDepthMinZ = 0.168 * 424.0 / 848.0;
 constexpr double kDepthMaxZ = 10.0;
 
 constexpr std::uint32_t kDepthWidth = 424, kDepthHeight = 240;  // 실기 D435 depth 스트림과 같은 크기 (color 는 렌더 크기 그대로)
+constexpr std::uint32_t kPiEvery = 1;  // 시뮬 카메라 렌더마다 Pi 시점(400x300)도 그린다 (supersample 1 이라 가볍다). 부하가 크면 2~3으로
+constexpr int kPiWidth = 400, kPiHeight = 300;  // Pi 카메라 V2 (IMX219) 4:3 전체 화각을 줄인 크기 (실기 run.cpp 기본과 같다)
+constexpr double kPiHorizontalFov = 62.2 * kPi / 180.0;  // Pi 카메라 V2 (IMX219) 수평 화각
 
 double seconds_since(Clock::time_point time) {
   return std::chrono::duration<double>(Clock::now() - time).count();
@@ -113,6 +117,17 @@ void SimulatorRealSense::render(double time) {
   job.depth_camera.set_fov(kDepthHorizontalFov);
   job.depth_camera.world_from_optical = robot_mesh_->link_pose("camera_depth_optical_frame", robot_.pose, joints);
   job.stamp = time;  // 이 자세로 찍은 시각 (시뮬레이션 시각) — 영상에 붙여 TF 와 맞춘다
+  if (pi_enabled_ && (pi_counter_++ % kPiEvery) == 0) {
+    try {
+      job.pi_camera.width = kPiWidth;
+      job.pi_camera.height = kPiHeight;
+      job.pi_camera.set_fov(kPiHorizontalFov);
+      job.pi_camera.world_from_optical = robot_mesh_->link_pose("pi_camera_optical_frame", robot_.pose, joints);
+      job.render_pi = true;
+    } catch (const std::exception&) {
+      pi_enabled_ = false;  // URDF 에 Pi 카메라가 없는 구성
+    }
+  }
   job.instances = std::move(instances_);
   job.lighting = lighting_;
   job.options.supersample = 2;  // 계단 없이 (실제 센서 영상처럼)
@@ -178,8 +193,25 @@ void SimulatorRealSense::worker_loop() {
       depth.data[i * 2 + 1] = static_cast<std::uint8_t>((mm >> 8) & 0xFFu);
     }
 
+    Bytes pi_jpeg;
+    if (job.render_pi) {
+      render::Frame pi_frame;
+      render::RenderOptions pi_options = job.options;
+      pi_options.supersample = 1;  // 400x300 은 작아서 충분하다
+      pi_options.threads = 2;
+      render::render(job.pi_camera, job.instances, job.lighting, pi_frame, pi_options);
+      pi_jpeg = encode_jpeg_rgb(pi_frame.rgb.data(), job.pi_camera.width, job.pi_camera.height, job.pi_camera.width * 3, 70);
+    }
+
     const auto now = Clock::now();
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!pi_jpeg.empty()) {
+      pi_last_ = pi_jpeg;
+      pi_frame_ = PiCameraFrame{std::move(pi_jpeg), job.stamp};  // 찍은 시각 = color/depth 와 같은 시뮬레이션 시각
+      ++pi_seq_;
+      ++pi_frames_;
+      pi_time_ = now;
+    }
     color_ = std::move(color);
     depth_ = std::move(depth);
     ++color_seq_;
@@ -199,6 +231,32 @@ std::optional<RealSenseImage> SimulatorRealSense::take_color() {
   }
   color_taken_ = color_seq_;
   return color_;
+}
+
+std::optional<PiCameraFrame> SimulatorRealSense::take_pi_jpeg() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (pi_frame_.jpeg.empty() || pi_seq_ == pi_taken_) {
+    return std::nullopt;
+  }
+  pi_taken_ = pi_seq_;
+  return std::exchange(pi_frame_, PiCameraFrame{});
+}
+
+std::optional<Bytes> SimulatorRealSense::snapshot_pi_jpeg() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (pi_last_.empty()) {
+    return std::nullopt;
+  }
+  return pi_last_;
+}
+
+PiCameraStats SimulatorRealSense::pi_stats() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  PiCameraStats stats;
+  stats.frames = pi_frames_;
+  stats.age = pi_frames_ == 0 ? 0.0 : seconds_since(pi_time_);
+  stats.running = running_.load() && pi_frames_ > 0 && stats.age <= 3.0;
+  return stats;
 }
 
 std::optional<RealSenseImage> SimulatorRealSense::take_depth() {

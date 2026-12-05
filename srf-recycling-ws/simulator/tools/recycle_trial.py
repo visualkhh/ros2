@@ -152,9 +152,37 @@ def trial_pick(viz, category, distance, lateral, yaw, lying, limit=150.0):
     return held, status, pushed
 
 
+def trial_deliver(viz, category, distance, yaw, lying, limit=600.0):
+    """물품 하나를 놓고 미션을 끝까지: 맞는 회수통 안에 들어갔나 (진실값 state == bin · correct), 감점 (로봇 몸 ↔ 박스·벽)"""
+    item_id = place(category, distance, 0.0, yaw, lying)
+    before = latest("recycling/truth")["summary"]
+    try:
+        old_goal = latest("recycle/status", 3.0).get("goal_id")
+    except TimeoutError:
+        old_goal = None
+    viz.rpc("recycle/start", {"text": KOREAN[category] + " 분리수거해"})
+    started = time.time()
+    status, item = {}, {}
+    while time.time() - started < limit:
+        time.sleep(1.0)
+        truth = latest("recycling/truth")
+        item = next((i for i in truth["items"] if i["id"] == item_id), {})
+        try:
+            status = latest("recycle/status", 3.0)
+        except TimeoutError:
+            pass
+        # 래치된 상태 토픽에는 지난 미션의 끝이 남아 있다 → 이번 미션(goal_id 가 바뀐 것)의 끝만 본다
+        if status.get("goal_id") != old_goal and status.get("state") in ("done", "failed", "stopped"):
+            break
+    viz.rpc("recycle/stop", {})
+    time.sleep(2.0)
+    after = latest("recycling/truth")["summary"]
+    return item, status, after["collisions"] - before["collisions"], time.time() - started
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=["pick"])
+    parser.add_argument("what", choices=["pick", "deliver"])
     parser.add_argument("--distance", type=float, default=0.45)
     parser.add_argument("--categories", default="can,pet,paper")
     parser.add_argument("--repeat", type=int, default=1)
@@ -167,6 +195,17 @@ def main():
         for lying in (False, True):
             for yaw in ((0.0,) if not lying else (0.0, math.pi / 2, math.pi / 4)):  # 누운 것: 팔 방향 · 가로 · 비스듬히
                 cases.append((category, lying, yaw))
+    if args.what == "deliver":
+        ok = 0
+        for category, lying, yaw in cases:
+            item, status, hits, took = trial_deliver(viz, category, args.distance, yaw, lying)
+            good = item.get("state") == "bin" and item.get("correct") is True
+            ok += good
+            print(f"{'성공' if good else '실패'}  {category:5s} {'누움' if lying else '서 있음'} 방향 {math.degrees(yaw):4.0f}°  물품 {item.get('state')}"
+                  f"{'(' + str(item.get('bin')) + ')' if item.get('bin') else ''}  감점 {hits}  {took:4.0f}s  · {status.get('state')}/{status.get('phase', '-')}: {status.get('detail', '')}",
+                  flush=True)
+        print(f"넣기 성공 {ok}/{len(cases)}")
+        return 0
     ok = 0
     total = 0
     for _ in range(args.repeat):

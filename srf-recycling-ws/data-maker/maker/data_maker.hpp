@@ -1,12 +1,12 @@
 #pragma once
 
 // 데이터 수집기 본체: 로봇(실기/시뮬레이터)에 SRF로 붙어서
-//   D435 color + depth 를 저장하면서 정해진 스텝으로 로봇을 움직인다.
+//   D435 color + depth, Pi camera color 를 저장하면서 정해진 스텝으로 로봇을 움직인다.
 //
 // 스텝 (기본값):
-// 자동 순서: 1(전진 1.5 m) → 4~14(팔만 움직임) → 15(추가 전진 0.5 m) → 2·3(몸통 좌/우 회전).
+// 자동 순서: 1(전진 1.5 m) → 4~14(팔만 움직임, Pi 사진은 저장 안 함) → 15(추가 전진 0.5 m) → 2·3(몸통 좌/우 회전).
 //   1. stow 자세에서 joint4 만 들어 카메라를 정면 아래로 하고 0 → 1.5 m 전진, 50장
-//   2. 로봇 몸통(바퀴) 좌 60° 회전, 50장
+//   2. 로봇 몸통(바퀴) 좌 60° 회전, 50장  (Pi 카메라 파노라마)
 //   3. 로봇 몸통 우 60° 회전, 50장
 //   4. stow 자세에서 joint1 좌 60°, 50장
 //   5. stow 자세에서 joint1 우 60°, 50장
@@ -21,7 +21,7 @@
 //  14. 앞쪽 아래 물체 보는 자세에서 우 60°, 50장
 //
 // 저장은 이 앱이 도는 컴퓨터의 파일로 한다 (로봇에 SSH로 들어가 실행하면 로봇 쪽에 저장된다).
-// 영상은 로봇 토픽에서 받는다: camera/color/image_raw, camera/depth/image_rect_raw.
+// 영상은 로봇 토픽에서 받는다: camera/color/image_raw, camera/depth/image_rect_raw, pi_camera/image_raw.
 
 #include <QImage>
 #include <QObject>
@@ -56,6 +56,7 @@ struct Options {
 
   std::string color_topic = "camera/color/image_raw";
   std::string depth_topic = "camera/depth/image_rect_raw";
+  std::string pi_topic = "pi_camera/image_raw";
   std::string odom_topic = "odom";
   std::string joints_topic = "joint_states";
   std::string cmd_topic = "cmd_vel_teleop";
@@ -69,6 +70,7 @@ struct Options {
   double yaw_deg = 30.0;
   double base_speed = 0.12;       // m/s
   double settle_sec = 0.6;        // 한 장 찍기 전 정지 대기 (흔들림 방지)
+  bool pi_required = true;
   bool auto_start = false;
   bool exit_when_done = false;
 };
@@ -141,9 +143,11 @@ class DataMaker final : public QObject {
 
   [[nodiscard]] std::optional<QImage> color_preview() const;
   [[nodiscard]] std::optional<QImage> depth_preview() const;
+  [[nodiscard]] std::optional<QImage> pi_preview() const;
   [[nodiscard]] QString color_resolution() const;
   [[nodiscard]] QString depth_resolution() const;
-  // 0=D435 color, 1=depth, 2=odom: "2.0 fps · 마지막 15:59:36 (0.4 s 전)" — 멈췄는지 알 수 있게 한다
+  [[nodiscard]] QString pi_resolution() const;
+  // 0=D435 color, 1=depth, 2=Pi, 3=odom: "2.0 fps · 마지막 15:59:36 (0.4 s 전)" — 멈췄는지 알 수 있게 한다
   [[nodiscard]] QString stream_info(int stream) const;
 
  signals:
@@ -185,6 +189,8 @@ class DataMaker final : public QObject {
   void build_phases();
   [[nodiscard]] bool forward_phase(int phase) const { return phases_[static_cast<std::size_t>(phase)].kind == Kind::Forward; }
   [[nodiscard]] bool turn_phase(int phase) const { return phases_[static_cast<std::size_t>(phase)].kind == Kind::BaseTurn; }
+  // 몸통이 움직이는 스텝(전진·몸통 회전)만 Pi 카메라를 저장한다. 팔만 움직일 때는 Pi 화면이 똑같다.
+  [[nodiscard]] bool pi_phase(int phase) const { return !phases_.empty() && phases_[static_cast<std::size_t>(phase)].kind != Kind::ArmSweep; }
 
   void tick();
   void start_session(bool manual);
@@ -239,6 +245,7 @@ class DataMaker final : public QObject {
   mutable std::mutex mutex_;
   srf::msgs::Image color_;
   srf::msgs::Image depth_;
+  srf::msgs::Image pi_;
   struct StreamStat {
     unsigned long count = 0;
     unsigned long window_count = 0;
@@ -246,11 +253,13 @@ class DataMaker final : public QObject {
     double fps = 0.0;
     std::chrono::system_clock::time_point wall{};
   };
-  mutable std::array<StreamStat, 3> stream_stat_{};  // D435 color, depth, odom
+  mutable std::array<StreamStat, 4> stream_stat_{};  // D435 color, depth, Pi, odom
   Clock::time_point color_at_{};
   Clock::time_point depth_at_{};
+  Clock::time_point pi_at_{};
   bool have_color_ = false;
   bool have_depth_ = false;
+  bool have_pi_ = false;
   srf::msgs::Odometry odom_;
   Clock::time_point odom_at_{};
   bool have_odom_ = false;

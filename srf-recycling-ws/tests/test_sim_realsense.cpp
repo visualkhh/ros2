@@ -66,3 +66,34 @@ SRF_TEST(sim_realsense_renders_color_and_depth) {
   CHECK(stats.frames > 0);
   CHECK_EQ(std::string("sim"), stats.serial);
 }
+
+SRF_TEST(sim_pi_camera_renders_jpeg_from_pi_camera_frame) {
+  srf::simulator::MazeWorld world(3, 42);
+  auto robot = std::make_unique<srf_recycling_ws::sim::WafflePiArm>(false, 42, SRF_RECYCLING_WS_URDF_PATH);
+  auto* model = static_cast<srf_recycling_ws::sim::WafflePiArm*>(world.add(std::move(robot)));
+  srf_recycling_ws::sim::SimulatorRealSense camera(*model, SRF_RECYCLING_WS_URDF_PATH, false, 42, 64, 48);
+  srf_recycling_ws::sim::SimulatorPiCamera pi(camera);  // PiCamera 인터페이스 (엔진의 PiCameraSensor 가 쓴다)
+  pi.start();
+  CHECK_EQ(400, pi.width());
+  CHECK_EQ(300, pi.height());
+  for (int step = 0; step < 4; ++step) {
+    world.step(0.05);
+  }
+  std::optional<srf_recycling_ws::PiCameraFrame> frame;
+  for (int i = 0; i < 300 && !frame; ++i) {
+    frame = pi.take();
+    if (!frame) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  CHECK(frame.has_value());
+  if (frame) {  // 다 받은 JPEG (SOI … EOI)
+    const auto& jpeg = frame->jpeg;
+    CHECK(jpeg.size() > 500);
+    CHECK(jpeg[0] == 0xFF && jpeg[1] == 0xD8);
+    CHECK(jpeg[jpeg.size() - 2] == 0xFF && jpeg[jpeg.size() - 1] == 0xD9);
+    CHECK(frame->stamp > 0.0);  // 찍은 시각 (시뮬레이션 시각) — 엔진은 이것을 header.stamp 로 쓴다
+    CHECK(frame->stamp <= 0.2 + 1e-9);
+  }
+  CHECK(!pi.take().has_value());  // 가져가면 비운다
+  CHECK(camera.snapshot_pi_jpeg().has_value());  // 패널용 스냅샷은 가져가도 남는다
+  CHECK(pi.stats().frames >= 1);
+}

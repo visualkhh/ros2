@@ -27,6 +27,8 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/sensors/lds03/lds03_sensor.cpp
   engine/sensors/opencr/opencr_imu.cpp
   engine/sensors/realsense/realsense_sensor.cpp
+  engine/hardwares/picamera/pi_camera.cpp
+  engine/sensors/picamera/pi_camera_sensor.cpp
   engine/hardwares/opencr/opencr_protocol.cpp
   engine/hardwares/opencr/opencr_serial.cpp
   engine/hardwares/serial.cpp
@@ -198,7 +200,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   add_subdirectory(../srf/simulator simulator_build)
   # 시뮬레이터 버저 소리: Qt Multimedia가 있으면 실제 스피커로 낸다.
   find_package(Qt6 QUIET COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets Multimedia)
-  find_package(JPEG REQUIRED)  # 시뮬레이터 RealSense color 를 JPEG 로 인코딩한다 (frame_encode, 실기와 같은 형식)
+  find_package(JPEG REQUIRED)  # 시뮬레이터 Pi 카메라가 JPEG 로 인코딩한다 (실기 pi_camera/image_raw 와 같은 형식)
   # macOS SDK에는 AGL.framework가 없다. Qt가 WrapOpenGL에 다시 넣는 경우가 있어
   # Multimedia find 이후 한 번 더 걷어낸다 (srf/simulator 쪽 필터와 같은 처리).
   if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
@@ -279,6 +281,8 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/sensors/lds03/lds03_sensor.cpp
     engine/sensors/opencr/opencr_imu.cpp
     engine/sensors/realsense/realsense_sensor.cpp
+    engine/hardwares/picamera/pi_camera.cpp
+    engine/sensors/picamera/pi_camera_sensor.cpp
     simulator/hardwares/realsense/simulator_realsense.cpp
     engine/hardwares/realsense/frame_encode.cpp
   )
@@ -331,7 +335,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     endif()
   endif()
 
-  # 데이터 수집기 (Qt): 로봇을 스텝으로 움직이며 D435 color/depth 저장.
+  # 데이터 수집기 (Qt): 로봇을 스텝으로 움직이며 D435 color/depth + Pi color 저장.
   add_subdirectory(data-maker data_maker_build)
 endif()
 
@@ -344,7 +348,9 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_moveit_stack.cpp
     tests/test_models.cpp
     tests/test_rl_nav_plugin.cpp
+    tests/test_pi_camera.cpp
     tests/test_recycler.cpp
+    engine/hardwares/picamera/pi_camera.cpp
     engine/nodes/recycler/perception.cpp
     engine/nodes/recycler/mission.cpp
     engine/ml/onnx_policy.cpp
