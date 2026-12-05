@@ -246,7 +246,7 @@ int main(int argc, char** argv) {
       {"rl_nav_status", srf::net::Kind::String, srf::QOS_LATCHED},
       {"rl_nav_model_list", srf::net::Kind::String, srf::QOS_LATCHED},
       {"recycle/status", srf::net::Kind::String, srf::QOS_LATCHED},  // recycler: 미션 단계·진행
-      {"recycle/seen", srf::net::Kind::String, srf::QOS_DEFAULT},     // recycler: 마지막 검출 (카메라 상자)
+      {"objects/tracked", srf::net::Kind::String, srf::QOS_DEFAULT},  // object_tracker: 검출 상자 + 움직임 예측 상자 (카메라)
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
       {"camera/color/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
       {"camera/depth/image_rect_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},

@@ -23,22 +23,16 @@ namespace srf_recycling_ws {
 
 // 분리수거 미션 노드 (documents/strategy-1v.md). 명령 3개 ("캔/종이/페트 분리수거해") 만 처리한다.
 //   서치 → 선택(가장 큰 것) → lock on 접근 → 정렬(쳐서 세로로) → pick → 확인 → 회수통 서치 → 태그 확인 → place → 반복.
-//   인식은 검출기 서버 하나 (tools/detect_server.py: 물체·회수통 bbox + AprilTag), 위치는 손목 RealSense 깊이.
+//   인식은 추적기(object_tracker: 검출기 서버 + 손목 RealSense 깊이 + TF 로 3D 추적·예측)의 objects/tracked 를 쓴다.
 //   팔은 MoveIt(move_action) 관절·자세 목표, 바퀴는 cmd_vel_nav (서치: 충돌 감시) · cmd_vel_recycle (물체·회수통 바로 앞 접근).
 // action:  recycle         goal String (명령 문장 또는 "can"|"pet"|"paper") → result String JSON {"ok","category","placed","error"?}
 //                         한 번에 하나만 (돌고 있으면 새 goal 을 거절한다). 스케줄러도 이 action 에 문장을 보낸다.
 // service: recycle/stop    (Trigger) 하던 미션 중지 — 바퀴 정지·MoveIt 취소
 // topic:   recycle/status  (String JSON, 래치) {"state":"idle|running|done|failed|stopped","phase","category","detail","placed","goal_id"}
-//          recycle/seen    (String JSON) 마지막 검출 {"objects":[...],"tags":[...],"target":{bbox}|null} — viz 카메라 상자
 class Recycler final : public srf::Node {
  public:
   struct Options {
-    std::string detect_url = "http://127.0.0.1:8768/detect";
-    double detect_timeout = 5.0;
-    std::string color_topic = "camera/color/image_raw";
-    std::string depth_topic = "camera/depth/image_rect_raw";
-    std::string camera_frame = "camera_color_optical_frame";
-    recycler::CameraModel camera;
+    recycler::CameraModel camera;  // 화각 (화면 상자 → 고개 각도)
   };
 
   Recycler(srf::Context& context, Options options);
@@ -52,16 +46,14 @@ class Recycler final : public srf::Node {
                                        srf::msgs::moveit::MoveGroupResult>;
   using Joints = std::array<double, 4>;
 
-  // 한 번의 관측: 영상·깊이·TF 와 검출 결과
+  // 한 번의 관측: 추적기가 지금 이후에 찍힌 영상을 처리한 결과 (물체마다 base_link 위치·크기·화면 상자)
   struct Look {
-    recycler::Frame frame;
     recycler::Seen seen;
   };
 
   srf::msgs::String run(srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>& handle);
   void set_phase(const std::string& phase, const std::string& detail = {});
   void publish_status(const std::string& state);
-  void publish_seen(const Look& look, const std::optional<recycler::Detection>& target);
 
   // ---- 미션 단계 (실패하면 error 에 사유) ----
   // what: 물체 종류 또는 "bin". 찾으면 그 검출과 관측을 돌려준다
@@ -105,14 +97,13 @@ class Recycler final : public srf::Node {
                                     srf::msgs::nav2::NavigateToPoseResult>> nav_;
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
-  srf::Subscription<srf::msgs::Image> color_subscription_;
-  srf::Subscription<srf::msgs::Image> depth_subscription_;
+  srf::Subscription<srf::msgs::String> tracked_subscription_;
   srf::Subscription<srf::msgs::JointState> joint_subscription_;
   srf::Subscription<srf::msgs::LaserScan> scan_subscription_;
 
   mutable std::mutex mutex_;
-  srf::msgs::Image color_, depth_;
-  bool color_seen_ = false, depth_seen_ = false;
+  std::string tracked_;               // 마지막 objects/tracked
+  double tracked_frame_stamp_ = -1.0;  // 그 결과가 처리한 영상 시각
   Joints joints_{};
   double gripper_ = 0.0;
   bool joints_seen_ = false;

@@ -226,10 +226,14 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
   const double mx = median(xs), my = median(ys);
   std::sort(zs.begin(), zs.end());
   const double top = zs[zs.size() * 9 / 10];  // 윗면 (잡음 한 점에 흔들리지 않게 90 백분위)
-  // 보이는 것은 앞면 → 중심은 시선 방향(수평)으로 반지름만큼 안쪽
-  const double norm = std::hypot(mx, my);
-  out.center.x = norm > 1e-6 ? mx + radius * mx / norm : mx;
-  out.center.y = norm > 1e-6 ? my + radius * my / norm : my;
+  // 보이는 면 → 중심: 옆에서 보면 앞면이라 시선 방향(수평)으로 반지름만큼 안쪽, 위에서 내려다보면 윗면이라 그대로.
+  //   그 사이는 시선이 수평인 만큼 (카메라에서 물체로 가는 방향의 수평 성분 비율) 만 민다.
+  const auto& cam = base_from_optical.translation;
+  const double hx = mx - cam.x, hy = my - cam.y, hz = (top + floor_z) / 2.0 - cam.z;
+  const double horizontal = std::hypot(hx, hy);
+  const double level = horizontal / std::max(1e-6, std::hypot(horizontal, hz));  // 1 = 수평으로 봄, 0 = 바로 위에서
+  out.center.x = horizontal > 1e-6 ? mx + radius * level * hx / horizontal : mx;
+  out.center.y = horizontal > 1e-6 ? my + radius * level * hy / horizontal : my;
   out.center.z = (top + floor_z) / 2.0;  // 바닥~윗면의 가운데 = 물체 중심 높이
   out.pixels = static_cast<int>(best->cells.size());
   return out;

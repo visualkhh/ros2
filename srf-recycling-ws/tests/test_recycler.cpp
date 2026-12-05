@@ -148,6 +148,11 @@ SRF_TEST(recycler_locates_object_on_floor_from_depth) {
   CHECK_NEAR(0.3, at->x, 0.02);
   CHECK_NEAR(0.0, at->y, 0.02);
   CHECK(at->z > 0.0 && at->z < 0.06);
+  // 바로 위에서 보면 보이는 면이 윗면이다 → 반지름을 수평으로 더하지 않는다 (옆에서 볼 때만 앞면 → 중심)
+  const auto above = locate_object(frame, {28.0 * 1000 / w, 20.0 * 1000 / h, 36.0 * 1000 / w, 28.0 * 1000 / h}, 0.033);
+  CHECK(above.has_value());
+  CHECK_NEAR(0.3, above->x, 0.01);
+  CHECK_NEAR(0.0, above->y, 0.01);
 }
 
 // base_link 점 → 영상 좌표: 위 합성 카메라(0.3,0,0.5 에서 바로 아래)의 바로 아래 점은 화면 가운데, +y(왼쪽)는 화면 왼쪽

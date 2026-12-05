@@ -15,6 +15,11 @@ struct Detection {
   std::string category;  // can | pet | paper | bin | tag | obstacle
   std::string label;     // coca_cola_250ml … · bin 이면 그 회수통 종류 (can|pet|paper)
   std::array<double, 4> bbox{};  // x0 y0 x1 y1
+  // 추적기(object_tracker)가 채운다: 추적 번호 · 지금 base_link 위치 (물품 중심, 회수통·장애물 앞면) · 실제 크기 (m)
+  int track = 0;
+  std::optional<srf::msgs::Vector3> base;
+  std::array<double, 2> size{};
+  bool detected = false;  // 마지막 영상에서 검출됨 (아니면 움직인 만큼 예측한 상자)
   [[nodiscard]] double width() const { return bbox[2] - bbox[0]; }
   [[nodiscard]] double height() const { return bbox[3] - bbox[1]; }
   [[nodiscard]] double area() const { return width() * height(); }

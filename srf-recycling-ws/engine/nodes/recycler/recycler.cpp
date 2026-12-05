@@ -90,15 +90,13 @@ Recycler::Recycler(srf::Context& context, Options options)
   nav_ = std::make_unique<srf::ActionClient<srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback,
                                             srf::msgs::nav2::NavigateToPoseResult>>(context, srf::msgs::nav2::NAVIGATE_TO_POSE_ACTION);
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
-  color_subscription_ = subscribe<srf::msgs::Image>(options_.color_topic, [this](const srf::msgs::Image& m) {
+  tracked_subscription_ = subscribe<srf::msgs::String>("objects/tracked", [this](const srf::msgs::String& m) {
+    // 어느 영상까지 처리했는지만 먼저 읽는다 (전체는 look() 에서)
+    const auto json = srf::Json::parse(m.data);
+    if (!json) return;
     std::lock_guard<std::mutex> lock(mutex_);
-    color_ = m;
-    color_seen_ = true;
-  });
-  depth_subscription_ = subscribe<srf::msgs::Image>(options_.depth_topic, [this](const srf::msgs::Image& m) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    depth_ = m;
-    depth_seen_ = true;
+    tracked_ = m.data;
+    tracked_frame_stamp_ = (*json)["frame_stamp"].as_double(-1.0);
   });
   joint_subscription_ = subscribe<srf::msgs::JointState>("joint_states", [this](const srf::msgs::JointState& m) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -126,8 +124,7 @@ Recycler::Recycler(srf::Context& context, Options options)
     return srf::msgs::TriggerResponse{true, "중지"};
   });
   publish_status("idle");
-  logger().info("Recycler: ready (action=recycle, service=recycle/stop, topic=recycle/status|seen, detect=%s)",
-                options_.detect_url.c_str());
+  logger().info("Recycler: ready (action=recycle, service=recycle/stop, topic=recycle/status, 물체=objects/tracked)");
 }
 
 Recycler::~Recycler() {
@@ -197,7 +194,6 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
         if (!seen) continue;
         view = std::move(*seen);
         const auto again = recycler::largest(view.seen.objects, category_);
-        publish_seen(view, again);
         if (!again) {
           error = "다시 볼 때 물체가 안 보인다";
           break;
@@ -253,11 +249,9 @@ std::optional<Detection> Recycler::search(const std::string& what, Look& view, s
   error.clear();
   const bool bin = what == "bin";
   const auto skip = [&](const Detection& d) {
-    const auto& v = view.frame;
-    // 깊이로 자리를 알 수 있으면: 넘긴 물체·회수통 안 (물체) / 틀린 회수통 (회수통) 은 뺀다
-    const auto at = bin ? recycler::locate_point(v, d.bbox, 0.2) : recycler::locate_object(v, d.bbox, kItemRadius);
-    if (!at) return false;
-    const auto odom = to_odom(*at);
+    // 자리를 알면: 넘긴 물체·회수통 안 (물체) / 틀린 회수통 (회수통) 은 뺀다
+    if (!d.base) return false;
+    const auto odom = to_odom(*d.base);
     if (!odom) return false;
     if (bin) return near_known(wrong_bins_, *odom, kBinRadius);
     return near_known(skipped_, *odom, kSkipRadius) || near_known(bins_, *odom, kBinRadius);
@@ -274,12 +268,11 @@ std::optional<Detection> Recycler::search(const std::string& what, Look& view, s
         view = std::move(*seen);
         for (const auto& b : view.seen.objects) {  // 본 회수통은 기억한다 (그 안의 물체는 대상이 아니다)
           if (b.category != "bin") continue;
-          if (const auto at = recycler::locate_point(view.frame, b.bbox, 0.2)) {
-            if (const auto odom = to_odom(*at); odom && !near_known(bins_, *odom, kBinRadius)) bins_.push_back(*odom);
+          if (b.base) {
+            if (const auto odom = to_odom(*b.base); odom && !near_known(bins_, *odom, kBinRadius)) bins_.push_back(*odom);
           }
         }
         const auto found = bin ? recycler::pick_bin(view.seen.objects, category_, skip) : recycler::largest(view.seen.objects, what, skip);
-        publish_seen(view, found);
         if (found) {
           set_phase(bin ? "bin_found" : "found", found->category + "/" + found->label + " bbox " + box_json(found->bbox).dump());
           return found;
@@ -324,7 +317,6 @@ bool Recycler::lock_on(const std::string& what, Detection& target, Look& view, s
     if (!seen) return false;
     view = std::move(*seen);
     const auto next = recycler::nearest(view.seen.objects, what, target.cx(), target.cy());
-    publish_seen(view, next);
     if (!next) {
       if (++lost >= 3) {
         error = "lock on: " + what + " 을(를) 놓쳤다";
@@ -341,7 +333,7 @@ bool Recycler::lock_on(const std::string& what, Detection& target, Look& view, s
 // 접근: 멀면 (또는 벽 너머면) Nav2 로 물체 앞 자리까지 → 연속 추종(servo)으로 집을 거리까지.
 bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std::string& error) {
   set_phase("approach", "접근");
-  const auto at = recycler::locate_object(view.frame, target.bbox, kItemRadius);
+  const auto& at = target.base;
   if (!at) {
     error = "접근: 깊이로 물체 위치를 못 구했다";
     return false;
@@ -356,7 +348,6 @@ bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std:
     if (!seen) return false;
     view = std::move(*seen);
     const auto again = recycler::largest(view.seen.objects, category_);
-    publish_seen(view, again);
     if (!again) {
       error = "접근: Nav2 로 온 뒤 물체를 다시 못 찾았다";
       return false;
@@ -373,7 +364,6 @@ bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std:
   if (!seen) return false;
   view = std::move(*seen);
   const auto again = recycler::largest(view.seen.objects, category_);
-  publish_seen(view, again);
   if (!again) {
     error = "접근: 돌아온 뒤 물체를 다시 못 찾았다";
     return false;
@@ -406,7 +396,6 @@ bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std
     if (!seen) return finish(false);
     view = std::move(*seen);
     const auto next = recycler::nearest(view.seen.objects, category_, target.cx(), target.cy());
-    publish_seen(view, next);
     if (!next || std::hypot(next->cx() - target.cx(), next->cy() - target.cy()) > 300.0) {
       stop_base();
       if (++lost >= kServoLost) {
@@ -417,8 +406,8 @@ bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std
     }
     lost = 0;
     target = *next;
-    if (const auto at = recycler::locate_object(view.frame, target.bbox, kItemRadius)) {
-      where = *at;
+    if (target.base) {
+      where = *target.base;
       have_where = true;
     }
     // 팔 고개: 좌우(joint1)는 화면 중앙이 아니라 그리퍼가 내려갈 선 = 팔이 향하는 방향이 물체를 지나게 (카메라는 그리퍼 옆에 붙어 있다).
@@ -535,9 +524,7 @@ bool Recycler::align_item(Detection& target, Look& view, Vector3& where, std::st
     }
     if (tap == kMaxTaps) break;
     // 물체 길이 (m): 화면 가로 길이 · 카메라에서 물체까지 거리
-    const auto camera = view.frame.base_from_camera.translation;
-    const double distance = std::hypot(where.x - camera.x, where.y - camera.y, where.z - camera.z);
-    const double length = std::clamp(recycler::metric_size(view.frame, target.bbox, distance)[0], 0.06, 0.20);
+    const double length = std::clamp(target.size[0], 0.06, 0.20);
     set_phase("align", "화면에 가로로 누웠다 → 왼쪽 끝을 앞으로 친다 (" + std::to_string(tap + 1) + "번째, 길이 " + fixed(length) + " m)");
     // 왼쪽 끝 (base_link +y) 을 앞으로 밀면 물체가 시계 방향으로 돈다 → 긴 쪽이 팔 방향(화면 세로)에 가까워진다
     const double end_y = where.y + length * 0.35;
@@ -568,9 +555,8 @@ bool Recycler::align_item(Detection& target, Look& view, Vector3& where, std::st
 // pick: 물체의 세로(화면) 위쪽 부분 = 팔에서 먼 쪽을 잡는다 (들어 올렸을 때 카메라를 가리지 않게)
 bool Recycler::pick_item(const Detection& target, const Look& view, const Vector3& where, std::string& error) {
   set_phase("pick", "집기 " + xyz(where));
-  const auto camera = view.frame.base_from_camera.translation;
-  const double distance = std::hypot(where.x - camera.x, where.y - camera.y, where.z - camera.z);
-  const double length = std::clamp(recycler::metric_size(view.frame, target.bbox, distance)[1], 0.0, 0.20);
+  (void)view;
+  const double length = std::clamp(target.size[1], 0.0, 0.20);
   const double bearing = std::atan2(where.y, where.x + kArmYawX);
   const double shift = std::min(0.03, length * 0.25);  // 중심에서 먼 쪽으로 (그리퍼가 물체 중심 5 cm 안이어야 문다)
   Vector3 grasp{std::min(kGraspMaxX, where.x + shift * std::cos(bearing)), where.y + shift * std::sin(bearing), std::max(0.02, where.z)};
@@ -582,11 +568,14 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   if (wait(0.3)) {
     std::string look_error;
     if (auto seen = look(look_error)) {
-      const auto expected = recycler::project(seen->frame, where);
-      const auto near = expected ? recycler::nearest(seen->seen.objects, category_, (*expected)[0], (*expected)[1]) : std::nullopt;
-      publish_seen(*seen, near);
+      // 같은 물체 = 처음 잰 자리에서 가장 가까운 그 종류 (6 cm 안), 이 영상에서 실제로 검출된 것만
+      std::optional<Detection> near;
+      for (const auto& d : seen->seen.objects) {
+        if (d.category != category_ || !d.detected || !d.base) continue;
+        if (!near || std::hypot(d.base->x - where.x, d.base->y - where.y) < std::hypot(near->base->x - where.x, near->base->y - where.y)) near = d;
+      }
       if (near) {
-        if (const auto at = recycler::locate_object(seen->frame, near->bbox, kItemRadius); at && std::hypot(at->x - where.x, at->y - where.y) < 0.06) {
+        if (const auto& at = near->base; at && std::hypot(at->x - where.x, at->y - where.y) < 0.06) {
           const double dx = at->x - where.x, dy = at->y - where.y;
           if (std::hypot(dx, dy) > 0.008) {
             set_phase("pick", "가까이서 다시 잰 위치로 고침 (" + fixed(dx * 100, 1) + "," + fixed(dy * 100, 1) + " cm)");
@@ -617,10 +606,9 @@ bool Recycler::verify_pick(const Vector3& where, std::string& error) {
   if (!move_joints(pose, -1.0, error) || !wait(0.3)) return false;
   auto seen = look(error);
   if (!seen) return false;
-  publish_seen(*seen, std::nullopt);
   for (const auto& d : seen->seen.objects) {
-    if (d.category != category_) continue;
-    const auto at = recycler::locate_object(seen->frame, d.bbox, kItemRadius);
+    if (d.category != category_ || !d.detected) continue;
+    const auto& at = d.base;
     if (at && std::hypot(at->x - where.x, at->y - where.y) < 0.06) {
       error = "확인: 물체가 아직 바닥에 있다 (못 집었다)";
       return false;
@@ -642,7 +630,7 @@ bool Recycler::deliver(std::string& error) {
     bool arrived = false;
     for (int step = 0; step < 25 && !arrived; ++step) {
       if (!lock_on("bin", *bin, view, error)) return false;
-      const auto at = recycler::locate_point(view.frame, bin->bbox, 0.2);  // 앞면 (가까운 쪽 20 백분위)
+      const auto at = bin->base;  // 앞면 (추적기: 가까운 쪽 20 백분위)
       if (!at) {
         error = "회수통: 깊이로 위치를 못 구했다";
         return false;
@@ -686,7 +674,6 @@ bool Recycler::deliver(std::string& error) {
       auto seen = look(error);
       if (!seen) return false;
       view = std::move(*seen);
-      publish_seen(view, bin);
       const auto box = recycler::nearest(view.seen.objects, "bin", 500.0, 500.0);
       tag = box ? recycler::tag_in(view.seen.tags, box->bbox) : std::nullopt;
       if (!tag && view.seen.tags.size() == 1) tag = view.seen.tags.front().id;
@@ -704,8 +691,7 @@ bool Recycler::deliver(std::string& error) {
     }
     // place: 회수통 안쪽 가까운 절반 위 (앞면에서 8 cm 안, 앞면 높이 + 10 cm)
     set_phase("place", "태그 " + std::to_string(*tag) + " 확인 → 넣기");
-    const auto top = recycler::locate_point(view.frame, {bin->bbox[0], bin->bbox[1], bin->bbox[2], bin->bbox[1] + bin->height() * 0.15}, 0.3);
-    const double rim = top ? std::max(top->z, front.z) : front.z + 0.1;
+    const double rim = bin->size[1] > 0.0 ? front.z + bin->size[1] / 2 : front.z + 0.08;  // 보이는 앞면 가운데 + 반 높이 = 테두리
     const Vector3 over{std::min(front.x + 0.08, 0.34), front.y, std::min(rim + 0.10, 0.40)};
     if (!move_pose(over, {45.0, 30.0, 60.0, 20.0, 0.0}, -1.0, error)) return false;
     if (!grip(kGripOpen, error) || !wait(0.5)) return false;
@@ -723,23 +709,22 @@ bool Recycler::deliver(std::string& error) {
 // 감각
 // ---------------------------------------------------------------------------
 
-// 지금 이후에 찍힌 color·depth 를 기다렸다가 검출한다 (움직이는 도중·움직이기 전에 찍힌 영상으로 판단하지 않게).
-//   영상 시각 = 찍은 시각이라, 3D 는 그 시각의 팔 자세(TF)로 계산된다.
+// 추적기(object_tracker)가 지금 이후에 찍힌 영상을 처리한 결과를 기다린다 (움직이는 도중·이전 영상으로 판단하지 않게).
+//   물체마다 지금 base_link 위치 · 크기 · 지금 카메라 자세로 예측한 화면 상자를 받는다.
 std::optional<Recycler::Look> Recycler::look(std::string& error) {
-  Look out;
   const double after = now();
-  const double give_up = after + 1.5;
+  const double give_up = after + 2.0;
+  std::string text;
   while (true) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (color_seen_ && depth_seen_ && color_.header.stamp >= after && depth_.header.stamp >= after) {
-        out.frame.color = color_;
-        out.frame.depth = depth_;
+      if (tracked_frame_stamp_ >= after) {
+        text = tracked_;
         break;
       }
     }
     if (now() > give_up) {
-      error = "카메라: 1.5 s 동안 새 영상이 오지 않았다";
+      error = "추적기: 2 s 동안 새 영상 결과가 없다 (검출기 서버·카메라 확인)";
       return std::nullopt;
     }
     if (!wait(0.005)) {
@@ -747,27 +732,39 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
       return std::nullopt;
     }
   }
-  out.frame.model = options_.camera;
-  try {
-    // 영상 시각의 팔 자세. 영상이 관절 TF 보다 몇 ms 앞서 오면 (외삽 안 함) 가장 최근 자세를 쓴다
-    const double stamp = out.frame.color.header.stamp;
-    try {
-      out.frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.camera_frame, stamp).transform;
-    } catch (const std::exception&) {
-      out.frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.camera_frame).transform;
-    }
-  } catch (const std::exception& e) {
-    error = std::string("TF base_link<-") + options_.camera_frame + ": " + e.what();
+  const auto json = srf::Json::parse(text);
+  if (!json) {
+    error = "추적기 결과가 JSON 이 아니다";
     return std::nullopt;
   }
-  const auto response = srf::http::post_json(options_.detect_url, recycler::detect_request(out.frame.color), options_.detect_timeout);
-  if (!response.ok) {
-    error = "검출기 서버(" + options_.detect_url + "): " + (response.error.empty() ? "http " + std::to_string(response.status) : response.error);
-    return std::nullopt;
+  const srf::Json& j = *json;
+  Look out;
+  for (const auto& t : j["tracks"].as_array()) {
+    const auto& box = t["bbox"].as_array();
+    if (box.size() != 4) continue;  // 지금 화면 밖
+    const bool detected = t["detected"].as_bool(false);
+    if (!detected && t["age"].as_double(1e9) > 2.0) continue;  // 오래 못 본 것은 지금 본 것으로 치지 않는다
+    Detection d;
+    d.category = t["category"].as_string();
+    d.label = t["label"].as_string();
+    d.bbox = {box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()};
+    d.track = static_cast<int>(t["id"].as_int());
+    d.detected = detected;
+    const auto& b = t["base"].as_array();
+    if (b.size() == 3) d.base = Vector3{b[0].as_double(), b[1].as_double(), b[2].as_double()};
+    const auto& size = t["size"].as_array();
+    if (size.size() == 2) d.size = {size[0].as_double(), size[1].as_double()};
+    out.seen.objects.push_back(std::move(d));
   }
-  auto seen = recycler::parse_detect_reply(response.body, error);
-  if (!seen) return std::nullopt;
-  out.seen = std::move(*seen);
+  for (const auto& t : j["tags"].as_array()) {
+    recycler::Tag tag;
+    tag.id = static_cast<int>(t["id"].as_int(-1));
+    const auto& box = t["bbox"].as_array();
+    if (box.size() == 4) tag.bbox = {box[0].as_double(), box[1].as_double(), box[2].as_double(), box[3].as_double()};
+    const auto& c = t["center"].as_array();
+    if (c.size() == 2) tag.center = {c[0].as_double(), c[1].as_double()};
+    out.seen.tags.push_back(tag);
+  }
   return out;
 }
 
@@ -1063,37 +1060,5 @@ void Recycler::publish_status(const std::string& state) {
   publish<srf::msgs::String>("recycle/status", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);
 }
 
-void Recycler::publish_seen(const Look& view, const std::optional<Detection>& target) {
-  srf::Json out = srf::Json::object();
-  out["objects"] = srf::Json::array();
-  for (const auto& d : view.seen.objects) {
-    srf::Json o = srf::Json::object();
-    o["category"] = d.category;
-    o["label"] = d.label;
-    o["bbox"] = box_json(d.bbox);
-    out["objects"].push(std::move(o));
-  }
-  out["tags"] = srf::Json::array();
-  for (const auto& t : view.seen.tags) {
-    srf::Json o = srf::Json::object();
-    o["id"] = static_cast<std::int64_t>(t.id);
-    o["bbox"] = box_json(t.bbox);
-    out["tags"].push(std::move(o));
-  }
-  out["target"] = target ? box_json(target->bbox) : srf::Json();
-  // 그리퍼 끝(end_effector_link)이 화면 어디인가 — 카메라는 그리퍼 옆에 붙어 있어 화면 중앙과 다르다 (viz 가 표시한다)
-  try {
-    const auto tcp = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation;
-    if (const auto at = recycler::project(view.frame, tcp)) {
-      out["gripper"] = srf::Json::array();
-      out["gripper"].push(static_cast<std::int64_t>(std::lround((*at)[0])));
-      out["gripper"].push(static_cast<std::int64_t>(std::lround((*at)[1])));
-    }
-  } catch (const std::exception&) {
-  }
-  out["width"] = static_cast<std::int64_t>(view.frame.color.width);
-  out["height"] = static_cast<std::int64_t>(view.frame.color.height);
-  publish<srf::msgs::String>("recycle/seen", srf::msgs::String{out.dump()});
-}
 
 }  // namespace srf_recycling_ws
