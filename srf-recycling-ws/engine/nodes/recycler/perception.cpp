@@ -223,7 +223,8 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
     std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
     return v[v.size() / 2];
   };
-  const double mx = median(xs), my = median(ys);
+  std::vector<double> xs_sorted = xs, ys_sorted = ys;  // median 이 순서를 바꾼다 (주축 계산은 x·y 짝이 그대로여야 한다)
+  const double mx = median(xs_sorted), my = median(ys_sorted);
   std::sort(zs.begin(), zs.end());
   const double top = zs[zs.size() * 9 / 10];  // 윗면 (잡음 한 점에 흔들리지 않게 90 백분위)
   // 보이는 면 → 중심: 옆에서 보면 앞면이라 시선 방향(수평)으로 반지름만큼 안쪽, 위에서 내려다보면 윗면이라 그대로.
@@ -236,10 +237,31 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
   out.center.y = horizontal > 1e-6 ? my + radius * level * hy / horizontal : my;
   out.center.z = (top + floor_z) / 2.0;  // 바닥~윗면의 가운데 = 물체 중심 높이
   out.pixels = static_cast<int>(best->cells.size());
+  // 발자국 주축: xy 공분산의 고유벡터
+  double sxx = 0.0, syy = 0.0, sxy = 0.0;
+  for (std::size_t k = 0; k < xs.size(); ++k) {
+    sxx += (xs[k] - mx) * (xs[k] - mx);
+    syy += (ys[k] - my) * (ys[k] - my);
+    sxy += (xs[k] - mx) * (ys[k] - my);
+  }
+  const double n = std::max<double>(1.0, static_cast<double>(xs.size()));
+  sxx /= n;
+  syy /= n;
+  sxy /= n;
+  const double mean = (sxx + syy) / 2, spread = std::sqrt(std::max(0.0, (sxx - syy) * (sxx - syy) / 4 + sxy * sxy));
+  const double big = mean + spread, small = std::max(1e-9, mean - spread);
+  out.axis_yaw = 0.5 * std::atan2(2 * sxy, sxx - syy);
+  out.elongation = std::sqrt(big / small);
   return out;
 }
 
 std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::array<double, 4>& bbox, double radius) {
+  const auto shape = locate_shape(frame, bbox, radius);
+  if (!shape) return std::nullopt;
+  return shape->center;
+}
+
+std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius) {
   const auto p = pinhole(frame);
   if (!p) return std::nullopt;
   // 1) 깊이에서 bbox 가 가리키는 덩어리 (bbox 는 어느 덩어리인지 고르는 데만)
@@ -265,12 +287,14 @@ std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::a
   dc.cy = p->dh * 0.5;
   dc.width = p->dw;
   dc.height = p->dh;
-  if (const auto found = find_object(mm, dc, frame.base_from_camera, box, kFloorZ, radius)) return found->center;
+  if (const auto found = find_object(mm, dc, frame.base_from_camera, box, kFloorZ, radius)) return found;
   // 2) bbox 가운데 60 % 의 가까운 면(20 백분위) → 시선 방향으로 반지름만큼 안쪽
   const auto depths = depths_in(frame, *p, bbox, 0.2);
   if (depths.size() < 5) return std::nullopt;
   const double u = (bx[0] + bx[1]) * 0.5, v = (by[0] + by[1]) * 0.5;
-  return ray_point(frame, *p, u, v, depths[depths.size() / 5] + radius);
+  FoundObject fallback;
+  fallback.center = ray_point(frame, *p, u, v, depths[depths.size() / 5] + radius);
+  return fallback;
 }
 
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile) {

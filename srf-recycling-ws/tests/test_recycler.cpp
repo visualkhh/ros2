@@ -172,3 +172,37 @@ SRF_TEST(recycler_projects_base_point_to_image) {
   CHECK((*left)[0] < 500.0);
   CHECK(!project(frame, {0.3, 0.0, 0.9}));  // 카메라 위(뒤)
 }
+
+// 깊이 덩어리의 긴 축: 누운 물체(앞뒤로 긴 덩어리)는 길쭉하고, 방향이 x 축(0°)에 가깝다
+SRF_TEST(recycler_shape_gives_long_axis) {
+  using namespace srf_recycling_ws::recycler;
+  Frame frame;
+  constexpr int w = 64, h = 48;
+  frame.model.color_hfov_deg = 60.0;
+  frame.model.depth_hfov_deg = 60.0;
+  frame.model.depth_vfov_deg = 2.0 * std::atan(std::tan(30.0 * M_PI / 180.0) * h / w) * 180.0 / M_PI;
+  frame.color.width = w;
+  frame.color.height = h;
+  frame.depth.width = w;
+  frame.depth.height = h;
+  frame.depth.encoding = "16UC1";
+  frame.depth.step = w * 2;
+  frame.depth.data.assign(static_cast<std::size_t>(w * h * 2), 0);
+  frame.base_from_camera.translation = {0.3, 0.0, 0.5};
+  frame.base_from_camera.rotation = srf::tfmath::from_rpy(M_PI, 0.0, -M_PI / 2.0);  // 바로 아래, 화면 위 = base +x
+  const auto set = [&](int x, int y, int mm) {
+    const std::size_t at = static_cast<std::size_t>(y * w + x) * 2;
+    frame.depth.data[at] = static_cast<std::uint8_t>(mm & 0xFF);
+    frame.depth.data[at + 1] = static_cast<std::uint8_t>(mm >> 8);
+  };
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) set(x, y, 510);
+  }
+  for (int y = 12; y < 36; ++y) {
+    for (int x = 29; x < 35; ++x) set(x, y, 460);  // 화면 세로로 긴 덩어리 = base x 방향으로 긴 물체
+  }
+  const auto shape = locate_shape(frame, {29.0 * 1000 / w, 12.0 * 1000 / h, 35.0 * 1000 / w, 36.0 * 1000 / h}, 0.0);
+  CHECK(shape.has_value());
+  CHECK(shape->elongation > 2.0);
+  CHECK(std::abs(std::sin(shape->axis_yaw)) < 0.2);  // 0° (또는 180°) 가까이
+}

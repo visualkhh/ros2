@@ -298,6 +298,18 @@ void WafflePiArm::update_grasp() {
     joints = manual_ ? manual_position_ : controller_position_;
   }
   const Tcp tcp = tcp_pose(joints);
+  // 쥔 물체·상판에 실은 물체가 월드에서 지워졌으면 (장면 재배치·사람이 치움) 잊는다 — 지워진 물체를 가리키면 죽는다
+  if (world != nullptr && (held_ != nullptr || !payloads_.empty())) {
+    const auto alive = [this](const srf::simulator::WorldObject* object) {
+      for (const auto& o : world->objects()) {
+        if (o.get() == object) return true;
+      }
+      return false;
+    };
+    if (held_ != nullptr && !alive(held_)) held_ = nullptr;
+    payloads_.erase(std::remove_if(payloads_.begin(), payloads_.end(), [&](const Payload& p) { return !alive(p.object); }),
+                    payloads_.end());
+  }
   if (held_ == nullptr) {
     push_items(tcp, joints[4]);
     if (joints[4] > 0.012 || world == nullptr) {

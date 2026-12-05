@@ -40,7 +40,6 @@ constexpr double kPickMaxY = 0.10;    // 옆으로 이보다 벗어나면 몸을
 constexpr double kBinStop = 0.20;     // 회수통 앞면이 이 거리면 멈춰 넣는다
 constexpr double kBinMaxY = 0.08;
 constexpr double kItemRadius = 0.033; // 물품: 깊이 보이는 면 → 중심
-constexpr double kFloorZ = -0.010;    // base_link 에서 바닥 높이
 constexpr double kSkipRadius = 0.20;  // 넘긴 물체와 같은 자리로 보는 거리
 constexpr double kBinRadius = 0.30;   // 회수통 자리 (그 안의 물체는 대상이 아니다)
 constexpr double kFrontStop = 0.24;   // 바로 앞 접근: 로봇이 지나갈 폭 안 라이다 점이 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 + 10 cm)
@@ -62,6 +61,8 @@ constexpr int kMaxDetours = 2;         // 옆으로 비켜 가 보는 횟수
 constexpr double kDetourStep = 0.30;   // 비켜 갈 때 가는 거리 (m)
 constexpr double kBoxHeight = 0.205;   // 박스 높이 (m, 실측 20.5 cm)
 constexpr int kMaxTaps = 6;            // 정렬: 쳐서 돌리기 최대 횟수
+constexpr double kElongated = 1.6;     // 발자국 긴 축/짧은 축 이 이상이면 누운 것 (방향이 맞아야 집힌다)
+constexpr double kAlignTolerance = 25.0 * kDeg;  // 긴 축이 팔 방향과 이 안이면 집는다
 constexpr int kMaxAttempts = 3;        // 한 물체를 다시 집어 보는 횟수
 
 // ---- 둘러볼 자리 ----
@@ -547,7 +548,11 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
     if (d.category == "bin" || d.category == "obstacle") {
       d.base = recycler::locate_point(out.frame, d.bbox, 0.2);  // 큰 것: 앞면
     } else if (d.category != "tag") {
-      d.base = recycler::locate_object(out.frame, d.bbox, kItemRadius);
+      if (const auto shape = recycler::locate_shape(out.frame, d.bbox, kItemRadius)) {
+        d.base = shape->center;
+        d.axis_yaw = shape->axis_yaw;
+        d.elongation = shape->elongation;
+      }
     }
     if (d.base) {
       const double distance = std::hypot(d.base->x - camera.x, d.base->y - camera.y, d.base->z - camera.z);
@@ -792,39 +797,56 @@ void Recycler::command_arm(const Joints& q, double grip) {
 
 // 정렬: 그리퍼는 화면 가로로만 벌어진다 → 물체가 화면에 가로로 누워 있으면 한쪽 끝을 쳐서 세로로 돌린다.
 bool Recycler::align_item(Detection& target, Look& view, Vector3& where, std::string& error) {
+  // 정렬: 그리퍼는 팔 방향과 직각으로 벌어진다 (최대 7 cm) → 누운 물체는 긴 축이 팔 방향과 나란해야 집힌다.
+  //   긴 축 방향은 깊이 덩어리의 발자국 주축으로 잰다 (화면 비율은 비스듬히 볼 때 원근 때문에 틀린다).
+  //   어긋났으면 한쪽 끝을 긴 축의 직각 방향으로 쳐서, 어긋난 만큼 반대로 돌린다.
+  const Joints view_pose = joints();  // 접근을 마친 자세 (물체가 화면에 담긴다) — 친 뒤 다시 볼 때
   for (int tap = 0; tap <= kMaxTaps; ++tap) {
     if (stopping()) return false;
-    if (recycler::upright_in_view(target)) {
-      if (tap > 0) set_phase("align", "세로로 섰다 (" + std::to_string(tap) + "번 침)");
+    const double arm_yaw = std::atan2(where.y, where.x + kArmYawX);
+    double diff = target.axis_yaw - arm_yaw;
+    diff = std::atan2(std::sin(2 * diff), std::cos(2 * diff)) / 2;  // 축은 앞뒤가 같다: -90~90°
+    if (target.elongation < kElongated || std::abs(diff) < kAlignTolerance) {
+      if (tap > 0) set_phase("align", "팔 방향과 나란해졌다 (" + std::to_string(tap) + "번 침)");
       return true;
     }
     if (tap == kMaxTaps) break;
-    // 물체 길이 (m): 화면 가로 길이 · 카메라에서 물체까지 거리
-    const double length = std::clamp(target.size[0], 0.06, 0.20);
-    set_phase("align", "화면에 가로로 누웠다 → 왼쪽 끝을 앞으로 친다 (" + std::to_string(tap + 1) + "번째, 길이 " + fixed(length) + " m)");
-    // 왼쪽 끝 (base_link +y) 을 앞으로 밀면 물체가 시계 방향으로 돈다 → 긴 쪽이 팔 방향(화면 세로)에 가까워진다
-    const double end_y = where.y + length * 0.35;
-    const double low = std::max(0.03, kFloorZ + 0.035);
+    const double length = std::clamp(std::max(target.size[0], target.size[1]), 0.08, 0.18);
+    set_phase("align", "긴 축이 팔 방향과 " + fixed(diff / kDeg, 0) + "° 어긋남 → 한쪽 끝을 친다 (" + std::to_string(tap + 1) + "번째)");
+    const double ux = std::cos(target.axis_yaw), uy = std::sin(target.axis_yaw);
+    const double sign = diff > 0.0 ? -1.0 : 1.0;           // diff 를 줄이는 쪽으로 돈다 (+ = 반시계)
+    const double fx = -uy * sign, fy = ux * sign;          // +u 끝을 이 방향으로 밀면 sign 쪽으로 돈다
+    const Vector3 end{where.x + ux * length * 0.35, where.y + uy * length * 0.35, 0.0};
+    const double low = 0.03;
+    const std::vector<double> pitches{60.0, 70.0, 50.0, 80.0, 40.0};
     if (!grip(kGripClosed, error)) return false;
-    if (!move_pose({where.x - 0.05, end_y, low + 0.08}, {60.0, 70.0, 50.0, 80.0}, -1.0, error)) return false;
-    if (!move_pose({where.x - 0.05, end_y, low}, {60.0, 70.0, 50.0, 80.0}, -1.0, error)) return false;
-    if (!move_pose({where.x + 0.04, end_y, low}, {60.0, 70.0, 50.0, 80.0}, -1.0, error, 0.5)) return false;
-    if (!move_pose({where.x + 0.04, end_y, low + 0.10}, {60.0, 70.0, 50.0, 80.0}, -1.0, error)) return false;
-    // 다시 보기: 서치 자세로 돌아가 물체를 화면 중앙에
-    Joints pose = kSearchPose;
-    if (!move_joints(pose, kGripOpen, error, 1.5) || !wait(0.3)) return false;
+    if (!move_pose({end.x - fx * 0.05, end.y - fy * 0.05, low + 0.08}, pitches, -1.0, error)) return false;
+    if (!move_pose({end.x - fx * 0.05, end.y - fy * 0.05, low}, pitches, -1.0, error)) return false;
+    if (!move_pose({end.x + fx * 0.04, end.y + fy * 0.04, low}, pitches, -1.0, error, 0.5)) return false;
+    if (!move_pose({end.x + fx * 0.04, end.y + fy * 0.04, low + 0.10}, pitches, -1.0, error)) return false;
+    // 다시 본다: 접근을 마친 자세로 돌아가 그 물체 (전 자리에서 15 cm 안 그 종류)
+    if (!move_joints(view_pose, kGripOpen, error, 1.5)) return false;
     auto seen = look(error);
     if (!seen) return false;
     view = std::move(*seen);
-    auto next = recycler::nearest(view.seen.objects, category_, target.cx(), target.cy());
+    std::optional<Detection> next;
+    for (const auto& d : view.seen.objects) {
+      if (d.category != category_ || !d.base) continue;
+      const double distance = std::hypot(d.base->x - where.x, d.base->y - where.y);
+      if (distance < 0.15 && (!next || distance < std::hypot(next->base->x - where.x, next->base->y - where.y))) next = d;
+    }
+    publish_seen(view, next);
     if (!next) {
       error = "정렬: 친 뒤 물체를 놓쳤다";
       return false;
     }
     target = *next;
-    if (!approach_item(target, view, where, error)) return false;  // 밀려났으면 다시 다가간다
+    where = *target.base;
+    if (where.x > kPickX + 0.04 || where.x < kPickMinX || std::abs(where.y) > kPickMaxY) {  // 밀려났으면 다시 다가간다
+      if (!approach_item(target, view, where, error)) return false;
+    }
   }
-  error = "정렬: " + std::to_string(kMaxTaps) + "번 쳐도 세로로 서지 않았다";
+  error = "정렬: " + std::to_string(kMaxTaps) + "번 쳐도 팔 방향과 나란해지지 않았다";
   return false;
 }
 
