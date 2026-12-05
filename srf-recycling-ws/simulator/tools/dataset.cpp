@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
     scene.people = static_cast<int>(rng() % 5);
     scene.forklifts = pick(0.6) ? 1 : 0;
     scene.lying_ratio = u(rng);  // 다 서 있는 장면부터 다 누운 장면까지 (방향·굴림·찌그러짐은 물품마다 무작위)
-    scene.obstacles = static_cast<int>(rng() % 4);  // 다이나믹 벽 0~3 개 (아무 방향)
+    scene.obstacles = static_cast<int>(rng() % 4);  // 박스 0~3 개 (아무 방향)
     scene.seed = seed * 100003U + static_cast<std::uint32_t>(sample);
     world.randomize(scene);
     const int warm = 0;  // 움직이는 것이 없다
@@ -206,7 +206,7 @@ int main(int argc, char** argv) {
       for (const auto& bin : L.bins) {
         placed = placed && std::hypot(bin.x - robot.x, bin.y - robot.y) > 0.35;
       }
-      for (const auto& o : world.obstacles()) {  // 장애물 상자 위·바로 앞에 서지 않는다 (상자 가장자리에서 0.3 m)
+      for (const auto& o : world.obstacles()) {  // 박스 위·바로 앞에 서지 않는다 (상자 가장자리에서 0.3 m)
         placed = placed && o.distance(robot.x, robot.y) > 0.30;
       }
     }
@@ -283,7 +283,7 @@ int main(int argc, char** argv) {
     }
     std::vector<render::Instance> item_instances;
     for (const auto* item : items) item->add_render(item_instances, world.time());
-    world.add_obstacle_instances(item_instances);  // 골판지 상자도 물체다 (다이나믹 벽)
+    world.add_obstacle_instances(item_instances);  // 골판지 상자도 물체다 (박스)
     render::RenderOptions alone = options;  // 같은 슈퍼샘플이어야 픽셀 수를 비교할 수 있다
     alone.noise = 0.0F;
     render::Frame isolated;
@@ -344,7 +344,7 @@ int main(int argc, char** argv) {
       first = false;
     }
 
-    // 5-2) 장애물 상자(다이나믹 벽): 이것도 검출해야 하는 물체 (category "obstacle")
+    // 5-2) 박스(박스): 이것도 검출해야 하는 물체 (category "obstacle")
     for (std::size_t n = 0; n < world.obstacles().size(); ++n) {
       const auto& o = world.obstacles()[n];
       const int id = RecyclingWorld::kObstacleIdBase + static_cast<int>(n);

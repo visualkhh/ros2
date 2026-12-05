@@ -190,7 +190,7 @@ SRF_TEST(recycling_maze_layout_and_scattered_items) {
       for (const auto& bin : L.bins) CHECK(std::hypot(item->pose.x - bin.x, item->pose.y - bin.y) > 0.3);
     }
   }
-  // 다이나믹 벽(골판지 상자 20.5 x 20.5 cm, 두께 7 cm): seed 마다 1~3개가 벽·기둥·수거함·출발 구역을 피해 놓인다
+  // 박스(골판지 상자 20.5 x 20.5 cm, 두께 7 cm): seed 마다 1~3개가 벽·기둥·수거함·출발 구역을 피해 놓인다
   std::set<std::size_t> counts;
   for (std::uint32_t seed = 1; seed <= 20; ++seed) {
     config.seed = seed;
@@ -366,7 +366,7 @@ SRF_TEST(recycling_hand_lift_and_rotate) {
 
   CHECK(world.add_obstacle(1.0, 1.0, 0.0));
   const int index = static_cast<int>(world.obstacles().size()) - 1;
-  CHECK(world.rotate_obstacle(index, 0.7));  // 다이나믹 벽도 아무 각도로
+  CHECK(world.rotate_obstacle(index, 0.7));  // 박스도 아무 각도로
   CHECK_NEAR(0.7, world.obstacles().back().yaw, 1e-9);
   CHECK_NEAR(0.7, world.walls().back().yaw, 1e-9);  // 충돌 벽도 같이 돌았다
   CHECK(!world.rotate_obstacle(99, 0.0));
@@ -395,7 +395,7 @@ SRF_TEST(recycling_hand_tip_item) {
   CHECK(checked > 0);
 }
 
-// 다이나믹 벽(가벼운 골판지): 로봇 몸이 닿으면 밀려나고, 새로 닿을 때만 충돌 1회 (감점)
+// 박스(가벼운 골판지 상자): 로봇 몸이 닿으면 밀려나고, 새로 닿을 때만 충돌 1회 (감점)
 SRF_TEST(recycling_dynamic_wall_is_pushed_and_counted) {
   RecyclingWorld world;
   SceneConfig config{Scene::Normal, std::nullopt, 0, 7};

@@ -223,9 +223,9 @@ export function init(host) {
       const y = (b[1] / 1000) * height;
       const w = ((b[2] - b[0]) / 1000) * width;
       const h = ((b[3] - b[1]) / 1000) * height;
-      const color = object.predicted ? '#9aa3ad' : (BOX_COLOR[object.category] || '#f0c060');  // 예측 = 회색
+      const color = object.locked ? '#ff2bd6' : object.predicted ? '#9aa3ad' : (BOX_COLOR[object.category] || '#f0c060');  // lock on = 분홍 굵게, 예측 = 회색
       ctx.strokeStyle = color;
-      ctx.lineWidth = object.predicted ? Math.max(1, line / 2) : line;
+      ctx.lineWidth = object.locked ? line * 3 : object.predicted ? Math.max(1, line / 2) : line;
       roundRect(ctx, x, y, w, h, Math.min(10, w / 4, h / 4));
       ctx.stroke();
       const text = object.label ? `${object.category} · ${object.label}` : object.category;
@@ -383,13 +383,20 @@ export function init(host) {
     setLink('연결', 'ok');
     drawColor(message);
   });
+  // recycler 가 지금 lock on 한 추적 번호 (그 상자를 굵게 강조한다)
+  let lockedTrack = 0;
+  host.registerTopic({ name: 'recycle/status', kind: 2, qos: 'latched', source: 'Camera' }).catch(() => {});
+  host.onTopic('recycle/status', (message) => {
+    try { lockedTrack = JSON.parse(message.data).locked_track || 0; } catch { /* 무시 */ }
+  }, { kind: 2, qos: 'latched' });
   // object_tracker: 검출기가 본 상자는 색으로, 검출 사이에 움직인 만큼 예측한 상자는 회색으로
   host.onTopic('objects/tracked', (message) => {
     let data;
     try { data = JSON.parse(message.data); } catch { return; }
     const objects = [];
     for (const t of Array.isArray(data.tracks) ? data.tracks : []) {
-      if (Array.isArray(t.bbox)) objects.push({ category: t.category, label: `#${t.id} ${t.label || ''}`, bbox: t.bbox, predicted: true });
+      const locked = lockedTrack !== 0 && t.id === lockedTrack;
+      if (Array.isArray(t.bbox)) objects.push({ category: t.category, label: `${locked ? 'LOCK ' : ''}#${t.id} ${t.label || ''}`, bbox: t.bbox, predicted: !locked, locked });
       if (t.detected && Array.isArray(t.detected_bbox)) objects.push({ category: t.category, label: t.label, bbox: t.detected_bbox });
     }
     for (const t of Array.isArray(data.tags) ? data.tags : []) objects.push({ category: 'tag', label: String(t.id), bbox: t.bbox });

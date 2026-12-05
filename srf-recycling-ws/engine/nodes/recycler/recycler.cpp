@@ -39,7 +39,6 @@ constexpr double kPickMinX = 0.12;    // 너무 가까우면 팔이 몸에 걸�
 constexpr double kPickMaxY = 0.10;    // 옆으로 이보다 벗어나면 몸을 돌려 맞춘다
 constexpr double kCloseRange = 0.55;  // 이 안부터는 충돌 감시를 끈 입력(cmd_vel_recycle)으로 아주 느리게
 constexpr double kBinStop = 0.20;     // 회수통 앞면이 이 거리면 멈춰 넣는다
-constexpr double kItemRadius = 0.033; // 깊이 앞면 → 중심
 constexpr double kFloorZ = -0.010;
 constexpr double kSkipRadius = 0.12;  // 넘긴 물체와 같은 자리로 보는 거리
 constexpr double kBinRadius = 0.30;   // 회수통 자리 (그 안의 물체는 대상이 아니다)
@@ -47,8 +46,6 @@ constexpr double kBinRadius = 0.30;   // 회수통 자리 (그 안의 물체는 
 constexpr double kFrontStop = 0.24;    // 충돌 감시를 끈 바로 앞 접근에서도, 로봇이 지나갈 폭 안의 라이다 점이 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 m + 10 cm)
 constexpr double kCorridor = 0.16;
 constexpr double kArmMargin = 0.06;    // 라이다 점이 팔 링크 선분에서 이 안이면 자기 팔이다     // 로봇이 지나갈 폭의 절반 (몸 반폭 0.14 + 2 cm)
-constexpr double kNavRange = 0.75;     // 이보다 멀면 Nav2 로 물체 앞까지 (벽을 돌아간다)
-constexpr double kNavStandoff = 0.45;  // Nav2 로 설 자리: 물체에서 이만큼 앞
 constexpr double kServoGain = 0.5;     // 추종: 한 영상에 화면 중앙까지의 몇 할을 맞추나
 constexpr double kTurnGain = 1.2;      // 추종: 고개 각(rad) → 몸 회전 속도(rad/s)
 constexpr double kServoTimeout = 60.0; // 추종 접근 시간 상한 (s)
@@ -87,8 +84,6 @@ Recycler::Recycler(srf::Context& context, Options options)
     : Node(context, "recycler"), options_(std::move(options)) {
   register_recycle_action_codec();  // viz-web 등 다른 프로세스가 recycle goal 을 보낸다
   move_ = std::make_unique<MoveClient>(context, srf::msgs::moveit::MOVE_ACTION);
-  nav_ = std::make_unique<srf::ActionClient<srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback,
-                                            srf::msgs::nav2::NavigateToPoseResult>>(context, srf::msgs::nav2::NAVIGATE_TO_POSE_ACTION);
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   tracked_subscription_ = subscribe<srf::msgs::String>("objects/tracked", [this](const srf::msgs::String& m) {
     // 어느 영상까지 처리했는지만 먼저 읽는다 (전체는 look() 에서)
@@ -204,6 +199,7 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
           !pick_item(*target, view, where, error)) {
         logger().info("Recycler: %d번째 시도 실패: %s", attempt, error.c_str());
         set_phase("retry", error);
+        if (blocked_) break;  // 곧게 가는 길이 막혔다: 이 물체는 건너뛴다 (돌아가지 않는다 — 박스·벽에 닿으면 감점)
         continue;
       }
       picked = verify_pick(where, error);
@@ -230,6 +226,7 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
     set_phase("placed", std::to_string(placed_) + "개 넣음");
   }
   stop_base();
+  locked_track_ = 0;
   const bool stopped = stopping();
   std::string tail_error;
   if (!stopped) (void)move_joints(kSearchPose, -1.0, tail_error);
@@ -272,7 +269,10 @@ std::optional<Detection> Recycler::search(const std::string& what, Look& view, s
             if (const auto odom = to_odom(*b.base); odom && !near_known(bins_, *odom, kBinRadius)) bins_.push_back(*odom);
           }
         }
-        const auto found = bin ? recycler::pick_bin(view.seen.objects, category_, skip) : recycler::largest(view.seen.objects, what, skip);
+        // 서치는 이번 영상에서 실제로 검출된 것만 (추적기가 예측만 하는 것은 고르지 않는다)
+        const auto skip_or_predicted = [&](const Detection& d) { return !d.detected || skip(d); };
+        const auto found = bin ? recycler::pick_bin(view.seen.objects, category_, skip_or_predicted)
+                               : recycler::largest(view.seen.objects, what, skip_or_predicted);
         if (found) {
           set_phase(bin ? "bin_found" : "found", found->category + "/" + found->label + " bbox " + box_json(found->bbox).dump());
           return found;
@@ -293,7 +293,10 @@ std::optional<Detection> Recycler::search(const std::string& what, Look& view, s
     if (!move_base(0.5, 0.0, false, error)) {
       // 앞이 막혔다 → 돌아서 다른 쪽으로 (실패로 보지 않는다)
       error.clear();
-      if (!move_base(0.0, 120.0, false, error)) return std::nullopt;
+      if (!move_base(0.0, 120.0, false, error)) {
+        if (stopping()) return std::nullopt;
+        error.clear();  // 돌 수도 없다: 이 자리에서 한 번 더 둘러본다
+      }
     }
   }
   if (bin) error = "회수통을 찾지 못했다";
@@ -326,49 +329,20 @@ bool Recycler::lock_on(const std::string& what, Detection& target, Look& view, s
     }
     lost = 0;
     target = *next;
+    locked_track_ = target.track;
   }
   return recycler::centered(target, 0.2) || (error = "lock on: 화면 중앙에 맞추지 못했다", false);
 }
 
-// 접근: 멀면 (또는 벽 너머면) Nav2 로 물체 앞 자리까지 → 연속 추종(servo)으로 집을 거리까지.
+// 접근: lock on 한 물체를 카메라로 보면서 팔이 닿는 거리까지 천천히 다가간다 (연속 추종, Nav2 는 쓰지 않는다).
+//   곧게 가는 길이 막혔으면 (박스·벽 — 닿으면 감점) 이 물체는 건너뛴다.
 bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std::string& error) {
   set_phase("approach", "접근");
-  const auto& at = target.base;
-  if (!at) {
-    error = "접근: 깊이로 물체 위치를 못 구했다";
+  if (!target.base) {
+    error = "접근: 물체 위치를 모른다";
     return false;
   }
-  where = *at;
-  if (std::hypot(where.x, where.y) > kNavRange) {
-    set_phase("approach", "Nav2 로 물체 앞까지 " + xyz(where));
-    if (!navigate_near(where, kNavStandoff, error)) return false;
-    // 다시 찾는다: 물체 쪽을 보고 섰다 → 서치 자세에서 가장 큰 것
-    if (!move_joints(kSearchPose, kGripOpen, error, 1.5) || !wait(0.3)) return false;
-    auto seen = look(error);
-    if (!seen) return false;
-    view = std::move(*seen);
-    const auto again = recycler::largest(view.seen.objects, category_);
-    if (!again) {
-      error = "접근: Nav2 로 온 뒤 물체를 다시 못 찾았다";
-      return false;
-    }
-    target = *again;
-  }
-  if (servo_approach(target, view, where, error)) return true;
-  if (!blocked_ || stopping()) return false;
-  // 곧게 가는 길이 막혔다 (다이나믹 벽 등): Nav2 로 돌아서 물체 앞에 다시 선 뒤 한 번 더
-  set_phase("approach", "길이 막혔다 → Nav2 로 돌아간다");
-  if (!navigate_near(where, kNavStandoff, error)) return false;
-  if (!move_joints(kSearchPose, kGripOpen, error, 1.5) || !wait(0.3)) return false;
-  auto seen = look(error);
-  if (!seen) return false;
-  view = std::move(*seen);
-  const auto again = recycler::largest(view.seen.objects, category_);
-  if (!again) {
-    error = "접근: 돌아온 뒤 물체를 다시 못 찾았다";
-    return false;
-  }
-  target = *again;
+  where = *target.base;
   return servo_approach(target, view, where, error);
 }
 
@@ -406,6 +380,7 @@ bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std
     }
     lost = 0;
     target = *next;
+    locked_track_ = target.track;
     if (target.base) {
       where = *target.base;
       have_where = true;
@@ -424,7 +399,7 @@ bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std
       const double ahead = where.x - kPickX;
       if (std::abs(q[0]) < 0.25 && ahead > 0.0) twist.linear.x = std::clamp(0.8 * ahead, 0.015, 0.06);
       if (where.x < kPickMinX) twist.linear.x = -0.03;
-      if (twist.linear.x > 0.0 && front_clearance() < kFrontStop) {  // 다이나믹 벽 등 (닿으면 감점)
+      if (twist.linear.x > 0.0 && front_clearance() < kFrontStop) {  // 박스 등 (닿으면 감점)
         twist.linear.x = 0.0;
         if (blocked_since < 0.0) blocked_since = now();
         if (now() - blocked_since > 3.0) {
@@ -444,54 +419,6 @@ bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std
   }
   error = "lock on 추종: 시간 안에 집을 거리에 오지 못했다";
   return finish(false);
-}
-
-bool Recycler::navigate_near(const Vector3& target, double standoff, std::string& error) {
-  srf::msgs::TransformStamped map_from_base;
-  try {
-    map_from_base = tf_buffer_.lookup_transform("map", "base_link");
-  } catch (const std::exception& e) {
-    error = std::string("Nav2: map TF 없음: ") + e.what();
-    return false;
-  }
-  const auto& t = map_from_base.transform;
-  const auto p = srf::tfmath::apply(t, target);
-  const double rx = t.translation.x, ry = t.translation.y;
-  const double heading = std::atan2(p.y - ry, p.x - rx);
-  srf::msgs::nav2::NavigateToPoseGoal goal;
-  goal.pose.header.frame_id = "map";
-  goal.pose.header.stamp = now();
-  goal.pose.pose.position = srf::msgs::Point{p.x - standoff * std::cos(heading), p.y - standoff * std::sin(heading), 0.0};
-  goal.pose.pose.orientation = srf::tfmath::from_yaw(heading);
-  std::shared_ptr<srf::ClientGoalHandle<srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback,
-                                        srf::msgs::nav2::NavigateToPoseResult>> handle;
-  try {
-    handle = nav_->send_goal(goal);
-  } catch (const std::exception& e) {
-    error = std::string("Nav2 없음: ") + e.what();
-    return false;
-  }
-  const double started = now();
-  srf::ActionResult result{srf::GoalStatus::Accepted, {}};
-  while (true) {
-    result = handle->result(0.05);
-    if (result.status != srf::GoalStatus::Accepted) break;
-    if (stopping() || now() - started > 45.0) {
-      try {
-        (void)handle->cancel();
-      } catch (const std::exception&) {
-      }
-      if (!stopping()) error = "Nav2: 45 s 안에 못 갔다";
-      else error = "중지";
-      return false;
-    }
-  }
-  const auto* r = std::any_cast<srf::msgs::nav2::NavigateToPoseResult>(&result.result);
-  if (result.status != srf::GoalStatus::Succeeded) {
-    error = "Nav2 실패" + (r != nullptr && !r->error_msg.empty() ? ": " + r->error_msg : std::string{});
-    return false;
-  }
-  return true;
 }
 
 bool Recycler::manual_arm(bool on) {
@@ -741,7 +668,9 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
   Look out;
   for (const auto& t : j["tracks"].as_array()) {
     const auto& box = t["bbox"].as_array();
-    if (box.size() != 4) continue;  // 지금 화면 밖
+    if (box.size() != 4) continue;  // 카메라 뒤
+    const double cx = (box[0].as_double() + box[2].as_double()) / 2, cy = (box[1].as_double() + box[3].as_double()) / 2;
+    if (cx < 0.0 || cx > 1000.0 || cy < 0.0 || cy > 1000.0) continue;  // 지금 화면 밖
     const bool detected = t["detected"].as_bool(false);
     if (!detected && t["age"].as_double(1e9) > 2.0) continue;  // 오래 못 본 것은 지금 본 것으로 치지 않는다
     Detection d;
@@ -1055,6 +984,7 @@ void Recycler::publish_status(const std::string& state) {
   }
   out["category"] = category_;
   out["goal_id"] = goal_id_;
+  out["locked_track"] = static_cast<std::int64_t>(locked_track_.load());  // 지금 lock on 한 추적 번호 (0 = 없음) — viz 가 강조한다
   out["placed"] = static_cast<std::int64_t>(placed_);
   out["time"] = now();
   publish<srf::msgs::String>("recycle/status", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);

@@ -10,7 +10,7 @@ namespace srf_recycling_ws::sim {
 // Ctrl + 마우스로 장면을 고친다 (두 화면, GPU·CPU, 이 같은 상태를 쓰도록 여기에 둔다). 이벤트를 먹었으면 true (그러면 카메라는 안 돈다).
 //   Ctrl+왼쪽 끌기          물체를 바닥 위에서 옮긴다 (빈 바닥 클릭이면 물품을 새로 놓는다: 캔·페트·종이 순)
 //   Ctrl+Shift+왼쪽 끌기    물품을 위아래로 든다 (놓으면 떨어진다)
-//   Ctrl+Alt+왼쪽 끌기      물체를 돌린다 (물품·다이나믹 벽 모두 끈 방향, 아무 각도)
+//   Ctrl+Alt+왼쪽 끌기      물체를 돌린다 (물품·박스 모두 끈 방향, 아무 각도)
 //   Ctrl+Alt+Shift+끌기     물품을 눕히고 세운다 (위로 끌면 세우고 아래로 끌면 눕힌다)
 //   Ctrl+오른쪽 클릭        물체를 치운다
 // macOS: Qt 는 ⌘ 를 Ctrl, Control 키를 Meta 로 준다. 그리고 Control+클릭은 macOS 가 오른쪽 클릭으로 바꿔 보낸다.
@@ -87,7 +87,7 @@ class SceneEditor {
       case Mode::Rotate:
         if (const auto g = ground_point(camera, at.x(), at.y())) {
           const double yaw = std::atan2(g->second - hit_.y, g->first - hit_.x);
-          scene.edit(edit_json("rotate", hit_, field("yaw", yaw)));  // 물품·다이나믹 벽 모두 끈 방향으로
+          scene.edit(edit_json("rotate", hit_, field("yaw", yaw)));  // 물품·박스 모두 끈 방향으로
         }
         break;
     }

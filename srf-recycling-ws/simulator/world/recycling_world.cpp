@@ -279,7 +279,7 @@ void RecyclingWorld::randomize(const SceneConfig& config) {
   spawn_agents(config);
 }
 
-// 다이나믹 벽(골판지 상자)을 seed 로 1~3개 놓는다: 벽·기둥·다른 상자·수거함 앞·출발 구역에서 떨어진 임의 자리.
+// 박스(골판지 상자)을 seed 로 1~3개 놓는다: 벽·기둥·다른 상자·수거함 앞·출발 구역에서 떨어진 임의 자리.
 void RecyclingWorld::place_obstacles(const SceneConfig& config, std::mt19937& rng) {
   truncate_walls(fixed_wall_count_);
   obstacles_.clear();
@@ -403,7 +403,7 @@ bool RecyclingWorld::bump_obstacles(double x, double y, double radius) {
     const bool touching = distance < radius;
     if (touching && !obstacle_touching_[i]) {
       ++obstacle_collisions_;
-      std::fprintf(stderr, "[recycling_world] 다이나믹 벽 %zu 에 부딪힘 (누적 %d회 — 감점)\n", i, obstacle_collisions_);
+      std::fprintf(stderr, "[recycling_world] 박스 %zu 에 부딪힘 (누적 %d회 — 감점)\n", i, obstacle_collisions_);
     }
     obstacle_touching_[i] = touching;
     if (!touching) continue;
@@ -749,7 +749,7 @@ srf::msgs::OccupancyGrid RecyclingWorld::truth_map(double resolution) const {
   for (std::uint32_t j = 0; j < grid.info.height; ++j) {
     for (std::uint32_t i = 0; i < grid.info.width; ++i) {
       const double x = -margin + (i + 0.5) * resolution, y = -margin + (j + 0.5) * resolution;
-      // 지도는 물체 없이 고정 구조물(미로 벽·기둥·수거함)만 담는다: 앞쪽 fixed_wall_count_ 개. 그 뒤는 장면마다 바뀌는 장애물 상자다.
+      // 지도는 물체 없이 고정 구조물(미로 벽·기둥·수거함)만 담는다: 앞쪽 fixed_wall_count_ 개. 그 뒤는 장면마다 바뀌는 박스다.
       // 벽(두께 1~2 cm)이 셀(5 cm)보다 얇아서 셀 중심 한 점만 보면 가로 벽이 통째로 빠진다 → 셀과 겹치면 점유로 칠한다.
       bool occupied = false;
       const double reach = resolution / 2 - 1e-6;
@@ -814,7 +814,7 @@ srf::msgs::MapMarkers RecyclingWorld::default_markers() const {
   return m;
 }
 
-// 다이나믹 벽: 골판지 상자 (큰 면 · 좁은 면 · 위아래 면은 실제 사진에서 만든 텍스처). 지역 좌표 x = 큰 면 방향.
+// 박스: 골판지 상자 (큰 면 · 좁은 면 · 위아래 면은 실제 사진에서 만든 텍스처). 지역 좌표 x = 큰 면 방향.
 void RecyclingWorld::add_obstacle_instances(std::vector<render::Instance>& out) const {
   {
 

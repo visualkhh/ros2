@@ -231,7 +231,7 @@ class RecyclingWorld final : public srf::simulator::World {
 
   [[nodiscard]] const RecyclingLayout& layout() const { return layout_; }
 
-  // 다이나믹 벽: 20.5 x 20.5 cm, 두께 7 cm 골판지 상자를 세워 둔다 (충돌 판이 월드 축에 평행이라 가로·세로 두 방향만).
+  // 박스: 20.5 x 20.5 cm, 두께 7 cm 골판지 상자를 세워 둔다. 물품처럼 아무 방향으로 놓이고, 밀면 밀리고 돈다 (분리수거 대상은 아니다).
   static constexpr double kObstacleWidth = 0.205, kObstacleThickness = 0.07, kObstacleHeight = 0.205;
   struct Obstacle {
     double x = 0.0, y = 0.0;
@@ -246,7 +246,7 @@ class RecyclingWorld final : public srf::simulator::World {
     }
   };
   [[nodiscard]] const std::vector<Obstacle>& obstacles() const { return obstacles_; }
-  static constexpr int kObstacleIdBase = 10000;  // 렌더 물체 번호: 물품은 1.., 장애물 상자는 10000 + 순번 (학습 데이터가 정답 상자를 뽑는다)
+  static constexpr int kObstacleIdBase = 10000;  // 렌더 물체 번호: 물품은 1.., 박스는 10000 + 순번 (학습 데이터가 정답 상자를 뽑는다)
   void add_obstacle_instances(std::vector<render::Instance>& out) const;  // 골판지 상자 (물품과 따로 그려 가려짐 계산에 쓴다)
   // 사람이 손으로 장면을 고친다 (viz 에서 Ctrl+드래그 · 시뮬레이션 스레드에서 부른다). 로봇이 들고 있는 물품은 안 건드린다.
   bool move_item(int id, double x, double y);
@@ -258,7 +258,7 @@ class RecyclingWorld final : public srf::simulator::World {
   bool tip_item(int id, bool lying);  // 눕히기 / 세우기 (눕는 물품만: 원기둥·우유팩). 바닥에 닿는 크기가 바뀐다
   bool rotate_obstacle(int index, double yaw);
   bool move_obstacle(int index, double x, double y);
-  // 로봇 몸(원)이 다이나믹 벽(가벼운 골판지)에 닿으면 벽이 밀려난다. 새로 닿을 때마다 충돌 1회 (규칙상 감점).
+  // 로봇 몸(원)이 박스(가벼운 골판지 상자)에 닿으면 박스가 밀려난다. 새로 닿을 때마다 충돌 1회 (규칙상 감점).
   //   로봇은 밀어낸 만큼 막히지 않고 지나간다 (실물도 가벼워서 밀린다). 닿은 벽이 있으면 true.
   bool bump_obstacles(double x, double y, double radius);
   [[nodiscard]] int obstacle_collisions() const { return obstacle_collisions_; }
@@ -346,7 +346,7 @@ class RecyclingWorld final : public srf::simulator::World {
   std::vector<render::Instance> static_instances_;
   std::vector<Obstacle> obstacles_;      // randomize 가 seed 마다 다시 놓는다
   std::vector<bool> obstacle_touching_;  // 로봇이 지금 닿아 있나 (새로 닿을 때만 센다)
-  int obstacle_collisions_ = 0;          // 로봇이 다이나믹 벽에 부딪힌 횟수 (감점)
+  int obstacle_collisions_ = 0;          // 로봇이 박스에 부딪힌 횟수 (감점)
   std::set<int> manual_hold_;            // 사람이 Shift+끌기로 띄워 둔 물품 (로봇이 든 것과 구분한다)
   std::size_t fixed_wall_count_ = 0;     // 고정 벽(미로·수거함) 수: 그 뒤는 장애물
   struct ConveyorItem {

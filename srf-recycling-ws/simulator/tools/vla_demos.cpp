@@ -376,7 +376,7 @@ int main(int argc, char** argv) {
     return best;
   };
 
-  // 월드 점 (x,y) 가 벽·기둥·장애물 상자에서 margin 이상 떨어져 있나 (로봇 몸이 들어가는 자리)
+  // 월드 점 (x,y) 가 벽·기둥·박스에서 margin 이상 떨어져 있나 (로봇 몸이 들어가는 자리)
   const auto spot_ok = [&](double x, double y, double margin) {
     if (world.layout().wall_clearance(x, y) < margin) return false;
     for (const auto& o : world.obstacles()) {
@@ -903,7 +903,7 @@ int main(int argc, char** argv) {
     }
     if (target == nullptr) continue;
 
-    // 로봇이 설 수 있는 자리: 벽·기둥에서 몸 반지름 이상, 장애물 상자·수거함·물품 위가 아니다
+    // 로봇이 설 수 있는 자리: 벽·기둥에서 몸 반지름 이상, 박스·수거함·물품 위가 아니다
     const auto free_spot = [&](const srf::msgs::Pose2D& p, bool near_bin_ok) {
       if (!spot_ok(p.x, p.y, 0.22)) return false;
       if (!near_bin_ok)

@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
     scene.items = args.get("--items", scene.items);
     scene.distractors = args.get("--distractors", scene.distractors);
     scene.lying_ratio = args.get("--lying-ratio", scene.lying_ratio);  // 누워 있을 확률 (0 = 전부 서 있다)
-    scene.obstacles = args.get("--obstacles", scene.obstacles);        // 장애물 상자 수 (-1 = seed 로 1~3)
+    scene.obstacles = args.get("--obstacles", scene.obstacles);        // 박스 수 (-1 = seed 로 1~3)
     scene.people = args.get("--people", scene.people);
     scene.forklifts = args.get("--forklifts", scene.forklifts);
     scene.bin_capacity = args.get("--bin-capacity", scene.bin_capacity);
