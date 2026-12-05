@@ -90,6 +90,7 @@ class Recycler final : public srf::Node {
   bool deliver(std::string& error);  // 회수통 찾기 → 접근 → 태그 → 넣기
   bool creep_to(double stop_x, double& front);
   bool still_holding(std::string& error);
+  std::optional<srf::msgs::Vector3> refine_with_pi(const recycler::Detection& target, const srf::msgs::Vector3& where);  // Pi 로 바닥 물체 가운데
   bool pick_from_deck(const recycler::Detection& target, const srf::msgs::Vector3& where, std::string& error);  // 상판에 떨어진 것
   void guard_turn(srf::msgs::Twist& twist) const;
   double rear_clearance() const;

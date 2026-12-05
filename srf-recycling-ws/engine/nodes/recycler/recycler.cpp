@@ -395,6 +395,7 @@ std::optional<Detection> Recycler::find(const std::string& what, Look& view, std
   const bool bin = what == "bin";
   const double step = (options_.camera.color_hfov_deg - kViewOverlap) * kDeg;  // 한 번에 돌 각도 (화각 - 겹침)
   const std::array<double, 3> pans{0.0, std::min(step, kPanLimit), -std::min(step, kPanLimit)};
+  int pi_recalls = 0;
   while (!stopping()) {
     // 기억한 곳부터: 가 보고 있으면 바로 lock on, 없으면 지우고 다음 기억 (다 지우면 둘러보기)
     while (!bin && !stopping()) {
@@ -405,11 +406,28 @@ std::optional<Detection> Recycler::find(const std::string& what, Look& view, std
       forget(m->at);  // 가 봤는데 못 골랐다 (없다·못 갔다) — 같은 기억으로 헛돌지 않게
       error.clear();
     }
-    for (int half = 0; half < 2; ++half) {
-      for (int at = 0; at < static_cast<int>(pans.size()) * (bin ? 1 : 2); ++at) {
+    bool recalled = false;  // 둘러보다 Pi 로 새 물체를 기억했다 → 기억한 곳부터 다시
+    for (int half = 0; half < 2 && !recalled; ++half) {
+      // 먼저 Pi 카메라 한 장 (팔을 안 움직인다): 몸 앞 발밑부터 멀리까지 낮게 정면을 본다 → 본 물체는 기억으로, 있으면 바로 그리 간다
+      if (!bin) {
+        std::string pi_error;
+        if (const auto pi = look_pi(pi_error)) {
+          publish_seen(*pi, std::nullopt);
+          if (pi_recalls < 3 && recall(what)) {  // Pi 가 본 것을 손목으로 못 보는 헛것이면 같은 곳을 돌고 돈다 → 찾기 한 번에 3번까지
+            ++pi_recalls;
+            recalled = true;
+            break;
+          }
+        }
+      }
+      // 손목 카메라: 방향마다 멀리 한 장. 발밑 (크게 숙임) 은 새 자리에서 정면 한 번만 — 발밑 영상은 70 % 가 빈 화면이었다 (Pi 가 정면 발밑을 본다)
+      std::vector<std::pair<double, double>> views;
+      if (!bin && half == 0) views.emplace_back(pans[0], std::min(kTiltMax, kSearchPose[3] + kNearTilt));
+      for (const double pan : pans) views.emplace_back(pan, kSearchPose[3]);
+      for (const auto& [pan, tilt] : views) {
         Joints pose = kSearchPose;
-        pose[0] = pans[static_cast<std::size_t>(at / (bin ? 1 : 2))];
-        if (!bin && at % 2 == 0) pose[3] = std::min(kTiltMax, kSearchPose[3] + kNearTilt);  // 발밑 먼저
+        pose[0] = pan;
+        pose[3] = tilt;
         if (!move_joints(pose, bin ? -1.0 : kGripOpen, error, 1.5)) return std::nullopt;
         auto seen = look(error);  // 멈춘 뒤 찍힌 영상 → 검출기 답이 올 때까지 기다린다
         if (!seen) return std::nullopt;
@@ -439,6 +457,7 @@ std::optional<Detection> Recycler::find(const std::string& what, Look& view, std
         break;  // 여기서는 돌 수 없다 → 다른 자리로
       }
     }
+    if (recalled) continue;
     const auto spot = next_spot();
     if (!spot) {
       if (bin) error = "트랙을 다 둘러봤는데 맞는 회수통이 없다";
@@ -2173,6 +2192,30 @@ bool Recycler::reposition_along_axis(Detection& target, Vector3& where, double d
 // 집기: 위에서 내려가 쥐고 든다 (MoveIt 자세 목표, 팔 위치 정확도 ~1 cm).
 //   누운 것: 중심보다 조금 위 (아래를 쥐면 닫히는 손가락이 밀어 올려 놓친다), 팔에서 먼 쪽으로 조금 (들었을 때 손목 카메라를 가리지 않게)
 //   서 있는 것: 윗면 4 cm 아래를 거의 수직으로 (옆에서 수평으로 가면 손이 몸 앞 Pi 카메라 브라켓·몸통에 닿고, 비스듬히 가면 윗테에 걸린다)
+// Pi 카메라로 바닥 물체 가운데를 다시 잰다: 같은 종류 검출 중 기억한 자리 (where) 12 cm 안 · 화면 아래로 안 잘린 것 →
+//   상자 아래 가운데를 바닥에 투영한 점 (앞쪽 닿는 곳) + 보는 방향으로 반지름 (상자 폭 / 2)
+std::optional<Vector3> Recycler::refine_with_pi(const Detection& target, const Vector3& where) {
+  std::string error;
+  auto view = look_pi(error);
+  if (!view) return std::nullopt;
+  publish_seen(*view, std::nullopt);
+  const auto camera = view->frame.base_from_camera.translation;
+  std::optional<Vector3> best;
+  double best_gap = 0.12;
+  for (const auto& d : view->seen.objects) {
+    if (d.category != target.category || !d.base) continue;
+    const double range = std::max(1e-6, std::hypot(d.base->x - camera.x, d.base->y - camera.y));
+    const double radius = std::clamp(recycler::metric_size(view->frame, d.bbox, range)[0] / 2.0, 0.015, 0.04);
+    const Vector3 center{d.base->x + radius * (d.base->x - camera.x) / range, d.base->y + radius * (d.base->y - camera.y) / range, where.z};
+    const double gap = std::hypot(center.x - where.x, center.y - where.y);
+    if (gap < best_gap) {
+      best_gap = gap;
+      best = center;
+    }
+  }
+  return best;
+}
+
 bool Recycler::pick_item(const Detection& target, const Look& view, const Vector3& where, std::string& error) {
   set_phase("pick", "집기 " + xyz(where) + " " + map_text(where));
   (void)view;
@@ -2186,6 +2229,16 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   // 서 있는 것: 윗면 4 cm 아래, 단 12 cm 위로는 안 간다 (이 물품들은 10~17 cm — 뒤 회수통 깊이가 섞이면 윗면이 21 cm 로 나와 팔이 못 닿았다)
   const double height = standing ? std::min(kStandingGraspMax, std::max(where.z, top - kGraspBelowTop)) : std::max(0.03, where.z + 0.005);
   Vector3 grasp{std::min(kGraspMaxX, where.x + shift * std::cos(bearing)), where.y + shift * std::sin(bearing), height};
+  // 서 있는 것: 손목 카메라는 위에서 보아 가운데가 어긋난다 (선 캔 44 %·선 종이팩 33 % 만 쥐었다) →
+  //   바닥 가까이 정면을 보는 Pi 카메라로 다시 잰다: 상자 아래 끝 = 바닥에 닿은 앞쪽, 가운데 = 거기서 보는 방향으로 반지름
+  if (standing) {
+    if (const auto pi = refine_with_pi(target, where)) {
+      logger().info("Recycler: [pi] 서 있는 %s 가운데: 손목 %s %s → Pi %s %s (차이 %.1f cm)", target.category.c_str(), xyz(where).c_str(), map_text(where).c_str(),
+                    xyz(*pi).c_str(), map_text(*pi).c_str(), 100.0 * std::hypot(pi->x - where.x, pi->y - where.y));
+      grasp.x = std::min(kGraspMaxX, pi->x);
+      grasp.y = pi->y;
+    }
+  }
   set_phase("pick", std::string(standing ? "서 있다" : "누웠다") + " (윗면 " + fixed(top * 100, 0) + " cm) → " + fixed(height * 100, 0) +
                         " cm 높이를 쥔다");
   std::vector<double> pitches = standing ? std::vector<double>{88.0, 80.0, 70.0, 65.0, 60.0, 55.0, 50.0, 45.0, 40.0}
