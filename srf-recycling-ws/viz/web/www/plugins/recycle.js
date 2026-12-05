@@ -78,7 +78,7 @@ export function init(host) {
     setLevel(stateRow, `${stateText}${what ? ` · ${what}` : ''}`, level);
     setLevel(phaseRow, PHASE[s.phase] || s.phase || '-');
     setLevel(detailRow, s.detail || '-');
-    setLevel(placedRow, String(s.placed ?? 0), s.placed > 0 ? 'ok' : '');
+    setLevel(placedRow, `${s.placed ?? 0}${s.memory != null ? ` · 기억한 물체 ${s.memory}` : ''}`, s.placed > 0 ? 'ok' : '');
     setLevel(holdingRow, s.holding ? s.holding : '없음', s.holding ? 'ok' : '');
     const FOCUS = { item: '물품', bin: '회수통', spot: '둘러볼 자리', home: '출발 자리' };
     const f = s.focus || {};

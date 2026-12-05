@@ -267,6 +267,10 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   }
 
   if (options_.enable_nav2) {
+  // 로봇 몸 (Nav2 footprint, base_footprint 기준): URDF base_link 충돌 상자 0.266 x 0.266 m 가 중심 x = -0.064 에 있다 —
+  // 원점(바퀴 축)이 앞쪽이라 뒤로 0.197, 앞으로 0.069. 원(robot_radius)으로는 회전·후진 때 뒤 꼭짓점(반경 0.24 m)이 벽·상자에 닿는다.
+  // 주면 Nav2 처럼 robot_radius 는 안 쓰고, inscribed(0.069) 로 팽창하고 controller·spin·backup 이 자세마다 몸 다각형으로 충돌을 본다.
+  const std::string footprint = "[[0.069, 0.133], [0.069, -0.133], [-0.197, -0.133], [-0.197, 0.133]]";
   global_costmap_ = std::make_unique<srf::nodes::nav2::Costmap2DROS>(
       context_, "global_costmap",
       std::map<std::string, srf::ParamValue>{
@@ -275,9 +279,11 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           // keepout_filter·speed_filter: 지도 마커의 keepout·speed 구역 (Nav2 costmap filter 대응)
           {"plugins", std::vector<std::string>{"static_layer", "keepout_filter", "inflation_layer", "speed_filter"}},
           {"resolution", 0.05},
-          // 미로(2.4 x 2.0 m)가 작아 예전 값(반경 0.22 · 팽창 0.55)이면 통로가 다 막혀서, 몸 크기(0.11 m)와 아주 얇은 팽창만 둔다 (실제 반경 약 0.14 m 보다 작아 벽에 바짝 붙는다 — 충돌 중단이 잦으면 0.14 로)
-          {"robot_radius", 0.11},
-          {"inflation_radius", 0.12},
+          // 미로(2.4 x 2.0 m)가 작아 예전 값(반경 0.22 · 팽창 0.55)이면 통로가 다 막혔다. footprint 가 있으면 막힌 띠는 inscribed(0.069 m)뿐이고,
+          // 팽창은 몸 옆 반폭(0.133)~뒤 꼭짓점(0.24) 까지 비용만 올려 계획 경로가 통로 가운데로 가게 한다 (통로는 막지 않는다)
+          {"robot_radius", 0.11},  // footprint 가 있으면 안 쓴다 (Nav2 와 같이)
+          {"footprint", footprint},
+          {"inflation_radius", 0.25},
           {"cost_scaling_factor", 15.0}});
   local_costmap_ = std::make_unique<srf::nodes::nav2::Costmap2DROS>(
       context_, "local_costmap",
@@ -295,8 +301,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"scan.topic", std::string("scan")},
           {"obstacle_max_range", 2.5},
           {"raytrace_max_range", 3.0},
-          // 라이다로 본 박스·사람은 몸 실제 반경(0.14 m + 여유)으로 피한다 — 0.11 이면 박스를 스쳐 감점. 벽(지도)은 전역 costmap 의 0.11 그대로 (좁은 통로)
-          {"robot_radius", 0.15},
+          // 라이다로 본 박스·사람은 controller 가 몸 다각형(footprint)으로 피한다 — 원 반경을 키우지 않아도 된다
+          {"robot_radius", 0.11},  // footprint 가 있으면 안 쓴다 (Nav2 와 같이)
+          {"footprint", footprint},
           {"inflation_radius", 0.12},
           {"cost_scaling_factor", 15.0}});
 
@@ -338,8 +345,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"max_linear_accel", 0.0},
           {"max_angular_accel", 0.0}},
       controller_registry);
+  // local_costmap 을 주면 spin·backup 도 footprint 로 돌/물러날 자리를 보고, 닿으면 멈추고 실패한다
   behavior_ = std::make_unique<srf::nodes::nav2::BehaviorServer>(
-      context_, "behavior_server", std::map<std::string, srf::ParamValue>{{"cmd_vel_topic", std::string("cmd_vel_nav")}});
+      context_, *local_costmap_, "behavior_server", std::map<std::string, srf::ParamValue>{{"cmd_vel_topic", std::string("cmd_vel_nav")}});
   bt_navigator_ = std::make_unique<srf::nodes::nav2::BtNavigator>(
       context_, "bt_navigator",
       std::map<std::string, srf::ParamValue>{{"replanning_period", 1.0},

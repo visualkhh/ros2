@@ -90,7 +90,8 @@ class Recycler final : public srf::Node {
   bool deliver(std::string& error);  // 회수통 찾기 → 접근 → 태그 → 넣기
   bool creep_to(double stop_x, double& front);
   bool still_holding(std::string& error);
-  void guard_turn(srf::msgs::Twist& twist) const;  // 둘레가 좁으면 제자리 돌기 대신 조금 물러난다
+  void guard_turn(srf::msgs::Twist& twist) const;
+  double rear_clearance() const;  // 몸 뒤 끝에서 바로 뒤 라이다 점까지  // 둘레가 좁으면 제자리 돌기 대신 조금 물러난다
   bool nudge_item(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, double diff, double length, double width, std::string& error);
   std::optional<std::array<double, 3>> staging_pose(const srf::msgs::Vector3& front_base);  // 회수통 앞 대기 자리 (지도 x, y, yaw)  // 쥔 물체가 빠졌으면 false (dropped_)
   bool dropped_ = false;
@@ -126,6 +127,8 @@ class Recycler final : public srf::Node {
   bool move_base(double meters, double degrees, bool close_range, std::string& error, double turn_speed = 0.0);
   bool turn_safely(double degrees, std::string& error);  // 몸 둘레가 비었을 때만 (아니면 조금 물러나서) 돈다
   bool navigate_to(double x, double y, std::optional<double> yaw, std::string& error);
+  bool nav2_goal(double x, double y, std::optional<double> yaw, std::string& error);  // Nav2 한 번 (막혀 서면 nav_blocked_)
+  bool nav_blocked_ = false;
   bool manual_arm(bool on);
   void command_arm(const Joints& q, double grip);
   void stop_base();
@@ -157,6 +160,7 @@ class Recycler final : public srf::Node {
   bool color_seen_ = false, depth_seen_ = false;
   Joints joints_{};
   bool joints_seen_ = false;
+  double gripper_current_ = std::numeric_limits<double>::quiet_NaN();  // gripper_left_joint 전류 (A, joint_states effort)
   double gripper_ = std::numeric_limits<double>::quiet_NaN();  // gripper_left_joint (m, 아직 못 받았으면 NaN) — 쥔 물체가 있으면 그 폭에서 멈춘다, 없으면 끝까지 닫힌다
   srf::msgs::LaserScan scan_;
   bool scan_seen_ = false;
@@ -184,6 +188,19 @@ class Recycler final : public srf::Node {
     int times = 0;            // 넘긴 횟수 (kMaxSkips 번이면 이 미션에서는 그만)
   };
   std::vector<Skipped> skipped_;
+  // 물체 기억 (tracker): 본 캔·페트·종이 자리 (odom). 로봇이 움직여도 TF 로 지금 어디 있는지 안다 → 찾기는 기억한 곳부터 간다.
+  //   다시 보면 고치고, 보일 자리인데 연달아 안 보이면 지운다
+  struct Memory {
+    std::string category, label;
+    srf::msgs::Vector3 at;  // odom
+    int seen = 0, misses = 0;
+  };
+  std::vector<Memory> memory_;
+  std::map<std::string, srf::msgs::Vector3> known_bins_;  // 확인한 회수통: 종류 → 안쪽 가운데 (odom)
+  void remember(const Look& view);                       // 영상마다: 검출을 기억에 더하고, 보일 자리인데 없으면 지운다
+  std::optional<Memory> recall(const std::string& what);  // 지금 갈 기억 (가까운 것, 넘긴 것·회수통 안은 빼고)
+  void forget(const srf::msgs::Vector3& odom);            // 그 자리 기억을 지운다 (집었다·가 봤더니 없다)
+  std::optional<recycler::Detection> visit(const Memory& m, const std::string& what, Look& view, std::string& error);
   std::vector<srf::msgs::Vector3> bins_;        // 본 회수통 자리 (odom) — 안에 든 물체는 대상에서 뺀다
   std::vector<srf::msgs::Vector3> wrong_bins_;  // 태그가 다른 종류였던 회수통 (odom)
   std::vector<srf::msgs::Point> visited_spots_; // 둘러본 자리 (지도)
