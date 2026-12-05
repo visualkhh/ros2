@@ -44,7 +44,8 @@ constexpr double kFloorZ = -0.010;
 constexpr double kSkipRadius = 0.12;  // 넘긴 물체와 같은 자리로 보는 거리
 constexpr double kBinRadius = 0.30;   // 회수통 자리 (그 안의 물체는 대상이 아니다)
 
-constexpr double kFrontStop = 0.20;    // 충돌 감시를 끈 바로 앞 접근에서도 라이다 앞 ±45° 가 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 m)
+constexpr double kFrontStop = 0.24;    // 충돌 감시를 끈 바로 앞 접근에서도, 로봇이 지나갈 폭 안의 라이다 점이 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 m + 10 cm)
+constexpr double kCorridor = 0.16;     // 로봇이 지나갈 폭의 절반 (몸 반폭 0.14 + 2 cm)
 constexpr double kNavRange = 0.75;     // 이보다 멀면 Nav2 로 물체 앞까지 (벽을 돌아간다)
 constexpr double kNavStandoff = 0.45;  // Nav2 로 설 자리: 물체에서 이만큼 앞
 constexpr double kServoGain = 0.5;     // 추종: 한 영상에 화면 중앙까지의 몇 할을 맞추나
@@ -284,7 +285,15 @@ std::optional<Detection> Recycler::search(const std::string& what, Look& view, s
         }
         if (stopping()) return std::nullopt;
       }
-      if (!move_base(0.0, 60.0, false, error)) return std::nullopt;
+      if (!move_base(0.0, 60.0, false, error)) {
+        // 벽·상자 옆이라 돌 수 없다 (충돌 감시가 막는다): 조금 물러나 반대로 돌아 본다. 그래도 안 되면 이 방향은 건너뛴다
+        if (stopping()) return std::nullopt;
+        set_phase(bin ? "bin_search" : "search", "회전이 막혔다 → 물러나 반대로");
+        std::string ignore;
+        (void)move_base(-0.15, 0.0, true, ignore);
+        if (!move_base(0.0, -60.0, false, ignore) && stopping()) return std::nullopt;
+        error.clear();
+      }
     }
     set_phase(bin ? "bin_search" : "search", "여기서는 없다 → 앞으로 0.5 m");
     if (!move_base(0.5, 0.0, false, error)) {
@@ -353,10 +362,28 @@ bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std:
     }
     target = *again;
   }
+  if (servo_approach(target, view, where, error)) return true;
+  if (!blocked_ || stopping()) return false;
+  // 곧게 가는 길이 막혔다 (다이나믹 벽 등): Nav2 로 돌아서 물체 앞에 다시 선 뒤 한 번 더
+  set_phase("approach", "길이 막혔다 → Nav2 로 돌아간다");
+  if (!navigate_near(where, kNavStandoff, error)) return false;
+  if (!move_joints(kSearchPose, kGripOpen, error, 1.5) || !wait(0.3)) return false;
+  auto seen = look(error);
+  if (!seen) return false;
+  view = std::move(*seen);
+  const auto again = recycler::largest(view.seen.objects, category_);
+  publish_seen(view, again);
+  if (!again) {
+    error = "접근: 돌아온 뒤 물체를 다시 못 찾았다";
+    return false;
+  }
+  target = *again;
   return servo_approach(target, view, where, error);
 }
 
 bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std::string& error) {
+  // 화면 가장자리에 걸친 물체는 먼저 고개만 돌려 안쪽으로 (가장자리에서 바로 따라가면 한두 장 만에 화면 밖으로 놓친다)
+  if (!recycler::centered(target, 0.6) && !lock_on(category_, target, view, error)) return false;
   set_phase("approach", "lock on 추종 접근");
   if (!manual_arm(true)) {
     error = "팔: arm_command_controller 로 바꾸지 못했다";
@@ -367,6 +394,8 @@ bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std
   double stamp = color_stamp();
   int lost = 0;
   bool have_where = false;
+  double blocked_since = -1.0;
+  blocked_ = false;
   const auto finish = [&](bool ok) {
     stop_base();
     return ok;
@@ -412,7 +441,17 @@ bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std
       const double ahead = where.x - kPickX;
       if (std::abs(q[0]) < 0.25 && ahead > 0.0) twist.linear.x = std::clamp(0.8 * ahead, 0.015, 0.06);
       if (where.x < kPickMinX) twist.linear.x = -0.03;
-      if (twist.linear.x > 0.0 && front_clearance() < kFrontStop) twist.linear.x = 0.0;  // 다이나믹 벽 등 (닿으면 감점)
+      if (twist.linear.x > 0.0 && front_clearance() < kFrontStop) {  // 다이나믹 벽 등 (닿으면 감점)
+        twist.linear.x = 0.0;
+        if (blocked_since < 0.0) blocked_since = now();
+        if (now() - blocked_since > 3.0) {
+          error = "앞이 막혔다 (라이다 " + fixed(front_clearance()) + " m)";
+          blocked_ = true;
+          return finish(false);
+        }
+      } else {
+        blocked_since = -1.0;
+      }
       set_phase("approach", "추종 물체 " + xyz(where) + " 고개 " + fixed(q[0]) + "," + fixed(q[3]));
       if (where.x <= kPickX + 0.03 && where.x >= kPickMinX && std::abs(where.y) < kPickMaxY && std::abs(q[0]) < 0.15) {
         return finish(true);
@@ -454,12 +493,12 @@ bool Recycler::navigate_near(const Vector3& target, double standoff, std::string
   while (true) {
     result = handle->result(0.05);
     if (result.status != srf::GoalStatus::Accepted) break;
-    if (stopping() || now() - started > 90.0) {
+    if (stopping() || now() - started > 45.0) {
       try {
         (void)handle->cancel();
       } catch (const std::exception&) {
       }
-      if (!stopping()) error = "Nav2: 90 s 안에 못 갔다";
+      if (!stopping()) error = "Nav2: 45 s 안에 못 갔다";
       else error = "중지";
       return false;
     }
@@ -757,15 +796,17 @@ double Recycler::color_stamp() const {
   return color_seen_ ? color_.header.stamp : 0.0;
 }
 
+// 로봇이 곧게 나아갈 길(폭 ±kCorridor) 안에서 가장 가까운 라이다 점까지 앞 거리. 옆으로 지나치는 벽은 세지 않는다.
 double Recycler::front_clearance() const {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!scan_seen_ || scan_.angle_increment == 0.0) return 10.0;
   double best = 10.0;
   for (std::size_t i = 0; i < scan_.ranges.size(); ++i) {
-    double angle = scan_.angle_min + static_cast<double>(i) * scan_.angle_increment;
-    angle = std::atan2(std::sin(angle), std::cos(angle));
+    const double angle = scan_.angle_min + static_cast<double>(i) * scan_.angle_increment;
     const double r = scan_.ranges[i];
-    if (std::abs(angle) <= 45.0 * kDeg && std::isfinite(r) && r > scan_.range_min) best = std::min(best, static_cast<double>(r));
+    if (!std::isfinite(r) || r <= scan_.range_min) continue;
+    const double x = r * std::cos(angle), y = r * std::sin(angle);
+    if (x > 0.0 && std::abs(y) < kCorridor) best = std::min(best, x);
   }
   return best;
 }

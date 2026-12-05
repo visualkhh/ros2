@@ -80,7 +80,7 @@ class Recycler final : public srf::Node {
   std::optional<srf::msgs::Vector3> to_base(const srf::msgs::Vector3& odom_point) const;
   bool near_known(const std::vector<srf::msgs::Vector3>& places, const srf::msgs::Vector3& odom_point, double radius) const;
   Joints joints() const;
-  double front_clearance() const;  // 라이다 앞 ±45° 최소 거리 (m), 모르면 큰 값
+  double front_clearance() const;  // 로봇이 곧게 지나갈 폭 안 라이다 점까지 앞 거리 (m), 모르면 큰 값
   double color_stamp() const;      // 마지막 color 영상 시각 (새 영상을 기다릴 때)
 
   // ---- 움직임 ----
@@ -121,6 +121,7 @@ class Recycler final : public srf::Node {
   bool scan_seen_ = false;
 
   std::atomic<bool> running_{false};
+  bool blocked_ = false;  // 마지막 추종 접근이 앞이 막혀 멈췄나 (그러면 Nav2 로 돌아간다)
   std::atomic<bool> stop_{false};
   srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>* handle_ = nullptr;  // 도는 goal (run 안에서만)
   std::shared_ptr<srf::ClientGoalHandle<srf::msgs::moveit::MoveGroupGoal, srf::msgs::moveit::MoveGroupFeedback,
