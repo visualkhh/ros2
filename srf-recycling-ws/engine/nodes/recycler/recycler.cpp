@@ -215,6 +215,7 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
   skipped_.clear();
   memory_.clear();
   known_bins_.clear();
+  confirmed_bins_.clear();
   boxes_.clear();
   wrong_bins_.clear();
   visited_spots_.clear();
@@ -499,7 +500,7 @@ void Recycler::remember(const Look& view) {
     const auto center = to_odom({b.base->x + kBinDepth * b.base->x / range, b.base->y + kBinDepth * b.base->y / range, 0.0});
     if (!center) continue;
     const bool fresh = !known_bins_.count(kind);
-    if (fresh || range < 1.0) known_bins_[kind] = *center;  // 가까이서 본 것이 더 정확하다
+    if (!confirmed_bins_.count(kind) && (fresh || range < 1.0)) known_bins_[kind] = *center;  // 가까이서 본 것이 더 정확하다 (확인한 자리는 덮지 않는다)
     if (fresh) logger().info("Recycler: [memory] 회수통 %s (태그 %d) odom %s — %s 카메라에서 %.2f m", kind.c_str(), *tag, xyz(*center).c_str(), view.pi ? "Pi" : "손목", range);
   }
   // 박스 기억: 본 박스 앞면 자리 (odom). 지금 화면에 없어도 막은 라이다 점이 기억한 박스면 박스다
@@ -1116,6 +1117,7 @@ bool Recycler::deliver(std::string& error) {
     if (!tag) logger().info("Recycler: [bin] 태그를 못 읽었다 → 이름표 %s 로 본다", bin->label.c_str());
     if (const auto center = to_odom({front.x + kBinDepth, front.y, 0.0}); center && !kind.empty()) {
       if (tag || !known_bins_.count(kind)) known_bins_[kind] = *center;  // 회수통은 움직이지 않는다: 종류 → 자리 (다음엔 바로 간다)
+      if (tag) confirmed_bins_.insert(kind);  // 앞에 서서 태그를 읽었다 — 이 자리는 믿는다
     }
     if (kind != kind_) {
       set_phase("wrong_bin", tag ? "태그 " + std::to_string(*tag) + " = " + (kind.empty() ? "모름" : kind) + " → 다른 회수통"
@@ -1209,8 +1211,8 @@ std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
         break;
       }
     }
-    if (const auto known = known_bins_.find(kind_); known != known_bins_.end()) {
-      // 이 종류 회수통 자리를 안다: 한 바퀴에 못 봤어도 (박스 뒤·화각 밖) 그 자리로 간다 — 다가가며 Pi 로 보이면 그것으로 고친다
+    if (const auto known = known_bins_.find(kind_); known != known_bins_.end() && confirmed_bins_.count(kind_)) {
+      // 이 종류 회수통 자리를 확실히 안다 (앞에서 태그를 읽었다): 한 바퀴에 못 봤어도 (박스 뒤·화각 밖) 그 자리로 간다 — 다가가며 Pi 로 보이면 그것으로 고친다
       if (const auto center = to_base(known->second)) {
         const double range = std::max(1e-6, std::hypot(center->x, center->y));
         Detection remembered;

@@ -200,6 +200,7 @@ class Recycler final : public srf::Node {
   };
   std::vector<Memory> memory_;
   std::map<std::string, srf::msgs::Vector3> known_bins_;
+  std::set<std::string> confirmed_bins_;  // 앞에 서서 태그를 읽은 회수통 종류 (자리를 믿는다 — 멀리서 본 것은 대략)
   std::vector<srf::msgs::Vector3> boxes_;  // 본 박스 앞면 자리 (odom) — 화면에 없어도 막은 라이다 점이 박스인지 안다  // 확인한 회수통: 종류 → 안쪽 가운데 (odom)
   void remember(const Look& view);
   std::string map_text(const srf::msgs::Vector3& base_point) const;  // 로그용 지도 좌표

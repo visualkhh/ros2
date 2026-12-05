@@ -313,7 +313,8 @@ class RecyclingWorld final : public srf::simulator::World {
  private:
   void build_facility();                                                // facility.cpp
   void add_conveyor_render(std::vector<render::Instance>& out) const;  // facility.cpp
-  void place_obstacles(const SceneConfig& config, std::mt19937& rng);  // recycling_world.cpp
+  void place_obstacles(const SceneConfig& config, std::mt19937& rng);
+  [[nodiscard]] bool clear_of_robot(double x, double y, double r) const;  // 지금 로봇 자리에서 r 밖  // recycling_world.cpp
   void rebuild_obstacle_walls();  // obstacles_ → 물리 상자 몸 (편집·재배치 뒤 다시 놓는다)
   void after_step() override;     // 물리 뒤: 박스 자리를 받아 오고, 로봇 몸이 박스·벽에 새로 닿으면 감점
   void forget_item_body(const RecyclableItem& item);  // 물품을 지우기 전에 물리 몸도 지운다

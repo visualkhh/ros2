@@ -410,6 +410,18 @@ void RecyclingWorld::randomize(const SceneConfig& config) {
   spawn_agents(config);
 }
 
+// 지금 로봇 자리에서 r 밖인가 — 재배치는 로봇을 출발 칸으로 옮기지 않는다 (지난 미션이 끝난 자리에 있다).
+//   로봇 밑·몸에 물품·박스가 놓이면 처음부터 닿아 있다 (감점 75 · 물품이 몸 밑)
+bool RecyclingWorld::clear_of_robot(double x, double y, double r) const {
+  for (const auto& object : const_cast<RecyclingWorld*>(this)->objects()) {
+    if (object && object->kind() == "waffle_pi_arm" &&
+        std::hypot(object->pose.x - x, object->pose.y - y) < r) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // 박스(골판지 상자)을 seed 로 1~3개 놓는다: 벽·기둥·다른 상자·수거함 앞·출발 구역에서 떨어진 임의 자리.
 void RecyclingWorld::place_obstacles(const SceneConfig& config, std::mt19937& rng) {
   obstacles_.clear();
@@ -422,7 +434,7 @@ void RecyclingWorld::place_obstacles(const SceneConfig& config, std::mt19937& rn
       o.yaw = (unit(rng) * 2 - 1) * kPi;  // 다른 물품처럼 아무 방향
       o.x = area.min_x + unit(rng) * (area.max_x - area.min_x);
       o.y = area.min_y + unit(rng) * (area.max_y - area.min_y);
-      bool ok = layout_.wall_clearance(o.x, o.y) > 0.30 && !layout_.robot_cell.contains(o.x, o.y, -0.25);
+      bool ok = layout_.wall_clearance(o.x, o.y) > 0.30 && !layout_.robot_cell.contains(o.x, o.y, -0.25) && clear_of_robot(o.x, o.y, 0.45);
       for (const auto& bin : layout_.bins) ok = ok && std::hypot(o.x - bin.x, o.y - bin.y) > 0.55;
       for (const auto& other : obstacles_) ok = ok && std::hypot(o.x - other.x, o.y - other.y) > 0.45;
       if (!ok) continue;
@@ -704,7 +716,8 @@ void RecyclingWorld::place_items(const std::vector<Category>& list, std::mt19937
       pose.y = area.min_y + item->radius + 0.02 + unit(rng) * (area.max_y - area.min_y - 2 * (item->radius + 0.02));
       pose.theta = (unit(rng) * 2 - 1) * kPi;
       // 벽·기둥에서 로봇 몸이 들어올 만큼 떨어지고, 출발 구역·수거함 앞은 비운다
-      ok = layout_.wall_clearance(pose.x, pose.y) > item->radius + 0.12 && !layout_.robot_cell.contains(pose.x, pose.y, -0.10);
+      ok = layout_.wall_clearance(pose.x, pose.y) > item->radius + 0.12 && !layout_.robot_cell.contains(pose.x, pose.y, -0.10) &&
+           clear_of_robot(pose.x, pose.y, 0.35);
       for (const auto& bin : layout_.bins) {
         ok = ok && std::hypot(pose.x - bin.x, pose.y - bin.y) > 0.35;
       }
