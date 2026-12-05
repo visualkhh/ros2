@@ -22,6 +22,37 @@ import websocket
 ROOT = Path(__file__).resolve().parents[2]
 SRF = ROOT.parent / "srf" / "build-mac" / "tools" / "srf" / "srf"
 KOREAN = {"can": "캔", "pet": "페트", "paper": "종이"}
+MAP = ROOT / "artifacts" / "maps" / "recycling_facility"
+
+
+def load_map():
+    """지도 (pgm + yaml): free(x, y) — 시뮬레이터 세계 좌표 = 지도 좌표"""
+    import yaml
+    from PIL import Image
+    meta = yaml.safe_load((MAP / "map.yaml").read_text())
+    image = Image.open(MAP / meta["image"])
+    w, h = image.size
+    pixels = image.load()
+    res, (ox, oy) = meta["resolution"], meta["origin"][:2]
+
+    def free(x, y):
+        u, v = int((x - ox) / res), h - 1 - int((y - oy) / res)
+        return 0 <= u < w and 0 <= v < h and pixels[u, v] > 250  # 흰 칸 = 빈 곳
+    return free
+
+
+FREE = None
+
+
+def clear_line(x0, y0, yaw, distance, margin=0.15):
+    """로봇에서 yaw 쪽으로 distance 까지와 그 둘레 margin 이 다 빈 곳 (벽 너머·벽에 붙은 곳에 놓지 않게)"""
+    c, s = math.cos(yaw), math.sin(yaw)
+    for k in range(0, int((distance + margin) / 0.03) + 1):
+        d = k * 0.03
+        for side in (-margin, 0.0, margin):
+            if not FREE(x0 + c * d - s * side, y0 + s * d + c * side):
+                return False
+    return True
 
 
 def call(service, payload):
@@ -73,13 +104,20 @@ def clear_scene():
 def place(category, distance, lateral, yaw, lying):
     truth = clear_scene()
     r = truth["robot"]
-    c, s = math.cos(r["yaw"]), math.sin(r["yaw"])
+    # 앞이 벽이면 (트랙 밖에 놓이면) 빈 쪽으로: 앞 → ±45° → ±90° → … 로봇은 찾기로 그쪽을 본다
+    for turn in (0, 45, -45, 90, -90, 135, -135, 180):
+        heading = r["yaw"] + math.radians(turn)
+        if clear_line(r["x"], r["y"], heading, distance):
+            break
+    else:
+        raise RuntimeError("로봇 둘레에 물체를 놓을 빈 곳이 없다")
+    c, s = math.cos(heading), math.sin(heading)
     x, y = r["x"] + c * distance - s * lateral, r["y"] + s * distance + c * lateral
     call("sim/edit", {"action": "add", "kind": "item", "category": category, "x": x, "y": y})
     time.sleep(0.8)
     items = latest("recycling/truth")["items"]
     item = max(items, key=lambda i: i["id"])
-    call("sim/edit", {"action": "rotate", "id": item["id"], "yaw": r["yaw"] + yaw})
+    call("sim/edit", {"action": "rotate", "id": item["id"], "yaw": heading + yaw})
     call("sim/edit", {"action": "tip", "id": item["id"], "lying": lying})
     time.sleep(0.5)
     return item["id"]
@@ -113,6 +151,8 @@ def main():
     parser.add_argument("--categories", default="can,pet,paper")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
+    global FREE
+    FREE = load_map()
     viz = Viz()
     cases = []
     for category in args.categories.split(","):

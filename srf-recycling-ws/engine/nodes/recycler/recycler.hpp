@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,7 @@ class Recycler final : public srf::Node {
   // ---- 미션 단계 (실패하면 error 에 사유) ----
   // 찾기: 고개 좌우 → 몸 60° 씩 한 바퀴 → 안 둘러본 자리로. what = 물체 종류 또는 "bin". 없으면 nullopt (물체: error 비움)
   std::optional<recycler::Detection> find(const std::string& what, Look& view, std::string& error);
+  bool skipped_here(const srf::msgs::Vector3& odom) const;
   std::optional<recycler::Detection> choose(const std::string& what, const Look& view);  // 지금 본 것 중 가장 가까운 것
   // 추종 접근: target 을 영상마다 다시 찾아 고개로 붙들고 (lock on) 천천히 다가가 stop_x 에서 선다. 길이 막히면 blocked_
   bool approach(const std::string& what, recycler::Detection& target, Look& view, double stop_x, double max_y,
@@ -106,6 +108,7 @@ class Recycler final : public srf::Node {
   void command_arm(const Joints& q, double grip);
   void stop_base();
   bool wait(double seconds);
+  double jitter(double lo, double hi);  // 다시 할 때 조건을 바꾸는 무작위 값 (미션마다 씨앗을 로그에 남긴다)
   bool stopping() const;
 
   void set_phase(const std::string& phase, const std::string& detail = {});
@@ -144,8 +147,15 @@ class Recycler final : public srf::Node {
   std::string category_;
   std::string goal_id_;
   int placed_ = 0;
+  int attempt_ = 1;  // 지금 물체를 몇 번째 해 보나 — 2 부터는 같은 방법을 그대로 되풀이하지 않고 조건을 조금씩 바꾼다
+  std::mt19937 rng_;
   bool blocked_ = false;                        // 마지막 추종 접근이 앞이 막혀 멈췄나
-  std::vector<srf::msgs::Vector3> skipped_;     // 집지 못하고 넘긴 물체 자리 (odom)
+  struct Skipped {
+    srf::msgs::Vector3 at;    // 넘긴 물체 자리 (odom)
+    srf::msgs::Vector3 from;  // 그때 로봇 자리 (odom) — 여기서 떠나 다른 방향에서 보면 다시 해 본다
+    int times = 0;            // 넘긴 횟수 (kMaxSkips 번이면 이 미션에서는 그만)
+  };
+  std::vector<Skipped> skipped_;
   std::vector<srf::msgs::Vector3> bins_;        // 본 회수통 자리 (odom) — 안에 든 물체는 대상에서 뺀다
   std::vector<srf::msgs::Vector3> wrong_bins_;  // 태그가 다른 종류였던 회수통 (odom)
   std::vector<srf::msgs::Point> visited_spots_; // 둘러본 자리 (지도)
