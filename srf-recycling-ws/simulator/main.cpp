@@ -273,11 +273,10 @@ int main(int argc, char** argv) {
   options.enable_rl = true;
   options.enable_arm = true;
   options.enable_status = true;
-  // 시뮬 카메라는 color·depth 를 같은 렌더(수평 69°)로 만든다 → recycler 의 픽셀→3D 화각
+  // 시뮬 카메라: color 69° (RGB 센서), depth 87° (왼쪽 IR 센서, 15 mm 옆) — 실기 D435 와 같다
   options.camera_color_hfov_deg = 69.0;
-  options.camera_depth_hfov_deg = 69.0;
-  options.camera_depth_vfov_deg = 2.0 * std::atan(std::tan(34.5 * 3.141592653589793 / 180.0) * camera_height / camera_width) *
-                                  180.0 / 3.141592653589793;
+  options.camera_depth_hfov_deg = 87.0;  // D435 depth (왼쪽 IR) — 시뮬레이터도 실기처럼 color 와 따로 그린다
+  options.camera_depth_vfov_deg = 2.0 * std::atan(std::tan(43.5 * 3.141592653589793 / 180.0) * 240.0 / 424.0) * 180.0 / 3.141592653589793;
   // 검출기 서버 (tools/detect_server.py): 실기 엔진과 같은 환경 변수
   options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", options.detect_url);
   options.enable_robot_state_publisher = true;

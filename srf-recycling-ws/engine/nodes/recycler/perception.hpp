@@ -20,6 +20,9 @@ struct Detection {
   std::optional<srf::msgs::Vector3> base;
   double axis_yaw = 0.0;    // 물품: 바닥 위 긴 축 방향 (base_link, rad) — 깊이 덩어리에서
   double elongation = 1.0;  // 긴 축/짧은 축 (서 있는 원기둥 ~1, 누운 캔 ~2 이상)
+  // 검출기가 낸 화면 속 긴 축 방향 (도, 화면 x 축에서 아래로 +) 과 그 확신 (0~1) — 누운 물품. 없으면 nullopt
+  std::optional<double> image_angle_deg;
+  double image_angle_confidence = 0.0;
   std::array<double, 2> size{};
   bool detected = false;  // 마지막 영상에서 검출됨 (아니면 움직인 만큼 예측한 상자)
   [[nodiscard]] double width() const { return bbox[2] - bbox[0]; }
@@ -87,6 +90,8 @@ struct Frame {
   srf::msgs::Image depth;
   srf::msgs::Transform base_from_camera;
   CameraModel model;
+  // depth 센서 (왼쪽 IR) 자세: RGB 와 15 mm 떨어져 있다. 없으면 base_from_camera (같은 자리로 본다)
+  std::optional<srf::msgs::Transform> base_from_depth;
   double gripper_z = 1e9;  // 그 영상 시각의 그리퍼 끝 높이 (base_link) — 깊이 덩어리에서 이보다 높은 점(그리퍼 자신)은 뺀다
 };
 

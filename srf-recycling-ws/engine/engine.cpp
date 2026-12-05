@@ -202,6 +202,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
         {"joint_names", std::vector<std::string>{"joint1", "joint2", "joint3", "joint4"}},
         {"lower_limits", std::vector<double>{-2.827433388230814, -1.790707812546182, -0.9424777960769379, -1.790707812546182}},
         {"upper_limits", std::vector<double>{2.827433388230814, 1.5707963267948966, 1.382300767579509, 2.0420352248333655}},
+        {"gripper_limits", std::vector<double>{-0.010, 0.019}},  // URDF gripper_left_joint 범위 (-0.010 = 끝까지 닫기)
         {"max_joint_speed", 0.35},
         {"max_joint_accel", 1.0},
         {"cartesian_speed", 0.08},

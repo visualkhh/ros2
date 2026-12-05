@@ -99,6 +99,10 @@ std::optional<Seen> parse_detect_reply(const std::string& body, std::string& err
     d.category = o["category"].as_string();
     d.label = o["label"].as_string();
     d.bbox = box_of(o["bbox"]);
+    if (o["angle"].is_number()) {
+      d.image_angle_deg = o["angle"].as_double();
+      d.image_angle_confidence = o["angle_confidence"].as_double(1.0);
+    }
     if (d.width() <= 0.0 || d.height() <= 0.0) continue;
     seen.objects.push_back(std::move(d));
   }
@@ -289,7 +293,8 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
   dc.cy = p->dh * 0.5;
   dc.width = p->dw;
   dc.height = p->dh;
-  if (const auto found = find_object(mm, dc, frame.base_from_camera, box, kFloorZ, radius, nullptr, frame.gripper_z - 0.01))
+  if (const auto found = find_object(mm, dc, frame.base_from_depth.value_or(frame.base_from_camera), box, kFloorZ, radius, nullptr,
+                                     frame.gripper_z - 0.01))
     return found;
   // 2) bbox 가운데 60 % 의 가까운 면(20 백분위) → 시선 방향으로 반지름만큼 안쪽
   const auto depths = depths_in(frame, *p, bbox, 0.2);

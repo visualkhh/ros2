@@ -73,11 +73,13 @@ class Detector:
         x = np.asarray(image.resize((self.width, self.height), Image.BILINEAR), dtype=np.float32).transpose(2, 0, 1)[None] / 255.0
         try:
             with self._lock:
-                heat, size, offset = (t[0] for t in self.session.run(None, {"image": x}))
+                outputs = [t[0] for t in self.session.run(None, {"image": x})]
         except Exception as error:
             self._fallback_cpu(error)
             with self._lock:
-                heat, size, offset = (t[0] for t in self.session.run(None, {"image": x}))
+                outputs = [t[0] for t in self.session.run(None, {"image": x})]
+        heat, size, offset = outputs[:3]
+        angle = outputs[3] if len(outputs) > 3 else None  # r6~: 화면 속 긴 축 (cos 2θ, sin 2θ) — 누운 물품
         classes, gh, gw = heat.shape
         pad = np.pad(heat, ((0, 0), (1, 1), (1, 1)), constant_values=0.0)
         local_max = np.max([pad[:, dy:dy + gh, dx:dx + gw] for dy in range(3) for dx in range(3)], axis=0)
@@ -94,7 +96,14 @@ class Detector:
             cx, cy = (ix + float(offset[0, iy, ix])) / gw, (iy + float(offset[1, iy, ix])) / gh
             box = [max(0.0, cx - w / 2), max(0.0, cy - h / 2), min(1.0, cx + w / 2), min(1.0, cy + h / 2)]
             category, label = self.classes[c].split("/", 1)
-            found.append({"category": category, "label": label, "bbox": [int(math.floor(v * 1000 + 0.5)) for v in box]})
+            item = {"category": category, "label": label, "bbox": [int(math.floor(v * 1000 + 0.5)) for v in box]}
+            if angle is not None:
+                # 학습 입력(W x H)에서 잰 각 → 원본 화면 비율로 (가로·세로 축척이 다르면 각도도 바뀐다)
+                a = math.atan2(float(angle[1, iy, ix]), float(angle[0, iy, ix])) / 2
+                du, dv = math.cos(a) / self.width * image.width, math.sin(a) / self.height * image.height
+                item["angle"] = round(math.degrees(math.atan2(dv, du)), 1)  # 화면 x 축에서 (아래로 +)
+                item["angle_confidence"] = round(min(1.0, math.hypot(float(angle[0, iy, ix]), float(angle[1, iy, ix]))), 2)
+            found.append(item)
         found.sort(key=lambda o: o["bbox"][0])
         return json.dumps(found, separators=(",", ":"))
 

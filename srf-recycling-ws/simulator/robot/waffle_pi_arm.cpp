@@ -243,6 +243,32 @@ void WafflePiArm::tick(double time, double dt) {
     std::lock_guard<std::mutex> lock(arm_mutex_);
     measured_ = arm_target;
   }
+  if (physics != nullptr && physics->model() != nullptr && std::getenv("SIM_DEBUG_GRASP") != nullptr) {  // DEBUG grasp
+    static double last_grip = 1.0;
+    static double report_at = -1.0;
+    if (last_grip >= 0.0 && arm_target[4] < 0.0) report_at = time + 1.0;  // 닫히기 시작 1 s 뒤에 본다
+    if (std::abs(arm_target[4] - last_grip) > 0.004) std::fprintf(stderr, "[DEBUG grip] 명령 %.4f → %.4f 실제 %.4f\n", last_grip, arm_target[4], measured_[4]);
+    last_grip = arm_target[4];
+    if (report_at > 0.0 && time >= report_at) {
+      report_at = -1.0;
+      const auto tip = physics->body_pose(physics->body("end_effector_link"));
+      std::fprintf(stderr, "[DEBUG grasp] 손끝 (%.3f,%.3f,%.3f) 그리퍼 %.4f", tip.x, tip.y, tip.z, measured_[4]);
+      for (auto& o : world->objects()) {
+        if (o && o->graspable && std::hypot(o->pose.x - tip.x, o->pose.y - tip.y) < 0.2)
+          std::fprintf(stderr, " | 물체 (%.3f,%.3f,z%.3f) yaw %.0f° 쥠 %d", o->pose.x, o->pose.y, o->z, o->pose.theta * 57.3, o->held);
+      }
+      const mjModel* m = physics->model();
+      const mjData* dd = physics->data();
+      for (int c = 0; c < dd->ncon; ++c) {
+        const int b1 = m->geom_bodyid[dd->contact[c].geom[0]], b2 = m->geom_bodyid[dd->contact[c].geom[1]];
+        const char* n1 = mj_id2name(m, mjOBJ_BODY, b1);
+        const char* n2 = mj_id2name(m, mjOBJ_BODY, b2);
+        const std::string a = n1 ? n1 : "world", b = n2 ? n2 : "world";
+        if (a.rfind("gripper", 0) == 0 || b.rfind("gripper", 0) == 0) std::fprintf(stderr, " | 닿음 %s-%s", a.c_str(), b.c_str());
+      }
+      std::fprintf(stderr, "\n");
+    }
+  }
   if (physics != nullptr && physics->model() != nullptr) {
     mjData* d = physics->data();
     const auto set = [&](const char* name, double value) {
@@ -506,7 +532,9 @@ void WafflePiArm::set_arm_target(const std::array<double, 5>& target) {
 void WafflePiArm::set_controller_arm_target(const std::array<double, 5>& target) {
   std::lock_guard<std::mutex> lock(arm_mutex_);
   if (!manual_) {
-    controller_target_ = target;
+    for (std::size_t i = 0; i < 5; ++i) {
+      if (std::isfinite(target[i])) controller_target_[i] = target[i];  // NaN = 이 관절 명령 없음 (실기 OpenCR 과 같이 그대로)
+    }
   }
 }
 
@@ -559,11 +587,18 @@ void WafflePiArm::move_arm(std::array<double, 5>& position, const std::array<dou
   }
   // 이미 닿아 있던 쌍(시작 자세·접은 자세)은 허용하고, 새로 닿는 쌍이 생기는 자세로는 가지 않는다.
   // ponytail: 이미 닿은 쌍 안에서 더 파고드는 것은 못 막는다 (침투 깊이를 안 잰다).
-  const auto allowed = contact_set(collision_->contacts(arm_joints(position)));
+  // 바닥은 물리가 실제 접촉으로 받친다 → 여기서는 자기 몸끼리만 (물리에서 로봇끼리는 부딪히지 않는다).
+  //   바닥을 막으면 손끝이 바닥 가까이에서 팔도 그리퍼 닫기도 멈춰, 누운 물체를 못 쥐었다
+  const auto self = [&](const std::array<double, 5>& q) {
+    auto all = collision_->contacts(arm_joints(q));
+    all.erase(std::remove_if(all.begin(), all.end(), [](const ArmCollision::Contact& c) { return c.a == "floor" || c.b == "floor"; }), all.end());
+    return all;
+  };
+  const auto allowed = contact_set(self(position));
   std::vector<ArmCollision::Contact> blocking;
   const auto free = [&](const std::array<double, 5>& q) {
     std::vector<ArmCollision::Contact> fresh;
-    for (const auto& contact : collision_->contacts(arm_joints(q))) {
+    for (const auto& contact : self(q)) {
       if (allowed.count(contact.a + "↔" + contact.b) == 0) {
         fresh.push_back(contact);
       }

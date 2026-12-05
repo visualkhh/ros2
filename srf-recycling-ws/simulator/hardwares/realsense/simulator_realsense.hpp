@@ -52,7 +52,8 @@ class SimulatorRealSense final : public RealSenseCamera {
  private:
   struct Job {
     std::vector<render::Instance> instances;
-    render::Camera camera;
+    render::Camera camera;        // color (RGB 센서)
+    render::Camera depth_camera;  // depth (왼쪽 IR 센서: RGB 에서 15 mm 옆, 화각 87° — 실기 D435 처럼 따로)
     render::Lighting lighting;
     render::RenderOptions options;
     double stamp = 0.0;  // 찍은 시각 (시뮬레이션)
