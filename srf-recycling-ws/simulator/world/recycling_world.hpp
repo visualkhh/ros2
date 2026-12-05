@@ -252,6 +252,10 @@ class RecyclingWorld final : public srf::simulator::World {
   bool tip_item(int id, bool lying);  // 눕히기 / 세우기 (눕는 물품만: 원기둥·우유팩). 바닥에 닿는 크기가 바뀐다
   bool rotate_obstacle(int index, bool along_x);
   bool move_obstacle(int index, double x, double y);
+  // 로봇 몸(원)이 다이나믹 벽(가벼운 골판지)에 닿으면 벽이 밀려난다. 새로 닿을 때마다 충돌 1회 (규칙상 감점).
+  //   로봇은 밀어낸 만큼 막히지 않고 지나간다 (실물도 가벼워서 밀린다). 닿은 벽이 있으면 true.
+  bool bump_obstacles(double x, double y, double radius);
+  [[nodiscard]] int obstacle_collisions() const { return obstacle_collisions_; }
   bool remove_obstacle(int index);
   bool add_obstacle(double x, double y, bool along_x = true);
   [[nodiscard]] const SceneConfig& scene() const { return scene_; }
@@ -335,6 +339,8 @@ class RecyclingWorld final : public srf::simulator::World {
   SceneConfig scene_;
   std::vector<render::Instance> static_instances_;
   std::vector<Obstacle> obstacles_;      // randomize 가 seed 마다 다시 놓는다
+  std::vector<bool> obstacle_touching_;  // 로봇이 지금 닿아 있나 (새로 닿을 때만 센다)
+  int obstacle_collisions_ = 0;          // 로봇이 다이나믹 벽에 부딪힌 횟수 (감점)
   std::set<int> manual_hold_;            // 사람이 Shift+끌기로 띄워 둔 물품 (로봇이 든 것과 구분한다)
   std::size_t fixed_wall_count_ = 0;     // 고정 벽(미로·수거함) 수: 그 뒤는 장애물
   struct ConveyorItem {

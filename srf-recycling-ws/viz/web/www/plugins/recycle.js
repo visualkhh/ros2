@@ -89,7 +89,7 @@ export function init(host) {
     let t;
     try { t = JSON.parse(message.data); } catch { return; }
     const s = t.summary || {};
-    setLevel(truthRow, `맞게 ${s.correct ?? 0} · 틀리게 ${s.wrong ?? 0} · 남음 ${s.remaining ?? '-'} / ${s.total ?? '-'}`,
-             (s.wrong ?? 0) > 0 ? 'bad' : (s.correct ?? 0) > 0 ? 'ok' : '');
+    setLevel(truthRow, `맞게 ${s.correct ?? 0} · 틀리게 ${s.wrong ?? 0} · 남음 ${s.remaining ?? '-'} / ${s.total ?? '-'} · 벽 충돌 ${s.collisions ?? 0} (감점)`,
+             (s.wrong ?? 0) > 0 || (s.collisions ?? 0) > 0 ? 'bad' : (s.correct ?? 0) > 0 ? 'ok' : '');
   }, { kind: 2 });
 }

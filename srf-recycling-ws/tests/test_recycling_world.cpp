@@ -392,3 +392,22 @@ SRF_TEST(recycling_hand_tip_item) {
   }
   CHECK(checked > 0);
 }
+
+// 다이나믹 벽(가벼운 골판지): 로봇 몸이 닿으면 밀려나고, 새로 닿을 때만 충돌 1회 (감점)
+SRF_TEST(recycling_dynamic_wall_is_pushed_and_counted) {
+  RecyclingWorld world;
+  world.randomize({Scene::Normal, std::nullopt, 3, 7});
+  if (world.obstacles().empty()) return;
+  const auto o = world.obstacles().front();
+  const double radius = 0.15;
+  // 상자의 -x 면에 5 cm 파고든 로봇
+  const double x = o.x - o.half_x() - radius + 0.05, y = o.y;
+  CHECK(world.bump_obstacles(x, y, radius));
+  CHECK_EQ(1, world.obstacle_collisions());
+  CHECK_NEAR(o.x + 0.05, world.obstacles().front().x, 1e-6);  // 파고든 만큼 +x 로 밀렸다
+  CHECK(!world.bump_obstacles(x, y, radius) || world.obstacle_collisions() == 1);  // 붙어 있는 동안은 다시 세지 않는다
+  CHECK_EQ(1, world.obstacle_collisions());
+  CHECK(!world.bump_obstacles(x - 0.5, y, radius));  // 떨어지면
+  CHECK(world.bump_obstacles(world.obstacles().front().x - world.obstacles().front().half_x() - radius + 0.02, y, radius));
+  CHECK_EQ(2, world.obstacle_collisions());  // 다시 닿으면 한 번 더
+}

@@ -216,6 +216,8 @@ void RecyclingWorld::add_box(double cx, double cy, double cz, double sx, double 
 }
 
 void RecyclingWorld::randomize(const SceneConfig& config) {
+  obstacle_collisions_ = 0;
+  obstacle_touching_.clear();
   scene_ = config;
   auto& all = objects();
   all.erase(std::remove_if(all.begin(), all.end(),
@@ -384,6 +386,36 @@ int RecyclingWorld::add_item(Category category, double x, double y) {
   const int id = next_item_id_ - 1;
   if (!move_item(id, x, y)) return 0;
   return id;
+}
+
+bool RecyclingWorld::bump_obstacles(double x, double y, double radius) {
+  obstacle_touching_.resize(obstacles_.size(), false);
+  bool moved = false;
+  for (std::size_t i = 0; i < obstacles_.size(); ++i) {
+    auto& o = obstacles_[i];
+    // 원 중심에서 상자까지 가장 가까운 점
+    const double cx = std::clamp(x, o.x - o.half_x(), o.x + o.half_x()), cy = std::clamp(y, o.y - o.half_y(), o.y + o.half_y());
+    double nx = cx - x, ny = cy - y;
+    const double distance = std::hypot(nx, ny);
+    const bool touching = distance < radius;
+    if (touching && !obstacle_touching_[i]) {
+      ++obstacle_collisions_;
+      std::fprintf(stderr, "[recycling_world] 다이나믹 벽 %zu 에 부딪힘 (누적 %d회 — 감점)\n", i, obstacle_collisions_);
+    }
+    obstacle_touching_[i] = touching;
+    if (!touching) continue;
+    if (distance < 1e-9) {  // 중심이 상자 안: 상자 중심 반대쪽으로
+      nx = o.x - x;
+      ny = o.y - y;
+    }
+    const double norm = std::max(1e-9, std::hypot(nx, ny));
+    const double depth = radius - distance;
+    o.x += nx / norm * depth;
+    o.y += ny / norm * depth;
+    moved = true;
+  }
+  if (moved) rebuild_obstacle_walls();
+  return moved;
 }
 
 bool RecyclingWorld::move_obstacle(int index, double x, double y) {
@@ -679,7 +711,7 @@ std::string RecyclingWorld::truth_json(double time) const {
     out << (i ? "," : "") << "{\"i\":" << i << ",\"x\":" << fixed(obstacles_[i].x, 4) << ",\"y\":" << fixed(obstacles_[i].y, 4)
         << ",\"along_x\":" << (obstacles_[i].along_x ? "true" : "false") << "}";
   }
-  out << "],\"robot\":" << robot_json << ",\"summary\":{\"total\":" << items().size() << ",\"correct\":" << correct << ",\"wrong\":" << wrong
+  out << "],\"robot\":" << robot_json << ",\"summary\":{\"collisions\":" << obstacle_collisions_ << ",\"total\":" << items().size() << ",\"correct\":" << correct << ",\"wrong\":" << wrong
       << ",\"dropped\":" << dropped << ",\"held\":" << held << ",\"remaining\":" << remaining << "}";
   // 바구니 채움 (VLM·규칙 정책이 쓴다)
   out << ",\"bins\":[";

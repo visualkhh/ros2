@@ -386,6 +386,7 @@ void WafflePiArm::apply_motion(double dt, double linear, double angular) {
     double x = pose.x + linear * std::cos(middle) * h;
     double y = pose.y + linear * std::sin(middle) * h;
     if (world != nullptr) {
+      if (auto* recycling = dynamic_cast<RecyclingWorld*>(world)) recycling->bump_obstacles(x, y, radius);  // 가벼운 골판지 벽은 밀린다
       const auto [px, py] = world->push_out(x, y, radius);
       x = px;
       y = py;

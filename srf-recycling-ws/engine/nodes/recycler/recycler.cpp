@@ -43,6 +43,7 @@ constexpr double kFloorZ = -0.010;
 constexpr double kSkipRadius = 0.12;  // 넘긴 물체와 같은 자리로 보는 거리
 constexpr double kBinRadius = 0.30;   // 회수통 자리 (그 안의 물체는 대상이 아니다)
 
+constexpr double kFrontStop = 0.20;    // 충돌 감시를 끈 바로 앞 접근에서도 라이다 앞 ±45° 가 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 m)
 constexpr double kNavRange = 0.75;     // 이보다 멀면 Nav2 로 물체 앞까지 (벽을 돌아간다)
 constexpr double kNavStandoff = 0.45;  // Nav2 로 설 자리: 물체에서 이만큼 앞
 constexpr double kServoGain = 0.5;     // 추종: 한 영상에 화면 중앙까지의 몇 할을 맞추나
@@ -395,7 +396,7 @@ bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std
       const double ahead = where.x - kPickX;
       if (std::abs(q[0]) < 0.25 && ahead > 0.0) twist.linear.x = std::clamp(0.8 * ahead, 0.015, 0.06);
       if (where.x < kPickMinX) twist.linear.x = -0.03;
-      if (twist.linear.x > 0.0 && front_clearance() < 0.10) twist.linear.x = 0.0;
+      if (twist.linear.x > 0.0 && front_clearance() < kFrontStop) twist.linear.x = 0.0;  // 다이나믹 벽 등 (닿으면 감점)
       set_phase("approach", "추종 물체 " + xyz(where) + " 고개 " + fixed(q[0]) + "," + fixed(q[3]));
       if (where.x <= kPickX + 0.01 && where.x >= kPickMinX && std::abs(where.y) < kPickMaxY && std::abs(q[0]) < 0.15) {
         return finish(true);
@@ -725,7 +726,7 @@ double Recycler::front_clearance() const {
     double angle = scan_.angle_min + static_cast<double>(i) * scan_.angle_increment;
     angle = std::atan2(std::sin(angle), std::cos(angle));
     const double r = scan_.ranges[i];
-    if (std::abs(angle) <= 20.0 * kDeg && std::isfinite(r) && r > scan_.range_min) best = std::min(best, static_cast<double>(r));
+    if (std::abs(angle) <= 45.0 * kDeg && std::isfinite(r) && r > scan_.range_min) best = std::min(best, static_cast<double>(r));
   }
   return best;
 }
@@ -877,7 +878,7 @@ bool Recycler::move_base(double meters, double degrees, bool close_range, std::s
       stop_base();
       return true;
     }
-    if (!turn && sign > 0.0 && close_range && front_clearance() < 0.10) {
+    if (!turn && sign > 0.0 && close_range && front_clearance() < kFrontStop) {
       stop_base();
       error = "바로 앞이 막혔다 (라이다 " + fixed(front_clearance()) + " m)";
       return false;
