@@ -365,12 +365,11 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
     if (start_) {
       set_focus("home", "출발 자리 (지도 " + fixed((*start_)[0]) + "," + fixed((*start_)[1]) + ")", std::nullopt);
       set_phase("return", "출발 자리로 돌아간다");
-      // 박스 옆에 끼어 못 가면 조금 물러나 한 번 더
-      bool home = navigate_to((*start_)[0], (*start_)[1], (*start_)[2], tail_error);
-      if (!home && !stopping()) {
-        std::string ignore;
-        (void)move_base(-0.15, 0.0, true, ignore);
+      // 못 가면 (구석·박스) 틈을 내고 다시 — 3번까지 (navigate_to 가 박스는 밀고, 구석이면 앞뒤 넓은 쪽으로 나간다)
+      bool home = false;
+      for (int k = 0; k < 3 && !home && !stopping(); ++k) {
         home = navigate_to((*start_)[0], (*start_)[1], (*start_)[2], tail_error);
+        if (!home) logger().info("Recycler: [return] %d번째 실패: %s", k + 1, tail_error.c_str());
       }
       if (!home && !stopping()) logger().warn("Recycler: 복귀 실패: %s", tail_error.c_str());
     }
@@ -463,6 +462,14 @@ bool Recycler::too_big(const Detection& d) const {
 
 // 로봇 몸 위 (base_link: 몸 네모 -0.197~0.069 · ±0.133 + 여유) — 상판에 떨어진 물체·자기 몸은 대상도 기억도 아니다
 bool Recycler::on_body(const Vector3& p) const { return p.x > kBodyRear - 0.02 && p.x < 0.09 && std::abs(p.y) < 0.16; }
+
+// 이 검출이 아는 (태그로 확인한) 지금 종류 회수통 자리 둘레인가
+bool Recycler::near_known_bin(const Detection& bin) const {
+  const auto known = known_bins_.find(kind_);
+  if (known == known_bins_.end() || !bin.base) return false;
+  const auto odom = to_odom(*bin.base);
+  return odom && std::hypot(odom->x - known->second.x, odom->y - known->second.y) < 0.35;
+}
 
 // 회수통 상자 안 태그 번호: AprilTag 해독 (가까우면 된다) 먼저, 없으면 검출기가 본 태그 상자 (tag/30 등 — 멀리서도 보인다)
 std::optional<int> Recycler::tag_of(const Look& view, const std::array<double, 4>& bbox) const {
@@ -1189,7 +1196,7 @@ std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
         for (const auto& d : view.seen.objects) logger().info("Recycler: [bin_look]   %s bbox %.0f %.0f %.0f %.0f", d.category.c_str(), d.bbox[0], d.bbox[1], d.bbox[2], d.bbox[3]);
       }
       // 이름표(검출 종류)가 맞거나 태그가 맞는 통이면 바로. 아니면 한 바퀴 다 돌아 맞는 통을 찾아보고, 끝내 없을 때만 다른 이름표 통으로 (태그로 확인)
-      const bool right = best && (best->label == kind_ || tag_of(view, best->bbox));
+      const bool right = best && (best->label == kind_ || tag_of(view, best->bbox) || near_known_bin(*best));
       if (best && !right && !fallback) fallback = to_odom(*best->base);
       if (right) {
         set_focus("bin", "회수통 " + best->label, best->base);
@@ -1200,6 +1207,20 @@ std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
         if (stopping()) return std::nullopt;
         error.clear();
         break;
+      }
+    }
+    if (const auto known = known_bins_.find(kind_); known != known_bins_.end()) {
+      // 이 종류 회수통 자리를 안다: 한 바퀴에 못 봤어도 (박스 뒤·화각 밖) 그 자리로 간다 — 다가가며 Pi 로 보이면 그것으로 고친다
+      if (const auto center = to_base(known->second)) {
+        const double range = std::max(1e-6, std::hypot(center->x, center->y));
+        Detection remembered;
+        remembered.category = "bin";
+        remembered.label = kind_;
+        remembered.base = Vector3{center->x - kBinDepth * center->x / range, center->y - kBinDepth * center->y / range, 0.0};
+        set_focus("bin", "아는 회수통 " + kind_ + " (기억)", remembered.base);
+        set_phase("bin_found", "아는 " + kind_ + " 회수통 자리로 (기억) " + xyz(*remembered.base));
+        logger().info("Recycler: [bin] 한 바퀴에 못 봤다 → 아는 %s 회수통 자리 %s 로", kind_.c_str(), xyz(*remembered.base).c_str());
+        return remembered;
       }
     }
     if (fallback) {  // 한 바퀴에 이름표 맞는 통이 없었다 → 본 다른 통으로 돌아가 (그쪽으로 몸을 돌려) 태그로 확인한다
