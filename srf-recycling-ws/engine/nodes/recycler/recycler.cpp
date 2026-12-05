@@ -25,7 +25,6 @@ constexpr double kDeg = kPi / 180.0;
 // ---- 팔 (OpenMANIPULATOR-X, rad) ----
 // 서치·운반 자세: 팔을 높이 들고 손목 카메라로 앞 바닥을 본다 ("높은 고도에서"). joint1 = 좌우 (+왼쪽), joint4 = 숙임 (+아래)
 constexpr std::array<double, 4> kSearchPose{0.0, -1.0, 0.3, 0.7};
-constexpr std::array<double, 3> kSearchPans{0.0, 0.6, -0.6};  // 한 자리에서 고개를 좌우로
 constexpr double kPanLimit = 1.4;
 constexpr double kTiltMin = -1.0, kTiltMax = 2.0;  // joint4 (공식 범위 -1.79~2.04 안쪽)
 constexpr double kGripOpen = 0.019;   // 그리퍼 최대 열림 (m)
@@ -42,6 +41,11 @@ constexpr double kBinStop = 0.20;     // 회수통 앞면이 이 거리면 멈�
 constexpr double kFloorZ = -0.010;
 constexpr double kSkipRadius = 0.20;  // 넘긴 물체와 같은 자리로 보는 거리 (보는 각도에 따라 잰 자리가 10 cm 넘게 달라진다)
 constexpr int kMaxDetours = 2;
+constexpr double kFarRange = 0.9;        // 기억한 물체가 이보다 멀면 앞 kNearStandoff 까지 Nav2
+constexpr double kNearStandoff = 0.5;
+constexpr double kLookAroundSpeed = 0.35;  // 둘러볼 때 회전 (rad/s) — 영상이 번지지 않게 천천히
+constexpr double kSpotSpacing = 0.6;     // 둘러볼 자리 격자 (m)
+constexpr double kSpotClearance = 0.25;  // 둘러볼 자리는 벽에서 이만큼
 constexpr int kMaxPushes = 2;          // 길을 막은 박스를 그리퍼로 밀어 보는 횟수
 constexpr double kBoxHeight = 0.205;  // 박스 높이 (m, 실측 20.5 cm)        // 한 물체에 옆으로 비켜 가 보는 횟수
 constexpr double kDetourStep = 0.30;  // 비켜 갈 때 옆으로 가는 거리 (m)
@@ -66,12 +70,6 @@ std::string fixed(double v, int digits = 2) {
 
 std::string xyz(const Vector3& p) { return "(" + fixed(p.x) + "," + fixed(p.y) + "," + fixed(p.z) + ")"; }
 
-srf::Json box_json(const std::array<double, 4>& b) {
-  srf::Json out = srf::Json::array();
-  for (const double v : b) out.push(static_cast<std::int64_t>(std::lround(v)));
-  return out;
-}
-
 srf::msgs::String result_json(bool ok, const std::string& category, int placed, const std::string& error) {
   srf::Json out = srf::Json::object();
   out["ok"] = ok;
@@ -88,6 +86,13 @@ Recycler::Recycler(srf::Context& context, Options options)
     : Node(context, "recycler"), options_(std::move(options)) {
   register_recycle_action_codec();  // viz-web 등 다른 프로세스가 recycle goal 을 보낸다
   move_ = std::make_unique<MoveClient>(context, srf::msgs::moveit::MOVE_ACTION);
+  nav_ = std::make_unique<srf::ActionClient<srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback,
+                                            srf::msgs::nav2::NavigateToPoseResult>>(context, srf::msgs::nav2::NAVIGATE_TO_POSE_ACTION);
+  map_subscription_ = subscribe<srf::msgs::OccupancyGrid>("map", [this](const srf::msgs::OccupancyGrid& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    map_ = m;
+    map_seen_ = true;
+  }, srf::QOS_LATCHED);
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   tracked_subscription_ = subscribe<srf::msgs::String>("objects/tracked", [this](const srf::msgs::String& m) {
     // 어느 영상까지 처리했는지만 먼저 읽는다 (전체는 look() 에서)
@@ -167,6 +172,14 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
   placed_ = 0;
   skipped_.clear();
   wrong_bins_.clear();
+  visited_spots_.clear();
+  start_.reset();
+  try {  // 출발 자리 (지도) — 다 끝나면 돌아온다
+    const auto t = tf_buffer_.lookup_transform("map", "base_link").transform;
+    start_ = std::array<double, 3>{t.translation.x, t.translation.y, srf::tfmath::yaw_of(t.rotation)};
+    visited_spots_.push_back(srf::msgs::Point{t.translation.x, t.translation.y, 0.0});
+  } catch (const std::exception&) {
+  }
   publish_status("running");
   logger().info("Recycler: 시작 %s (%s)", category_.c_str(), goal_id_.c_str());
 
@@ -233,7 +246,17 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
   locked_track_ = 0;
   const bool stopped = stopping();
   std::string tail_error;
-  if (!stopped) (void)move_joints(kSearchPose, -1.0, tail_error);
+  if (!stopped) {
+    // 복귀: 팔을 접고 출발 자리로
+    (void)move_joints(kSearchPose, -1.0, tail_error);
+    if (start_) {
+      set_phase("return", "출발 자리로 돌아간다");
+      if (!navigate_to((*start_)[0], (*start_)[1], (*start_)[2], tail_error) && !stopping()) {
+        logger().warn("Recycler: 복귀 실패: %s", tail_error.c_str());
+      }
+    }
+    (void)move_preset("stow", tail_error);
+  }
   handle_ = nullptr;
   running_.store(false);
   if (stopped) {
@@ -245,66 +268,178 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
   return result_json(ok, category_, placed_, ok ? std::string{} : error);
 }
 
-// 서치: 팔을 들고 고개를 좌우로, 몸을 60° 씩 돌려 한 바퀴. 없으면 조금 나아가 다시 (최대 3 자리).
+// 서치: 기억(추적기가 지도 위에 기억한 것)에서 가장 가까운 그 종류를 고른다.
+//   없으면 이 자리에서 한 바퀴 둘러보고 (그동안 추적기가 기억한다) 다시 고른다.
+//   그래도 없으면 트랙 안 아직 안 둘러본 자리로 (Nav2) 가서 반복. 다 둘러봐도 없으면 nullopt (물체: error 비움 = 더 없다).
+//   고른 것을 화면 안으로 가져와 (몸을 돌리고, 멀면 앞 0.5 m 까지 Nav2) 지금 보이는 검출로 돌려준다.
 std::optional<Detection> Recycler::search(const std::string& what, Look& view, std::string& error) {
   error.clear();
   const bool bin = what == "bin";
-  const auto skip = [&](const Detection& d) {
-    // 자리를 알면: 넘긴 물체·회수통 안 (물체) / 틀린 회수통 (회수통) 은 뺀다
-    if (!d.base) return false;
+  bool looked_here = false;
+  while (!stopping()) {
+    if (auto target = recall(what)) {
+      set_phase(bin ? "bin_found" : "found", target->category + "/" + target->label + " 기억 #" + std::to_string(target->track) + " " +
+                                                 xyz(*target->base));
+      if (auto seen = bring_into_view(*target, what, view, error)) return seen;
+      if (stopping()) return std::nullopt;
+      // 가 봤는데 안 보인다: 그 자리는 넘긴다 (추적기도 곧 잊는다)
+      if (const auto odom = to_odom(*target->base)) (bin ? wrong_bins_ : skipped_).push_back(*odom);
+      continue;
+    }
+    if (!looked_here) {
+      set_phase(bin ? "bin_search" : "search", "이 자리에서 한 바퀴 둘러본다");
+      if (!look_around(error)) return std::nullopt;
+      looked_here = true;
+      continue;
+    }
+    const auto spot = next_spot();
+    if (!spot) {
+      if (bin) error = "트랙을 다 둘러봤는데 맞는 회수통이 없다";
+      return std::nullopt;
+    }
+    set_phase(bin ? "bin_search" : "search", "안 둘러본 자리로 " + fixed(spot->x) + "," + fixed(spot->y));
+    std::string ignore;
+    if (!navigate_to(spot->x, spot->y, std::nullopt, ignore) && stopping()) return std::nullopt;
+    looked_here = false;
+  }
+  return std::nullopt;
+}
+
+// 기억: 추적기의 모든 추적 물체 (화면 밖 것도) 중 그 종류에서 가장 가까운 것. 넘긴 것·회수통 안의 것·틀린 회수통은 뺀다.
+std::optional<Detection> Recycler::recall(const std::string& what) {
+  std::string text;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    text = tracked_;
+  }
+  const auto json = srf::Json::parse(text);
+  if (!json) return std::nullopt;
+  const bool bin = what == "bin";
+  std::optional<Detection> best;
+  double best_score = 1e18;
+  for (const auto& t : (*json)["tracks"].as_array()) {
+    if (t["category"].as_string() != what) continue;
+    const auto& b = t["base"].as_array();
+    if (b.size() != 3 || t["hits"].as_int(0) < 2) continue;  // 한 번 스친 것은 믿지 않는다
+    Detection d;
+    d.category = what;
+    d.label = t["label"].as_string();
+    d.track = static_cast<int>(t["id"].as_int());
+    d.base = Vector3{b[0].as_double(), b[1].as_double(), b[2].as_double()};
+    const auto& size = t["size"].as_array();
+    if (size.size() == 2) d.size = {size[0].as_double(), size[1].as_double()};
     const auto odom = to_odom(*d.base);
-    if (!odom) return false;
-    if (bin) return near_known(wrong_bins_, *odom, kBinRadius);
-    return near_known(skipped_, *odom, kSkipRadius) || near_known(bins_, *odom, kBinRadius);
-  };
-  for (int spot = 0; spot < 3; ++spot) {
-    for (int heading = 0; heading < 6; ++heading) {
-      for (const double pan : kSearchPans) {
-        Joints pose = kSearchPose;
-        pose[0] = pan;
-        if (!move_joints(pose, bin ? -1.0 : kGripOpen, error, 1.5)) return std::nullopt;
-        if (!wait(0.3)) return std::nullopt;
-        auto seen = look(error);
-        if (!seen) return std::nullopt;
-        view = std::move(*seen);
-        for (const auto& b : view.seen.objects) {  // 본 회수통은 기억한다 (그 안의 물체는 대상이 아니다)
-          if (b.category != "bin") continue;
-          if (b.base) {
-            if (const auto odom = to_odom(*b.base); odom && !near_known(bins_, *odom, kBinRadius)) bins_.push_back(*odom);
-          }
-        }
-        // 서치는 이번 영상에서 실제로 검출된 것만 (추적기가 예측만 하는 것은 고르지 않는다)
-        const auto skip_or_predicted = [&](const Detection& d) { return !d.detected || skip(d); };
-        const auto found = bin ? recycler::pick_bin(view.seen.objects, category_, skip_or_predicted)
-                               : recycler::largest(view.seen.objects, what, skip_or_predicted);
-        if (found) {
-          set_phase(bin ? "bin_found" : "found", found->category + "/" + found->label + " bbox " + box_json(found->bbox).dump());
-          return found;
-        }
-        if (stopping()) return std::nullopt;
-      }
-      if (!move_base(0.0, 60.0, false, error)) {
-        // 벽·상자 옆이라 돌 수 없다 (충돌 감시가 막는다): 조금 물러나 반대로 돌아 본다. 그래도 안 되면 이 방향은 건너뛴다
-        if (stopping()) return std::nullopt;
-        set_phase(bin ? "bin_search" : "search", "회전이 막혔다 → 물러나 반대로");
-        std::string ignore;
-        (void)move_base(-0.15, 0.0, true, ignore);
-        if (!move_base(0.0, -60.0, false, ignore) && stopping()) return std::nullopt;
-        error.clear();
+    if (!odom) continue;
+    if (bin ? near_known(wrong_bins_, *odom, kBinRadius) : (near_known(skipped_, *odom, kSkipRadius) || near_known(bins_, *odom, kBinRadius))) continue;
+    // 회수통은 바라는 종류 표지가 붙은 것을 먼저 (거리에 1 m 를 얹어 뒤로)
+    const double score = std::hypot(d.base->x, d.base->y) + (bin && d.label != category_ ? 1.0 : 0.0);
+    if (score < best_score) {
+      best_score = score;
+      best = d;
+    }
+  }
+  return best;
+}
+
+// 기억한 물체를 화면 안으로: 몸을 그쪽으로 돌리고, 멀면 (kFarRange) 앞 kNearStandoff 까지 Nav2. 그 뒤 지금 보이는 검출로.
+std::optional<Detection> Recycler::bring_into_view(const Detection& target, const std::string& what, Look& view, std::string& error) {
+  const auto goal = to_odom(*target.base);
+  if (!goal) return std::nullopt;
+  const double distance = std::hypot(target.base->x, target.base->y);
+  if (distance > kFarRange) {
+    set_phase(what == "bin" ? "bin_approach" : "approach", "멀다 → 앞 " + fixed(kNearStandoff) + " m 까지 Nav2");
+    if (!navigate_near(*target.base, kNearStandoff, error)) {
+      if (stopping()) return std::nullopt;
+      error.clear();  // 못 가도 여기서 보이면 된다
+    }
+  }
+  const auto here = to_base(*goal);
+  if (!here) return std::nullopt;
+  std::string ignore;
+  (void)move_base(0.0, std::atan2(here->y, here->x + kArmYawX) / kDeg, false, ignore);
+  if (!move_joints(kSearchPose, what == "bin" ? -1.0 : kGripOpen, error, 1.5)) return std::nullopt;
+  for (int tilt = 0; tilt < 3; ++tilt) {  // 가까우면 고개를 숙여 본다
+    auto seen = look(error);
+    if (!seen) return std::nullopt;
+    view = std::move(*seen);
+    const auto again = to_base(*goal);
+    std::optional<Detection> found;
+    for (const auto& d : view.seen.objects) {  // 같은 추적 번호, 아니면 기억한 자리에서 25 cm 안 그 종류
+      if (d.category != what || !d.base || !again) continue;
+      const double dist = std::hypot(d.base->x - again->x, d.base->y - again->y);
+      if (d.track == target.track || dist < 0.25) {
+        if (!found || dist < std::hypot(found->base->x - again->x, found->base->y - again->y)) found = d;
       }
     }
-    set_phase(bin ? "bin_search" : "search", "여기서는 없다 → 앞으로 0.5 m");
-    if (!move_base(0.5, 0.0, false, error)) {
-      // 앞이 막혔다 → 돌아서 다른 쪽으로 (실패로 보지 않는다)
-      error.clear();
-      if (!move_base(0.0, 120.0, false, error)) {
-        if (stopping()) return std::nullopt;
-        error.clear();  // 돌 수도 없다: 이 자리에서 한 번 더 둘러본다
+    if (found) return found;
+    Joints pose = joints();
+    pose[3] = std::min(kTiltMax, pose[3] + 0.45);
+    if (!move_joints(pose, -1.0, error, 1.5)) return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+// 한 바퀴 둘러보기: 팔을 들고 제자리에서 천천히 돈다 (120° 씩 세 번). 그동안 추적기가 본 것을 기억한다.
+bool Recycler::look_around(std::string& error) {
+  if (!move_joints(kSearchPose, kGripOpen, error, 1.5)) return false;
+  for (int k = 0; k < 3; ++k) {
+    std::string ignore;
+    if (!move_base(0.0, 120.0, false, ignore, kLookAroundSpeed)) {
+      if (stopping()) return false;
+      (void)move_base(-0.15, 0.0, true, ignore);  // 벽 옆이라 못 돈다: 조금 물러나 다시
+      (void)move_base(0.0, 120.0, false, ignore, kLookAroundSpeed);
+    }
+    if (!wait(0.3)) return false;
+  }
+  return true;
+}
+
+// 둘러볼 자리: 지도 빈 곳을 kSpotSpacing 간격 격자로 (벽에서 kSpotClearance 떨어진 곳). 아직 안 간 곳 중 가장 가까운 곳
+std::optional<srf::msgs::Point> Recycler::next_spot() {
+  srf::msgs::OccupancyGrid map;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!map_seen_) return std::nullopt;
+    map = map_;
+  }
+  srf::msgs::Transform map_from_base;
+  try {
+    map_from_base = tf_buffer_.lookup_transform("map", "base_link").transform;
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+  const double res = map.info.resolution;
+  const int w = static_cast<int>(map.info.width), h = static_cast<int>(map.info.height);
+  const int reach = static_cast<int>(std::ceil(kSpotClearance / res));
+  const auto free_around = [&](int cx, int cy) {
+    for (int dy = -reach; dy <= reach; ++dy) {
+      for (int dx = -reach; dx <= reach; ++dx) {
+        const int x = cx + dx, y = cy + dy;
+        if (x < 0 || y < 0 || x >= w || y >= h) return false;
+        const int v = map.data[static_cast<std::size_t>(y * w + x)];
+        if (v < 0 || v > 50) return false;
+      }
+    }
+    return true;
+  };
+  std::optional<srf::msgs::Point> best;
+  double best_distance = 1e18;
+  const double ox = map.info.origin.position.x, oy = map.info.origin.position.y;
+  for (double y = oy + kSpotSpacing / 2; y < oy + h * res; y += kSpotSpacing) {
+    for (double x = ox + kSpotSpacing / 2; x < ox + w * res; x += kSpotSpacing) {
+      if (!free_around(static_cast<int>((x - ox) / res), static_cast<int>((y - oy) / res))) continue;
+      bool visited = false;
+      for (const auto& v : visited_spots_) visited = visited || std::hypot(v.x - x, v.y - y) < kSpotSpacing * 0.6;
+      if (visited) continue;
+      const double distance = std::hypot(x - map_from_base.translation.x, y - map_from_base.translation.y);
+      if (distance < best_distance) {
+        best_distance = distance;
+        best = srf::msgs::Point{x, y, 0.0};
       }
     }
   }
-  if (bin) error = "회수통을 찾지 못했다";
-  return std::nullopt;  // 물체: error 비움 = 더 없다
+  if (best) visited_spots_.push_back(*best);
+  return best;
 }
 
 // lock on: 팔 고개(joint1·joint4)로 bbox 를 화면 중앙에. 같은 종류 중 직전 자리에 가장 가까운 것을 이어 본다.
@@ -413,6 +548,71 @@ bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std:
     target = *found;
     where = *target.base;
   }
+}
+
+// 물체(base_link) 앞 standoff 만큼 떨어진 자리로 Nav2, 물체 쪽을 보고 선다 (벽을 돌아간다)
+bool Recycler::navigate_near(const Vector3& target, double standoff, std::string& error) {
+  srf::msgs::TransformStamped map_from_base;
+  try {
+    map_from_base = tf_buffer_.lookup_transform("map", "base_link");
+  } catch (const std::exception& e) {
+    error = std::string("Nav2: map TF 없음: ") + e.what();
+    return false;
+  }
+  const auto& t = map_from_base.transform;
+  const auto p = srf::tfmath::apply(t, target);
+  const double heading = std::atan2(p.y - t.translation.y, p.x - t.translation.x);
+  return navigate_to(p.x - standoff * std::cos(heading), p.y - standoff * std::sin(heading), heading, error);
+}
+
+// 지도 좌표 (x, y) 로 Nav2. yaw 가 없으면 가는 방향으로 선다
+bool Recycler::navigate_to(double x, double y, std::optional<double> yaw, std::string& error) {
+  double heading = 0.0;
+  if (yaw) {
+    heading = *yaw;
+  } else {
+    try {
+      const auto t = tf_buffer_.lookup_transform("map", "base_link").transform;
+      heading = std::atan2(y - t.translation.y, x - t.translation.x);
+    } catch (const std::exception& e) {
+      error = std::string("Nav2: map TF 없음: ") + e.what();
+      return false;
+    }
+  }
+  srf::msgs::nav2::NavigateToPoseGoal goal;
+  goal.pose.header.frame_id = "map";
+  goal.pose.header.stamp = now();
+  goal.pose.pose.position = srf::msgs::Point{x, y, 0.0};
+  goal.pose.pose.orientation = srf::tfmath::from_yaw(heading);
+  std::shared_ptr<srf::ClientGoalHandle<srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback,
+                                        srf::msgs::nav2::NavigateToPoseResult>> handle;
+  try {
+    handle = nav_->send_goal(goal);
+  } catch (const std::exception& e) {
+    error = std::string("Nav2 없음: ") + e.what();
+    return false;
+  }
+  const double started = now();
+  srf::ActionResult result{srf::GoalStatus::Accepted, {}};
+  while (true) {
+    result = handle->result(0.05);
+    if (result.status != srf::GoalStatus::Accepted) break;
+    if (stopping() || now() - started > 60.0) {
+      try {
+        (void)handle->cancel();
+      } catch (const std::exception&) {
+      }
+      if (!stopping()) error = "Nav2: 60 s 안에 못 갔다";
+      else error = "중지";
+      return false;
+    }
+  }
+  const auto* r = std::any_cast<srf::msgs::nav2::NavigateToPoseResult>(&result.result);
+  if (result.status != srf::GoalStatus::Succeeded) {
+    error = "Nav2 실패" + (r != nullptr && !r->error_msg.empty() ? ": " + r->error_msg : std::string{});
+    return false;
+  }
+  return true;
 }
 
 // 박스(분리수거 대상 아닌 골판지 상자)를 그리퍼로 옆으로 쓸어 민다: 그리퍼를 닫고 박스 옆으로 내려가 박스 높이 중간에서
@@ -958,12 +1158,32 @@ bool Recycler::move_pose(const Vector3& tcp, const std::vector<double>& pitches_
   return false;
 }
 
+bool Recycler::move_preset(const std::string& preset, std::string& error) {
+  srf::msgs::moveit::MoveGroupGoal request;
+  request.preset = preset;
+  auto handle = move_->send_goal(request);
+  srf::ActionResult result{srf::GoalStatus::Accepted, {}};
+  while ((result = handle->result(0.05)).status == srf::GoalStatus::Accepted) {
+    if (stopping()) {
+      (void)handle->cancel();
+      error = "중지";
+      return false;
+    }
+  }
+  const auto* r = std::any_cast<srf::msgs::moveit::MoveGroupResult>(&result.result);
+  if (result.status != srf::GoalStatus::Succeeded || r == nullptr || r->error_code != srf::msgs::moveit::MoveGroupResult::NONE) {
+    error = "팔 " + preset + ": " + (r != nullptr ? r->error_msg : std::string("MoveIt 실패"));
+    return false;
+  }
+  return true;
+}
+
 bool Recycler::grip(double width, std::string& error) { return move_joints(joints(), width, error, 1.5); }
 
 // 직진(meters, - = 뒤로) 또는 제자리 회전(degrees, + = 왼쪽). odom 으로 잰다.
 //   close_range: 물체·회수통 바로 앞 → cmd_vel_recycle (충돌 감시가 닿으려는 대상을 막지 않게) + 아주 느리게, 라이다 앞 10 cm 면 멈춘다
 //   아니면 cmd_vel_nav (충돌 감시를 받는다)
-bool Recycler::move_base(double meters, double degrees, bool close_range, std::string& error) {
+bool Recycler::move_base(double meters, double degrees, bool close_range, std::string& error, double turn_speed) {
   const bool turn = meters == 0.0;
   const std::string topic = close_range ? "cmd_vel_recycle" : "cmd_vel_nav";
   srf::msgs::Transform start;
@@ -977,7 +1197,7 @@ bool Recycler::move_base(double meters, double degrees, bool close_range, std::s
   const double goal = turn ? std::abs(degrees) * kDeg : std::abs(meters);
   const double sign = (turn ? degrees : meters) >= 0.0 ? 1.0 : -1.0;
   const double max_linear = close_range ? 0.05 : 0.12;
-  const double max_angular = close_range ? 0.3 : 0.6;
+  const double max_angular = turn_speed > 0.0 ? turn_speed : close_range ? 0.3 : 0.6;
   const double started = now();
   double progressed_at = started, best = 0.0;
   while (true) {

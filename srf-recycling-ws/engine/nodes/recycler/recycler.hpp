@@ -81,7 +81,15 @@ class Recycler final : public srf::Node {
   bool move_pose(const srf::msgs::Vector3& tcp, const std::vector<double>& pitches_deg, double grip, std::string& error,
                  double speed = 1.0);
   bool grip(double width, std::string& error);
-  bool move_base(double meters, double degrees, bool close_range, std::string& error);
+  bool move_base(double meters, double degrees, bool close_range, std::string& error, double turn_speed = 0.0);
+  bool move_preset(const std::string& preset, std::string& error);  // MoveIt preset (home·stow)
+  bool navigate_to(double x, double y, std::optional<double> yaw, std::string& error);  // 지도 좌표로 Nav2
+  bool navigate_near(const srf::msgs::Vector3& target, double standoff, std::string& error);  // 물체 앞으로 Nav2
+  std::optional<recycler::Detection> recall(const std::string& what);  // 기억(추적기) 중 가장 가까운 그 종류
+  std::optional<recycler::Detection> bring_into_view(const recycler::Detection& target, const std::string& what, Look& view,
+                                                     std::string& error);
+  bool look_around(std::string& error);  // 제자리 한 바퀴 (추적기가 기억한다)
+  std::optional<srf::msgs::Point> next_spot();  // 아직 안 둘러본 지도 자리
   // 연속 추종: 새 영상마다 검출 → 팔 고개(joint1·joint4)로 화면 중앙 + 몸을 돌리고 깊이 거리만큼 전진. 집을 거리면 멈춘다
   bool servo_approach(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, std::string& error);
   bool manual_arm(bool on);  // arm_command_controller (관절 명령을 바로) ↔ joint_trajectory_controller (MoveIt)
@@ -93,6 +101,13 @@ class Recycler final : public srf::Node {
   Options options_;
   std::unique_ptr<Server> server_;
   std::unique_ptr<MoveClient> move_;
+  std::unique_ptr<srf::ActionClient<srf::msgs::nav2::NavigateToPoseGoal, srf::msgs::nav2::NavigateToPoseFeedback,
+                                    srf::msgs::nav2::NavigateToPoseResult>> nav_;
+  srf::Subscription<srf::msgs::OccupancyGrid> map_subscription_;
+  srf::msgs::OccupancyGrid map_;
+  bool map_seen_ = false;
+  std::vector<srf::msgs::Point> visited_spots_;     // 이 미션에서 둘러본 자리 (지도)
+  std::optional<std::array<double, 3>> start_;       // 출발 자리 (지도 x, y, yaw) — 다 끝나면 돌아온다
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
   srf::Subscription<srf::msgs::String> tracked_subscription_;
