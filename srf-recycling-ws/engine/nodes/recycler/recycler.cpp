@@ -2229,7 +2229,7 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   // 서 있는 것: 윗면 4 cm 아래, 단 12 cm 위로는 안 간다 (이 물품들은 10~17 cm — 뒤 회수통 깊이가 섞이면 윗면이 21 cm 로 나와 팔이 못 닿았다)
   const double height = standing ? std::min(kStandingGraspMax, std::max(where.z, top - kGraspBelowTop)) : std::max(0.03, where.z + 0.005);
   Vector3 grasp{std::min(kGraspMaxX, where.x + shift * std::cos(bearing)), where.y + shift * std::sin(bearing), height};
-  // 서 있는 것: 손목 카메라는 위에서 보아 가운데가 어긋난다 (선 캔 44 %·선 종이팩 33 % 만 쥐었다) →
+  // 서 있는 것: 손목 카메라는 위에서 보아 가운데가 어긋난다 (진실값으로 선 캔 39 %·선 종이팩 27 % 만 쥐었다) →
   //   바닥 가까이 정면을 보는 Pi 카메라로 다시 잰다: 상자 아래 끝 = 바닥에 닿은 앞쪽, 가운데 = 거기서 보는 방향으로 반지름
   if (standing) {
     if (const auto pi = refine_with_pi(target, where)) {
