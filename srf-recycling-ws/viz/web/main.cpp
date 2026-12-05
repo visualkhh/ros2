@@ -224,8 +224,9 @@ int main(int argc, char** argv) {
 
   // 코어 플러그인 + srf_recycling_ws 프로젝트 플러그인.
   srf::viz_web::VizWebPluginRegistry registry;
+  // 마커·구역 탭은 뺀다 (지도에 마커가 없다)
   srf::viz_web::register_core_web_plugins(registry,
-                                            {"slam", "navigation", "teleop", "diagnostics", "scheduler", "resources", "mapeditor"}  // 마커·구역 탭은 뺀다 (지도에 마커가 없다));
+                                            {"slam", "navigation", "teleop", "diagnostics", "scheduler", "resources", "mapeditor"});
   registry.add("opencr", "OpenCR", "/plugins/opencr.js");
   registry.add("moveit", "MoveIt", "/plugins/moveit.js");
   registry.add("rl_nav", "RL Nav", "/plugins/rl_nav.js");
