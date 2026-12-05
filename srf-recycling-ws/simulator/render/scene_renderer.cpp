@@ -449,6 +449,8 @@ std::array<float, 4> shade(const ScreenTriangle& tri, float w0, float w1, float 
   return out;
 }
 
+constexpr float kDepthOpaque = 0.6F;  // 투명 재질도 이 불투명도 이상이면 깊이를 쓴다
+
 void raster_band(const std::vector<ScreenTriangle>& tris, int y_begin, int y_end, int width, std::vector<float>& zbuf,
                  std::vector<float>& color, std::vector<std::int32_t>* ids, const ShadeContext& ctx, bool transparent) {
   for (const auto& tri : tris) {
@@ -503,6 +505,8 @@ void raster_band(const std::vector<ScreenTriangle>& tris, int y_begin, int y_end
         } else {
           const float alpha = rgba[3];
           if (ids != nullptr && alpha >= 0.25F && tri.id >= 0) (*ids)[index] = tri.id;  // 투명 물체도 보이면 번호
+          // 깊이: 거의 불투명한 곳 (페트 라벨·글씨) 은 깊이 카메라에 잡힌다 — 실제 D435 도 무늬 있는 라벨은 보고 맑은 곳은 놓친다
+          if (alpha >= kDepthOpaque) zbuf[index] = z;
           dst[0] = dst[0] * (1 - alpha) + rgba[0] * alpha;
           dst[1] = dst[1] * (1 - alpha) + rgba[1] * alpha;
           dst[2] = dst[2] * (1 - alpha) + rgba[2] * alpha;
