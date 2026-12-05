@@ -89,6 +89,11 @@ class Recycler final : public srf::Node {
   bool verify_pick(const srf::msgs::Vector3& where, std::string& error);
   bool deliver(std::string& error);  // 회수통 찾기 → 접근 → 태그 → 넣기
   bool creep_to(double stop_x, double& front);
+  bool still_holding(std::string& error);
+  void guard_turn(srf::msgs::Twist& twist) const;  // 둘레가 좁으면 제자리 돌기 대신 조금 물러난다
+  bool nudge_item(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, double diff, double length, double width, std::string& error);
+  std::optional<std::array<double, 3>> staging_pose(const srf::msgs::Vector3& front_base);  // 회수통 앞 대기 자리 (지도 x, y, yaw)  // 쥔 물체가 빠졌으면 false (dropped_)
+  bool dropped_ = false;
   std::optional<double> front_wall() const;  // 바로 정면 라이다 가운데값 (회수통 앞 벽)  // 앞 라이다 점이 stop_x 가 될 때까지 천천히 붙는다
   bool push_box(const recycler::Detection& box, double side, bool holding, std::string& error);
 

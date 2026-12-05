@@ -295,7 +295,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"scan.topic", std::string("scan")},
           {"obstacle_max_range", 2.5},
           {"raytrace_max_range", 3.0},
-          {"robot_radius", 0.11},
+          // 라이다로 본 박스·사람은 몸 실제 반경(0.14 m + 여유)으로 피한다 — 0.11 이면 박스를 스쳐 감점. 벽(지도)은 전역 costmap 의 0.11 그대로 (좁은 통로)
+          {"robot_radius", 0.15},
           {"inflation_radius", 0.12},
           {"cost_scaling_factor", 15.0}});
 
