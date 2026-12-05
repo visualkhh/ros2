@@ -682,7 +682,7 @@ std::string RecyclingWorld::truth_json(double time) const {
   out << "],\"robot\":" << robot_json << ",\"summary\":{\"total\":" << items().size() << ",\"correct\":" << correct << ",\"wrong\":" << wrong
       << ",\"dropped\":" << dropped << ",\"held\":" << held << ",\"remaining\":" << remaining << "}";
   // 바구니 채움 (VLM·규칙 정책이 쓴다)
-  out << "],\"bins\":[";
+  out << ",\"bins\":[";
   bool first_bin = true;
   for (const auto& status : bin_status()) {
     out << (first_bin ? "" : ",") << "{\"bin\":\"" << category_name(status.category) << "\",\"count\":" << status.count
