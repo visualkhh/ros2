@@ -228,7 +228,7 @@ SRF_TEST(recycling_can_is_coca_cola_250ml_from_photo_texture) {
   using srf_recycling_ws::sim::textures::get;
   // 실제 제품 사진에서 펼친 텍스처 (없으면 8x8 분홍으로 떨어진다)
   const auto wrap = get("photo/coca-cola-250ml/can_wrap");
-  // 제품 사진은 상표권 때문에 저장소에 없다 (simulator/assets/README.md) — 없으면 텍스처 검사만 건너뛴다
+  // 사진 텍스처가 없는 PC (분홍 8x8) 면 텍스처 검사만 건너뛴다
   if (wrap->width > 8) {
     CHECK_EQ(1024, wrap->width);
     CHECK(wrap->height > 400);
@@ -258,7 +258,7 @@ SRF_TEST(recycling_can_is_coca_cola_250ml_from_photo_texture) {
 SRF_TEST(recycling_paper_milk_pack_is_emong_190ml_from_photo_textures) {
   using srf_recycling_ws::sim::textures::get;
   // 두 제품 모두 면마다 다른 그림 (사진에서 펼친 텍스처, 없으면 8x8 분홍) — 앞·뒤는 가로 50 mm, 옆은 세로 37 mm
-  // 제품 사진은 상표권 때문에 저장소에 없다 (simulator/assets/README.md) — 없으면 텍스처 검사만 건너뛴다
+  // 사진 텍스처가 없는 PC (분홍 8x8) 면 텍스처 검사만 건너뛴다
   if (get("photo/namyang-chocoemong-190ml/front")->width > 8) {
     for (const char* product : {"namyang-chocoemong-190ml", "namyang-malchaemong-190ml"}) {
       for (const char* face : {"front", "back"}) CHECK_EQ(250, get(std::string("photo/") + product + "/" + face)->width);

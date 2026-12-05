@@ -79,10 +79,10 @@ def main():
     ):
         f = crop(f"{folder}/orig_front.jpg", front)
         s = crop(f"{folder}/orig_side.jpg", side)
-        save(f, f"{folder}/front.png", (400, 880))
-        save(f, f"{folder}/back.png", (400, 880))
-        save(s, f"{folder}/right.png", (296, 880))
-        save(s, f"{folder}/left.png", (296, 880))
+        save(f, f"{folder}/front.png", (250, 550))
+        save(f, f"{folder}/back.png", (250, 550))
+        save(s, f"{folder}/right.png", (185, 550))
+        save(s, f"{folder}/left.png", (185, 550))
     # 바닥 카펫 (반복 무늬): 가운데 정사각
     save(crop("carpet-floor/orig.jpg", (0.10, 0.25, 0.90, 0.85)), "carpet-floor/floor.png", (512, 512))
     # 아크릴 벽 패널
