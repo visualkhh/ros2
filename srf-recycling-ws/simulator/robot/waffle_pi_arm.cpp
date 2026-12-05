@@ -110,7 +110,8 @@ void WafflePiArm::attach_physics(srf::simulator::Physics& physics) {
     std::fprintf(stderr, "[waffle_pi_arm] URDF 에 base_footprint 가 없다\n");
     return;
   }
-  mjs_addFreeJoint(base);
+  // 자유 관절에는 이름을 붙인다 — 다시 컴파일할 때 상태를 관절 이름으로 옮긴다 (이름이 없으면 원점으로 돌아가 겹쳐 튄다)
+  mjs_setString(mjs_addFreeJoint(base)->name, "base_footprint_free");
   if (mjsBody* base_link = mjs_findBody(robot_spec_, "base_link")) {
     base_link->ipos[0] = -0.064;
     base_link->ipos[1] = 0.0;

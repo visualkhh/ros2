@@ -110,7 +110,7 @@ void RecyclableItem::add_body(srf::simulator::Physics& physics) const {
   mjSpec* spec = physics.spec();
   mjsBody* b = mjs_addBody(physics.world_body(), nullptr);
   mjs_setString(b->name, body.c_str());
-  mjs_addFreeJoint(b);
+  mjs_setString(mjs_addFreeJoint(b)->name, (body + "_free").c_str());  // 이름이 있어야 다시 컴파일할 때 자세가 옮겨진다
   // 무게: 빈 통 (알루미늄 캔 15 g · PET 20 g · 종이팩 10 g) + 든 액체 (물 1 g/cm³). 관성은 같은 무게의 원기둥
   const double shell = category == Category::Can ? 0.015 : category == Category::Pet ? 0.020 : 0.010;
   const double liquid = fill * kPi * fill_radius * fill_radius * fill_length * 1000.0;
@@ -451,7 +451,7 @@ void RecyclingWorld::rebuild_obstacle_walls() {
     o.body = "box" + std::to_string(next_box_serial_++);
     mjsBody* b = mjs_addBody(physics.world_body(), nullptr);
     mjs_setString(b->name, o.body.c_str());
-    mjs_addFreeJoint(b);
+    mjs_setString(mjs_addFreeJoint(b)->name, (o.body + "_free").c_str());
     mjsGeom* g = mjs_addGeom(b, nullptr);
     g->type = mjGEOM_BOX;
     g->size[0] = o.half_w();

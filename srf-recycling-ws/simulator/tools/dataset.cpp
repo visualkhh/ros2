@@ -25,6 +25,7 @@
 #include "render/scene_renderer.hpp"
 #include "srf/nodes/map/map_marker.hpp"
 #include "srf/util/args.hpp"
+#include "robot/arm_ik.hpp"
 #include "world/recycling_world.hpp"
 
 using namespace srf_recycling_ws::sim;
@@ -178,10 +179,17 @@ int main(int argc, char** argv) {
     const auto& L = world.layout();
     srf::msgs::Pose2D robot;
     bool placed = false;
+    // 가까이 (35 %): recycler 가 집으러 다가간 뒤의 시점 — 물품 하나에서 0.16~0.35 m, 그쪽을 보고 팔은 그 물품으로 (아래 arm)
+    const RecyclableItem* close_target = !items.empty() && u(rng) < 0.35 ? items[rng() % items.size()] : nullptr;
     for (int attempt = 0; attempt < 200 && !placed; ++attempt) {
       // 트랙 안 여러 곳: 물품을 보는 자리(45 %) · 회수통 앞(15 %) · 트랙 안 아무 데 아무 방향(40 %)
       const double v = u(rng);
-      if (v < 0.15) {  // 회수통 앞 0.35~0.9 m, 회수통 쪽을 본다 (±30°)
+      if (close_target != nullptr) {
+        const double azimuth = u(rng) * 2 * kPi, distance = 0.16 + u(rng) * 0.19;
+        robot.x = close_target->pose.x - distance * std::cos(azimuth);
+        robot.y = close_target->pose.y - distance * std::sin(azimuth);
+        robot.theta = azimuth + (u(rng) - 0.5) * 0.6;
+      } else if (v < 0.15) {  // 회수통 앞 0.35~0.9 m, 회수통 쪽을 본다 (±30°)
         const auto& bin = L.bins[rng() % L.bins.size()];
         const double azimuth = kPi + (u(rng) - 0.5) * 1.4;  // 회수통 입구(서쪽) 쪽에서
         const double distance = 0.35 + u(rng) * 0.55;
@@ -200,8 +208,9 @@ int main(int argc, char** argv) {
         robot = {L.robot_start.x + (u(rng) - 0.5) * 0.3, L.robot_start.y + (u(rng) - 0.5) * 0.3, u(rng) * 2 * kPi};
       }
       placed = L.wall_clearance(robot.x, robot.y) > 0.20;  // 로봇 몸이 벽·기둥에 닿지 않는 자리
-      for (const auto* item : items) {
-        placed = placed && std::hypot(item->pose.x - robot.x, item->pose.y - robot.y) > item->radius + 0.2;
+      for (const auto* item : items) {  // 다가간 물품은 로봇 몸 바로 앞까지 (몸 반폭 0.13 + 물품 반지름)
+        const double keep = item == close_target ? 0.13 + item->diameter / 2 : item->radius + 0.2;
+        placed = placed && std::hypot(item->pose.x - robot.x, item->pose.y - robot.y) > keep;
       }
       for (const auto& bin : L.bins) {
         placed = placed && std::hypot(bin.x - robot.x, bin.y - robot.y) > 0.35;
@@ -213,6 +222,26 @@ int main(int argc, char** argv) {
     if (!placed) continue;
     auto arm = arm_presets[static_cast<std::size_t>(rng() % arm_presets.size())];
     for (int j = 0; j < 4; ++j) arm[static_cast<std::size_t>(j)] += (u(rng) - 0.5) * 0.5;  // D435 시점이 팔 자세로 크게 달라진다 (±0.25 rad)
+    if (close_target != nullptr) {
+      // 다가간 물품으로 팔을: 바로 위에서 내려다봄 (정렬·집기 직전) · 옆에서 수평으로 쥐러 감 (서 있는 것) · 고개를 숙여 봄 (lock on 끝)
+      const double c = std::cos(robot.theta), s = std::sin(robot.theta);
+      const double dx = close_target->pose.x - robot.x, dy = close_target->pose.y - robot.y;
+      const double lx = c * dx + s * dy, ly = -s * dx + c * dy;  // 물품 (로봇 기준)
+      const double kind = u(rng);
+      std::optional<std::array<double, 4>> q;
+      for (int attempt = 0; attempt < 20 && !q; ++attempt) {
+        if (kind < 0.45) {  // 위에서: 물품 위 8~22 cm, 손목 50~85°
+          q = arm_ik(lx + (u(rng) - 0.5) * 0.06, ly + (u(rng) - 0.5) * 0.06, close_target->z + 0.08 + u(rng) * 0.14, 0.87 + u(rng) * 0.61);
+        } else if (kind < 0.75) {  // 옆에서: 물품 앞 3~12 cm, 높이 3~12 cm, 손목 0~40°
+          const double back = 0.03 + u(rng) * 0.09, bearing = std::atan2(ly, lx + 0.080);
+          q = arm_ik(lx - back * std::cos(bearing), ly - back * std::sin(bearing), 0.03 + u(rng) * 0.09, u(rng) * 0.7);
+        } else {  // 고개를 숙여: 찾기 자세에서 물품 쪽으로
+          q = std::array<double, 4>{std::atan2(ly, lx + 0.080) + (u(rng) - 0.5) * 0.3, -1.0 + (u(rng) - 0.5) * 0.3, 0.3 + (u(rng) - 0.5) * 0.3,
+                                    1.0 + u(rng) * 0.9};
+        }
+      }
+      if (q) arm = {(*q)[0], (*q)[1], (*q)[2], (*q)[3], u(rng) < 0.7 ? 0.019 : u(rng) * 0.019};
+    }
     const std::map<std::string, double> joints{{"joint1", arm[0]}, {"joint2", arm[1]}, {"joint3", arm[2]},
                                                {"joint4", arm[3]}, {"gripper_left_joint", arm[4]},
                                                {"gripper_right_joint", arm[4]}};

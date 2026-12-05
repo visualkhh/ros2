@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -131,7 +132,7 @@ class Recycler final : public srf::Node {
   bool color_seen_ = false, depth_seen_ = false;
   Joints joints_{};
   bool joints_seen_ = false;
-  double gripper_ = -1.0;  // gripper_left_joint (m) — 쥔 물체가 있으면 그 폭에서 멈춘다, 없으면 0 까지 닫힌다
+  double gripper_ = std::numeric_limits<double>::quiet_NaN();  // gripper_left_joint (m, 아직 못 받았으면 NaN) — 쥔 물체가 있으면 그 폭에서 멈춘다, 없으면 끝까지 닫힌다
   srf::msgs::LaserScan scan_;
   bool scan_seen_ = false;
   srf::msgs::OccupancyGrid map_;
@@ -148,7 +149,6 @@ class Recycler final : public srf::Node {
   std::string category_;
   std::string goal_id_;
   int placed_ = 0;
-  std::optional<srf::msgs::Vector3> cap_;  // 누운 페트의 뚜껑 자리 (base_link) — 있으면 몸통 대신 뚜껑을 쥔다 (정렬이 필요 없다)
   int attempt_ = 1;  // 지금 물체를 몇 번째 해 보나 — 2 부터는 같은 방법을 그대로 되풀이하지 않고 조건을 조금씩 바꾼다
   std::mt19937 rng_;
   bool blocked_ = false;                        // 마지막 추종 접근이 앞이 막혀 멈췄나

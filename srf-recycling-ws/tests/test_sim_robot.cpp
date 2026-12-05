@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <vector>
 
+#include "robot/arm_ik.hpp"
 #include "robot/waffle_pi_arm.hpp"
 #include "world/recycling_world.hpp"
 
@@ -43,25 +44,13 @@ struct Scene1 {
   void arm(const std::array<double, 5>& q) { robot->set_controller_arm_target(q); }
 };
 
-// OpenMANIPULATOR-X 기하 (URDF): 로봇 기준 점 (x, y, z) 에 그리퍼 끝(end_effector)을 둔다.
-//   손목을 아래로 숙인 각(pitch)은 크게부터 해 보고 관절 기계 범위 안인 첫 해 (recycler 가 MoveIt 에 여러 pitch 를 주는 것과 같다)
+// 그리퍼 끝을 (x, y, z) 에: 손목을 크게 숙인 각부터 해 보고 관절 범위 안인 첫 해 (recycler 가 MoveIt 에 여러 pitch 를 주는 것과 같다)
+double g_max_pitch = 1.5;  // 손목을 이 각도부터 숙여 본다 (시험마다 바꾼다)
 std::array<double, 5> reach(double x, double y, double z, double grip) {
-  const double q1 = std::atan2(y, x + 0.080);  // joint1 축: base_footprint 에서 x -0.080
-  const double X = std::hypot(y, x + 0.080), Z = z - 0.1775;  // joint2 기준
-  // 평면 2링크 + 손목: 높이각 α = e0 - q2 (link2, 길이 a), β = -(q2 + q3) (link3, b), 손끝 -pitch (link4+끝, c)
-  const double a = std::hypot(0.024, 0.128), e0 = std::atan2(0.128, 0.024), b = 0.124, c = 0.126;
-  constexpr double kPi = 3.14159265358979323846;
-  for (double pitch = 1.5; pitch > 0.0; pitch -= 0.05) {
-    const double wx = X - c * std::cos(pitch), wz = Z + c * std::sin(pitch);
-    const double cosine = (wx * wx + wz * wz - a * a - b * b) / (2 * a * b);
-    if (std::abs(cosine) > 1.0) continue;
-    const double gamma = std::acos(cosine);  // α - β (팔꿈치 위)
-    const double alpha = std::atan2(wz, wx) + std::atan2(b * std::sin(gamma), a + b * std::cos(gamma));
-    const double q2 = e0 - alpha, q3 = gamma - e0, q4 = pitch - q2 - q3;
-    if (q2 < -kPi * 0.57 || q2 > kPi * 0.5 || q3 < -kPi * 0.3 || q3 > kPi * 0.44 || q4 < -kPi * 0.57 || q4 > kPi * 0.65) continue;
-    return {q1, q2, q3, q4, grip};
+  for (double pitch = g_max_pitch; pitch > 0.0; pitch -= 0.05) {
+    if (const auto q = srf_recycling_ws::sim::arm_ik(x, y, z, pitch)) return {(*q)[0], (*q)[1], (*q)[2], (*q)[3], grip};
   }
-  return {q1, 0.0, 0.0, 0.0, grip};  // 닿지 않는다
+  return {std::atan2(y, x + 0.080), 0.0, 0.0, 0.0, grip};  // 닿지 않는다
 }
 
 constexpr double kOpen = 0.019, kClosed = -0.010;
@@ -173,3 +162,14 @@ SRF_TEST(sim_robot_pushes_box_and_counts_one_collision) {
   CHECK_EQ(1, s.world.obstacle_collisions());
 }
 
+
+SRF_TEST(sim_robot_debug_pitch) {
+  if (!std::getenv("SIM_DEBUG")) return;
+  for (const double pitch : {1.5, 1.22, 1.05, 0.87}) {
+    Scene1 s;
+    g_max_pitch = pitch;
+    const bool ok = pick(s, Category::Can, true, 0.0, 0.22, 0.0, 0.035);
+    std::fprintf(stderr, "DEBUG 손목 %.0f° → %s\n", pitch * 57.3, ok ? "들림" : "못 듦");
+  }
+  g_max_pitch = 1.5;
+}

@@ -1,5 +1,7 @@
 // 재활용 월드: 시드 재현, 장면 규칙, 배치, 판정(수거함·낙하), 카메라 렌더.
+#include <array>
 #include <set>
+#include <vector>
 #include <cmath>
 #include <string>
 
@@ -362,7 +364,7 @@ SRF_TEST(recycling_hand_lift_and_rotate) {
   const int index = static_cast<int>(world.obstacles().size()) - 1;
   CHECK(world.rotate_obstacle(index, 0.7));  // 박스도 아무 각도로
   world.step(0.01);
-  CHECK_NEAR(0.7, world.obstacles().back().yaw, 1e-3);
+  CHECK_NEAR(0.7, world.obstacles().back().yaw, 0.02);  // 바닥에 내려앉으며 조금 돈다
   CHECK(!world.rotate_obstacle(99, 0.0));
 }
 
@@ -389,3 +391,25 @@ SRF_TEST(recycling_hand_tip_item) {
   CHECK(checked > 0);
 }
 
+
+// 물리 모델을 다시 컴파일해도 (물품을 더하고 뺌) 있던 물품·박스는 제자리에 있다 — 자유 관절 이름으로 자세를 옮긴다
+SRF_TEST(recycling_physics_recompile_keeps_bodies_in_place) {
+  RecyclingWorld world;
+  SceneConfig config{Scene::Normal, std::nullopt, 5, 7};
+  config.obstacles = 2;
+  world.randomize(config);
+  for (int i = 0; i < 50; ++i) world.step(0.01);
+  std::vector<std::array<double, 2>> before;
+  for (const auto* item : world.items()) before.push_back({item->pose.x, item->pose.y});
+  const auto boxes = world.obstacles();
+  const int added = world.add_item(Category::Can, 1.0, 1.0);
+  CHECK(added != 0);
+  CHECK(world.remove_item(added));
+  for (int i = 0; i < 50; ++i) world.step(0.01);
+  std::size_t k = 0;
+  for (const auto* item : world.items()) {
+    CHECK(std::hypot(item->pose.x - before[k][0], item->pose.y - before[k][1]) < 0.01);
+    ++k;
+  }
+  for (std::size_t i = 0; i < boxes.size(); ++i) CHECK(std::hypot(world.obstacles()[i].x - boxes[i].x, world.obstacles()[i].y - boxes[i].y) < 0.01);
+}
