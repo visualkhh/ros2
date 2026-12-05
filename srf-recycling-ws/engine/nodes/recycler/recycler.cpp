@@ -33,8 +33,9 @@ constexpr double kGripClosed = 0.0;   // 닫기 (물체가 있으면 거기서 �
 constexpr double kArmYawX = 0.08;     // joint1 축이 base_link 뒤 0.08 m (도구 방향 yaw = atan2(y, x + 0.08))
 
 // ---- 거리 (base_link, m) ----
-constexpr double kPickX = 0.24;       // 물체 중심이 이 거리 안이면 팔이 닿는다 (멈춰 집는다)
-constexpr double kPickMinX = 0.14;    // 너무 가까우면 팔이 몸에 걸린다 → 물러난다
+constexpr double kPickX = 0.20;       // 물체 중심이 이 거리 안이면 팔이 바닥까지 닿는다 (멈춰 집는다. 0.25 m 바닥은 joint3 한계 밖)
+constexpr double kGraspMaxX = 0.23;  // 바닥 물체를 잡을 수 있는 가장 먼 손끝 거리 (joint3 한계)
+constexpr double kPickMinX = 0.12;    // 너무 가까우면 팔이 몸에 걸린다 → 물러난다
 constexpr double kPickMaxY = 0.10;    // 옆으로 이보다 벗어나면 몸을 돌려 맞춘다
 constexpr double kCloseRange = 0.55;  // 이 안부터는 충돌 감시를 끈 입력(cmd_vel_recycle)으로 아주 느리게
 constexpr double kBinStop = 0.20;     // 회수통 앞면이 이 거리면 멈춰 넣는다
@@ -188,6 +189,19 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
     bool picked = false;
     for (int attempt = 1; attempt <= kMaxAttempts && !picked && !stopping(); ++attempt) {
       error.clear();
+      if (attempt > 1) {  // 다시: 팔을 서치 자세로 → 그 물체를 다시 화면에서 찾는다 (실패한 자세에서는 물체가 화면 밖이다)
+        if (!move_joints(kSearchPose, kGripOpen, error, 1.5) || !wait(0.3)) continue;
+        auto seen = look(error);
+        if (!seen) continue;
+        view = std::move(*seen);
+        const auto again = recycler::largest(view.seen.objects, category_);
+        publish_seen(view, again);
+        if (!again) {
+          error = "다시 볼 때 물체가 안 보인다";
+          break;
+        }
+        *target = *again;
+      }
       if (!approach_item(*target, view, where, error) || !align_item(*target, view, where, error) ||
           !pick_item(*target, view, where, error)) {
         logger().info("Recycler: %d번째 시도 실패: %s", attempt, error.c_str());
@@ -398,7 +412,7 @@ bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std
       if (where.x < kPickMinX) twist.linear.x = -0.03;
       if (twist.linear.x > 0.0 && front_clearance() < kFrontStop) twist.linear.x = 0.0;  // 다이나믹 벽 등 (닿으면 감점)
       set_phase("approach", "추종 물체 " + xyz(where) + " 고개 " + fixed(q[0]) + "," + fixed(q[3]));
-      if (where.x <= kPickX + 0.01 && where.x >= kPickMinX && std::abs(where.y) < kPickMaxY && std::abs(q[0]) < 0.15) {
+      if (where.x <= kPickX + 0.03 && where.x >= kPickMinX && std::abs(where.y) < kPickMaxY && std::abs(q[0]) < 0.15) {
         return finish(true);
       }
     }
@@ -524,7 +538,7 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   const double length = std::clamp(recycler::metric_size(view.frame, target.bbox, distance)[1], 0.0, 0.20);
   const double bearing = std::atan2(where.y, where.x + kArmYawX);
   const double shift = std::min(0.03, length * 0.25);  // 중심에서 먼 쪽으로 (그리퍼가 물체 중심 5 cm 안이어야 문다)
-  Vector3 grasp{where.x + shift * std::cos(bearing), where.y + shift * std::sin(bearing), std::max(0.02, where.z)};
+  Vector3 grasp{std::min(kGraspMaxX, where.x + shift * std::cos(bearing)), where.y + shift * std::sin(bearing), std::max(0.02, where.z)};
   const std::vector<double> pitches{70.0, 60.0, 80.0, 50.0, 40.0, 30.0, 25.0, 20.0};  // 멀수록 덜 숙여야 닿는다 (IK 가 못 풀면 다음)
   if (!grip(kGripOpen, error)) return false;
   if (!move_pose({grasp.x, grasp.y, grasp.z + 0.08}, pitches, kGripOpen, error)) return false;
