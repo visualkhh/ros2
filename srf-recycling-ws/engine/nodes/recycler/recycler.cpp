@@ -61,6 +61,7 @@ constexpr double kBinDepth = 0.08;    // 앞면 → 안쪽 가운데 (깊이 16 
 constexpr double kFrontStop = 0.24;   // 바로 앞 접근: 로봇이 지나갈 폭 안 라이다 점이 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 + 10 cm)
 constexpr double kCorridor = 0.16;    // 로봇이 지나갈 폭의 절반 (몸 반폭 0.14 + 2 cm)
 constexpr double kArmMargin = 0.06;   // 라이다 점이 팔 링크 선분에서 이 안이면 자기 팔이다
+constexpr double kItemMaxSize = 0.25;   // 물품 실제 크기 위 끝 (m) — 넘으면 박스를 잘못 본 것
 constexpr double kBodyFront = 0.069;
 constexpr double kDeckMinZ = 0.08;       // 이보다 높으면 로봇 상판 위 (몸 상자 윗면 0.094)    // 몸 앞 끝 (base_link x)
 constexpr double kBodyHalfWidth = 0.133;
@@ -455,6 +456,11 @@ std::optional<Detection> Recycler::find(const std::string& what, Look& view, std
 // 물체 기억 (tracker)
 // ---------------------------------------------------------------------------
 
+// 물품치고 너무 크다: 캔·페트·종이팩은 길어야 20 cm — 깊이로 잰 실제 크기가 25 cm 를 넘으면 가까이서 본 박스 면을 물품으로 잘못 본 것
+bool Recycler::too_big(const Detection& d) const {
+  return (d.category == "can" || d.category == "pet" || d.category == "paper") && std::max(d.size[0], d.size[1]) > kItemMaxSize;
+}
+
 // 로봇 몸 위 (base_link: 몸 네모 -0.197~0.069 · ±0.133 + 여유) — 상판에 떨어진 물체·자기 몸은 대상도 기억도 아니다
 bool Recycler::on_body(const Vector3& p) const { return p.x > kBodyRear - 0.02 && p.x < 0.09 && std::abs(p.y) < 0.16; }
 
@@ -491,7 +497,7 @@ void Recycler::remember(const Look& view) {
   }
   // 박스 기억: 본 박스 앞면 자리 (odom). 지금 화면에 없어도 막은 라이다 점이 기억한 박스면 박스다
   for (const auto& b : view.seen.objects) {
-    if (b.category != "obstacle" || !b.base) continue;
+    if ((b.category != "obstacle" && !too_big(b)) || !b.base || b.label == "gripper") continue;
     const auto odom = to_odom(*b.base);
     if (!odom) continue;
     auto same = std::find_if(boxes_.begin(), boxes_.end(), [&](const Vector3& k) { return std::hypot(k.x - odom->x, k.y - odom->y) < kBoxGate; });
@@ -505,7 +511,7 @@ void Recycler::remember(const Look& view) {
   std::vector<bool> hit(memory_.size(), false);
   for (const auto& d : view.seen.objects) {
     if ((d.category != "can" && d.category != "pet" && d.category != "paper") || !d.base) continue;
-    if (in_bin(d, view) || on_body(*d.base)) continue;
+    if (in_bin(d, view) || on_body(*d.base) || too_big(d)) continue;
     const auto odom = to_odom(*d.base);
     if (!odom || near_known(bins_, *odom, kBinInside)) continue;
     std::size_t best = memory_.size();
@@ -660,6 +666,10 @@ std::optional<Detection> Recycler::choose(const std::string& what, const Look& v
     };
     if (!d.base) {
       reject("3D 자리 없음 (깊이·바닥 투영 실패)");
+      continue;
+    }
+    if (too_big(d)) {
+      reject("물품치고 너무 크다 (박스를 잘못 본 것)");
       continue;
     }
     if (on_body(*d.base) && d.base->z < kDeckMinZ) {  // 몸 둘레 바닥 높이 = 자기 몸을 잘못 본 것. 상판 높이면 떨어진 물체 → 상판에서 집는다
@@ -818,7 +828,6 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
     } else {
       blocked_since = -1.0;
     }
-    guard_turn(twist);
     // 몸이 닿을 걸음은 하지 않는다 → 3 s 넘게 못 움직이면 막힘 (부른 쪽이 박스면 민다·아니면 비켜 간다)
     if (safe_twist(twist, where, own)) {
       if (hit_since < 0.0) hit_since = now();
@@ -1286,7 +1295,6 @@ bool Recycler::approach_bin(Detection& bin, Look& view, Vector3& front, std::opt
     } else {
       blocked = 0;
     }
-    guard_turn(twist);
     if (safe_twist(twist, front, kBinMargin)) ++blocked;  // 몸이 닿을 걸음은 하지 않는다 (막힘으로 센다 → 박스면 민다·비켜 간다)
     publish<srf::msgs::Twist>("cmd_vel_recycle", twist);
     if (!wait(kServoStep)) return false;
@@ -1827,7 +1835,10 @@ bool Recycler::would_hit(const srf::msgs::Twist& twist, double dt, const std::op
       if (ignored(x, y)) continue;
       const double dx = x - px, dy = y - py;  // 움직인 몸 좌표로
       const double bx = c * dx + sn * dy, by = -sn * dx + c * dy;
-      if (bx > kBodyRear - kPad && bx < kBodyFront + kPad && std::abs(by) < kBodyHalfWidth + kPad) return true;
+      if (bx > kBodyRear - kPad && bx < kBodyFront + kPad && std::abs(by) < kBodyHalfWidth + kPad) {
+        block_point_ = Vector3{x, y, 0.0};  // 몸이 닿을 점 — 막은 것이 (기억한) 박스인지 이 점으로 본다 (옆·대각선 박스도)
+        return true;
+      }
     }
   }
   return false;
