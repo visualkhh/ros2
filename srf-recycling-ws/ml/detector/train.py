@@ -29,6 +29,8 @@ CLASSES = [
     "obstacle/gripper",
     # 찌그러진 종이팩 (실사진 labeler 라벨로만 배운다). 기존 인덱스를 지키려고 맨 뒤에 둔다
     "paper/crushed_choco_emong_190ml", "paper/crushed_matcha_emong_190ml",
+    # 찌그러진 몬스터볼 페트 (시뮬레이터도 만든다). 기존 인덱스를 지키려고 맨 뒤에 둔다
+    "pet/crushed_monster_ball_soda_220ml",
 ]
 MARKER_CLASS = {"bin": "bin/", "tag": "tag/"}  # 마커 이름 접두사 → 클래스 접두사 (bin_can → bin/can, tag_30 → tag/30)
 MIN_PIXELS = 6  # 마커 상자가 이보다 작으면 정답에서 뺀다 (태그는 멀면 아주 작다)

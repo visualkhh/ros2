@@ -271,12 +271,15 @@ SRF_TEST(recycling_paper_milk_pack_is_emong_190ml_from_photo_textures) {
   world.randomize({Scene::Multi, std::nullopt, 60, 5});
   int choco = 0, matcha = 0;
   for (const auto* item : world.items()) {
-    const bool is_choco = item->variant == "paper/choco_emong_190ml", is_matcha = item->variant == "paper/matcha_emong_190ml";
+    const bool is_choco = item->variant == "paper/choco_emong_190ml" || item->variant == "paper/crushed_choco_emong_190ml";
+    const bool is_matcha = item->variant == "paper/matcha_emong_190ml" || item->variant == "paper/crushed_matcha_emong_190ml";
     if (!is_choco && !is_matcha) continue;
     (is_choco ? choco : matcha) += 1;
     CHECK(item->category == Category::Paper);
     CHECK_NEAR(0.050, item->diameter, 1e-9);            // 사용자 실측: 가로 50 mm
-    CHECK_NEAR(0.118, item->length, 1e-9);              // 높이 118 mm
+    const bool crushed = item->variant.find("crushed") != std::string::npos;
+    if (!crushed) CHECK_NEAR(0.118, item->length, 1e-9);  // 높이 118 mm (찌그러진 것은 낮다)
+    if (crushed) CHECK(item->length < 0.118 && item->length > 0.09);
     CHECK_EQ(static_cast<std::size_t>(6), item->parts.size());  // 판 네 장 + 윗면 + 핀
   }
   CHECK(choco >= 1 && matcha >= 1);  // 두 가지가 다 나온다
@@ -305,7 +308,7 @@ SRF_TEST(recycling_pet_is_monster_ball_soda_220ml_pentagonal_prism) {
   for (const auto* item : world.items()) {
     if (item->category != Category::Pet) continue;
     ++bottles;
-    CHECK(item->variant == "pet/monster_ball_soda_220ml" || item->variant == "pet/monster_ball_soda_220ml_bare");
+    CHECK(item->variant == "pet/monster_ball_soda_220ml" || item->variant == "pet/monster_ball_soda_220ml_bare" || item->variant == "pet/crushed_monster_ball_soda_220ml");
     CHECK_NEAR(0.0528, item->diameter, 1e-9);  // 사용자 실측: 5각 기둥 외접원 지름 52.8 mm
     CHECK_NEAR(0.170, item->length, 1e-9);     // 높이(뚜껑 포함) 170 mm
   }

@@ -65,9 +65,10 @@ void bottle(RecyclableItem& item, std::mt19937& rng) {
   item.diameter = 0.0528;
   item.length = 0.170;
   item.can_lie = true;
-  // 30% 는 라벨을 뜯은 빈 병 (패널 홈이 있는 투명 몸통)
+  // 30% 는 라벨을 뜯은 빈 병 (패널 홈이 있는 투명 몸통), 라벨 있는 병의 25% 는 찌그러졌다 (몸통을 눌러 우그러짐, 높이 85%)
   const bool bare = std::bernoulli_distribution(0.3)(rng);
-  item.variant = bare ? "pet/monster_ball_soda_220ml_bare" : "pet/monster_ball_soda_220ml";
+  const bool crushed = !bare && std::bernoulli_distribution(0.25)(rng);
+  item.variant = bare ? "pet/monster_ball_soda_220ml_bare" : crushed ? "pet/crushed_monster_ball_soda_220ml" : "pet/monster_ball_soda_220ml";
   const double r = item.diameter / 2;          // 5각형 외접 반지름
   const double neck_r = 0.0105, cap_r = 0.0115;  // 뚜껑 지름 23 mm
   const double base = 0.010;                   // 바닥 굴곡
@@ -89,7 +90,9 @@ void bottle(RecyclableItem& item, std::mt19937& rng) {
   Material wrap = textured(bare ? "photo/pokemon-monsterball-soda-220ml/pet_bare_wrap" : "photo/pokemon-monsterball-soda-220ml/pet_wrap", {1, 1, 1}, 0.5F, 60);
   wrap.blend = render::Blend::Alpha;
   wrap.see_through = true;
-  item.parts.push_back({render::make_frustum(r, r, body, 5, false), up(base + body / 2), wrap});  // 뚜껑면 없이 (윗면에 라벨이 늘어나 보인다)
+  item.parts.push_back({crushed ? render::make_crushed_cylinder(r, body, 0.32, static_cast<std::uint32_t>(rng()), 5)
+                                : render::make_frustum(r, r, body, 5, false),
+                        up(base + body / 2), wrap});  // 뚜껑면 없이 (윗면에 라벨이 늘어나 보인다)
   item.parts.push_back({render::make_frustum(r, neck_r, shoulder, 32, false), up(body_top + shoulder / 2), plastic});  // 어깨
   item.parts.push_back({render::make_cylinder(neck_r, item.length - shoulder_top - 0.012 + 0.004), up(shoulder_top + 0.004), plastic});  // 목
   item.parts.push_back({render::make_cylinder(cap_r, 0.014), up(item.length - 0.007), render::solid(cap_color, 0.2F)});  // 뚜껑
@@ -101,18 +104,24 @@ void bottle(RecyclableItem& item, std::mt19937& rng) {
 // 말차에몽은 같은 T/P 190ml 포맷이라 같은 치수를 쓴다 (실측 아님).
 // 앞(+x) · 오른쪽(+y) · 뒤(-x) · 왼쪽(-y). 판 하나의 그림은 "바깥에서 본 모습" (렌더러 박스 UV 규약).
 void milk_carton(RecyclableItem& item, std::mt19937& rng) {
-  constexpr double W = 0.050, D = 0.037, H = 0.110, cap = 0.003, fin = 0.005, t = 0.0008;
+  constexpr double W = 0.050, cap = 0.003, fin = 0.005, t = 0.0008;
   const bool matcha = std::bernoulli_distribution(0.5)(rng);
+  // 25% 는 찌그러졌다: 앞뒤로 눌려 얇아지고 (세로 37 mm → 50~70 %) 조금 낮아지며 (85~95 %), 앞·뒤 판이 비뚤어진다
+  const bool crushed = std::bernoulli_distribution(0.25)(rng);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  const double D = crushed ? 0.037 * (0.5 + 0.2 * u(rng)) : 0.037, H = crushed ? 0.110 * (0.85 + 0.1 * u(rng)) : 0.110;
+  const double bend = crushed ? (u(rng) - 0.5) * 0.3 : 0.0;  // 앞·뒤 판 비틀림 (rad, ±8.6°)
   const std::string folder = matcha ? "photo/namyang-malchaemong-190ml/" : "photo/namyang-chocoemong-190ml/";
   item.diameter = W;
   item.can_lie = true;  // 우유팩도 눕는다 (바닥에 닿는 면은 roll 로 정한다)
   item.lay_thin = D;
   item.lay_wide = W;
   item.length = H + cap + fin;
-  item.variant = matcha ? "paper/matcha_emong_190ml" : "paper/choco_emong_190ml";
+  item.variant = crushed ? (matcha ? "paper/crushed_matcha_emong_190ml" : "paper/crushed_choco_emong_190ml")
+                          : (matcha ? "paper/matcha_emong_190ml" : "paper/choco_emong_190ml");
   const auto face = [&](const char* name) { return textured(folder + name, {1, 1, 1}, 0.25F, 30); };
-  item.parts.push_back({render::make_box(t, W, H), Pose::translation(D / 2 - t / 2, 0, H / 2), face("front")});
-  item.parts.push_back({render::make_box(t, W, H), Pose::translation(-D / 2 + t / 2, 0, H / 2), face("back")});
+  item.parts.push_back({render::make_box(t, W, H), Pose::translation(D / 2 - t / 2, 0, H / 2) * Pose::yaw(bend), face("front")});
+  item.parts.push_back({render::make_box(t, W, H), Pose::translation(-D / 2 + t / 2, 0, H / 2) * Pose::yaw(-bend), face("back")});
   item.parts.push_back({render::make_box(D, t, H), Pose::translation(0, W / 2 - t / 2, H / 2), face("right")});
   item.parts.push_back({render::make_box(D, t, H), Pose::translation(0, -W / 2 + t / 2, H / 2), face("left")});
   const Material top = render::solid(matcha ? Color{0.33F, 0.45F, 0.22F} : Color{0.42F, 0.19F, 0.14F}, 0.3F, 24.0F);
