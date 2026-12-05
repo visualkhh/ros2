@@ -131,9 +131,9 @@ void usage() {
                "  --no-announce: UDP 9099로 위치를 알리지 않는다 (srf discover / --robot auto에 안 보임)\n"
                "  --camera-rate: color Image 발행 주기 (기본 10Hz)\n"
                "  --camera-depth-rate: depth Image 발행 주기 (기본 10Hz)\n"
-               "  --camera-width/height: D435 depth stream 크기 (기본 424x240), --camera-color-width/height: color stream 크기 (기본 424x240), --camera-fps: 두 stream 공통 (기본 15. 424x240 은 6/15/30/60/90)\n"
-               "  --camera-color-decimation: color 를 더 줄이는 배율 (기본 1: 424x240 그대로 JPEG)\n"
-               "  --camera-depth-decimation: depth 축소 배율 (기본 2 -> 424x240 이면 212x120)\n"
+               "  --camera-width/height: D435 depth stream 크기 (기본 424x240), --camera-color-width/height: color stream 크기 (기본 640x360), --camera-fps: 두 stream 공통 (기본 15. 424x240 은 6/15/30/60/90)\n"
+               "  --camera-color-decimation: color 를 더 줄이는 배율 (기본 1: 640x360 그대로 JPEG)\n"
+               "  --camera-depth-decimation: depth 축소 배율 (기본 1: 424x240 그대로)\n"
                "env: OPENCR_PORT (/dev/opencr), LIDAR_PORT (auto), SRF_RECYCLING_WS_SERVER_PORT (9000), SRF_RECYCLING_WS_MAPS_DIR,\n"
                "     SRF_RECYCLING_WS_SCAN_TOPIC (scan), SRF_RECYCLING_WS_IMU_TOPIC (imu), SRF_RECYCLING_WS_CAMERA (1), SRF_RECYCLING_WS_CAMERA_SERIAL,\n"
                "     SRF_RECYCLING_WS_CAMERA_RATE (5), SRF_RECYCLING_WS_CAMERA_DEPTH_RATE (2), SRF_RECYCLING_WS_EXECUTOR_THREADS (10),\n"
@@ -202,12 +202,12 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   double camera_depth_rate = 10.0;
   int camera_width = 424;
   int camera_height = 240;
-  int camera_color_width = 424;
-  int camera_color_height = 240;
-  int camera_fps = 15;  // D435 color·depth 424x240 모두 6/15/30/60/90 Hz 가 있다. 발행은 color 10 Hz · depth 10 Hz
+  int camera_color_width = 640;  // 분리수거: 검출기는 color 640x360 (16:9)
+  int camera_color_height = 360;
+  int camera_fps = 15;  // D435 color 640x360 · depth 424x240 모두 6/15/30/60/90 Hz 가 있다. 발행은 color 10 Hz · depth 10 Hz
   [[maybe_unused]] int camera_quality = 70;
   int camera_color_decimation = 1;
-  int camera_depth_decimation = 2;  // 424x240 → 212x120 으로 보낸다
+  int camera_depth_decimation = 1;  // depth 424x240 그대로: 낮은 해상도라 가까이(min-Z ~10 cm)까지 잰다. 손목 카메라가 물체 바로 위로 간다
   int executor_threads = 10;
   try {
     opencr_port = args.get("--opencr", srf::env::get("OPENCR_PORT", "/dev/opencr"));

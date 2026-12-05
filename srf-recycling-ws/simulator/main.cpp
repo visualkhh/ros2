@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
                  "         [--scene normal|multi|ambiguous|absent] [--target can|pet|paper] [--items N]\n"
                  "         [--distractors N] [--people 0-4] [--forklifts 0-1] [--lying-ratio 0~1] [--obstacles N]\n"
                  "         [--bin-capacity 5]\n"
-                 "         [--camera 424x240] [--no-noise] [--slam] [--arm] [--screenshot PATH] [--headless]\n"
+                 "         [--camera 640x360] [--no-noise] [--slam] [--arm] [--screenshot PATH] [--headless]\n"
                  "         [--speed 1.0]   (실시간 배속: 0=일시정지, 2=두 배. 창의 << | > >> 로도 바꾼다)\n"
                  "         [--map NAME | --no-map]   (기본: 마지막 지도, 없으면 recycling_facility. 지도 마커·구역·시작 위치도)\n"
                  "  재배치: srf/recycling/reset 서비스 (String JSON {\"seed\":7,\"scene\":\"multi\",\"target\":\"can\",\"items\":5})\n"
@@ -153,8 +153,8 @@ int main(int argc, char** argv) {
   int port = 9000;
   double duration = 0.0;
   srf_recycling_ws::sim::SceneConfig scene;
-  std::uint32_t camera_width = 424;
-  std::uint32_t camera_height = 240;
+  std::uint32_t camera_width = 640;  // 실기 D435 color 640x360 (depth 는 424x240 으로 따로 줄인다)
+  std::uint32_t camera_height = 360;
   std::uint32_t seed = 42;
   double sim_speed = 1.0;  // --speed: 실시간 대비 배속 (0 = 일시정지)
   std::string screenshot;  // 6초 뒤 창을 저장하고 끝낸다 (문서·확인용)
@@ -183,7 +183,7 @@ int main(int argc, char** argv) {
     scene.bin_capacity = args.get("--bin-capacity", scene.bin_capacity);
     if (const auto size = args.numbers("--camera", 'x')) {
       if (size->size() != 2 || (*size)[0] <= 0 || (*size)[1] <= 0) {
-        std::cerr << "--camera 는 WxH (예: 424x240)\n";
+        std::cerr << "--camera 는 WxH (예: 640x360)\n";
         return 2;
       }
       camera_width = static_cast<std::uint32_t>((*size)[0]);

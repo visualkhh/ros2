@@ -32,8 +32,7 @@ using namespace srf_recycling_ws::sim;
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kPiFov = 62.2 * kPi / 180.0;  // 라즈베리파이 카메라 V2 (IMX219) 수평 화각, 4:3 전체
-constexpr double kD435Fov = 69.0 * kPi / 180.0;  // D435 color 수평 화각 (그리퍼 위 카메라, VLA 입력)
+constexpr double kD435Fov = 69.0 * kPi / 180.0;  // D435 color 수평 화각 (손목 카메라, recycler 가 보는 유일한 카메라)
 
 std::string esc(const std::string& s) {
   std::string out;
@@ -94,8 +93,7 @@ int main(int argc, char** argv) {
   std::string out_dir = "dataset";
   int count = 100;
   std::uint32_t seed = 1;
-  // 카메라 두 대를 섞어 찍는다: Pi 카메라(400x300, 4:3, 낮은 앞 시점: 물체 검출·step) + D435(424x240, 16:9, 그리퍼 위: VLA 특징 추출·집기 확인)
-  double pi_ratio = 0.6;
+  // 손목 RealSense D435 color (640x360, 16:9) 만 찍는다 — recycler 가 보는 유일한 카메라
   bool save_depth = false;
   std::string markers_path = SRF_RECYCLING_WS_MARKERS_PATH;
   int min_pixels = 40;  // 이보다 적게 보이면 visible=false
@@ -115,7 +113,6 @@ int main(int argc, char** argv) {
     out_dir = args.get("--out", out_dir);
     count = args.get("--count", count);
     seed = args.get("--seed", seed);
-    pi_ratio = args.get("--pi-ratio", pi_ratio);
     save_depth = args.flag("--depth");
     markers_path = args.get("--markers", markers_path);
     min_pixels = args.get("--min-pixels", min_pixels);
@@ -142,11 +139,14 @@ int main(int argc, char** argv) {
   const auto pick = [&](double p) { return u(rng) < p; };
   // 팔 자세: 접음·위로·앞으로 내림(그리퍼가 보인다)·옆 — 조금씩 흔든다
   const std::vector<std::array<double, 5>> arm_presets{
-      {0.0, -1.75, 1.34, 0.90, 0.0},   // 접음
-      {0.0, -1.0, 0.3, 0.7, 0.015},    // 위로
-      {0.0, 1.3, -1.0, 0.7, 0.019},    // 앞으로 내림 (그리퍼가 화면에)
-      {0.0, 0.9, -0.6, 1.0, 0.005},    // 집는 중
-      {0.6, 0.4, -0.2, 0.9, 0.012},    // 옆
+      // recycler 가 실제로 보는 자세 (engine/nodes/recycler/recycler.cpp kSearchPose 와 lock on 의 고개 범위)
+      {0.0, -1.0, 0.3, 0.7, 0.019},    // 서치: 팔을 높이 들고 앞 바닥
+      {0.6, -1.0, 0.3, 0.7, 0.019},    // 서치: 왼쪽
+      {-0.6, -1.0, 0.3, 0.7, 0.019},   // 서치: 오른쪽
+      {0.0, -1.0, 0.3, 1.2, 0.019},    // lock on: 더 숙임 (가까운 물체)
+      {0.0, -1.0, 0.3, 1.7, 0.019},    // lock on: 거의 아래 (바로 앞 물체 · 정렬)
+      {0.0, -1.0, 0.3, 0.3, 0.0},      // 회수통 태그: 고개를 듦 (물체를 쥔 채)
+      {0.0, 0.9, -0.6, 1.0, 0.005},    // 집는 중 (그리퍼가 화면에)
   };
 
   std::ofstream labels(std::filesystem::path(out_dir) / "labels.jsonl");
@@ -196,7 +196,7 @@ int main(int argc, char** argv) {
       } else if (!items.empty()) {  // 미로 안 물품 하나를 보는 자리: 0.3~0.8 m 앞, ±25°
         const auto* target = items[rng() % items.size()];
         const double azimuth = u(rng) * 2 * kPi;
-        const double distance = 0.3 + u(rng) * 0.5;
+        const double distance = 0.2 + u(rng) * 1.0;  // 바로 앞(집기·정렬)부터 서치 거리까지
         robot.x = target->pose.x - distance * std::cos(azimuth);
         robot.y = target->pose.y - distance * std::sin(azimuth);
         robot.theta = azimuth + (u(rng) - 0.5) * 0.9;
@@ -242,20 +242,11 @@ int main(int argc, char** argv) {
     options.seed = scene.seed + 1U;  // 화소 잡음도 분할(train/val/test)마다 다르게 (--seed 가 다르면 겹치지 않는다)
 
     // 4) 그린다: 전체(보이는 것) + 물품만(가리지 않았을 때 넓이)
-    const bool use_pi = u(rng) < pi_ratio;
     render::Camera camera;
-    camera.width = use_pi ? 400 : 424;
-    camera.height = use_pi ? 300 : 240;
-    camera.set_fov(use_pi ? kPiFov : kD435Fov);
-    if (use_pi) {
-      // Pi 카메라: 실물 장착 각도·높이를 정확히 모르므로 위아래 ±6° · 좌우 ±3° · 기울기 ±2° 흔들어 학습한다
-      camera.world_from_optical = robot_mesh.link_pose("pi_camera_optical_frame", robot, joints) *
-                                  render::Pose::axis_angle({1, 0, 0}, (u(rng) - 0.5) * 0.21) *   // 위아래 ±6°
-                                  render::Pose::axis_angle({0, 1, 0}, (u(rng) - 0.5) * 0.10) *   // 좌우 ±3°
-                                  render::Pose::axis_angle({0, 0, 1}, (u(rng) - 0.5) * 0.08);    // 기울기 ±2.3°
-    } else {
-      camera.world_from_optical = robot_mesh.link_pose("camera_color_optical_frame", robot, joints);
-    }
+    camera.width = 640;
+    camera.height = 360;
+    camera.set_fov(kD435Fov);
+    camera.world_from_optical = robot_mesh.link_pose("camera_color_optical_frame", robot, joints);
     std::vector<render::Instance> scene_instances;
     world.add_render_instances(scene_instances);
     robot_mesh.add_instances(robot, joints, scene_instances);
@@ -327,7 +318,7 @@ int main(int argc, char** argv) {
     }
     const render::Pose optical_from_world = camera.world_from_optical.inverse();
     std::ostringstream line;
-    line << "{\"image\":\"images/" << stem << ".png\",\"sensor\":\"" << (use_pi ? "pi" : "d435") << "\"" << (save_depth ? ",\"depth\":\"depth/" + stem + ".png\"" : "")
+    line << "{\"image\":\"images/" << stem << ".png\",\"sensor\":\"d435\"" << (save_depth ? ",\"depth\":\"depth/" + stem + ".png\"" : "")
          << ",\"width\":" << frame.width << ",\"height\":" << frame.height << ",\"camera\":{\"fx\":" << num(camera.fx, 3)
          << ",\"fy\":" << num(camera.fy, 3) << ",\"cx\":" << num(camera.cx, 3) << ",\"cy\":" << num(camera.cy, 3)
          << ",\"world_from_optical\":{\"t\":[" << num(camera.world_from_optical.t.x) << ","

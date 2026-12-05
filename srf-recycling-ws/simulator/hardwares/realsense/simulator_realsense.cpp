@@ -19,7 +19,7 @@ using Clock = std::chrono::steady_clock;
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kHorizontalFov = 69.0 * kPi / 180.0;  // D435 color
 
-constexpr std::uint32_t kDepthDecimation = 2;  // depth 발행 크기 = 렌더 크기 / 2 (실기 엔진 기본과 같다)
+constexpr std::uint32_t kDepthWidth = 424, kDepthHeight = 240;  // 실기 D435 depth 스트림과 같은 크기 (color 는 렌더 크기 그대로)
 constexpr std::uint32_t kPiEvery = 1;  // 시뮬 카메라 렌더마다 Pi 시점(400x300)도 그린다 (supersample 1 이라 가볍다). 부하가 크면 2~3으로
 
 double seconds_since(Clock::time_point time) {
@@ -173,16 +173,23 @@ void SimulatorRealSense::worker_loop() {
       depth.data[i * 2 + 0] = static_cast<std::uint8_t>(mm & 0xFFu);  // 16UC1 little-endian
       depth.data[i * 2 + 1] = static_cast<std::uint8_t>((mm >> 8) & 0xFFu);
     }
-    {  // 실기 엔진(--camera-depth-decimation 2)과 똑같이 한 칸 건너뛰어 절반 크기(212x120)로 내보낸다
-      RealSenseImage half;
-      half.width = width_ / kDepthDecimation;
-      half.height = height_ / kDepthDecimation;
-      half.encoding = "16UC1";
-      half.step = half.width * 2;
-      half.data.resize(static_cast<std::size_t>(half.width) * half.height * 2);
-      decimate_z16(depth.data.data(), static_cast<int>(width_), static_cast<int>(height_), static_cast<int>(depth.step),
-                   static_cast<int>(kDepthDecimation), half.data.data());
-      depth = std::move(half);
+    {  // 실기와 같은 depth 크기(424x240)로: 렌더(color 크기)에서 가장 가까운 화소를 고른다 (같은 화각)
+      RealSenseImage small;
+      small.width = kDepthWidth;
+      small.height = kDepthHeight;
+      small.encoding = "16UC1";
+      small.step = small.width * 2;
+      small.data.resize(static_cast<std::size_t>(small.width) * small.height * 2);
+      for (std::uint32_t y = 0; y < small.height; ++y) {
+        const std::uint32_t sy = std::min(height_ - 1, (y * height_ + height_ / 2) / small.height);
+        for (std::uint32_t x = 0; x < small.width; ++x) {
+          const std::uint32_t sx = std::min(width_ - 1, (x * width_ + width_ / 2) / small.width);
+          const std::size_t from = (static_cast<std::size_t>(sy) * width_ + sx) * 2, to = (static_cast<std::size_t>(y) * small.width + x) * 2;
+          small.data[to] = depth.data[from];
+          small.data[to + 1] = depth.data[from + 1];
+        }
+      }
+      depth = std::move(small);
     }
 
     Bytes pi_jpeg;
