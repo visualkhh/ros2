@@ -115,7 +115,7 @@ std::optional<Seen> parse_detect_reply(const std::string& body, std::string& err
 
 std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera,
                                        const srf::msgs::Transform& base_from_optical, const std::array<int, 4>& box,
-                                       double floor_z, double radius, FindStats* stats) {
+                                       double floor_z, double radius, FindStats* stats, double top_z) {
   FindStats local;
   FindStats& st = stats != nullptr ? *stats : local;
   const int w = camera.width, h = camera.height;
@@ -139,7 +139,7 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
       const auto p = srf::tfmath::apply(base_from_optical, optical);
       const std::size_t i = static_cast<std::size_t>(y - y0) * static_cast<std::size_t>(cw) + static_cast<std::size_t>(x - x0);
       point[i] = p;
-      solid[i] = p.z - floor_z >= kMinHeight && p.z - floor_z <= kMaxHeight;
+      solid[i] = p.z - floor_z >= kMinHeight && p.z - floor_z <= kMaxHeight && p.z < top_z;
       ++st.valid;
       st.solid += solid[i];
       st.min_z = std::min(st.min_z, p.z);
@@ -289,7 +289,8 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
   dc.cy = p->dh * 0.5;
   dc.width = p->dw;
   dc.height = p->dh;
-  if (const auto found = find_object(mm, dc, frame.base_from_camera, box, kFloorZ, radius)) return found;
+  if (const auto found = find_object(mm, dc, frame.base_from_camera, box, kFloorZ, radius, nullptr, frame.gripper_z - 0.01))
+    return found;
   // 2) bbox 가운데 60 % 의 가까운 면(20 백분위) → 시선 방향으로 반지름만큼 안쪽
   const auto depths = depths_in(frame, *p, bbox, 0.2);
   if (depths.size() < 5) return std::nullopt;
@@ -317,6 +318,19 @@ std::optional<std::array<double, 2>> project(const Frame& frame, const srf::msgs
   const double f = (cw * 0.5) / std::tan(frame.model.color_hfov_deg * kPi / 360.0);
   const double u = cw * 0.5 + f * p.x / p.z, v = ch * 0.5 + f * p.y / p.z;
   return std::array<double, 2>{u / cw * 1000.0, v / ch * 1000.0};
+}
+
+std::optional<srf::msgs::Vector3> floor_point(const Frame& frame, double u, double v, double height) {
+  if (frame.color.width == 0 || frame.color.height == 0) return std::nullopt;
+  const double cw = frame.color.width, ch = frame.color.height;
+  const double f = (cw * 0.5) / std::tan(frame.model.color_hfov_deg * kPi / 360.0);
+  const srf::msgs::Vector3 optical{(u / 1000.0 * cw - cw * 0.5) / f, (v / 1000.0 * ch - ch * 0.5) / f, 1.0};
+  const auto& origin = frame.base_from_camera.translation;
+  const auto ahead = srf::tfmath::apply(frame.base_from_camera, optical);
+  const double dx = ahead.x - origin.x, dy = ahead.y - origin.y, dz = ahead.z - origin.z;
+  if (dz > -1e-3) return std::nullopt;  // 바닥을 향하지 않는다
+  const double t = (height - origin.z) / dz;
+  return srf::msgs::Vector3{origin.x + dx * t, origin.y + dy * t, height};
 }
 
 std::array<double, 2> metric_size(const Frame& frame, const std::array<double, 4>& bbox, double distance) {

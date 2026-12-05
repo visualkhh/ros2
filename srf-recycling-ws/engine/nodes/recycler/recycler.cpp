@@ -30,7 +30,8 @@ constexpr double kViewOverlap = 10.0;  // 찾을 때 이웃 화면끼리 겹치�
 constexpr double kPanLimit = 1.4;
 constexpr double kTiltMin = -1.0, kTiltMax = 2.0;  // joint4 (공식 범위 -1.79~2.04 안쪽)
 constexpr double kGripOpen = 0.019;   // 그리퍼 최대 열림 (m)
-constexpr double kGripClosed = 0.0;   // 닫기 (물체가 있으면 거기서 멈춘다)
+constexpr double kGripClosed = 0.0;
+constexpr double kEmptyGrip = 0.003;   // 닫은 뒤 그리퍼 관절이 이보다 작으면 쥔 것이 없다 (m)   // 닫기 (물체가 있으면 거기서 멈춘다)
 constexpr double kArmYawX = 0.08;     // joint1 축이 base_link 뒤 0.08 m (도구 방향 yaw = atan2(y, x + 0.08))
 
 // ---- 거리 (base_link, m) ----
@@ -41,6 +42,7 @@ constexpr double kPickMaxY = 0.10;    // 옆으로 이보다 벗어나면 몸을
 constexpr double kBinStop = 0.20;     // 회수통 앞면이 이 거리면 멈춰 넣는다
 constexpr double kBinMaxY = 0.08;
 constexpr double kItemRadius = 0.033; // 물품: 깊이 보이는 면 → 중심
+constexpr double kFuseTolerance = 0.05; // 깊이 위치가 바운딩 박스 바닥 위치와 이보다 어긋나면 상자를 믿는다 (m)
 constexpr double kSkipRadius = 0.20;  // 넘긴 물체와 같은 자리로 보는 거리
 constexpr int kMaxSkips = 2;           // 한 물체를 이만큼 넘기면 이 미션에서는 그만
 constexpr double kRetryMove = 0.30;    // 넘긴 자리에서 이만큼 떠나면 (다른 방향에서) 다시 해 본다
@@ -59,6 +61,7 @@ constexpr double kTurnGain = 1.2;      // 고개 각(rad) → 몸 회전 속도(
 constexpr double kServoTimeout = 60.0; // 접근 시간 상한 (s)
 constexpr double kServoStep = 0.4;     // 추종 한 걸음 (s, 로봇 시간) — 움직이고 멈춘 뒤 다시 본다
 constexpr int kServoLost = 8;          // 이만큼 연달아 못 보면 놓쳤다
+constexpr double kServoGateMeters = 0.12;  // 같은 물체로 보는 바닥 거리 (m)
 constexpr double kServoGate = 250.0;   // 같은 물체로 보는 화면 거리 (0~1000)
 
 // ---- 막혔을 때 · 다시 ----
@@ -87,6 +90,25 @@ std::string fixed(double v, int digits = 2) {
 }
 
 std::string xyz(const Vector3& p) { return "(" + fixed(p.x) + "," + fixed(p.y) + "," + fixed(p.z) + ")"; }
+
+// base_link 점 둘레 (7×7 화소) 가 빨간가 — 페트(몬스터볼 소다) 뚜껑
+bool red_at(const recycler::Frame& frame, const Vector3& p) {
+  const auto& c = frame.color;
+  const auto at = recycler::project(frame, p);
+  if (!at || c.encoding != "rgb8" || c.width == 0) return false;
+  const int cx = static_cast<int>((*at)[0] / 1000.0 * c.width), cy = static_cast<int>((*at)[1] / 1000.0 * c.height);
+  int red = 0, n = 0;
+  for (int y = cy - 3; y <= cy + 3; ++y) {
+    for (int x = cx - 3; x <= cx + 3; ++x) {
+      if (x < 0 || y < 0 || x >= static_cast<int>(c.width) || y >= static_cast<int>(c.height)) continue;
+      const std::size_t i = static_cast<std::size_t>(y) * c.step + static_cast<std::size_t>(x) * 3;
+      const double r = c.data[i], g = c.data[i + 1], b = c.data[i + 2];
+      ++n;
+      if (r > 100 && r > 1.8 * g && r > 1.8 * b) ++red;
+    }
+  }
+  return n > 0 && red * 3 >= n;
+}
 
 srf::Json box_json(const std::array<double, 4>& b) {
   srf::Json out = srf::Json::array();
@@ -129,6 +151,8 @@ Recycler::Recycler(srf::Context& context, Options options)
       if (n.size() == 6 && n.rfind("joint", 0) == 0 && n[5] >= '1' && n[5] <= '4') {
         joints_[static_cast<std::size_t>(n[5] - '1')] = m.position[i];
         joints_seen_ = true;
+      } else if (n == "gripper_left_joint") {
+        gripper_ = m.position[i];
       }
     }
   });
@@ -394,6 +418,8 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
   const double started = now();
   double blocked_since = -1.0;
   int lost = 0;
+  double last_x = 1e9;
+  int stalled = 0;  // 더 다가가지지 않은 걸음 수
   // 그 물체의 바닥 자리 (odom). 다가가면 그리퍼가 화면 아래를 가려 색 검출이 놓친다 → 이 자리를 지금 화면에 비춰 깊이로 붙든다
   std::optional<Vector3> remembered = target.base ? to_odom(*target.base) : std::nullopt;
   const auto finish = [&](bool ok) {
@@ -405,12 +431,19 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
     auto seen = look(error);  // 새로 찍힌 영상마다 (15 Hz)
     if (!seen) return finish(false);
     view = std::move(*seen);
+    // 같은 물체: 기억한 바닥 자리(odom) 에서 가장 가까운 그 종류 (고개·몸이 돌면 화면 좌표는 크게 바뀌지만 자리는 그대로다).
+    //   3D 가 없으면 화면 좌표로
+    const auto expected = remembered ? to_base(*remembered) : std::nullopt;
+    const auto gap = [&](const Detection& d) {
+      return expected && d.base ? std::hypot(d.base->x - expected->x, d.base->y - expected->y) / kServoGateMeters * kServoGate
+                                : std::hypot(d.cx() - target.cx(), d.cy() - target.cy());
+    };
     std::optional<Detection> next;
     for (const auto& d : view.seen.objects) {
       if (d.category != what) continue;
-      if (!next || std::hypot(d.cx() - target.cx(), d.cy() - target.cy()) < std::hypot(next->cx() - target.cx(), next->cy() - target.cy())) next = d;
+      if (!next || gap(d) < gap(*next)) next = d;
     }
-    if (!next || std::hypot(next->cx() - target.cx(), next->cy() - target.cy()) > kServoGate) {
+    if (!next || gap(*next) > kServoGate) {
       next.reset();
       if (const auto here = remembered && what != "bin" ? to_base(*remembered) : std::nullopt) {
         if (const auto at = recycler::project(view.frame, *here)) {
@@ -470,7 +503,11 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
       blocked_since = -1.0;
     }
     set_phase("approach", "추종 " + xyz(where) + " 고개 " + fixed(q[0]) + "," + fixed(q[3]));
-    if (where.x <= stop_x + 0.03 && where.x >= kPickMinX && std::abs(where.y) < max_y && std::abs(q[0]) < 0.15) return finish(true);
+    stalled = std::abs(where.x - last_x) < 0.005 ? stalled + 1 : 0;
+    last_x = where.x;
+    const bool lined_up = where.x >= kPickMinX && std::abs(where.y) < max_y && std::abs(q[0]) < 0.15;
+    // 도착: 바란 거리에 왔거나, 팔이 닿는 거리 (kGraspMaxX) 안에서 더 다가가지지 않는다
+    if (lined_up && (where.x <= stop_x + 0.03 || (what != "bin" && where.x <= kGraspMaxX && stalled >= 4))) return finish(true);
     // 폐루프: 한 걸음 (시뮬레이터·로봇 시간 kServoStep) 만 움직이고 멈춘다 → 다음 판단은 멈춘 뒤 찍힌 영상으로.
     //   검출기 응답이 늦어도 (배속을 올려도) 그동안 로봇은 서서 기다린다
     publish<srf::msgs::Twist>("cmd_vel_recycle", twist);
@@ -624,8 +661,10 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
     const double stamp = out.frame.color.header.stamp;
     try {
       out.frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.camera_frame, stamp).transform;
+      out.frame.gripper_z = tf_buffer_.lookup_transform("base_link", "end_effector_link", stamp).transform.translation.z;
     } catch (const std::exception&) {  // 영상이 TF 보다 몇 ms 앞서면 가장 최근 자세
       out.frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.camera_frame).transform;
+      out.frame.gripper_z = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation.z;
     }
   } catch (const std::exception& e) {
     error = std::string("TF base_link<-") + options_.camera_frame + ": " + e.what();
@@ -649,6 +688,17 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
         d.base = shape->center;
         d.axis_yaw = shape->axis_yaw;
         d.elongation = shape->elongation;
+      }
+      // 바운딩 박스와 합친다: 상자 아래 끝 가운데 = 바닥에 닿는 가장 가까운 점 → 시선 방향으로 반지름만큼 안쪽이 중심.
+      //   깊이가 이와 많이 어긋나면 (투명 페트는 맑은 앞면을 지나 뒤 라벨을 잰다 · 가려 덩어리를 잘못 잡았다) 상자를 믿는다.
+      //   상자 아래가 화면 끝에 닿으면 (잘렸다) 쓰지 않는다
+      if (d.bbox[3] < 980.0) {
+        if (const auto contact = recycler::floor_point(out.frame, d.cx(), d.bbox[3])) {
+          const double range = std::max(1e-6, std::hypot(contact->x - camera.x, contact->y - camera.y));
+          const Vector3 center{contact->x + kItemRadius * (contact->x - camera.x) / range,
+                               contact->y + kItemRadius * (contact->y - camera.y) / range, d.base ? d.base->z : kItemRadius};
+          if (!d.base || std::hypot(d.base->x - center.x, d.base->y - center.y) > kFuseTolerance) d.base = center;
+        }
       }
     }
     if (d.base) {
@@ -901,12 +951,40 @@ bool Recycler::align_item(Detection& target, Look& view, Vector3& where, std::st
   const Joints view_pose = joints();  // 접근을 마친 자세 — 밀려나 다시 다가갈 때
   double gain = 1.0;          // 미는 거리 배율: 넘어가면 줄이고 덜 돌면 늘린다 (같은 세기로 왔다 갔다 하지 않게)
   double last_diff = 0.0;
+  cap_.reset();
   for (int tap = 0; tap <= kMaxTaps; ++tap) {
     if (stopping()) return false;
     if (!look_above(target, view, where, error)) return false;
     if (where.x > kPickX + 0.04 || where.x < kPickMinX || std::abs(where.y) > kPickMaxY) {  // 밀려났으면 다시 다가간다
       if (!move_joints(view_pose, kGripOpen, error, 1.5) || !approach_item(target, view, where, error)) return false;
       continue;
+    }
+    // 누운 페트: 몸통(투명, 17 cm) 대신 빨간 뚜껑 (지름 23 mm — 어느 방향에서든 그리퍼 안, 깊이·색이 또렷하다).
+    //   긴 축을 따라 양쪽으로 4~9 cm 를 보고 빨간 점이 더 많은 쪽의 빨간 점들 가운데
+    if (category_ == "pet" && 2.0 * where.z <= kStandingTop && target.elongation >= kElongated) {
+      std::optional<Vector3> best;
+      int best_hits = 0;
+      for (const double side : {1.0, -1.0}) {
+        Vector3 sum{0.0, 0.0, 0.0};
+        int hits = 0;
+        for (double d = 0.04; d <= 0.0901; d += 0.01) {
+          const Vector3 p{where.x + side * d * std::cos(target.axis_yaw), where.y + side * d * std::sin(target.axis_yaw), where.z};
+          if (red_at(view.frame, p)) {
+            sum.x += p.x;
+            sum.y += p.y;
+            ++hits;
+          }
+        }
+        if (hits > best_hits) {
+          best_hits = hits;
+          best = Vector3{sum.x / hits, sum.y / hits, where.z};
+        }
+      }
+      if (best) {
+        cap_ = best;
+        set_phase("align", "누운 페트 → 빨간 뚜껑을 쥔다 " + xyz(*best));
+        return true;
+      }
     }
     const double arm_yaw = std::atan2(where.y, where.x + kArmYawX);
     double diff = target.axis_yaw - arm_yaw;
@@ -1026,6 +1104,15 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   const double shift = standing ? 0.0 : std::min(0.03, length * 0.25);
   const double height = standing ? std::max(where.z, top - kGraspBelowTop) : std::max(0.02, where.z);
   Vector3 grasp{std::min(kGraspMaxX, where.x + shift * std::cos(bearing)), where.y + shift * std::sin(bearing), height};
+  if (cap_) {  // 누운 페트의 뚜껑: 그 자리 그대로 (팔이 안 닿으면 몸을 앞뒤로)
+    grasp = Vector3{cap_->x, cap_->y, height};
+    cap_.reset();
+    if (grasp.x > kGraspMaxX || grasp.x < kPickMinX) {
+      const double move = grasp.x - kPickX;
+      std::string ignore;
+      if (move_base(move, 0.0, true, ignore)) grasp.x -= move;
+    }
+  }
   set_phase("pick", std::string(standing ? "서 있다" : "누웠다") + " (윗면 " + fixed(top * 100, 0) + " cm) → " + fixed(height * 100, 0) +
                         " cm 높이를 쥔다");
   // 팔 각도: 손목 카메라는 그리퍼보다 30° 더 숙여 붙어 있다 → 60~70° 면 카메라가 거의 바로 아래(물체)를 본다. 안 닿으면 덜 숙인다
@@ -1075,6 +1162,17 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
 // 확인: 집은 자리를 다시 본다 — 그 종류 물체가 아직 그 자리에 있으면 못 집은 것
 bool Recycler::verify_pick(const Vector3& where, std::string& error) {
   set_phase("verify", "집었는지 확인");
+  // 1) 그리퍼: 쥔 물체가 있으면 손가락이 그 폭에서 멈춘다. 끝까지 닫혔으면 (관절 ~0) 빈손이다 — 영상보다 확실하다
+  double gripper;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    gripper = gripper_;
+  }
+  if (gripper >= 0.0 && gripper < kEmptyGrip) {
+    error = "확인: 그리퍼가 끝까지 닫혔다 (" + fixed(gripper * 1000, 1) + " mm) — 빈손";
+    return false;
+  }
+  // 2) 집은 자리를 다시 본다 (쥐었어도 다른 물체를 쥐었을 수 있다)
   Joints pose = kSearchPose;
   // 집은 자리를 보도록 고개를 숙인다 (손에 든 물체가 화면 위쪽을 조금 가릴 수 있다)
   pose[0] = std::atan2(where.y, where.x + kArmYawX);

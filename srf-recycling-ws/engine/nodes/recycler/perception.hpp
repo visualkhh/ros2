@@ -71,7 +71,8 @@ struct FindStats {  // 진단용: 왜 못 찾았나
 };
 std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera,
                                        const srf::msgs::Transform& base_from_optical, const std::array<int, 4>& box,
-                                       double floor_z, double radius, FindStats* stats = nullptr);
+                                       double floor_z, double radius, FindStats* stats = nullptr,
+                                       double top_z = 1e9);  // 이보다 높은 점은 뺀다 (그리퍼 끝 — 손목 카메라에 비친 자기 그리퍼)
 
 // 카메라 화각 (컬러·깊이). RealSense D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
 struct CameraModel {
@@ -86,6 +87,7 @@ struct Frame {
   srf::msgs::Image depth;
   srf::msgs::Transform base_from_camera;
   CameraModel model;
+  double gripper_z = 1e9;  // 그 영상 시각의 그리퍼 끝 높이 (base_link) — 깊이 덩어리에서 이보다 높은 점(그리퍼 자신)은 뺀다
 };
 
 // 바닥의 물체: bbox(0~1000) → 깊이 덩어리 중심 (base_link). 못 잡으면 bbox 안 가까운 면(20 백분위) + 반지름
@@ -96,6 +98,8 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile);
 // base_link 의 점 → 컬러 영상 좌표 (0~1000). 카메라 뒤면 nullopt (화면 밖이어도 값은 준다: 0~1000 밖)
 std::optional<std::array<double, 2>> project(const Frame& frame, const srf::msgs::Vector3& base_point);
+// 영상 점(0~1000) 의 시선이 base_link 높이 height 평면과 만나는 점 — 바운딩 박스 아래 끝 = 물체가 바닥에 닿는 가장 가까운 점
+std::optional<srf::msgs::Vector3> floor_point(const Frame& frame, double u, double v, double height = 0.0);
 // bbox 의 가로·세로 실제 길이 (m): 거리 z 에서 화소 → m
 std::array<double, 2> metric_size(const Frame& frame, const std::array<double, 4>& bbox, double distance);
 

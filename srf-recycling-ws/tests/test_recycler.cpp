@@ -171,6 +171,13 @@ SRF_TEST(recycler_projects_base_point_to_image) {
   const auto left = project(frame, {0.3, 0.1, 0.0});
   CHECK((*left)[0] < 500.0);
   CHECK(!project(frame, {0.3, 0.0, 0.9}));  // 카메라 위(뒤)
+  // 거꾸로: 화면 점 → 바닥 점 (가운데 = 바로 아래, 왼쪽 점 = +y)
+  const auto floor = floor_point(frame, 500.0, 500.0);
+  CHECK(floor.has_value());
+  CHECK_NEAR(0.3, floor->x, 1e-6);
+  CHECK_NEAR(0.0, floor->y, 1e-6);
+  const auto back = floor_point(frame, (*left)[0], (*left)[1]);
+  CHECK_NEAR(0.1, back->y, 1e-6);
 }
 
 // 깊이 덩어리의 긴 축: 누운 물체(앞뒤로 긴 덩어리)는 길쭉하고, 방향이 x 축(0°)에 가깝다
