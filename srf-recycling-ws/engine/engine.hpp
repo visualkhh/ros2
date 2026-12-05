@@ -55,17 +55,7 @@ class Lds03Sensor;
 class RealSenseSensor;
 class PiCameraSensor;
 class RobotStatus;
-class Llm;
-class Coordinator;
-class PromptInput;
-class Vla;
-class Vlm;
-class PickPlaceNode;
-class NavBehaviorNode;
-class GraspDetectorNode;
-class AiContextNode;
-class ObjectMarkers;
-class ScanObjectFilter;
+class Recycler;
 
 struct EngineOptions {
   std::string urdf_path;
@@ -88,40 +78,10 @@ struct EngineOptions {
   double resource_period = 1.0;
   bool enable_robot_state_publisher = true;
   bool enable_camera = true;
-  bool enable_llm = true;
-  // prompt_input + coordinator (사람 지시 → 여러 노드를 불러 계획·실행)
-  bool enable_coordinator = true;
-  // llm 노드가 호출하는 LLM 게이트웨이(PC 의 tools/llm_server.py → Ollama). 로봇(Pi)에서는
-  // SRF_RECYCLING_WS_OLLAMA_URL=http://<PC-IP>:8767 로 덮어쓴다 (tools/ai-sidecars.sh 가 알려 준다).
-  std::string llm_ollama_url = "http://127.0.0.1:8767";
-  std::string llm_model = "gemma3:4b";
-  // LLM 라우터 프롬프트에도 최신 color 이미지를 포함할지.
-  bool llm_include_image = true;
-  double llm_timeout = 30.0;
-  bool enable_vla = true;
-  bool enable_vlm = true;
-  bool enable_pick = true;
-  bool enable_nav_behavior = true;
-  // 실기 D435 color/depth에서 물체를 찾아 pick_objects_topic으로 발행한다.
-  // 시뮬레이터는 자체 world publisher가 있으므로 false로 둔다.
-  bool enable_grasp_detector = false;
-  // LLM/VLA/VLM이 행동 전에 참고할 현재 상태 스냅샷 (RobotStatus의 canonical 토픽 조합).
-  bool enable_ai_context = true;
-  std::string vla_url = "http://127.0.0.1:8765/act";  // ml/vla/serve.py
-  std::string vlm_url = "http://127.0.0.1:8766/query";  // ml/vlm/serve.py
-  std::string detect_model = "CenterNet 검출기 (ml/detector)";
-  std::string detect_url = "http://127.0.0.1:8768/detect";  // tools/detect_server.py (물체 검출기 — VLM 서버와 따로)
-  std::string vla_model = "srf-recycling-vla";
-  std::string vlm_model = "SmolVLM2-256M (ml/vlm 미세조정)";
-  std::string pick_objects_topic = "sim_graspable";
-  std::string pick_grasp_info_topic = "grasp_info";
-  std::string nav_costmap_topic = "global_costmap/costmap";
-  std::string nav_scan_topic = "scan";
-  double vla_period = 0.25;
-  double vla_timeout = 120.0;
-  // 0이면 한 청크(8 스텝)를 끝까지 실행. >0이면 N스텝마다 최신 관측으로 재계획.
-  std::size_t vla_replan_steps = 8;
-  double vlm_timeout = 60.0;
+  // 분리수거 미션 (recycler): 검출기 서버(tools/detect_server.py: 물체·회수통 bbox + AprilTag) + 손목 RealSense
+  bool enable_recycler = true;
+  std::string detect_url = "http://127.0.0.1:8768/detect";
+  double detect_timeout = 5.0;
   double wheel_radius = 0.033;
   double wheel_separation = 0.287;
 
@@ -135,7 +95,7 @@ struct EngineOptions {
   std::string camera_depth_topic = "camera/depth/image_rect_raw";
   std::string camera_color_frame = "camera_color_optical_frame";
   std::string camera_depth_frame = "camera_depth_optical_frame";
-  // 픽셀 → 3D (vlm/step 의 pick · vlm/detect). 실기 D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
+  // 픽셀 → 3D (recycler). 실기 D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
   double camera_color_hfov_deg = 69.0;
   double camera_depth_hfov_deg = 87.0;
   double camera_depth_vfov_deg = 58.0;
@@ -143,7 +103,6 @@ struct EngineOptions {
   double camera_depth_period = 0.1;  // depth 10Hz (212x120)
   // Pi CSI 카메라 (선택): 연결 여부(is_connected)에는 넣지 않는다 — 없어도 로봇은 대기하지 않는다
   std::string pi_camera_topic = "pi_camera/image_raw";
-  std::string vlm_camera = "pi";  // VLM(물체 검출·위치)이 보는 카메라: pi = 라즈베리파이 카메라(바닥 투영), d435 = RealSense color + depth
   double pi_camera_hfov_deg = 62.2;  // IMX219 V2, 4:3 전체 화각
   std::string pi_camera_frame = "pi_camera_optical_frame";
   double pi_camera_period = 0.1;  // 최대 10Hz 로 발행 (카메라 fps 가 더 낮으면 그만큼)
@@ -183,7 +142,6 @@ class Engine {
   [[nodiscard]] double slam_lag() const;
 
  private:
-  void publish_ai_info();
 
   srf::Context& context_;
   OpenCrDevice& opencr_;
@@ -200,17 +158,7 @@ class Engine {
   std::unique_ptr<PiCameraSensor> pi_camera_sensor_;
   std::unique_ptr<RobotStatus> status_;
   std::unique_ptr<srf::nodes::ResourceMonitor> resource_monitor_;
-  std::unique_ptr<Llm> llm_;
-  std::unique_ptr<Coordinator> coordinator_;
-  std::unique_ptr<PromptInput> prompt_input_;
-  std::unique_ptr<Vla> vla_;
-  std::unique_ptr<Vlm> vlm_;
-  std::unique_ptr<PickPlaceNode> pick_;
-  std::unique_ptr<NavBehaviorNode> nav_behavior_;
-  std::unique_ptr<GraspDetectorNode> grasp_detector_;
-  std::unique_ptr<AiContextNode> ai_context_;
-  std::unique_ptr<ObjectMarkers> object_marker_;
-  std::unique_ptr<ScanObjectFilter> scan_object_filter_;  // scan → scan_localcostmap (대상 물체 근처 점을 지운다)
+  std::unique_ptr<Recycler> recycler_;
   std::unique_ptr<srf::sensor::SensorManager> sensors_;
   std::unique_ptr<srf::control::ControlManager> controls_;
   std::unique_ptr<srf::control::ControllerManager> controller_manager_;

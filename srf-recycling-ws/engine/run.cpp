@@ -119,8 +119,7 @@ void usage() {
                "                  [--disable NAMES] [--enable NAMES] [--ros2] [--ros2-namespace NS]\n"
                "  --profile: full(기본) | data-maker(라이다·지도·Nav2·MoveIt·AI off)\n"
                "  --disable/--enable: 쉼표 목록. lidar, camera, pi_camera, slam, map, nav2,\n"
-               "                      collision, moveit, rl, llm, vlm, vla, coordinator, pick,\n"
-               "                      nav_behavior, ai_context, grasp_detector, arm, status,\n"
+               "                      collision, moveit, rl, recycler, arm, status,\n"
                "                      resource_monitor, robot_state_publisher\n"
                "  --no-pi-camera: Pi CSI 카메라를 끈다 (기본은 켬: rpicam-apps 로 토픽 pi_camera/image_raw, 400x300@15 (4:3, IMX219 센서 전체 화각). 카메라·rpicam-vid 가 없으면 한 번 알리고 계속 다시 시도한다)\n"
                "  --slam: SLAM(mapping)을 켠다 (없으면 idle). 원격 viz는 --fixed-frame map\n"
@@ -138,8 +137,7 @@ void usage() {
                "env: OPENCR_PORT (/dev/opencr), LIDAR_PORT (auto), SRF_RECYCLING_WS_SERVER_PORT (9000), SRF_RECYCLING_WS_MAPS_DIR,\n"
                "     SRF_RECYCLING_WS_SCAN_TOPIC (scan), SRF_RECYCLING_WS_IMU_TOPIC (imu), SRF_RECYCLING_WS_CAMERA (1), SRF_RECYCLING_WS_CAMERA_SERIAL,\n"
                "     SRF_RECYCLING_WS_CAMERA_RATE (5), SRF_RECYCLING_WS_CAMERA_DEPTH_RATE (2), SRF_RECYCLING_WS_EXECUTOR_THREADS (10),\n"
-               "     SRF_RECYCLING_WS_GRASP_DETECTOR (1), SRF_RECYCLING_WS_OLLAMA_URL, SRF_RECYCLING_WS_OLLAMA_MODEL,\n"
-               "     SRF_RECYCLING_WS_VLA_URL (http://127.0.0.1:8765/act), SRF_RECYCLING_WS_VLM_URL (http://127.0.0.1:8766/query), SRF_RECYCLING_WS_DETECT_URL (http://127.0.0.1:8768/detect, 물체 검출기)\n";
+               "     SRF_RECYCLING_WS_DETECT_URL (http://127.0.0.1:8768/detect, 검출기 서버: 물체·회수통 bbox + AprilTag)\n";
 }
 
 }  // namespace
@@ -209,7 +207,7 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   int camera_fps = 15;  // D435 color·depth 424x240 모두 6/15/30/60/90 Hz 가 있다. 발행은 color 10 Hz · depth 10 Hz
   [[maybe_unused]] int camera_quality = 70;
   int camera_color_decimation = 1;
-  int camera_depth_decimation = 2;  // 424x240 → 212x120 으로 보낸다 (VLA 는 depth 를 212x120 기준 32x24 격자로 쓴다: ml/vla/data.py · tools/vla_server.py 가 큰 영상을 같은 방식으로 줄인다)
+  int camera_depth_decimation = 2;  // 424x240 → 212x120 으로 보낸다
   int executor_threads = 10;
   try {
     opencr_port = args.get("--opencr", srf::env::get("OPENCR_PORT", "/dev/opencr"));
@@ -419,21 +417,8 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   engine_options.enable_camera = enable_camera;
   engine_options.camera_period = 1.0 / camera_rate;
   engine_options.camera_depth_period = 1.0 / camera_depth_rate;
-  // 실기 D435 인식: color/depth에서 물체를 찾아 pick에 넘긴다.
-  // 카메라가 없거나 인식만 끄고 싶으면 SRF_RECYCLING_WS_GRASP_DETECTOR=0.
-  engine_options.enable_grasp_detector = srf::env::flag("SRF_RECYCLING_WS_GRASP_DETECTOR", true);
-  // 사이드카/LLM은 Pi 밖(PC/GPU 서버)에서 돌릴 수 있다.
-  engine_options.llm_ollama_url =
-      srf::env::get("SRF_RECYCLING_WS_OLLAMA_URL", engine_options.llm_ollama_url);
-  engine_options.llm_model = srf::env::get("SRF_RECYCLING_WS_OLLAMA_MODEL", engine_options.llm_model);
-  engine_options.llm_include_image = srf::env::flag("SRF_RECYCLING_WS_LLM_IMAGE", true);
-  engine_options.llm_timeout = std::max(1.0, srf::env::get("SRF_RECYCLING_WS_LLM_TIMEOUT", engine_options.llm_timeout));
-  engine_options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", engine_options.vla_url);
-  engine_options.vlm_url = srf::env::get("SRF_RECYCLING_WS_VLM_URL", engine_options.vlm_url);
+  // 검출기 서버는 Pi 밖(PC)에서 돌릴 수 있다.
   engine_options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", engine_options.detect_url);
-  engine_options.vlm_camera = srf::env::get("SRF_RECYCLING_WS_VLM_CAMERA", engine_options.vlm_camera);  // pi | d435
-  engine_options.vla_replan_steps = static_cast<std::size_t>(
-      std::max(0, srf::env::get("SRF_RECYCLING_WS_VLA_REPLAN_STEPS", static_cast<int>(engine_options.vla_replan_steps))));
   if (data_maker) {
     // data-maker/engine: 엔진 라이브러리의 노드 조합만 바꾼다.
     engine_options.enable_moveit = false;
@@ -441,14 +426,7 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
     engine_options.enable_nav2 = false;
     engine_options.enable_collision_monitor = false;
     engine_options.enable_rl = false;
-    engine_options.enable_llm = false;
-    engine_options.enable_coordinator = false;
-    engine_options.enable_vla = false;
-    engine_options.enable_vlm = false;
-    engine_options.enable_pick = false;
-    engine_options.enable_nav_behavior = false;
-    engine_options.enable_ai_context = false;
-    engine_options.enable_grasp_detector = false;
+    engine_options.enable_recycler = false;
     engine_options.enable_resource_monitor = false;
     engine_options.enable_status = true;
     engine_options.enable_arm = true;
@@ -467,14 +445,7 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   set_option("nav2", engine_options.enable_nav2);
   set_option("collision", engine_options.enable_collision_monitor);
   set_option("rl", engine_options.enable_rl);
-  set_option("llm", engine_options.enable_llm);
-  set_option("vlm", engine_options.enable_vlm);
-  set_option("vla", engine_options.enable_vla);
-  set_option("coordinator", engine_options.enable_coordinator);
-  set_option("pick", engine_options.enable_pick);
-  set_option("nav_behavior", engine_options.enable_nav_behavior);
-  set_option("ai_context", engine_options.enable_ai_context);
-  set_option("grasp_detector", engine_options.enable_grasp_detector);
+  set_option("recycler", engine_options.enable_recycler);
   set_option("arm", engine_options.enable_arm);
   set_option("camera", engine_options.enable_camera);
   set_option("status", engine_options.enable_status);

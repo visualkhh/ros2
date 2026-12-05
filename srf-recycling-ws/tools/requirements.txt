@@ -13,6 +13,7 @@ transformers==5.24.1
 peft==0.22.0
 num2words
 pillow
+pupil-apriltags  # detect_server: 회수통 AprilTag (tag36h11)
 numpy
 onnx
 onnxscript

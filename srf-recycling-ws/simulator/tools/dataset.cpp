@@ -7,8 +7,6 @@
 // 출력: <out>/images/000001.png (+ depth/000001.png), <out>/labels.jsonl (한 줄에 한 장)
 //   srf_recycling_ws_dataset --out /tmp/ds --count 200 --seed 1
 // 질문·답(VQA) 만들기와 학습은 ml/vlm이 labels.jsonl을 읽어서 한다.
-// 단, VLM step 샘플("steps")은 여기서 만든다: 엔진 vlm 노드와 같은 관측 규칙 + ai::step_prompt / ai::rule_steps
-//   (같은 C++ 함수 → 학습 글자 = 추론 글자). vqa.py 는 앞에 마커 맥락 한 줄만 붙인다.
 #include <QGuiApplication>
 #include <QImage>
 
@@ -24,8 +22,6 @@
 #include <string>
 #include <vector>
 
-#include "nodes/ai/step_policy.hpp"
-#include "nodes/ai/vocabulary.hpp"
 #include "render/scene_renderer.hpp"
 #include "srf/nodes/map/map_marker.hpp"
 #include "srf/util/args.hpp"
@@ -86,128 +82,6 @@ std::string kv_json(const std::vector<srf::msgs::KeyValue>& properties) {
 
 // 0~1000 (엔진 vlm.cpp norm_coord · vqa.py norm_box 와 같다: 0.5 올림)
 int norm(int value, int size) { return static_cast<int>(std::floor(value * 1000.0 / size + 0.5)); }
-
-srf::Json step(std::initializer_list<std::pair<const char*, srf::Json>> items) {
-  srf::Json out = srf::Json::object();
-  for (const auto& [key, value] : items) out[key] = value;
-  return out;
-}
-
-srf::Json done(srf::Json s, bool ok = true) {
-  srf::Json out = srf::Json::object();
-  out["step"] = std::move(s);
-  out["ok"] = ok;
-  return out;
-}
-
-// VLM step 샘플: 이 이미지에서 로봇이 처한 상황 몇 가지 → (step_prompt, rule_steps 답). 엔진 vlm 노드의 관측과 같은 규칙:
-//   near = 0.35 m 안 가장 가까운 지도 마커, objects = 보이는 물품 (vqa.py visible_objects 기준), bins = 채움, holding = 쥔 것
-srf::Json step_samples(const srf::msgs::MapMarkers& markers, const srf::msgs::Pose2D& robot,
-                       const std::vector<const RecyclableItem*>& items, std::map<int, Box2>& visible, std::map<int, Box2>& full,
-                       int width, int height, int min_pixels, std::mt19937& rng) {
-  using srf_recycling_ws::ai::rule_steps;
-  using srf_recycling_ws::ai::step_prompt;
-  std::uniform_real_distribution<double> u(0.0, 1.0);
-  std::string near;
-  double best = 0.35;
-  for (const auto& m : markers.markers) {
-    const double d = std::hypot(m.pose.position.x - robot.x, m.pose.position.y - robot.y);
-    if (d < best) {
-      best = d;
-      near = m.name;
-    }
-  }
-  srf::Json objects = srf::Json::array();
-  for (const auto* item : items) {
-    const Box2 vis = visible.count(item->id) ? visible[item->id] : Box2{};
-    const Box2 all = full.count(item->id) ? full[item->id] : Box2{};
-    const double ratio = all.pixels > 0 ? std::min(1.0, static_cast<double>(vis.pixels) / all.pixels) : 0.0;
-    if (vis.pixels < min_pixels || ratio < 0.3) continue;
-    srf::Json o = srf::Json::object();
-    o["category"] = std::string(category_name(item->category));
-    o["bbox"].push(norm(vis.x0, width));
-    o["bbox"].push(norm(vis.y0, height));
-    o["bbox"].push(norm(vis.x1 + 1, width));
-    o["bbox"].push(norm(vis.y1 + 1, height));
-    objects.push(std::move(o));
-  }
-  const char* categories[] = {"can", "pet", "paper"};
-  srf::Json bins = srf::Json::object();
-  const int full_bin = u(rng) < 0.15 ? static_cast<int>(rng() % 3) : -1;
-  for (int i = 0; i < 3; ++i) {
-    const std::string bin = std::string("bin_") + categories[i];
-    bins[bin]["capacity"] = 5;
-    bins[bin]["count"] = i == full_bin ? 5 : static_cast<int>(rng() % 5);
-  }
-  srf::Json observation = srf::Json::object();
-  observation["near"] = near;
-  observation["objects"] = objects;
-  observation["bins"] = bins;
-  const auto sample = [&](const srf::Json& task, const srf::Json& history, const std::string& holding) {
-    srf::Json obs = observation;
-    obs["holding"] = holding;
-    const srf::Json steps = rule_steps(task, history, obs);
-    srf::Json answer = srf::Json::object();
-    answer["steps"] = steps;
-    srf::Json out = srf::Json::object();
-    out["question"] = step_prompt(task, history, obs);
-    out["answer"] = answer.dump();
-    out["expect"] = steps.as_array().at(0)["step"];
-    return out;
-  };
-  srf::Json task = step({{"task", "sort"}, {"target", u(rng) < 0.3 ? "all" : categories[rng() % 3]}});
-  if (u(rng) < 0.2) task["where"] = "here";
-  const srf::Json to_mat = step({{"step", "navigate"}, {"marker", "work_mat_approach"}});
-  srf::Json out = srf::Json::array();
-  if (near == "work_mat_approach") {
-    // 매트 앞: 고르기 · 다시 보기 · 실패 뒤 다시 · 한 개 넣고 돌아온 뒤
-    srf::Json history = srf::Json::array();
-    history.push(done(to_mat));
-    const double r = u(rng);
-    if (r < 0.2) {
-      history.push(done(step({{"step", "pick"}, {"category", categories[rng() % 3]}, {"bbox", srf::Json::parse("[400,500,450,560]").value()}}), false));
-    } else if (r < 0.35) {
-      history.push(done(step({{"step", "wait"}, {"seconds", 0.5}, {"reason", "look_again"}})));
-    } else if (r < 0.5) {
-      const std::string c = categories[rng() % 3];
-      history.push(done(step({{"step", "pick"}, {"category", c}, {"bbox", srf::Json::parse("[400,500,450,560]").value()}})));
-      history.push(done(step({{"step", "navigate"}, {"marker", "bin_" + c + "_approach"}})));
-      history.push(done(step({{"step", "place"}, {"bin", "bin_" + c}})));
-      history.push(done(to_mat));
-    }
-    out.push(sample(task, history, ""));
-  } else if (near.rfind("bin_", 0) == 0 && near.size() > 9) {
-    // 바구니 앞: 쥐고 왔으면 넣기, 오다가 놓쳤으면 매트로
-    const std::string c = near.substr(4, near.find('_', 4) - 4);
-    srf::Json history = srf::Json::array();
-    history.push(done(to_mat));
-    history.push(done(step({{"step", "pick"}, {"category", c}, {"bbox", srf::Json::parse("[400,500,450,560]").value()}})));
-    history.push(done(step({{"step", "navigate"}, {"marker", near}})));
-    out.push(sample(task, history, u(rng) < 0.8 ? c : ""));
-  } else {
-    out.push(sample(task, srf::Json::array(), ""));  // 처음: 매트로 (where=here 면 바로 고르기)
-  }
-  {
-    // 상태 구멍 메우기: 위 상황은 로봇 자세로 정해져 "쥔 채" 샘플이 바구니 앞에만 있었다. 실제 실행에서는 어느 자리에서든
-    // (near 가 start · work_mat · none ...) 쥔 직후·이동 성공 직후·넣은 직후가 온다 → 자세와 상관없이 세 가지를 본다.
-    const std::string c = categories[rng() % 3];
-    srf::Json history = srf::Json::array();
-    history.push(done(to_mat));
-    history.push(done(step({{"step", "pick"}, {"category", c}, {"bbox", srf::Json::parse("[400,500,450,560]").value()}})));
-    const double r = u(rng);
-    if (r < 0.5) {  // 쥔 직후 → 바구니로 이동
-      out.push(sample(task, history, c));
-    } else if (r < 0.75) {  // 바구니로 이동이 성공(Nav 는 마커에서 떨어져 서기도 한다) → 넣기
-      history.push(done(step({{"step", "navigate"}, {"marker", "bin_" + c + "_approach"}})));
-      out.push(sample(task, history, c));
-    } else {  // 넣은 직후 → 다음 물체 (where=here 면 끝)
-      history.push(done(step({{"step", "navigate"}, {"marker", "bin_" + c + "_approach"}})));
-      history.push(done(step({{"step", "place"}, {"bin", "bin_" + c}})));
-      out.push(sample(task, history, ""));
-    }
-  }
-  return out;  // press 과제는 만들지 않는다 (미로에는 호출 버튼이 없다)
-}
 
 }  // namespace
 
@@ -567,8 +441,7 @@ int main(int argc, char** argv) {
            << ",\"floor_ratio\":" << num(floor_pixels ? static_cast<double>(zone_boxes[k].pixels) / floor_pixels : 0.0, 3)
            << "}";
     }
-    line << "],\"steps\":" << step_samples(markers, robot, items, visible, full, frame.width, frame.height, min_pixels, rng).dump();
-    line << ",\"truth\":" << world.truth_json(world.time()) << "}";
+    line << "],\"truth\":" << world.truth_json(world.time()) << "}";
     labels << line.str() << "\n";
     ++written;
     if (written % 20 == 0 || written == count) {

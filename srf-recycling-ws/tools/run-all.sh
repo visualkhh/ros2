@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# AI sidecar 전부: run-llm.sh → run-detect.sh → run-vlm.sh → run-vla.sh.
+# AI sidecar: 분리수거 미션(recycler)이 쓰는 검출기 서버 하나 (물체·회수통 bbox + AprilTag, :8768).
 #   ./tools/run-all.sh        (= ./run-ai-servers.sh)
 # 정지: ./tools/stop-all.sh   (= ./stop-ai-servers.sh)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-"$here/run-llm.sh"
 "$here/run-detect.sh"
-"$here/run-vlm.sh"
-"$here/run-vla.sh"
 echo
-"$here/ai-sidecars.sh" status
+"$here/ai-sidecars.sh" status detect

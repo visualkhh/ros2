@@ -114,6 +114,7 @@ class WafflePiArm final : public srf::simulator::SimulatorRobot {
   void sample_imu(double time, double imu_dt);
   [[nodiscard]] Tcp tcp_pose(const std::array<double, 5>& joints) const;
   void update_grasp();
+  void push_items(const Tcp& tcp, double grip);  // 닫힌 그리퍼 끝이 바닥 물품을 밀고 돌린다
   void update_payload();
   static void step_towards(std::array<double, 5>& position,
                            const std::array<double, 5>& target, double dt);

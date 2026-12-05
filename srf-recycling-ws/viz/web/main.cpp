@@ -169,92 +169,39 @@ void register_arm_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
           });
 }
 
-// AI 패널: prompt_input 서비스 → coordinator.
-//   prompt/submit  문장 → 작업 접수 (진행은 prompt/status 토픽, task·step 은 coordinator/job 토픽)
-//   prompt/preview 문장 → 실행 없이 계획 (LLM 이라 수 초~수십 초: 바로 {"pending":true} 로 답하고
-//                  결과는 이벤트 "prompt/preview" 로. RPC 는 워커 하나라 기다리면 비상 정지까지 밀린다)
-//   prompt/cancel  하던 작업 전부 취소 · prompt/cancel_goal 그 goal_id 의 작업 하나만 취소 (병렬로 도는 다른 작업은 계속)
-//   prompt/stop 비상 정지 (작업 취소 + 바퀴·팔·VLA·Nav 정지)
-void register_prompt_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
-  const auto text_call = [&context](const std::string& service, const std::string& text) {
+// 분리수거 패널: recycler 노드.
+//   recycle/start {text}  명령 ("캔 분리수거해") → action recycle 에 goal (진행·결과는 recycle/status 토픽)
+//   recycle/stop          하던 미션 중지 (바퀴 정지·MoveIt 취소)
+using RecycleClient = srf::ActionClient<srf::msgs::String, srf::msgs::String, srf::msgs::String>;
+
+void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
+  auto client = std::make_shared<RecycleClient>(context, "recycle");
+  rpc.add("recycle/start", [client](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
     srf::Json result = srf::Json::object();
     try {
-      const auto response = context.services().call<srf::msgs::String, srf::msgs::String>(service, srf::msgs::String{text});
-      result["raw"] = response.data;
+      const auto handle = client->send_goal(srf::msgs::String{params["text"].as_string()});
+      result["accepted"] = handle->status() != srf::GoalStatus::Rejected;
+      result["goal_id"] = handle->goal_id();
+      if (!result["accepted"].as_bool()) result["error"] = "이미 미션을 하고 있다";
     } catch (const std::exception& error) {
-      result["ok"] = false;
       result["accepted"] = false;
-      result["error"] = error.what();
+      result["error"] = std::string("recycler 없음: ") + error.what();
     }
     return result;
-  };
-  rpc.add("prompt/submit", [text_call](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
-    return text_call("prompt/submit", params["text"].as_string());
   });
-  rpc.add("prompt/preview", [text_call](const srf::Json& params, const srf::viz_web::WebRpc::Notify& notify) {
-    const std::string text = params["text"].as_string();
-    // ponytail: 요청마다 분리 스레드. 미리 보기를 연달아 수십 번 누르면 스레드도 그만큼 — 그럴 일이 생기면 큐로.
-    std::thread([text_call, notify, text] {
-      srf::Json event = text_call("prompt/preview", text);
-      event["text"] = text;
-      notify("prompt/preview", event);
-    }).detach();
+  rpc.add("recycle/stop", [&context](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
     srf::Json result = srf::Json::object();
-    result["pending"] = true;
+    try {
+      const auto response = context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
+          "recycle/stop", srf::msgs::TriggerRequest{});
+      result["success"] = response.success;
+      result["message"] = response.message;
+    } catch (const std::exception& error) {
+      result["success"] = false;
+      result["message"] = error.what();
+    }
     return result;
   });
-  rpc.add("prompt/cancel_goal", [text_call](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
-    return text_call("prompt/cancel_goal", params["goal_id"].as_string());
-  });
-  for (const char* service : {"prompt/cancel", "prompt/stop"}) {
-    rpc.add(service, [&context, name = std::string(service)](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
-      srf::Json result = srf::Json::object();
-      try {
-        const auto response = context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
-            name, srf::msgs::TriggerRequest{});
-        result["success"] = response.success;
-        result["message"] = response.message;
-      } catch (const std::exception& error) {
-        result["success"] = false;
-        result["message"] = error.what();
-      }
-      return result;
-    });
-  }
-}
-
-// LLM/VLM/VLA/Detect 모델 목록·선택은 각 노드의 */models, */model 서비스가 처리한다 (노드는 서버에 그대로 전한다).
-void register_ai_model_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
-  for (const char* service : {"llm/models", "vlm/models", "vla/models", "detect/models"}) {
-    rpc.add(service, [&context, name = std::string(service)](const srf::Json&,
-                                                             const srf::viz_web::WebRpc::Notify&) -> srf::Json {
-      try {
-        const auto response = context.services().call<srf::msgs::String, srf::msgs::String>(
-            name, srf::msgs::String{"{}"});
-        return srf::Json::parse(response.data).value_or(srf::Json(response.data));
-      } catch (const std::exception& error) {
-        srf::Json result = srf::Json::object();
-        result["ok"] = false;
-        result["error"] = error.what();
-        return result;
-      }
-    });
-  }
-  for (const char* service : {"llm/model", "vlm/model", "vla/model", "detect/model"}) {
-    rpc.add(service, [&context, name = std::string(service)](const srf::Json& params,
-                                                             const srf::viz_web::WebRpc::Notify&) -> srf::Json {
-      try {
-        const auto response = context.services().call<srf::msgs::String, srf::msgs::String>(
-            name, srf::msgs::String{params.dump()});
-        return srf::Json::parse(response.data).value_or(srf::Json(response.data));
-      } catch (const std::exception& error) {
-        srf::Json result = srf::Json::object();
-        result["ok"] = false;
-        result["error"] = error.what();
-        return result;
-      }
-    });
-  }
 }
 
 }  // namespace
@@ -282,7 +229,7 @@ int main(int argc, char** argv) {
   registry.add("rl_nav", "RL Nav", "/plugins/rl_nav.js");
   registry.add("manipulator", "Manipulator", "/plugins/manipulator.js");
   registry.add("camera", "Camera", "/plugins/camera.js");
-  registry.add("ai", "AI", "/plugins/ai.js");
+  registry.add("recycle", "분리수거", "/plugins/recycle.js");
 
   // 프로젝트 플러그인이 쓰는 토픽. 코어 웹 게이트웨이는 기본 토픽만 안다.
   options.forward_topics = {
@@ -295,20 +242,9 @@ int main(int argc, char** argv) {
       {"moveit_path", srf::net::Kind::Path, srf::QOS_DEFAULT},
       {"rl_nav_status", srf::net::Kind::String, srf::QOS_LATCHED},
       {"rl_nav_model_list", srf::net::Kind::String, srf::QOS_LATCHED},
-      {"prompt/status", srf::net::Kind::String, srf::QOS_DEFAULT},  // prompt_input: coordinator 진행·결과
-      {"prompt/jobs", srf::net::Kind::String, srf::QOS_LATCHED},     // prompt_input: 작업 목록 (대기·진행·끝)
-      {"coordinator/job", srf::net::Kind::String, srf::QOS_LATCHED},     // 지금 job: task · step 기록과 상태
-      {"coordinator/status", srf::net::Kind::String, srf::QOS_DEFAULT},  // 진행·결과 (사람·스케줄 누가 맡겼든)
-      {"coordinator/vocabulary", srf::net::Kind::String, srf::QOS_LATCHED},  // task · step 어휘
+      {"recycle/status", srf::net::Kind::String, srf::QOS_LATCHED},  // recycler: 미션 단계·진행
+      {"recycle/seen", srf::net::Kind::String, srf::QOS_DEFAULT},     // recycler: 마지막 검출 (카메라 상자)
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
-      {"vlm/status", srf::net::Kind::String, srf::QOS_DEFAULT},
-      {"vla/status", srf::net::Kind::String, srf::QOS_DEFAULT},
-      {"pick/status", srf::net::Kind::String, srf::QOS_DEFAULT},
-      {"nav/status", srf::net::Kind::String, srf::QOS_DEFAULT},
-      {"sim_graspable", srf::net::Kind::Path, srf::QOS_DEFAULT},
-      {"grasp_info", srf::net::Kind::String, srf::QOS_DEFAULT},
-      {"ai_info", srf::net::Kind::String, srf::QOS_LATCHED},
-      {"robot_context", srf::net::Kind::String, srf::QOS_DEFAULT},
       {"camera/color/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
       {"camera/depth/image_rect_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
       {"pi_camera/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
@@ -320,13 +256,11 @@ int main(int argc, char** argv) {
     network.add_server(options.robot_host, options.robot_port);
   }
   network.token = options.token;
-  network.rpc_timeout_sec = 60.0;  // prompt/preview 는 LLM 을 기다린다 (원격 서비스 기본 5초, llm 노드 시간 제한과 같게)
   srf::App app(nullptr, network);
   srf::viz_web::VizWeb web(std::move(options), std::move(registry), app.context());
   register_move_rpc(web.rpc(), app.context());
   register_arm_rpc(web.rpc(), app.context());
-  register_prompt_rpc(web.rpc(), app.context());
-  register_ai_model_rpc(web.rpc(), app.context());
+  register_recycle_rpc(web.rpc(), app.context());
   if (!web.initialize(error)) {
     std::fprintf(stderr, "[viz-web] %s\n", error.c_str());
     return 1;

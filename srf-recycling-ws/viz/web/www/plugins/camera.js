@@ -145,10 +145,8 @@ export function init(host) {
       .catch(() => {});
   host.registerTopic({ name: PI_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
       .catch(() => {});
-  // VLM 노드가 내는 토픽: 로봇이 이미 알리고 있으면 onTopic 은 구독하지 않고 표시만 하므로 (시뮬레이터가 먼저 떠 있을 때 박스·화각이 안 나왔다) 명시적으로 구독한다
-  for (const name of ['camera/fov', 'vlm/pi_objects', 'vlm/rs_objects']) {
-    host.registerTopic({ name, kind: 2, qos: 'latched', source: 'Camera' }).catch(() => {});
-  }
+  // recycler 가 내는 검출 (손목 RealSense 영상 기준): 로봇이 이미 알리고 있으면 onTopic 은 구독하지 않고 표시만 하므로 명시적으로 구독한다
+  host.registerTopic({ name: 'recycle/seen', kind: 2, qos: 'default', source: 'Camera' }).catch(() => {});
   const view = host.addView({ id: 'camera', title: 'Camera' });
   const root = element('div', 'camera-view');
   const toolbar = element('div', 'camera-toolbar');
@@ -163,7 +161,7 @@ export function init(host) {
   particles.type = 'checkbox';
   particles.checked = true;
   particleLabel.append(particles, document.createTextNode(' particles'));
-  // 카메라별 VLM 박스 토글: RealSense 화면은 vlm/rs_objects, Pi 화면은 vlm/pi_objects
+  // 검출 박스 토글 (recycle/seen: RealSense 영상)
   const boxToggle = (text, topicName) => {
     const label = document.createElement('label');
     label.className = 'stat';
@@ -174,10 +172,9 @@ export function init(host) {
     label.append(input, document.createTextNode(` ${text}`));
     return { label, input };
   };
-  const rsBoxes = boxToggle('RS 박스', 'vlm/rs_objects');
-  const piBoxes = boxToggle('Pi 박스', 'vlm/pi_objects');
+  const rsBoxes = boxToggle('검출 박스', 'recycle/seen');
   const boxStat = element('div', 'stat', '');
-  toolbar.append(title, colorStat, depthStat, piStat, linkStat, particleLabel, rsBoxes.label, piBoxes.label, boxStat);
+  toolbar.append(title, colorStat, depthStat, piStat, linkStat, particleLabel, rsBoxes.label, boxStat);
   const grid = element('div', 'camera-grid');
   root.append(toolbar, grid);
   view.panel.append(root);
@@ -188,9 +185,10 @@ export function init(host) {
   const legend = element('div', 'camera-legend', 'depth: 0.2 m(파랑) → 3.0 m(빨강) · 정렬되지 않은 depth 센서 시점');
   depth.pane.append(legend);
 
-  // ---- VLM 검출 박스: 카메라별 토픽 vlm/pi_objects · vlm/rs_objects 의 bbox(0~1000, 영상 가로세로를 1000 으로 본 값) 를 그 카메라 화면에 직접 그린다 ----
-  const BOX_COLOR = { can: '#ff5a4e', pet: '#4ea8ff', paper: '#54d18c', obstacle: '#f0c060' };
-  const BOX_TTL_MS = 2500;  // 상자는 0.5 초마다 새로 온다 (vlm boxes_period). 검출기 서버가 멈추면 박스를 오래 남기지 않는다
+  // ---- 검출 박스: recycle/seen 의 bbox(0~1000, 영상 가로세로를 1000 으로 본 값) 를 RealSense 화면에 그린다 ----
+  //   물체·회수통·태그. 지금 노리는 것(target)은 굵게.
+  const BOX_COLOR = { can: '#ff5a4e', pet: '#4ea8ff', paper: '#54d18c', obstacle: '#f0c060', bin: '#c58cff', tag: '#ffffff' };
+  const BOX_TTL_MS = 4000;  // recycler 가 볼 때마다 온다. 미션이 멈추면 박스를 오래 남기지 않는다
   const detections = {};  // 영상 토픽 → { objects, received }
 
   function roundRect(ctx, x, y, w, h, r) {
@@ -206,8 +204,7 @@ export function init(host) {
   // 영상을 그린 직후에 부른다. topic = 이 화면의 영상 토픽.
   function drawBoxes(target, topic) {
     const found = detections[topic];
-    const toggle = topic === PI_TOPIC ? piBoxes : rsBoxes;
-    if (!toggle.input.checked || !found || performance.now() - found.received > BOX_TTL_MS) return;
+    if (topic !== COLOR_TOPIC || !rsBoxes.input.checked || !found || performance.now() - found.received > BOX_TTL_MS) return;
     const ctx = target.context;
     const width = target.canvas.width;
     const height = target.canvas.height;
@@ -225,6 +222,7 @@ export function init(host) {
       const h = ((b[3] - b[1]) / 1000) * height;
       const color = BOX_COLOR[object.category] || '#f0c060';
       ctx.strokeStyle = color;
+      ctx.lineWidth = object.target ? line * 2.5 : line;
       roundRect(ctx, x, y, w, h, Math.min(10, w / 4, h / 4));
       ctx.stroke();
       const text = object.label ? `${object.category} · ${object.label}` : object.category;
@@ -239,88 +237,6 @@ export function init(host) {
     ctx.restore();
   }
 
-  // ---- 카메라 방향·화각: 지도(2D)에 부채꼴, 3D 에 사각뿔로 그린다 (Displays 에서 카메라별로 켜고 끈다) ----
-  // 카메라 목록(이름·프레임·화각·거리)은 vlm 노드가 내는 latched 토픽 camera/fov 에서 받는다. 위치·방향은 로봇 pose 와 URDF 로 구한다.
-  const BASE_LINK_Z = 0.010;  // base_link 는 base_footprint 보다 10 mm 위 (urdf)
-  const FOV_RGB = { RealSense: '78,168,255', Pi: '255,170,60' };
-  const fovCameras = new Map();  // 이름 → { name, frame, hfov_deg, vfov_deg, range_m }
-
-  // map 에서 본 카메라: 위치와 광학 축 (forward=z, right=x, down=y). 로봇 pose 나 URDF 를 모르면 null
-  function framePose(frame) {
-    const pose = host.robotPose();
-    const link = host.urdfLinkTransform(frame);
-    if (!pose || !link) return null;
-    const c = Math.cos(pose.yaw), s = Math.sin(pose.yaw);
-    const base = [[c, -s, 0, pose.x], [s, c, 0, pose.y], [0, 0, 1, BASE_LINK_Z], [0, 0, 0, 1]];  // map ← base_link
-    const m = [0, 1, 2].map((r) => [0, 1, 2, 3].map((q) => base[r].reduce((sum, v, k) => sum + v * link[k][q], 0)));
-    const col = (i) => [m[0][i], m[1][i], m[2][i]];
-    return { origin: col(3), right: col(0), down: col(1), forward: col(2) };
-  }
-
-  function frustum(camera, pose) {  // 먼 면의 네 모서리 (map)
-    const th = Math.tan((camera.hfov_deg * Math.PI) / 360), tv = Math.tan((camera.vfov_deg * Math.PI) / 360);
-    return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => [0, 1, 2].map((i) =>
-      pose.origin[i] + camera.range_m * (pose.forward[i] + x * th * pose.right[i] + y * tv * pose.down[i])));
-  }
-
-  function addFovOverlay(name) {
-    const rgb = FOV_RGB[name] || '180,190,205';
-    host.addOverlay({
-      key: `camera_fov_${name.toLowerCase()}`,
-      label: `Camera FOV · ${name}`,
-      tool: `${name} FOV`,
-      draw2d(ctx, { worldToScreen }) {
-        const camera = fovCameras.get(name);
-        const pose = camera && framePose(camera.frame);
-        if (!pose) return;
-        const heading = Math.atan2(pose.forward[1], pose.forward[0]);
-        const half = (camera.hfov_deg * Math.PI) / 360;
-        const o = worldToScreen(pose.origin[0], pose.origin[1]);
-        ctx.beginPath();
-        ctx.moveTo(o.x, o.y);
-        for (let i = 0; i <= 24; ++i) {
-          const a = heading - half + (2 * half * i) / 24;
-          const p = worldToScreen(pose.origin[0] + camera.range_m * Math.cos(a), pose.origin[1] + camera.range_m * Math.sin(a));
-          ctx.lineTo(p.x, p.y);
-        }
-        ctx.closePath();
-        ctx.fillStyle = `rgba(${rgb},0.14)`;
-        ctx.fill();
-        ctx.strokeStyle = `rgba(${rgb},0.85)`;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        const tip = worldToScreen(pose.origin[0] + camera.range_m * Math.cos(heading), pose.origin[1] + camera.range_m * Math.sin(heading));
-        ctx.beginPath();  // 바라보는 방향
-        ctx.moveTo(o.x, o.y);
-        ctx.lineTo(tip.x, tip.y);
-        ctx.stroke();
-      },
-      draw3d(ctx, { project3d }) {
-        const camera = fovCameras.get(name);
-        const pose = camera && framePose(camera.frame);
-        if (!pose) return;
-        const corners = frustum(camera, pose).map((p) => project3d(p[0], p[1], p[2]));
-        const origin = project3d(pose.origin[0], pose.origin[1], pose.origin[2]);
-        if (!origin || corners.some((p) => !p)) return;
-        ctx.strokeStyle = `rgba(${rgb},0.9)`;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        for (const p of corners) { ctx.moveTo(origin.x, origin.y); ctx.lineTo(p.x, p.y); }  // 모서리 네 줄
-        corners.forEach((p, i) => { const q = corners[(i + 1) % 4]; ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); });  // 먼 면
-        ctx.stroke();
-      },
-    });
-  }
-
-  host.onTopic('camera/fov', (message) => {
-    let data;
-    try { data = JSON.parse(message.data); } catch { return; }
-    for (const camera of Array.isArray(data.cameras) ? data.cameras : []) {
-      if (!camera.name || !camera.frame) continue;
-      if (!fovCameras.has(camera.name)) addFovOverlay(camera.name);  // 처음 본 카메라만 Displays 칸이 생긴다
-      fovCameras.set(camera.name, camera);
-    }
-  }, { kind: 2, qos: 'latched' });
 
   let colorFrames = 0;
   let depthFrames = 0;
@@ -465,15 +381,16 @@ export function init(host) {
     setLink('연결', 'ok');
     drawColor(message);
   });
-  for (const topicName of ['vlm/pi_objects', 'vlm/rs_objects']) {
-    host.onTopic(topicName, (message) => {
-      let data;
-      try { data = JSON.parse(message.data); } catch { return; }
-      if (!data.image) return;
-      detections[data.image] = { objects: Array.isArray(data.objects) ? data.objects : [], received: performance.now() };
-      boxStat.textContent = `VLM pi ${(detections[PI_TOPIC] || { objects: [] }).objects.length} · rs ${(detections[COLOR_TOPIC] || { objects: [] }).objects.length}`;
-    }, { kind: 2, qos: 'latched' });
-  }
+  host.onTopic('recycle/seen', (message) => {
+    let data;
+    try { data = JSON.parse(message.data); } catch { return; }
+    const objects = (Array.isArray(data.objects) ? data.objects : []).map((o) => ({ ...o }));
+    const target = Array.isArray(data.target) ? data.target.join(',') : '';
+    for (const o of objects) o.target = target !== '' && o.bbox.join(',') === target;
+    for (const t of Array.isArray(data.tags) ? data.tags : []) objects.push({ category: 'tag', label: String(t.id), bbox: t.bbox });
+    detections[COLOR_TOPIC] = { objects, received: performance.now() };
+    boxStat.textContent = `검출 ${objects.length}`;
+  });
   host.onTopic(PI_TOPIC, (message) => {
     piFrames += 1;
     drawJpeg(message, pi, 'pi');

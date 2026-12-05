@@ -212,6 +212,52 @@ void WafflePiArm::tick(double time, double dt) {
   update_payload();
 }
 
+// 접촉: 닫힌 그리퍼 끝(반지름 12 mm 원)이 바닥 물품의 발자국에 파고들면 물품을 밀어낸다.
+//   누운 물품은 긴 축 선분(+ 굵기 반지름)으로 보고, 끝을 밀수록 덜 밀리고 더 돈다 (막대의 관성: 중심 L²/12).
+//   recycler 의 정렬("쳐서 세로로")을 시뮬레이터에서 시험하기 위한 것이다. 열린 그리퍼(집으러 내려갈 때)는 밀지 않는다.
+// ponytail: 마찰·속도 없이 파고든 만큼만 밀어낸다 (위치 기반). 물품끼리·벽과의 접촉은 월드 물리가 따로 한다.
+void WafflePiArm::push_items(const Tcp& tcp, double grip) {
+  constexpr double kFinger = 0.012;
+  if (world == nullptr || grip > 0.004) return;
+  for (auto& object : world->objects()) {
+    auto* item = dynamic_cast<srf_recycling_ws::sim::RecyclableItem*>(object.get());
+    if (item == nullptr || item->held || item->on_robot || item->z > 0.02) continue;
+    if (tcp.z < item->z - 0.01 || tcp.z > item->z + item->height + 0.005) continue;
+    const double half = item->lying ? item->length / 2.0 : 0.0;
+    const double ux = std::cos(item->pose.theta), uy = std::sin(item->pose.theta);
+    const double px = tcp.x - item->pose.x, py = tcp.y - item->pose.y;
+    const double along = std::clamp(px * ux + py * uy, -half, half);
+    const double qx = item->pose.x + along * ux, qy = item->pose.y + along * uy;  // 긴 축에서 가장 가까운 점
+    double nx = qx - tcp.x, ny = qy - tcp.y;
+    const double distance = std::hypot(nx, ny);
+    const double depth = item->diameter / 2.0 + kFinger - distance;
+    if (depth <= 0.0) continue;
+    if (distance < 1e-6) {
+      nx = -uy;  // 축 위에 정확히 있으면 옆으로
+      ny = ux;
+    } else {
+      nx /= distance;
+      ny /= distance;
+    }
+    const double dx = nx * depth, dy = ny * depth;  // 물품이 밀려날 만큼
+    if (!item->lying) {
+      item->pose.x += dx;
+      item->pose.y += dy;
+      continue;
+    }
+    // 끝을 밀면 돈다: 회전 몫 = s² / (L²/12 + s²)
+    const double inertia = item->length * item->length / 12.0;
+    const double share = along * along / (inertia + along * along);
+    item->pose.x += dx * (1.0 - share);
+    item->pose.y += dy * (1.0 - share);
+    if (std::abs(along) > 1e-6) {
+      const double torque = along * ux * dy - along * uy * dx;  // (s·u) × d
+      item->pose.theta = std::atan2(std::sin(item->pose.theta + share * torque / (along * along)),
+                                    std::cos(item->pose.theta + share * torque / (along * along)));
+    }
+  }
+}
+
 WafflePiArm::Tcp WafflePiArm::tcp_pose(const std::array<double, 5>& joints) const {
   // URDF 체인: base_footprint -> base_link -> arm_base -> link1..link5 -> TCP
   Mat34 transform = translate(pose.x, pose.y, 0.0);
@@ -249,6 +295,7 @@ void WafflePiArm::update_grasp() {
   }
   const Tcp tcp = tcp_pose(joints);
   if (held_ == nullptr) {
+    push_items(tcp, joints[4]);
     if (joints[4] > 0.012 || world == nullptr) {
       return;
     }

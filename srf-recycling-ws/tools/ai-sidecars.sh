@@ -9,7 +9,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 command="${1:-start}"
 shift || true
 names=("$@")
-[ ${#names[@]} -eq 0 ] && names=(llm detect vlm vla)
+[ ${#names[@]} -eq 0 ] && names=(detect)  # recycler 는 검출기만 쓴다
 wants() { local n; for n in "${names[@]}"; do [ "$n" = "$1" ] && return 0; done; return 1; }
 for n in "${names[@]}"; do
   case "$n" in llm|detect|vlm|vla) ;; *) echo "모르는 서버: $n (llm|detect|vlm|vla)" >&2; exit 2 ;; esac

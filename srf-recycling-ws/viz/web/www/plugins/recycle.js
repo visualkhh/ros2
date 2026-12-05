@@ -1,0 +1,95 @@
+import { button, buttonRow, element, row, setLevel } from './util.js';
+
+// 분리수거 패널: recycler 노드 (documents/strategy-1v.md).
+//   하는 것: 명령 3개 (캔·종이·페트 분리수거해) · 중지
+//   보는 것: recycle/status (단계·설명·넣은 개수) · 단계 기록 · 시뮬레이터 진실 (recycling/truth: 맞게 넣었나)
+// 브라우저는 srf action 을 직접 못 부르므로 viz-web RPC (recycle/start|stop) 를 거친다.
+
+const COMMANDS = [
+  { text: '캔 분리수거해', label: '캔 (can)' },
+  { text: '종이 분리수거해', label: '종이 (paper)' },
+  { text: '페트 분리수거해', label: '페트 (pet)' },
+];
+const STATE = { idle: ['대기', ''], running: ['진행 중', 'warn'], done: ['끝', 'ok'], failed: ['실패', 'bad'], stopped: ['중지됨', 'warn'] };
+const PHASE = {
+  search: '서치', found: '찾음', approach: 'lock on 접근', align: '정렬 (쳐서 세로로)', pick: '집기', verify: '집었나 확인',
+  picked: '집음', retry: '다시', bin_search: '회수통 서치', bin_found: '회수통 찾음', bin_approach: '회수통 접근',
+  tag: '태그 읽기', wrong_bin: '다른 회수통', place: '넣기', placed: '넣음',
+};
+const HISTORY = 40;
+
+export function init(host) {
+  const body = host.addPanel('분리수거');
+
+  const controls = buttonRow(body);
+  for (const command of COMMANDS) {
+    button(controls, command.label, () => start(command.text));
+  }
+  const stopButton = button(controls, '중지', async () => {
+    try {
+      const result = await host.rpc('recycle/stop', {});
+      setLevel(reply, result.success ? '중지 요청' : `중지: ${result.message}`, result.success ? 'warn' : 'bad');
+    } catch (error) {
+      setLevel(reply, `RPC 실패: ${error.message}`, 'bad');
+    }
+  }, 'danger');
+  stopButton.title = '하던 미션 중지 (바퀴 정지·팔 취소)';
+
+  const reply = row(body, '응답');
+  const stateRow = row(body, '상태');
+  const phaseRow = row(body, '단계');
+  const detailRow = row(body, '설명');
+  const placedRow = row(body, '넣은 개수');
+  const truthRow = row(body, '진실 (시뮬)');
+
+  const historyTitle = element('div', 'muted', '단계 기록 (최신이 위)');
+  historyTitle.style.margin = '8px 0 2px';
+  body.append(historyTitle);
+  const history = element('div');
+  history.style.cssText = 'font-size:12px; max-height:320px; overflow:auto;';
+  body.append(history);
+
+  async function start(text) {
+    setLevel(reply, `보내는 중: ${text}`, 'warn');
+    try {
+      const result = await host.rpc('recycle/start', { text });
+      if (!result.accepted) {
+        setLevel(reply, `거부: ${result.error || '알 수 없음'}`, 'bad');
+        return;
+      }
+      setLevel(reply, `접수: ${text} (${result.goal_id})`, 'ok');
+    } catch (error) {
+      setLevel(reply, `RPC 실패: ${error.message}`, 'bad');
+    }
+  }
+
+  let lastLine = '';
+  host.onTopic('recycle/status', (message) => {
+    let s;
+    try { s = JSON.parse(message.data); } catch { return; }
+    const [stateText, level] = STATE[s.state] || [s.state, ''];
+    setLevel(stateRow, `${stateText}${s.category ? ` · ${s.category}` : ''}`, level);
+    setLevel(phaseRow, PHASE[s.phase] || s.phase || '-');
+    setLevel(detailRow, s.detail || '-');
+    setLevel(placedRow, String(s.placed ?? 0), s.placed > 0 ? 'ok' : '');
+    const text = `${PHASE[s.phase] || s.phase || s.state} · ${s.detail || ''}`;
+    if (s.phase && text !== lastLine) {
+      lastLine = text;
+      const node = element('div', '', `${new Date().toLocaleTimeString()}  ${text}`);
+      node.style.padding = '1px 0';
+      if (s.phase === 'retry' || s.phase === 'wrong_bin') node.style.color = 'var(--warn)';
+      if (s.phase === 'placed') node.style.color = 'var(--accent)';
+      history.prepend(node);
+      while (history.children.length > HISTORY) history.lastChild.remove();
+    }
+  }, { kind: 2, qos: 'latched' });
+
+  // 시뮬레이터에서만: 물품마다 어디 있나 (bin·correct)
+  host.onTopic('recycling/truth', (message) => {
+    let t;
+    try { t = JSON.parse(message.data); } catch { return; }
+    const s = t.summary || {};
+    setLevel(truthRow, `맞게 ${s.correct ?? 0} · 틀리게 ${s.wrong ?? 0} · 남음 ${s.remaining ?? '-'} / ${s.total ?? '-'}`,
+             (s.wrong ?? 0) > 0 ? 'bad' : (s.correct ?? 0) > 0 ? 'ok' : '');
+  }, { kind: 2 });
+}

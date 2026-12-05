@@ -1,0 +1,87 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "srf/msgs.hpp"
+
+namespace srf_recycling_ws::recycler {
+
+// 검출기 서버 (tools/detect_server.py POST /detect) 의 답 하나. 좌표는 영상 기준 0~1000.
+struct Detection {
+  std::string category;  // can | pet | paper | bin | tag | obstacle
+  std::string label;     // coca_cola_250ml … · bin 이면 그 회수통 종류 (can|pet|paper)
+  std::array<double, 4> bbox{};  // x0 y0 x1 y1
+  [[nodiscard]] double width() const { return bbox[2] - bbox[0]; }
+  [[nodiscard]] double height() const { return bbox[3] - bbox[1]; }
+  [[nodiscard]] double area() const { return width() * height(); }
+  [[nodiscard]] double cx() const { return (bbox[0] + bbox[2]) / 2.0; }
+  [[nodiscard]] double cy() const { return (bbox[1] + bbox[3]) / 2.0; }
+};
+
+// AprilTag tag36h11 (회수통 안쪽 뒷벽). 좌표 0~1000.
+struct Tag {
+  int id = -1;
+  std::array<double, 2> center{};
+  std::array<double, 4> bbox{};
+};
+
+struct Seen {
+  std::vector<Detection> objects;
+  std::vector<Tag> tags;
+};
+
+// POST /detect 본문 (영상 한 장)
+std::string detect_request(const srf::msgs::Image& image);
+// /detect 답 → Seen. 형식이 틀리면 nullopt + error
+std::optional<Seen> parse_detect_reply(const std::string& body, std::string& error);
+
+// ---- 깊이 → 3D ----
+// 깊이에서 물체 찾기: 검출기 bbox 가 가리키는 "바닥 위로 솟은 덩어리"를 깊이에서 잡아 그 덩어리의 3D 를 쓴다.
+//   depth_mm: 16UC1 깊이 (mm, 0 = 없음). 내부 파라미터 fx fy cx cy 는 깊이 영상 기준.
+//   box: 깊이 영상 화소 [x0,y0,x1,y1). base_from_optical: 카메라 광학 좌표 → base_link.
+//   floor_z: base_link 에서 바닥 높이 (base_link 가 바닥 위 1 cm → -0.01).
+//   radius: 물체 반지름 (보이는 앞면에서 중심까지 더한다)
+struct DepthCamera {
+  double fx = 0.0, fy = 0.0, cx = 0.0, cy = 0.0;
+  int width = 0, height = 0;
+};
+struct FoundObject {
+  srf::msgs::Vector3 center;  // base_link (m): x 앞 · z 중심 높이
+  int pixels = 0;             // 덩어리 크기 (깊이 화소)
+  std::array<int, 4> box{};   // 덩어리 상자 (깊이 화소)
+};
+struct FindStats {  // 진단용: 왜 못 찾았나
+  int window_pixels = 0, valid = 0, solid = 0, blobs = 0, best_inside = 0, best_size = 0;
+  double min_z = 1e9, max_z = -1e9;  // 창 안 점들의 base_link 높이 범위
+};
+std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera,
+                                       const srf::msgs::Transform& base_from_optical, const std::array<int, 4>& box,
+                                       double floor_z, double radius, FindStats* stats = nullptr);
+
+// 카메라 화각 (컬러·깊이). RealSense D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
+struct CameraModel {
+  double color_hfov_deg = 69.0;
+  double depth_hfov_deg = 87.0;
+  double depth_vfov_deg = 58.0;
+};
+
+// 컬러 영상 + 같은 순간의 깊이 영상 (16UC1). base_from_camera: 카메라 광학 좌표 → base_link
+struct Frame {
+  srf::msgs::Image color;
+  srf::msgs::Image depth;
+  srf::msgs::Transform base_from_camera;
+  CameraModel model;
+};
+
+// 바닥의 물체: bbox(0~1000) → 깊이 덩어리 중심 (base_link). 못 잡으면 bbox 안 가까운 면(20 백분위) + 반지름
+std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::array<double, 4>& bbox, double radius);
+// bbox 안 한 점(0~1000)의 3D: 그 둘레 깊이의 percentile (0~1). 회수통처럼 큰 것의 앞면·윗면에 쓴다.
+std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile);
+// bbox 의 가로·세로 실제 길이 (m): 거리 z 에서 화소 → m
+std::array<double, 2> metric_size(const Frame& frame, const std::array<double, 4>& bbox, double distance);
+
+}  // namespace srf_recycling_ws::recycler

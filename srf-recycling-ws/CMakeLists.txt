@@ -13,31 +13,15 @@ set(SRF_BUILD_VIZ OFF)
 set(SRF_BUILD_EXAMPLES OFF)
 add_subdirectory(../srf/engine engine_build)
 
-# 실기 D435 물체 검출. OpenCV가 없으면 GraspDetectorNode는 no-op으로 빌드된다.
-find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs)
 
 set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/main.cpp
   engine/run.cpp
   engine/engine.cpp
   engine/nodes/robot_status/robot_status.cpp
-  engine/nodes/llm/llm.cpp
-  engine/nodes/coordinator/coordinator.cpp
-  engine/nodes/prompt_input/prompt_input.cpp
-  engine/nodes/llm/llm_client.cpp
-  engine/nodes/coordinator/coordinator_tasks.cpp
-  engine/nodes/coordinator/coordinator_steps.cpp
-  engine/nodes/ai/vocabulary.cpp
-  engine/nodes/ai/step_policy.cpp
-  engine/nodes/vla/vla.cpp
-  engine/nodes/vlm/vlm.cpp
-  engine/nodes/pick_place/pick_place_node.cpp
-  engine/nodes/nav_behavior/nav_behavior_node.cpp
-  engine/nodes/grasp_detector/grasp_detector_node.cpp
-  engine/nodes/ai_context/ai_context_node.cpp
-  engine/nodes/object_marker/object_marker.cpp
-  engine/nodes/scan_object_filter/scan_object_filter.cpp
-  engine/nodes/ai_context/ai_prompt.cpp
+  engine/nodes/recycler/recycler.cpp
+  engine/nodes/recycler/perception.cpp
+  engine/nodes/recycler/mission.cpp
   engine/controls/opencr/opencr_control.cpp
   engine/hardwares/lds03/lds03_device.cpp
   engine/sensors/lds03/lds03_sensor.cpp
@@ -136,14 +120,6 @@ if(SRF_RECYCLING_WS_WITH_ROS2)
   target_link_libraries(srf_recycling_ws_real PRIVATE srf::ros2_bridge)
   target_compile_definitions(srf_recycling_ws_real PRIVATE SRF_RECYCLING_WS_WITH_ROS2=1)
   message(STATUS "srf_recycling_ws: ROS 2 브리지 포함 (--ros2로 켠다)")
-endif()
-if(OpenCV_FOUND)
-  target_include_directories(srf_recycling_ws_real PRIVATE ${OpenCV_INCLUDE_DIRS})
-  target_link_libraries(srf_recycling_ws_real PRIVATE ${OpenCV_LIBS})
-  target_compile_definitions(srf_recycling_ws_real PRIVATE SRF_RECYCLING_WS_HAS_OPENCV=1)
-  message(STATUS "srf_recycling_ws: OpenCV ${OpenCV_VERSION} — 실기 D435 grasp detector 활성")
-else()
-  message(STATUS "srf_recycling_ws: OpenCV 없음 — 실기 grasp detector 비활성")
 endif()
 if(SRF_RECYCLING_WS_REALSENSE_FOUND)
   set(_srf_rs2_target "")
@@ -259,8 +235,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
       SRF_RECYCLING_WS_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf"
     SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf")
     # 헤드리스 학습 데이터 생성기 (VLM): 이미지 + 물품·지도 마커·구역 정답
-    add_executable(srf_recycling_ws_dataset simulator/tools/dataset.cpp
-      engine/nodes/ai/vocabulary.cpp engine/nodes/ai/step_policy.cpp)  # step 샘플 = 엔진과 같은 함수
+    add_executable(srf_recycling_ws_dataset simulator/tools/dataset.cpp)
     target_include_directories(srf_recycling_ws_dataset PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engine)
     target_link_libraries(srf_recycling_ws_dataset PRIVATE srf_recycling_ws_sim_world Qt6::Gui)
     target_compile_definitions(srf_recycling_ws_dataset PRIVATE
@@ -268,12 +243,6 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf"
       SRF_RECYCLING_WS_MARKERS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/maps/recycling_facility/markers.yaml")
   endif()
-
-  # 실사진 라벨(labeler) → VLM step 샘플: Qt·시뮬레이터 없이 엔진의 step_prompt / rule_steps 만 쓴다
-  add_executable(srf_recycling_ws_real_steps simulator/tools/real_steps.cpp
-    engine/nodes/ai/vocabulary.cpp engine/nodes/ai/step_policy.cpp)
-  target_include_directories(srf_recycling_ws_real_steps PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engine)
-  target_link_libraries(srf_recycling_ws_real_steps PRIVATE srf::core)
 
   # 헤드리스 VLA 시범 데이터: 조교가 진실값으로 바퀴·팔·그리퍼·부저를 움직이고 관측·행동을 기록
   add_executable(srf_recycling_ws_vla_demos
@@ -306,23 +275,9 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     simulator/view/gpu_recycling_view.cpp
     engine/engine.cpp
     engine/nodes/robot_status/robot_status.cpp
-      engine/nodes/llm/llm.cpp
-  engine/nodes/coordinator/coordinator.cpp
-  engine/nodes/prompt_input/prompt_input.cpp
-    engine/nodes/llm/llm_client.cpp
-    engine/nodes/coordinator/coordinator_tasks.cpp
-    engine/nodes/coordinator/coordinator_steps.cpp
-    engine/nodes/ai/vocabulary.cpp
-    engine/nodes/ai/step_policy.cpp
-    engine/nodes/vla/vla.cpp
-    engine/nodes/vlm/vlm.cpp
-    engine/nodes/pick_place/pick_place_node.cpp
-    engine/nodes/nav_behavior/nav_behavior_node.cpp
-    engine/nodes/grasp_detector/grasp_detector_node.cpp
-    engine/nodes/ai_context/ai_context_node.cpp
-    engine/nodes/object_marker/object_marker.cpp
-    engine/nodes/scan_object_filter/scan_object_filter.cpp
-    engine/nodes/ai_context/ai_prompt.cpp
+    engine/nodes/recycler/recycler.cpp
+    engine/nodes/recycler/perception.cpp
+    engine/nodes/recycler/mission.cpp
     engine/controls/opencr/opencr_control.cpp
     engine/sensors/lds03/lds03_sensor.cpp
     engine/sensors/opencr/opencr_imu.cpp
@@ -348,11 +303,6 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     message(STATUS "srf_recycling_ws: GPU(OpenGL) 진실 화면 활성 — GPU가 없으면 CPU로 자동 대체")
   else()
     message(STATUS "srf_recycling_ws: Qt6OpenGLWidgets 없음 — CPU 소프트웨어 렌더러만 사용")
-  endif()
-  if(OpenCV_FOUND)
-    target_include_directories(srf_recycling_ws_simulator PRIVATE ${OpenCV_INCLUDE_DIRS})
-    target_link_libraries(srf_recycling_ws_simulator PRIVATE ${OpenCV_LIBS})
-    target_compile_definitions(srf_recycling_ws_simulator PRIVATE SRF_RECYCLING_WS_HAS_OPENCV=1)
   endif()
   if(TARGET Qt6::Multimedia)
     target_link_libraries(srf_recycling_ws_simulator PRIVATE Qt6::Multimedia)
@@ -399,25 +349,11 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_moveit_stack.cpp
     tests/test_models.cpp
     tests/test_rl_nav_plugin.cpp
-    tests/test_llm.cpp
-    tests/test_coordinator.cpp
-    tests/test_vlm_context.cpp
-    tests/test_ai.cpp
     tests/test_pi_camera.cpp
+    tests/test_recycler.cpp
       engine/hardwares/picamera/pi_camera.cpp
-    engine/nodes/llm/llm.cpp
-    engine/nodes/llm/llm_client.cpp
-    engine/nodes/coordinator/coordinator.cpp
-    engine/nodes/prompt_input/prompt_input.cpp
-    engine/nodes/coordinator/coordinator_tasks.cpp
-    engine/nodes/coordinator/coordinator_steps.cpp
-    engine/nodes/ai/vocabulary.cpp
-    engine/nodes/ai/step_policy.cpp
-    engine/nodes/ai_context/ai_context_node.cpp
-    engine/nodes/object_marker/object_marker.cpp
-    engine/nodes/scan_object_filter/scan_object_filter.cpp
-    engine/nodes/ai_context/ai_prompt.cpp
-    engine/nodes/vlm/vlm.cpp
+    engine/nodes/recycler/perception.cpp
+    engine/nodes/recycler/mission.cpp
     engine/ml/onnx_policy.cpp
     engine/nodes/rl_nav/rl_nav_controller.cpp
     engine/hardwares/lds03/lds03_device.cpp
@@ -443,7 +379,6 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
       tests/test_sim_realsense.cpp
       tests/test_recycling_world.cpp
       tests/test_scene_edit.cpp
-      tests/test_scan_object_filter.cpp
       tests/test_arm_collision.cpp
       simulator/robot/waffle_pi_arm.cpp
       simulator/robot/urdf_robot_visualizer.cpp

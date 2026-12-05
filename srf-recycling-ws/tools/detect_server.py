@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""물체 검출기 서버 (PC 든 Pi 든 CPU 만으로 돈다): 엔진 vlm 노드가 영상 한 장씩 보내 bbox 를 받는다. VLM 서버와 따로 산다.
+"""물체 검출기 + AprilTag 서버 (PC 든 Pi 든 CPU 만으로 돈다): 엔진 recycler 노드가 영상 한 장씩 보내 bbox 를 받는다. VLM 서버와 따로 산다.
 
   tools/.venv/bin/python tools/detect_server.py [--host 0.0.0.0] [--port 8768]
 
   GET  /            모델 선택 페이지 (artifacts/models/detector/* 폴더 목록)
   GET  /health      {"ok":true,"model":...,"name":...,"models":[...]}
   GET  /models      {"ok":true,"models":[...],"name":...}
-  POST /detect      {"image_b64","encoding","width","height"} → {"ok":true,"objects":[{"category","label","bbox"(0~1000)}],"answer":"<objects JSON 글자>"}
-                    (answer 는 vlm_server /query 의 detect 답과 같은 형식 — 엔진이 같은 코드로 읽는다)
+  POST /detect      {"image_b64","encoding","width","height"} → {"ok":true,"objects":[{"category","label","bbox"(0~1000)}],
+                    "tags":[{"id","center"(0~1000),"bbox"(0~1000)}],"answer":"<objects JSON 글자>"}
+                    tags = AprilTag tag36h11 (회수통 안쪽 뒷벽: 30 can · 31 pet · 32 paper). 엔진 recycler 가 회수통 종류를 확인한다.
   POST /model       {"name":"v11"} → 그 폴더의 검출기로 교체 (vlm_server·vla_server 와 같은 방식)
 검출기: artifacts/models/detector 아래 가장 최근 폴더 (SRF_RECYCLING_WS_DETECTOR_DIR 로 지정). 장치: --device auto|cuda|gpu|mps|cpu (cuda → gpu → cpu 폴백)
 """
@@ -21,6 +22,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import server_log  # noqa: E402  (tools/server_log.py)
+import numpy as np
+from pupil_apriltags import Detector as TagDetector
+
 from detector import MODELS_ROOT, Detector, devices, find_detector, image_from, list_models  # noqa: E402  (tools/detector.py; devices = ml/common/devices.py)
 
 PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>detect_server</title>
@@ -56,6 +60,26 @@ class Model:
         with self.lock:
             self.detector = new
         return new.name
+
+
+TAGS = TagDetector(families="tag36h11")
+TAGS_LOCK = threading.Lock()  # pupil_apriltags 검출기는 스레드 안전하지 않다
+
+
+def read_tags(image):
+    """RGB PIL 이미지 → [{"id","center","bbox"}] (0~1000, 검출기 bbox 와 같은 좌표)"""
+    gray = np.asarray(image.convert("L"))
+    h, w = gray.shape
+    with TAGS_LOCK:
+        found = TAGS.detect(gray)
+    out = []
+    for tag in found:
+        xs, ys = tag.corners[:, 0], tag.corners[:, 1]
+        out.append({"id": int(tag.tag_id),
+                    "center": [round(float(tag.center[0]) * 1000 / w), round(float(tag.center[1]) * 1000 / h)],
+                    "bbox": [round(float(xs.min()) * 1000 / w), round(float(ys.min()) * 1000 / h),
+                             round(float(xs.max()) * 1000 / w), round(float(ys.max()) * 1000 / h)]})
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -103,8 +127,10 @@ class Handler(BaseHTTPRequestHandler):
             image = image_from(payload)
             started = time.time()
             answer = self.state.detector.answer(image)
-            server_log.log("detect_server", "RESPONSE", size=list(image.size), n=len(json.loads(answer)), ms=round((time.time() - started) * 1000))
-            self.reply(200, {"ok": True, "objects": json.loads(answer), "answer": answer})
+            tags = read_tags(image)
+            server_log.log("detect_server", "RESPONSE", size=list(image.size), n=len(json.loads(answer)), tags=[t["id"] for t in tags],
+                           ms=round((time.time() - started) * 1000))
+            self.reply(200, {"ok": True, "objects": json.loads(answer), "tags": tags, "answer": answer})
         except Exception as error:  # noqa: BLE001 - 노드에 그대로 알린다
             server_log.log("detect_server", "ERROR", path=self.path, error=str(error))
             self.reply(400, {"ok": False, "error": str(error)})
