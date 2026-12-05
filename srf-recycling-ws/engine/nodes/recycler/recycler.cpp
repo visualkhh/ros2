@@ -1682,11 +1682,36 @@ bool Recycler::nav2_goal(double x, double y, std::optional<double> yaw, std::str
   }
   const double started = now();
   srf::ActionResult result{srf::GoalStatus::Accepted, {}};
+  // 거의 다 왔는데 (25 cm 안) 마지막 방향 돌기가 막혀 (몸이 벽·회수통에 닿는다 — 충돌 감시가 세운다) 2 s 서 있으면 도착으로 본다.
+  //   방향·남은 거리는 뒤따르는 가까운 접근 (Pi·lock on 폐루프) 이 맞춘다
+  std::optional<Vector3> near_at;
+  double near_since = 0.0;
   std::optional<Vector3> stuck_at;  // 앞이 막힌 채 서 있기 시작한 자리 (odom)
   double stuck_since = 0.0, stuck_heading = 0.0;
   while (true) {
     result = handle->result(0.05);
     if (result.status != srf::GoalStatus::Accepted) break;
+    try {
+      const auto t = tf_buffer_.lookup_transform("map", "base_link").transform.translation;
+      const auto spot = to_odom({0.0, 0.0, 0.0});
+      if (std::hypot(t.x - x, t.y - y) < 0.25 && spot) {
+        if (!near_at || std::hypot(spot->x - near_at->x, spot->y - near_at->y) > 0.02) {
+          near_at = spot;
+          near_since = now();
+        } else if (now() - near_since > 2.0) {
+          try {
+            (void)handle->cancel();
+          } catch (const std::exception&) {
+          }
+          stop_base();
+          logger().info("Recycler: [nav] 목표 %.2f m 앞에서 마지막 방향 돌기가 막혔다 → 도착으로 본다", std::hypot(t.x - x, t.y - y));
+          return true;
+        }
+      } else {
+        near_at.reset();
+      }
+    } catch (const std::exception&) {
+    }
     // 앞이 막힌 채 (라이다 kFrontStop 안) 2 s 넘게 거의 안 움직였다 → 멈추고 무엇이 막았나 본다
     //   (제자리에서 도는 중은 자리가 같아도 방향이 바뀐다 — 막힌 것이 아니다)
     const auto here = to_odom({0.0, 0.0, 0.0});
