@@ -244,27 +244,21 @@ void WafflePiArm::tick(double time, double dt) {
     measured_ = arm_target;
   }
   if (physics != nullptr && physics->model() != nullptr && std::getenv("SIM_DEBUG_GRASP") != nullptr) {  // DEBUG grasp
-    static double last_grip = 1.0;
-    static double report_at = -1.0;
-    if (last_grip >= 0.0 && arm_target[4] < 0.0) report_at = time + 1.0;  // 닫히기 시작 1 s 뒤에 본다
-    if (std::abs(arm_target[4] - last_grip) > 0.004) std::fprintf(stderr, "[DEBUG grip] 명령 %.4f → %.4f 실제 %.4f\n", last_grip, arm_target[4], measured_[4]);
+    // 닫히기 시작하면 3 s 동안 0.25 s 마다: 그리퍼 명령·실제, 손끝, 가까운 물체 높이·쥠
+    static double last_grip = 1.0, until = -1.0, next = 0.0;
+    if (last_grip >= 0.0 && arm_target[4] < 0.0) {
+      until = time + 3.0;
+      next = time;
+    }
     last_grip = arm_target[4];
-    if (report_at > 0.0 && time >= report_at) {
-      report_at = -1.0;
+    if (time <= until && time >= next) {
+      next = time + 0.25;
       const auto tip = physics->body_pose(physics->body("end_effector_link"));
-      std::fprintf(stderr, "[DEBUG grasp] 손끝 (%.3f,%.3f,%.3f) 그리퍼 %.4f", tip.x, tip.y, tip.z, measured_[4]);
+      std::fprintf(stderr, "[DEBUG grasp] t+%.2f 명령 %.4f 실제 %.4f 힘 %.1f 손끝 (%.3f,%.3f,%.3f)", 3.0 - (until - time), arm_target[4], measured_[4], effort_[4],
+                   tip.x, tip.y, tip.z);
       for (auto& o : world->objects()) {
         if (o && o->graspable && std::hypot(o->pose.x - tip.x, o->pose.y - tip.y) < 0.2)
-          std::fprintf(stderr, " | 물체 (%.3f,%.3f,z%.3f) yaw %.0f° 쥠 %d", o->pose.x, o->pose.y, o->z, o->pose.theta * 57.3, o->held);
-      }
-      const mjModel* m = physics->model();
-      const mjData* dd = physics->data();
-      for (int c = 0; c < dd->ncon; ++c) {
-        const int b1 = m->geom_bodyid[dd->contact[c].geom[0]], b2 = m->geom_bodyid[dd->contact[c].geom[1]];
-        const char* n1 = mj_id2name(m, mjOBJ_BODY, b1);
-        const char* n2 = mj_id2name(m, mjOBJ_BODY, b2);
-        const std::string a = n1 ? n1 : "world", b = n2 ? n2 : "world";
-        if (a.rfind("gripper", 0) == 0 || b.rfind("gripper", 0) == 0) std::fprintf(stderr, " | 닿음 %s-%s", a.c_str(), b.c_str());
+          std::fprintf(stderr, " | 물체 (%.3f,%.3f,z%.3f) 쥠 %d", o->pose.x, o->pose.y, o->z, o->held);
       }
       std::fprintf(stderr, "\n");
     }

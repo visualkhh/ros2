@@ -77,9 +77,6 @@ class Recycler final : public srf::Node {
   bool approach_item(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, std::string& error);
   bool align_item(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, std::string& error);
   bool reposition_along_axis(recycler::Detection& target, srf::msgs::Vector3& where, double diff, std::string& error);
-  // 지금 영상에서 그 물체 (where 둘레 12 cm 안 그 종류) 를 다시 찾아 target·where 를 고친다 (화면 상자도 이 영상 것으로)
-  bool look_at_item(recycler::Detection& target, srf::msgs::Vector3& where, std::string& error);
-  bool look_above(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, std::string& error);
   bool pick_item(const recycler::Detection& target, const Look& view, const srf::msgs::Vector3& where, std::string& error);
   bool verify_pick(const srf::msgs::Vector3& where, std::string& error);
   bool deliver(std::string& error);  // 회수통 찾기 → 접근 → 태그 → 넣기

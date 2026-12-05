@@ -294,7 +294,7 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
   dc.width = p->dw;
   dc.height = p->dh;
   if (const auto found = find_object(mm, dc, frame.base_from_depth.value_or(frame.base_from_camera), box, kFloorZ, radius, nullptr,
-                                     frame.gripper_z - 0.01))
+                                     frame.gripper_z - 0.035))  // 손가락 끝은 그리퍼 끝(TCP) 보다 3 cm 쯤 아래까지
     return found;
   // 2) bbox 가운데 60 % 의 가까운 면(20 백분위) → 시선 방향으로 반지름만큼 안쪽
   const auto depths = depths_in(frame, *p, bbox, 0.2);
