@@ -55,7 +55,8 @@ constexpr int kMaxSkips = 2;           // 한 물체를 이만큼 넘기면 이 
 constexpr double kRetryMove = 0.30;    // 넘긴 자리에서 이만큼 떠나면 (다른 방향에서) 다시 해 본다
 constexpr double kBinRadius = 0.30;   // 같은 회수통으로 보는 거리
 constexpr double kBinInside = 0.13;
-constexpr double kMemoryGate = 0.15;   // 기억: 같은 물체로 보는 바닥 거리 (odom)   // 회수통 안쪽 가운데에서 이 안이면 회수통 안 물체 (24.5×16 cm — 바로 옆에 선 물체는 대상)
+constexpr double kMemoryGate = 0.15;
+constexpr double kBoxGate = 0.25;      // 박스 기억: 같은 박스로 보는 거리 (박스 20×30 cm — 앞면 자리는 보는 방향마다 다르다)   // 기억: 같은 물체로 보는 바닥 거리 (odom)   // 회수통 안쪽 가운데에서 이 안이면 회수통 안 물체 (24.5×16 cm — 바로 옆에 선 물체는 대상)
 constexpr double kBinDepth = 0.08;    // 앞면 → 안쪽 가운데 (깊이 16 cm 의 반)
 constexpr double kFrontStop = 0.24;   // 바로 앞 접근: 로봇이 지나갈 폭 안 라이다 점이 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 + 10 cm)
 constexpr double kCorridor = 0.16;    // 로봇이 지나갈 폭의 절반 (몸 반폭 0.14 + 2 cm)
@@ -210,6 +211,7 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
   skipped_.clear();
   memory_.clear();
   known_bins_.clear();
+  boxes_.clear();
   wrong_bins_.clear();
   visited_spots_.clear();
   start_.reset();
@@ -469,6 +471,19 @@ void Recycler::remember(const Look& view) {
     const bool fresh = !known_bins_.count(kind);
     if (fresh || range < 1.0) known_bins_[kind] = *center;  // 가까이서 본 것이 더 정확하다
     if (fresh) logger().info("Recycler: [memory] 회수통 %s (태그 %d) odom %s — %s 카메라에서 %.2f m", kind.c_str(), *tag, xyz(*center).c_str(), view.pi ? "Pi" : "손목", range);
+  }
+  // 박스 기억: 본 박스 앞면 자리 (odom). 지금 화면에 없어도 막은 라이다 점이 기억한 박스면 박스다
+  for (const auto& b : view.seen.objects) {
+    if (b.category != "obstacle" || !b.base) continue;
+    const auto odom = to_odom(*b.base);
+    if (!odom) continue;
+    auto same = std::find_if(boxes_.begin(), boxes_.end(), [&](const Vector3& k) { return std::hypot(k.x - odom->x, k.y - odom->y) < kBoxGate; });
+    if (same == boxes_.end()) {
+      boxes_.push_back(*odom);
+      logger().info("Recycler: [memory] 박스 odom %s (기억 %zu)", xyz(*odom).c_str(), boxes_.size());
+    } else {
+      *same = *odom;
+    }
   }
   std::vector<bool> hit(memory_.size(), false);
   for (const auto& d : view.seen.objects) {
@@ -825,9 +840,23 @@ std::optional<Detection> Recycler::blocking_box(const Look& view) const {
       if (overlay) break;
     }
   }
-  if (box) const_cast<Recycler*>(this)->logger().info("Recycler: [block] 막은 라이다 점 %s = 박스 %s (화면 겹침 %s)", xyz(*block_point_).c_str(),
-                                                        xyz(*box->base).c_str(), best == 0.0 ? "예" : "아니오, 거리");
-  return box;
+  if (box) {
+    const_cast<Recycler*>(this)->logger().info("Recycler: [block] 막은 라이다 점 %s = 박스 %s (화면 겹침 %s)", xyz(*block_point_).c_str(),
+                                                xyz(*box->base).c_str(), best == 0.0 ? "예" : "아니오, 거리");
+    return box;
+  }
+  // 화면에 없으면 (손목 카메라가 물체를 보느라 아래를 본다) 기억한 박스: 막은 점이 그 둘레면 그 박스
+  for (const auto& k : boxes_) {
+    const auto here = to_base(k);
+    if (!here || std::hypot(here->x - block_point_->x, here->y - block_point_->y) > kBoxGate) continue;
+    Detection remembered;
+    remembered.category = "obstacle";
+    remembered.label = "cardboard_box";
+    remembered.base = *block_point_;  // 미는 자리는 막은 점 (지금 앞면)
+    const_cast<Recycler*>(this)->logger().info("Recycler: [block] 막은 라이다 점 %s = 기억한 박스 %s", xyz(*block_point_).c_str(), xyz(*here).c_str());
+    return remembered;
+  }
+  return std::nullopt;
 }
 
 // 앞이 막혔다 (라이다): 넓은 쪽으로 (둘이 비슷하면 아무 쪽) 돌아 한 걸음 비켜 간 뒤 goal(odom) 을 다시 본다 (aim_x: 그 점을 볼 축의 x 자리).
@@ -1536,10 +1565,27 @@ std::optional<srf::msgs::Point> Recycler::next_spot() {
 //   박스면 팔로 옆으로 밀어 길을 내고 같은 곳으로 다시, 박스가 아니면 (벽·회수통) 실패 — 부른 쪽이 되돌아가거나 다른 길로.
 //   (전역 계획은 지도 벽만 보고 박스를 지나는 길을 낸다 → 로컬은 막혀 복구만 되풀이하다 60 s 를 넘겼다)
 bool Recycler::navigate_to(double x, double y, std::optional<double> yaw, std::string& error) {
+  bool made_room = false;
   for (int pushes = 0;; ++pushes) {
     nav_blocked_ = false;
     if (nav2_goal(x, y, yaw, error)) return true;
-    if (!nav_blocked_ || stopping() || pushes >= kMaxPushes) return false;
+    if (stopping()) return false;
+    if (!nav_blocked_) {
+      // 구석에 끼어 제자리에서 못 돈다 (몸이 벽에 닿는다) → 앞뒤 중 넓은 쪽으로 15 cm 나가 틈을 내고 한 번 더
+      if (made_room) return false;
+      made_room = true;
+      const double front = front_clearance(), rear = rear_clearance();
+      logger().info("Recycler: [nav] Nav2 실패 (%s) → 틈을 낸다: 앞 %.2f m · 뒤 %.2f m", error.c_str(), front, rear);
+      std::string ignore;
+      if (front - kFrontStop > rear) {
+        (void)move_base(std::clamp(front - kFrontStop, 0.0, 0.15), 0.0, true, ignore);
+      } else {
+        (void)move_base(-std::clamp(rear - kRearStop, 0.0, 0.15), 0.0, true, ignore);
+      }
+      --pushes;
+      continue;
+    }
+    if (pushes >= kMaxPushes) return false;
     std::string look_error;
     auto view = look_pi(look_error);
     (void)front_clearance();  // 막은 점 (block_point_) 을 지금 것으로
@@ -1714,6 +1760,10 @@ bool Recycler::creep_to(double stop_x, double& front) {
 }
 
 bool Recycler::push_box(const Detection& box, double side, bool holding, std::string& error) {
+  if (const auto odom = to_odom(*box.base)) {  // 밀면 자리가 바뀐다 → 옛 자리는 잊고 다음에 보면 다시 배운다
+    boxes_.erase(std::remove_if(boxes_.begin(), boxes_.end(), [&](const Vector3& k) { return std::hypot(k.x - odom->x, k.y - odom->y) < kBoxGate; }),
+                 boxes_.end());
+  }
   // 팔이 옆으로 ±20 cm 쓸 수 있는 건 앞 0.21 m 까지다 → 먼저 박스 앞면이 0.19 m 가 될 때까지 천천히 붙는다 (라이다로 잰다, 몸 앞 끝 0.14)
   double front = box.base->x;
   if (!creep_to(0.19, front)) return false;

@@ -196,7 +196,8 @@ class Recycler final : public srf::Node {
     int seen = 0, misses = 0;
   };
   std::vector<Memory> memory_;
-  std::map<std::string, srf::msgs::Vector3> known_bins_;  // 확인한 회수통: 종류 → 안쪽 가운데 (odom)
+  std::map<std::string, srf::msgs::Vector3> known_bins_;
+  std::vector<srf::msgs::Vector3> boxes_;  // 본 박스 앞면 자리 (odom) — 화면에 없어도 막은 라이다 점이 박스인지 안다  // 확인한 회수통: 종류 → 안쪽 가운데 (odom)
   void remember(const Look& view);
   bool on_body(const srf::msgs::Vector3& p) const;  // base_link 점이 로봇 몸 위인가
   std::optional<int> tag_of(const Look& view, const std::array<double, 4>& bbox) const;  // 회수통 상자 안 태그 (해독 또는 검출기)                       // 영상마다: 검출을 기억에 더하고, 보일 자리인데 없으면 지운다
