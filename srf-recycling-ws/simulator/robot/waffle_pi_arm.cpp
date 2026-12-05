@@ -311,8 +311,9 @@ void WafflePiArm::update_grasp() {
                     payloads_.end());
   }
   if (held_ == nullptr) {
-    push_items(tcp, joints[4]);
+    // 닫히는 손가락 사이에 물품이 있으면 먼저 문다 — 미는 것(push_items)은 못 물었을 때만 (닫힌 끝으로 친 것)
     if (joints[4] > 0.012 || world == nullptr) {
+      push_items(tcp, joints[4]);
       return;
     }
     for (auto& object : world->objects()) {
@@ -349,6 +350,7 @@ void WafflePiArm::update_grasp() {
       held_dyaw_ = object->pose.theta - tcp.yaw;
       return;
     }
+    push_items(tcp, joints[4]);
     return;
   }
   if (joints[4] > 0.015) {

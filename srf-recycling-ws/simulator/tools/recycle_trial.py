@@ -64,6 +64,8 @@ def clear_scene():
     truth = latest("recycling/truth")
     for _ in truth.get("obstacles", []):
         call("sim/edit", {"action": "remove", "kind": "obstacle", "index": 0})
+    for item in truth.get("items", []):  # 일반 장면은 대상을 하나 꼭 놓는다 → 지운다
+        call("sim/edit", {"action": "remove", "kind": "item", "id": item["id"]})
     time.sleep(0.5)
     return latest("recycling/truth")
 

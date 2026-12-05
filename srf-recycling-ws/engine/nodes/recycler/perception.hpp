@@ -63,6 +63,7 @@ struct FoundObject {
   // 바닥 위 발자국(보이는 점들의 xy)의 긴 축: 방향(base_link yaw, rad, -90~90°)과 길쭉함(긴 축/짧은 축 표준편차 비)
   double axis_yaw = 0.0;
   double elongation = 1.0;
+  std::array<double, 2> footprint{};  // 발자국 짧은 축 · 긴 축 길이 (m, 고른 직사각형으로 보고 √(12·분산))
 };
 struct FindStats {  // 진단용: 왜 못 찾았나
   int window_pixels = 0, valid = 0, solid = 0, blobs = 0, best_inside = 0, best_size = 0;

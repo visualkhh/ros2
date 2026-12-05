@@ -73,6 +73,7 @@ class Recycler final : public srf::Node {
   // 물체 접근: 길이 막히면 박스는 그리퍼로 밀고, 아니면 옆으로 비켜 간 뒤 다시 (최대 몇 번)
   bool approach_item(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, std::string& error);
   bool align_item(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, std::string& error);
+  bool look_above(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, std::string& error);
   bool pick_item(const recycler::Detection& target, const Look& view, const srf::msgs::Vector3& where, std::string& error);
   bool verify_pick(const srf::msgs::Vector3& where, std::string& error);
   bool deliver(std::string& error);  // 회수통 찾기 → 접근 → 태그 → 넣기

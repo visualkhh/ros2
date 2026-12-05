@@ -170,7 +170,8 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
         if (nx < 0 || ny < 0 || nx >= cw || ny >= ch) continue;
         const std::size_t j = static_cast<std::size_t>(ny) * static_cast<std::size_t>(cw) + static_cast<std::size_t>(nx);
         if (!solid[j] || label[j] >= 0) continue;
-        if (std::abs(point[j].x - point[i].x) > 0.04 && std::abs(point[j].y - point[i].y) > 0.04) continue;
+        // 이웃 점이 3D 로 4 cm 넘게 떨어지면 다른 덩어리 (화면에서 겹친 그리퍼와 그 아래 물체를 가른다)
+        if (std::hypot(point[j].x - point[i].x, point[j].y - point[i].y, point[j].z - point[i].z) > 0.04) continue;
         label[j] = label[i];
         stack.push_back(j);
       }
@@ -252,6 +253,7 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
   const double big = mean + spread, small = std::max(1e-9, mean - spread);
   out.axis_yaw = 0.5 * std::atan2(2 * sxy, sxx - syy);
   out.elongation = std::sqrt(big / small);
+  out.footprint = {std::sqrt(12.0 * std::max(0.0, mean - spread)), std::sqrt(12.0 * big)};
   return out;
 }
 
