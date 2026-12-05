@@ -391,7 +391,6 @@ bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std
   }
   Joints q = joints();
   const double started = now();
-  double stamp = color_stamp();
   int lost = 0;
   bool have_where = false;
   double blocked_since = -1.0;
@@ -402,13 +401,7 @@ bool Recycler::servo_approach(Detection& target, Look& view, Vector3& where, std
   };
   while (now() - started < kServoTimeout) {
     if (stopping()) return finish(false);
-    // 새 영상을 기다린다 (카메라 주기마다 한 번 본다)
-    const double until = now() + 1.0;
-    while (color_stamp() <= stamp && now() < until) {
-      if (!wait(0.01)) return finish(false);
-    }
-    stamp = color_stamp();
-    auto seen = look(error);
+    auto seen = look(error);  // 새로 찍힌 영상마다 한 번 (카메라 15 Hz)
     if (!seen) return finish(false);
     view = std::move(*seen);
     const auto next = recycler::nearest(view.seen.objects, category_, target.cx(), target.cy());
@@ -729,16 +722,29 @@ bool Recycler::deliver(std::string& error) {
 // 감각
 // ---------------------------------------------------------------------------
 
+// 지금 이후에 찍힌 color·depth 를 기다렸다가 검출한다 (움직이는 도중·움직이기 전에 찍힌 영상으로 판단하지 않게).
+//   영상 시각 = 찍은 시각이라, 3D 는 그 시각의 팔 자세(TF)로 계산된다.
 std::optional<Recycler::Look> Recycler::look(std::string& error) {
   Look out;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!color_seen_ || !depth_seen_) {
-      error = "카메라 영상이 아직 없다";
+  const double after = now();
+  const double give_up = after + 1.5;
+  while (true) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (color_seen_ && depth_seen_ && color_.header.stamp >= after && depth_.header.stamp >= after) {
+        out.frame.color = color_;
+        out.frame.depth = depth_;
+        break;
+      }
+    }
+    if (now() > give_up) {
+      error = "카메라: 1.5 s 동안 새 영상이 오지 않았다";
       return std::nullopt;
     }
-    out.frame.color = color_;
-    out.frame.depth = depth_;
+    if (!wait(0.005)) {
+      error = "중지";
+      return std::nullopt;
+    }
   }
   out.frame.model = options_.camera;
   try {
@@ -789,11 +795,6 @@ bool Recycler::near_known(const std::vector<Vector3>& places, const Vector3& p, 
 Recycler::Joints Recycler::joints() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return joints_seen_ ? joints_ : kSearchPose;
-}
-
-double Recycler::color_stamp() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return color_seen_ ? color_.header.stamp : 0.0;
 }
 
 // 로봇이 곧게 나아갈 길(폭 ±kCorridor) 안에서 가장 가까운 라이다 점까지 앞 거리. 옆으로 지나치는 벽은 세지 않는다.

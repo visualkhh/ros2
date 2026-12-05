@@ -39,6 +39,12 @@ std::string camera_info(const rs2::device& device, rs2_camera_info info) {
 
 // RealSense 워커 스레드에서만 호출한다. SensorManager가 take_*로 가져갈 때는
 // 이미 decimation/JPEG encoding이 끝난 최신 이미지만 복사한다.
+// 프레임을 찍은 시각 (시스템 시각, 초). librealsense 가 시스템 시계에 맞춘 시각(global time)을 주면 그것, 아니면 받은 시각.
+double frame_seconds(const rs2::frame& frame, double arrived) {
+  if (frame.get_frame_timestamp_domain() == RS2_TIMESTAMP_DOMAIN_GLOBAL_TIME) return frame.get_timestamp() / 1000.0;
+  return arrived;
+}
+
 std::optional<RealSenseImage> make_color_image(const rs2::frame& stored, int decimation,
                                                int quality) {
   if (!stored) {
@@ -217,6 +223,7 @@ void RealSenseDevice::start() {
           if (!frames) {
             continue;
           }
+          const double arrived = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
           bool received = false;
           if (impl_->options.enable_color) {
             if (const rs2::frame color = frames.get_color_frame()) {
@@ -232,6 +239,7 @@ void RealSenseDevice::start() {
               if (encode) {
                 if (auto image = make_color_image(color, impl_->options.color_decimation,
                                                   impl_->options.jpeg_quality)) {
+                  image->stamp = frame_seconds(color, arrived);
                   std::lock_guard<std::mutex> lock(impl_->mutex);
                   impl_->color_image = std::move(*image);
                   ++impl_->color_seq;
@@ -251,6 +259,7 @@ void RealSenseDevice::start() {
               }
               if (encode) {
                 if (auto image = make_depth_image(depth, impl_->options.depth_decimation)) {
+                  image->stamp = frame_seconds(depth, arrived);
                   std::lock_guard<std::mutex> lock(impl_->mutex);
                   impl_->depth_image = std::move(*image);
                   ++impl_->depth_seq;

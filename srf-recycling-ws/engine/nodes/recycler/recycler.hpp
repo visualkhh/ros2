@@ -81,7 +81,6 @@ class Recycler final : public srf::Node {
   bool near_known(const std::vector<srf::msgs::Vector3>& places, const srf::msgs::Vector3& odom_point, double radius) const;
   Joints joints() const;
   double front_clearance() const;  // 로봇이 곧게 지나갈 폭 안 라이다 점까지 앞 거리 (m), 모르면 큰 값
-  double color_stamp() const;      // 마지막 color 영상 시각 (새 영상을 기다릴 때)
 
   // ---- 움직임 ----
   bool move_joints(const Joints& goal, double grip, std::string& error, double speed = 1.0);

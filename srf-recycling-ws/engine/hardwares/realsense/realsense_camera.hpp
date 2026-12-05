@@ -16,6 +16,9 @@ struct RealSenseImage {
   std::string encoding;
   std::uint32_t step = 0;
   std::vector<std::uint8_t> data;
+  // 찍은 시각 (초, 엔진 시계와 같은 기준: 실기 = 시스템 시각, 시뮬레이터 = 시뮬레이션 시각). 0 = 모름 (그러면 받은 시각을 쓴다)
+  //   영상과 그때의 팔 자세(TF)를 맞추려면 받은 시각이 아니라 찍은 시각이어야 한다.
+  double stamp = 0.0;
 };
 
 struct RealSenseStats {

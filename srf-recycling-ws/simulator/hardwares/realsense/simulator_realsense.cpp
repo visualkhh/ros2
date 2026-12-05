@@ -66,7 +66,6 @@ void SimulatorRealSense::stop() {
 // 시뮬레이션 스레드: 장면을 복사해 큐에 넣기만 한다. 실제 래스터화는 worker_loop.
 // 이렇게 해야 카메라 렌더(수십 ms)가 월드 스텝과 센서/제어 주기를 막지 않는다.
 void SimulatorRealSense::render(double time) {
-  (void)time;
   if (!running_.load()) {
     return;
   }
@@ -105,6 +104,7 @@ void SimulatorRealSense::render(double time) {
   job.camera.height = static_cast<int>(height_);
   job.camera.set_fov(kHorizontalFov);
   job.camera.world_from_optical = robot_mesh_->link_pose("camera_color_optical_frame", robot_.pose, joints);
+  job.stamp = time;  // 이 자세로 찍은 시각 (시뮬레이션 시각) — 영상에 붙여 TF 와 맞춘다
   job.instances = std::move(instances_);
   job.lighting = lighting_;
   job.options.supersample = 2;  // 계단 없이 (실제 센서 영상처럼)
@@ -144,11 +144,13 @@ void SimulatorRealSense::worker_loop() {
     color.encoding = "rgb8";
     color.step = width_ * 3;
     color.data = frame.rgb;
+    color.stamp = job.stamp;
     RealSenseImage depth;
     depth.width = width_;
     depth.height = height_;
     depth.encoding = "16UC1";
     depth.step = width_ * 2;
+    depth.stamp = job.stamp;
     depth.data.resize(frame.depth_mm.size() * 2);
     std::normal_distribution<double> normal(0.0, 1.0);
     for (std::size_t i = 0; i < frame.depth_mm.size(); ++i) {
@@ -166,6 +168,7 @@ void SimulatorRealSense::worker_loop() {
       small.height = kDepthHeight;
       small.encoding = "16UC1";
       small.step = small.width * 2;
+      small.stamp = depth.stamp;
       small.data.resize(static_cast<std::size_t>(small.width) * small.height * 2);
       for (std::uint32_t y = 0; y < small.height; ++y) {
         const std::uint32_t sy = std::min(height_ - 1, (y * height_ + height_ / 2) / small.height);

@@ -55,6 +55,7 @@ class SimulatorRealSense final : public RealSenseCamera {
     render::Camera camera;
     render::Lighting lighting;
     render::RenderOptions options;
+    double stamp = 0.0;  // 찍은 시각 (시뮬레이션)
   };
 
   void render(double time);  // 시뮬레이션 스레드: 장면을 복사해 큐에 넣는다

@@ -37,7 +37,7 @@ bool RealSenseSensor::read(double time, double period) {
 
   if (auto frame = device_.take_color()) {
     srf::msgs::Image message;
-    message.header = srf::msgs::Header{stamp, color_frame_};
+    message.header = srf::msgs::Header{frame->stamp > 0.0 ? frame->stamp : stamp, color_frame_};  // 찍은 시각
     message.width = frame->width;
     message.height = frame->height;
     message.encoding = std::move(frame->encoding);
@@ -53,7 +53,7 @@ bool RealSenseSensor::read(double time, double period) {
   if (time - last_depth_ >= depth_period_ - 1e-9) {
     if (auto frame = device_.take_depth()) {
       srf::msgs::Image message;
-      message.header = srf::msgs::Header{stamp, depth_frame_};
+      message.header = srf::msgs::Header{frame->stamp > 0.0 ? frame->stamp : stamp, depth_frame_};  // 찍은 시각
       message.width = frame->width;
       message.height = frame->height;
       message.encoding = std::move(frame->encoding);
