@@ -13,11 +13,22 @@ namespace srf_recycling_ws::sim {
 //   Ctrl+Alt+왼쪽 끌기      물체를 돌린다 (물품은 끈 방향, 장애물 상자는 가로·세로)
 //   Ctrl+Alt+Shift+끌기     물품을 눕히고 세운다 (위로 끌면 세우고 아래로 끌면 눕힌다)
 //   Ctrl+오른쪽 클릭        물체를 치운다
+// macOS: Qt 는 ⌘ 를 Ctrl, Control 키를 Meta 로 준다. 그리고 Control+클릭은 macOS 가 오른쪽 클릭으로 바꿔 보낸다.
+//   그래서 Control·⌘ 둘 다 Ctrl 로 받고, "Meta(=Control)+오른쪽" 은 Control+왼쪽 클릭으로 본다.
+//   맥에서 치우기는 ⌘+오른쪽 클릭 (두 손가락 클릭) 이다.
 class SceneEditor {
  public:
   bool press(SharedScene& scene, const QMouseEvent* event, const render::Camera& camera) {
-    const bool ctrl = event->modifiers() & Qt::ControlModifier;
-    const bool left = event->button() == Qt::LeftButton, right = event->button() == Qt::RightButton;
+    const auto mods = event->modifiers();
+#ifdef Q_OS_MACOS
+    const bool control_click = event->button() == Qt::RightButton && (mods & Qt::MetaModifier);  // macOS 가 바꾼 Control+왼쪽
+    const bool ctrl = (mods & Qt::ControlModifier) || (mods & Qt::MetaModifier);
+#else
+    const bool control_click = false;
+    const bool ctrl = mods & Qt::ControlModifier;
+#endif
+    const bool left = event->button() == Qt::LeftButton || control_click;
+    const bool right = event->button() == Qt::RightButton && !control_click;
     if (!ctrl || !(left || right) || !scene.edit) return false;
     const QPointF at = event->position();
     std::vector<render::Instance> instances;
