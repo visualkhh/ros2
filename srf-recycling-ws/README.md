@@ -122,7 +122,7 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 ## 데이터 수집 (data-maker)
 
 학습용 사진·깊이를 모으는 Qt 앱. 로봇을 정해진 스텝(전진 → 로봇 좌/우 → stow 좌/우 → 팔 올리기 → 올려 좌/우 → 물건 좌/우 → 낮은 좌/우 → 앞아래 좌/우)으로
-조금씩 움직이며 **D435 color·depth** 와 **Pi camera color** 를 파일로 저장한다.
+조금씩 움직이며 손목 **D435 color·depth** 를 파일로 저장한다.
 
 ```bash
 ./build.sh data-maker

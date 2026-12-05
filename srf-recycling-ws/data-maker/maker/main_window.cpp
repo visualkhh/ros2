@@ -1,6 +1,5 @@
 #include "main_window.hpp"
 
-#include <QCheckBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFont>
@@ -162,7 +161,7 @@ MainWindow::MainWindow(DataMaker& maker, const Options& options, QWidget* parent
 }
 
 void MainWindow::build_ui(const Options& options) {
-  setWindowTitle("data-maker — D435 + Pi 수집");
+  setWindowTitle("data-maker — D435 수집");
   resize(1480, 900);
   setStyleSheet(
       "QMainWindow { background:#0d1117; }"
@@ -183,7 +182,7 @@ void MainWindow::build_ui(const Options& options) {
   root->setSpacing(8);
 
   auto* header = new QHBoxLayout();
-  auto* title = new QLabel("DATA MAKER — RealSense D435 + Pi camera", central);
+  auto* title = new QLabel("DATA MAKER — RealSense D435", central);
   QFont title_font = title->font();
   title_font.setBold(true);
   title_font.setPointSize(title_font.pointSize() + 2);
@@ -249,7 +248,6 @@ void MainWindow::build_ui(const Options& options) {
   depth_view_ = make_view("RealSense D435 · depth (0.2m 파랑 → 3.0m 빨강)", left, top_row, &depth_title_);
   preview_grid->addLayout(top_row, 0, 0);
   auto* bottom_row = new QHBoxLayout();
-  pi_view_ = make_view("Raspberry Pi camera · color", left, bottom_row, &pi_title_);
   auto* info_box = new QVBoxLayout();
   auto* info_title = new QLabel("상태", left);
   info_title->setStyleSheet("color:#9fb0c8;font-size:11px;");
@@ -509,9 +507,6 @@ void MainWindow::build_ui(const Options& options) {
   speed_->setSuffix(" m/s");
   speed_->setValue(options.base_speed);
   form->addRow("전진 속도", speed_);
-  pi_required_ = new QCheckBox("Pi 카메라 필수", settings);
-  pi_required_->setChecked(options.pi_required);
-  form->addRow("", pi_required_);
   right_layout->addWidget(settings);
 
   log_ = new QPlainTextEdit(vertical);
@@ -710,7 +705,6 @@ void MainWindow::apply_options() {
   options.yaw_deg = yaw_deg_->value();
   options.yaw_count = std::max(1, yaw_count_->value());
   options.base_speed = speed_->value();
-  options.pi_required = pi_required_->isChecked();
   log_->appendPlainText(QString("[ui] 저장 %1 · 세션 %2 · 사진 %3/%4/%5")
                            .arg(QString::fromStdString(options.output_dir),
                                 options.session.empty() ? QStringLiteral("(자동)") : QString::fromStdString(options.session))
@@ -724,8 +718,8 @@ void MainWindow::set_running_ui(bool running) {
   start_->setEnabled(!running);
   full_->setEnabled(!running);
   stop_->setEnabled(running);
-  const std::array<QWidget*, 9> settings{output_, session_, forward_distance_, forward_count_, arm_count_,
-                                         yaw_deg_,       yaw_count_, speed_,          pi_required_};
+  const std::array<QWidget*, 8> settings{output_, session_, forward_distance_, forward_count_, arm_count_,
+                                         yaw_deg_,       yaw_count_, speed_};
   for (QWidget* widget : settings) {
     if (widget != nullptr) {
       widget->setEnabled(!running);
@@ -763,21 +757,17 @@ void MainWindow::refresh() {
     arm_angle_[4]->setText(QString("%1 mm").arg(pose.gripper * 1000.0, 0, 'f', 1));
   }
   camera_label_->setText("카메라: " + maker_.camera_summary());
-  robot_label_->setText("로봇: " + maker_.robot_summary() + " · odom " + maker_.stream_info(3));
+  robot_label_->setText("로봇: " + maker_.robot_summary() + " · odom " + maker_.stream_info(2));
   const QString session = maker_.session_dir();
   session_label_->setText(session.isEmpty() ? QStringLiteral("세션: —") : "세션: " + session);
   set_preview(color_view_, maker_.color_preview());
   set_preview(depth_view_, maker_.depth_preview());
-  set_preview(pi_view_, maker_.pi_preview());
   if (color_title_ != nullptr) {
     color_title_->setText(QString("RealSense D435 · color %1 · %2").arg(maker_.color_resolution(), maker_.stream_info(0)));
   }
   if (depth_title_ != nullptr) {
     depth_title_->setText(QString("RealSense D435 · depth %1 · %2 (0.2m 파랑 → 3.0m 빨강)")
                               .arg(maker_.depth_resolution(), maker_.stream_info(1)));
-  }
-  if (pi_title_ != nullptr) {
-    pi_title_->setText(QString("Raspberry Pi camera · color %1 · %2").arg(maker_.pi_resolution(), maker_.stream_info(2)));
   }
 }
 

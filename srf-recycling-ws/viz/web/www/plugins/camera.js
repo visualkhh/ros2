@@ -2,7 +2,6 @@ import { element } from './util.js';
 
 const COLOR_TOPIC = 'camera/color/image_raw';
 const DEPTH_TOPIC = 'camera/depth/image_rect_raw';
-const PI_TOPIC = 'pi_camera/image_raw';  // Pi CSI 카메라 (engine --pi-camera)
 
 const STYLE = `
 .camera-view {
@@ -143,17 +142,14 @@ export function init(host) {
       .catch(() => {});
   host.registerTopic({ name: DEPTH_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
       .catch(() => {});
-  host.registerTopic({ name: PI_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
-      .catch(() => {});
   // recycler 가 내는 검출 (손목 RealSense 영상 기준): 로봇이 이미 알리고 있으면 onTopic 은 구독하지 않고 표시만 하므로 명시적으로 구독한다
   host.registerTopic({ name: 'recycle/seen', kind: 2, qos: 'default', source: 'Camera' }).catch(() => {});
   const view = host.addView({ id: 'camera', title: 'Camera' });
   const root = element('div', 'camera-view');
   const toolbar = element('div', 'camera-toolbar');
-  const title = element('div', 'title', 'RealSense D435 · Pi Camera');
+  const title = element('div', 'title', 'RealSense D435');
   const colorStat = element('div', 'stat', 'color -');
   const depthStat = element('div', 'stat', 'depth -');
-  const piStat = element('div', 'stat', 'pi -');
   const linkStat = element('div', 'stat', '대기');
   const particleLabel = document.createElement('label');
   particleLabel.className = 'stat';
@@ -174,14 +170,13 @@ export function init(host) {
   };
   const rsBoxes = boxToggle('검출 박스', 'recycle/seen');
   const boxStat = element('div', 'stat', '');
-  toolbar.append(title, colorStat, depthStat, piStat, linkStat, particleLabel, rsBoxes.label, boxStat);
+  toolbar.append(title, colorStat, depthStat, linkStat, particleLabel, rsBoxes.label, boxStat);
   const grid = element('div', 'camera-grid');
   root.append(toolbar, grid);
   view.panel.append(root);
 
   const color = makePane(grid, 'Color');
   const depth = makePane(grid, 'Depth');
-  const pi = makePane(grid, 'Pi Camera');
   const legend = element('div', 'camera-legend', 'depth: 0.2 m(파랑) → 3.0 m(빨강) · 정렬되지 않은 depth 센서 시점');
   depth.pane.append(legend);
 
@@ -244,7 +239,6 @@ export function init(host) {
   let depthFps = 0;
   let lastColor = 0;
   let lastDepth = 0;
-  let piFrames = 0;
   const pending = {};  // 화면별로 디코드가 끝나기 전에 온 프레임은 버린다
 
   const fpsText = (value) => (value > 0 ? `${value} fps` : '-');
@@ -316,7 +310,7 @@ export function init(host) {
       }
       target.context.drawImage(bitmap, 0, 0, message.width, message.height);
       bitmap.close();
-      drawBoxes(target, target === pi ? PI_TOPIC : COLOR_TOPIC);
+      drawBoxes(target, COLOR_TOPIC);
       target.empty.style.display = 'none';
       target.info.textContent =
           `${message.width}×${message.height} · ${(message.data.length / 1024).toFixed(0)} KB`;
@@ -391,10 +385,6 @@ export function init(host) {
     detections[COLOR_TOPIC] = { objects, received: performance.now() };
     boxStat.textContent = `검출 ${objects.length}`;
   });
-  host.onTopic(PI_TOPIC, (message) => {
-    piFrames += 1;
-    drawJpeg(message, pi, 'pi');
-  });
   host.onTopic(DEPTH_TOPIC, (message) => {
     depthFrames += 1;
     lastDepth = performance.now();
@@ -407,8 +397,6 @@ export function init(host) {
     depthFps = depthFrames;
     colorFrames = 0;
     depthFrames = 0;
-    piStat.innerHTML = `pi <b>${fpsText(piFrames)}</b>`;
-    piFrames = 0;
     colorStat.innerHTML = `color <b>${fpsText(colorFps)}</b>`;
     depthStat.innerHTML = `depth <b>${fpsText(depthFps)}</b>`;
     const now = performance.now();

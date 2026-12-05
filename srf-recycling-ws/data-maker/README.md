@@ -1,6 +1,6 @@
 # data-maker
 
-로봇을 조금씩 움직이면서 **D435 color + depth** 와 **Pi camera color** 를 파일로 저장하는 Qt 앱이다.
+로봇을 조금씩 움직이면서 손목 **D435 color + depth** 를 파일로 저장하는 Qt 앱이다.
 학습 데이터를 만들 때 손으로 한 장씩 찍지 않으려고 만들었다.
 
 ```
@@ -17,7 +17,7 @@ data-maker/
 ```
 
 - `data-maker/engine`은 `engine/`의 `Engine`/`EngineOptions`를 그대로 쓰고, 노드 조합만
-  **라이다·지도·SLAM·Nav2·MoveIt·AI(VLM/VLA/LLM) OFF, 주행·매니플레이터·D435·Pi 카메라 ON**으로 바꾼다.
+  **라이다·지도·SLAM·Nav2·MoveIt·AI(VLM/VLA/LLM) OFF, 주행·매니플레이터·D435 ON**으로 바꾼다.
 - `data-maker/maker`는 카메라를 구독해 세션 폴더로 저장하는 Qt 앱이다.
 
 ## 스텝
@@ -42,7 +42,7 @@ data-maker/
 | 14 | 정면으로 돌아온 뒤 우 60° | 50 |
 
 주행/stow 자세는 stow 에서 **joint4 만 0.30 rad (17.2°)** 들어 손목 D435 가 정면 아래(약 24°, 바닥 0.75 m 앞)를 보게 한다.
-로봇 몸통 회전은 60° 밖으로 나가며 찍고 **캡처 없이 0°로 복귀**한다 (Pi 카메라 파노라마, 다음 스텝은 정면).
+로봇 몸통 회전은 60° 밖으로 나가며 찍고 **캡처 없이 0°로 복귀**한다 (다음 스텝은 정면).
 
 각 스텝은 **목표에 도달한 뒤 정지(기본 0.2 s) → 저장**한다. 바퀴는 `odom` 누적 거리로,
 관절은 `joint_states` 피드백으로 목표 도달을 확인한다. 충돌·정체로 목표에 못 가면 20초 안에 멈추고 실패를 남긴다.
@@ -67,8 +67,7 @@ artifacts/data-maker/session_20261204_153000/
 ├── 01_forward/
 │   ├── rs_color/0001.jpg         D435 color (실기는 원본 JPEG 그대로)
 │   ├── rs_depth/0001.png         16-bit PNG, 단위 mm (0 = 무효)
-│   ├── rs_depth_vis/0001.jpg     사람이 보는 깊이 색 변환 (0.2m 파랑 → 3.0m 빨강)
-│   └── pi_color/0001.jpg         Pi camera color
+│   └── rs_depth_vis/0001.jpg     사람이 보는 깊이 색 변환 (0.2m 파랑 → 3.0m 빨강)
 ├── 02_base_left/…
 ├── 03_base_right/…
 ├── 04_stow_left/…
@@ -90,7 +89,7 @@ artifacts/data-maker/session_20261204_153000/
 {"index":37,"phase":"01_forward","phase_step":37,"phase_count":100,
  "rs_color":"01_forward/rs_color/0037.jpg","rs_depth":"01_forward/rs_depth/0037.png",
  "rs_depth_vis":"01_forward/rs_depth_vis/0037.jpg","depth_stats":{"min_mm":30,"max_mm":446,"valid_ratio":1.0},
- "pi_color":"01_forward/pi_color/0037.jpg","path_m":0.555,
+ "path_m":0.555,
  "odom":{"x":1.105,"y":0.55,"yaw":0.0},"joints":{"joint1":0.0,"joint2":-1.75,...}}
 ```
 
@@ -114,7 +113,7 @@ Pi에서 data-maker용 최소 엔진:
 ./build.sh data-engine
 ./data-maker/run-engine.sh          # 내부: data-maker/engine/run-engine.sh
 ./data-maker/stop-engine.sh         # 내부: data-maker/engine/stop-engine.sh
-# 기본: color 3Hz · depth 3Hz · D435 6fps · Pi 3fps
+# 기본: color 2Hz · depth 2Hz · D435 15fps
 ```
 
 PC에서 maker:
@@ -149,7 +148,6 @@ ROBOT=10.2.15.121:9000 ./data-maker/run-maker.sh   # 내부: data-maker/maker/ru
 - `--out DIR` 기본 `artifacts/data-maker`
 - `--forward-distance`, `--forward-count`, `--arm-count`, `--yaw-deg`, `--yaw-count` (좌/우 4회 각각)
 - `--speed`, `--settle`
-- `--no-pi` Pi 카메라가 없어도 D435만 저장
 - `--auto-start`, `--exit-when-done` (시뮬레이터/CI 시험용)
 
 ## 전제
@@ -157,7 +155,6 @@ ROBOT=10.2.15.121:9000 ./data-maker/run-maker.sh   # 내부: data-maker/maker/ru
 - `controller_manager/switch_controller` 로 `joint_trajectory_controller` → `arm_command_controller` 전환을 한다.
   MoveIt 이 팔을 잡고 있으면 data-maker 가 전환한다. 끝나면 다시 trajectory 컨트롤러로 돌려놓는다.
 - `arm/set_torque` 서비스가 있으면 토크를 켠다 (없으면 무시).
-- Pi 카메라가 없으면 기본은 실패한다. `--no-pi` 로 D435만 저장할 수 있다.
 - 실기에서 1.5 m 앞에 벽·사람이 있으면 충돌 감시가 먼저 멈춘다. 그때는 실패 로그에 현재 거리가 남는다.
 
 

@@ -170,18 +170,6 @@ bool save_color_jpeg(const srf::msgs::Image& message, const std::filesystem::pat
   return true;
 }
 
-bool save_pi_jpeg(const srf::msgs::Image& message, const std::filesystem::path& path, QString& error) {
-  if (message.encoding == "jpeg") {
-    return write_bytes(path, message.data, error);
-  }
-  const QImage image = image_from_color(message);
-  if (image.isNull() || !image.save(QString::fromStdString(path.string()), "JPEG", 95)) {
-    error = QString("Pi 이미지를 저장할 수 없다: %1").arg(QString::fromStdString(path.string()));
-    return false;
-  }
-  return true;
-}
-
 bool save_depth_vis_jpeg(const srf::msgs::Image& message, const std::filesystem::path& path, QString& error) {
   const QImage image = depth_preview_image(message);
   if (image.isNull() || !image.save(QString::fromStdString(path.string()), "JPEG", 90)) {
@@ -258,17 +246,6 @@ DataMaker::DataMaker(srf::Context& context, Options options, QObject* parent)
         stream_stat_[1].wall = std::chrono::system_clock::now();
       },
       srf::QOS_SENSOR_DATA);
-  node_->subscribe<srf::msgs::Image>(
-      options_.pi_topic,
-      [this](const srf::msgs::Image& message) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        pi_ = message;
-        have_pi_ = true;
-        pi_at_ = Clock::now();
-        ++stream_stat_[2].count;
-        stream_stat_[2].wall = std::chrono::system_clock::now();
-      },
-      srf::QOS_SENSOR_DATA);
   node_->subscribe<srf::msgs::Odometry>(
       options_.odom_topic,
       [this](const srf::msgs::Odometry& message) {
@@ -297,8 +274,8 @@ DataMaker::DataMaker(srf::Context& context, Options options, QObject* parent)
         odom_linear_ = message.twist.twist.linear.x;
         have_odom_ = true;
         odom_at_ = Clock::now();
-        ++stream_stat_[3].count;
-        stream_stat_[3].wall = std::chrono::system_clock::now();
+        ++stream_stat_[2].count;
+        stream_stat_[2].wall = std::chrono::system_clock::now();
       },
       srf::QOS_DEFAULT);
   node_->subscribe<srf::msgs::JointState>(
@@ -408,13 +385,6 @@ QString DataMaker::depth_resolution() const {
       .arg(static_cast<qulonglong>(depth_.height));
 }
 
-QString DataMaker::pi_resolution() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!have_pi_ || pi_.width == 0 || pi_.height == 0) return QStringLiteral("—");
-  return QString("%1x%2").arg(static_cast<qulonglong>(pi_.width))
-      .arg(static_cast<qulonglong>(pi_.height));
-}
-
 QString DataMaker::stream_info(int stream) const {
   std::lock_guard<std::mutex> lock(mutex_);
   auto& stat = stream_stat_[static_cast<std::size_t>(stream)];
@@ -455,10 +425,9 @@ QString DataMaker::camera_summary() const {
     return QString("%1x%2").arg(static_cast<qulonglong>(message.width))
         .arg(static_cast<qulonglong>(message.height));
   };
-  return QString("D435 color %1 (%2s) · depth %3 (%4s) · Pi %5 (%6s)")
+  return QString("D435 color %1 (%2s) · depth %3 (%4s)")
       .arg(resolution(color_, have_color_), age(have_color_, color_at_),
-           resolution(depth_, have_depth_), age(have_depth_, depth_at_),
-           resolution(pi_, have_pi_), age(have_pi_, pi_at_));
+           resolution(depth_, have_depth_), age(have_depth_, depth_at_));
 }
 
 QString DataMaker::robot_summary() const {
@@ -501,22 +470,6 @@ std::optional<QImage> DataMaker::depth_preview() const {
     message = depth_;
   }
   QImage image = depth_preview_image(message);
-  if (image.isNull()) {
-    return std::nullopt;
-  }
-  return image;
-}
-
-std::optional<QImage> DataMaker::pi_preview() const {
-  srf::msgs::Image message;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!have_pi_) {
-      return std::nullopt;
-    }
-    message = pi_;
-  }
-  QImage image = image_from_color(message);
   if (image.isNull()) {
     return std::nullopt;
   }
@@ -1068,7 +1021,6 @@ void DataMaker::begin_session() {
     std::filesystem::create_directories(session / phase.dir / "rs_color");
     std::filesystem::create_directories(session / phase.dir / "rs_depth");
     std::filesystem::create_directories(session / phase.dir / "rs_depth_vis");
-    std::filesystem::create_directories(session / phase.dir / "pi_color");
   }
   session_path_ = session.string();
 
@@ -1079,7 +1031,6 @@ void DataMaker::begin_session() {
   meta["topics"] = srf::Json::object();
   meta["topics"]["color"] = options_.color_topic;
   meta["topics"]["depth"] = options_.depth_topic;
-  meta["topics"]["pi"] = options_.pi_topic;
   meta["topics"]["odom"] = options_.odom_topic;
   meta["topics"]["joints"] = options_.joints_topic;
   srf::Json steps = srf::Json::array();
@@ -1100,7 +1051,6 @@ void DataMaker::begin_session() {
   settings["yaw_count"] = options_.yaw_count;
   settings["base_speed_mps"] = options_.base_speed;
   settings["settle_sec"] = options_.settle_sec;
-  settings["pi_required"] = options_.pi_required;
   meta["settings"] = std::move(settings);
   srf::Json poses = srf::Json::object();
   for (int index = 0; index < kPoseCount; ++index) {
@@ -1623,18 +1573,12 @@ bool DataMaker::frames_ready(QString& error) const {
     error = QStringLiteral("D435 depth 프레임이 없다");
     return false;
   }
-  if (options_.pi_required && (!have_pi_ || seconds_between(pi_at_, now) > 3.0)) {
-    error = QStringLiteral("Pi camera 프레임이 없다 (--no-pi 로 건너뛸 수 있다)");
-    return false;
-  }
   return true;
 }
 
 bool DataMaker::capture(QString& error) {
   srf::msgs::Image color;
   srf::msgs::Image depth;
-  srf::msgs::Image pi;
-  bool has_pi = false;
   srf::msgs::Odometry odom;
   std::map<std::string, double> joints;
   double path = 0.0;
@@ -1651,21 +1595,9 @@ bool DataMaker::capture(QString& error) {
     }
     color = color_;
     depth = depth_;
-    if (!pi_phase(phase_)) {
-      // 팔만 움직이는 스텝: Pi 사진은 저장하지 않는다 (몸통 고정이라 똑같다).
-    } else if (have_pi_ && seconds_between(pi_at_, now) <= 2.0) {
-      pi = pi_;
-      has_pi = true;
-    } else if (options_.pi_required) {
-      error = QStringLiteral("Pi camera 프레임이 없다");
-      return false;
-    }
     odom = odom_;
     joints = joints_;
     path = path_;
-  }
-  if (!has_pi && pi_phase(phase_)) {
-    emit_log(QStringLiteral("Pi 프레임이 없어 이 장은 D435만 저장한다"));
   }
 
   const Phase& phase = phases_[static_cast<std::size_t>(phase_)];
@@ -1676,7 +1608,6 @@ bool DataMaker::capture(QString& error) {
   const std::filesystem::path color_path = base / "rs_color" / (std::string(stem) + ".jpg");
   const std::filesystem::path depth_path = base / "rs_depth" / (std::string(stem) + ".png");
   const std::filesystem::path depth_vis_path = base / "rs_depth_vis" / (std::string(stem) + ".jpg");
-  const std::filesystem::path pi_path = base / "pi_color" / (std::string(stem) + ".jpg");
 
   if (!save_color_jpeg(color, color_path, error)) {
     return false;
@@ -1685,9 +1616,6 @@ bool DataMaker::capture(QString& error) {
     return false;
   }
   if (!save_depth_vis_jpeg(depth, depth_vis_path, error)) {
-    return false;
-  }
-  if (has_pi && !save_pi_jpeg(pi, pi_path, error)) {
     return false;
   }
 
@@ -1703,9 +1631,6 @@ bool DataMaker::capture(QString& error) {
   row["rs_depth"] = (std::filesystem::path(phase.dir) / "rs_depth" / (std::string(stem) + ".png")).string();
   row["rs_depth_vis"] =
       (std::filesystem::path(phase.dir) / "rs_depth_vis" / (std::string(stem) + ".jpg")).string();
-  row["pi_color"] = has_pi
-                        ? (std::filesystem::path(phase.dir) / "pi_color" / (std::string(stem) + ".jpg")).string()
-                        : "";
   int log_min_mm = 0;
   int log_max_mm = 0;
   double log_valid = 0.0;
@@ -1737,7 +1662,6 @@ bool DataMaker::capture(QString& error) {
   row["stamp"] = srf::Json::object();
   row["stamp"]["rs_color"] = color.header.stamp;
   row["stamp"]["rs_depth"] = depth.header.stamp;
-  row["stamp"]["pi_color"] = has_pi ? pi.header.stamp : 0.0;
   row["size"] = srf::Json::object();
   row["size"]["rs_color"] = srf::Json::array();
   row["size"]["rs_color"].push(static_cast<int>(color.width));
@@ -1774,16 +1698,8 @@ bool DataMaker::capture(QString& error) {
     const auto bytes = std::filesystem::file_size(path, ec);
     return ec ? QStringLiteral("?") : QString("%1 KB").arg(static_cast<double>(bytes) / 1024.0, 0, 'f', 1);
   };
-  // 한 줄: 장비별로 몇 번째 장인지·해상도·크기. 팔만 움직이는 스텝은 picam 을 저장하지 않는다.
-  QString pi_text;
-  if (has_pi) {
-    pi_text = QString("picam %1/%2 %3x%4 %5").arg(number).arg(phase.count).arg(pi.width).arg(pi.height).arg(size_text(pi_path));
-  } else if (!pi_phase(phase_)) {
-    pi_text = QStringLiteral("picam 저장 안 함(팔만 이동)");
-  } else {
-    pi_text = QStringLiteral("picam 저장 못 함(프레임 없음)");
-  }
-  emit_log(QString("저장 %1/%2 · %3 · rs-rgb %4/%5 %6x%7 %8 · rs-depth %4/%5 %9x%10 %11 (vis, 유효 %12%, %13~%14mm) · %15")
+  // 한 줄: 장비별로 몇 번째 장인지·해상도·크기.
+  emit_log(QString("저장 %1/%2 · %3 · rs-rgb %4/%5 %6x%7 %8 · rs-depth %4/%5 %9x%10 %11 (vis, 유효 %12%, %13~%14mm)")
                .arg(captured_)
                .arg(overall_total_)
                .arg(qtext(phase.dir))
@@ -1797,8 +1713,7 @@ bool DataMaker::capture(QString& error) {
                .arg(size_text(depth_path))
                .arg(log_valid * 100.0, 0, 'f', 0)
                .arg(log_min_mm)
-               .arg(log_max_mm)
-               .arg(pi_text));
+               .arg(log_max_mm));
   return true;
 }
 

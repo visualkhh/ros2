@@ -1,5 +1,5 @@
 // data-maker: 재활용 로봇(실기/시뮬레이터)을 정해진 스텝으로 움직이며
-// D435 color·depth 와 Pi camera color 를 파일로 저장한다.
+// D435 color·depth 를 파일로 저장한다.
 //
 //   srf_recycling_ws_data_maker --robot 127.0.0.1:9000 --out artifacts/data-maker
 //
@@ -44,8 +44,6 @@ void print_usage(const char* program) {
       "  --settle SEC             한 장 찍기 전 정지 대기 (기본 1.0)\n"
       "  --color-topic TOPIC      D435 color (기본 camera/color/image_raw)\n"
       "  --depth-topic TOPIC      D435 depth (기본 camera/depth/image_rect_raw)\n"
-      "  --pi-topic TOPIC         Pi camera (기본 pi_camera/image_raw)\n"
-      "  --no-pi                  Pi 카메라가 없어도 진행\n"
       "  --auto-start             창이 뜨면 바로 시작\n"
       "  --exit-when-done         끝나면 앱 종료 (CI/시뮬레이터 시험용)\n"
       "  --help                   이 도움말\n",
@@ -82,7 +80,7 @@ int main(int argc, char** argv) {
   bool auto_start = false;
   bool exit_when_done = false;
   try {
-    const srf::Args args(argc, argv, {"--no-pi", "--auto-start", "--exit-when-done", "--help"});
+    const srf::Args args(argc, argv, {"--auto-start", "--exit-when-done", "--help"});
     if (args.help()) {
       print_usage(args.program().c_str());
       return 0;
@@ -101,8 +99,6 @@ int main(int argc, char** argv) {
     options.settle_sec = args.get("--settle", options.settle_sec);
     options.color_topic = args.get("--color-topic", options.color_topic);
     options.depth_topic = args.get("--depth-topic", options.depth_topic);
-    options.pi_topic = args.get("--pi-topic", options.pi_topic);
-    options.pi_required = !args.flag("--no-pi");
     options.auto_start = args.flag("--auto-start");
     options.exit_when_done = args.flag("--exit-when-done");
     if (!args.positional().empty()) {
