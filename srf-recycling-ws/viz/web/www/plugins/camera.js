@@ -143,7 +143,7 @@ export function init(host) {
   host.registerTopic({ name: DEPTH_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
       .catch(() => {});
   // recycler 가 내는 검출 (손목 RealSense 영상 기준): 로봇이 이미 알리고 있으면 onTopic 은 구독하지 않고 표시만 하므로 명시적으로 구독한다
-  host.registerTopic({ name: 'objects/tracked', kind: 2, qos: 'default', source: 'Camera' }).catch(() => {});
+  host.registerTopic({ name: 'recycle/seen', kind: 2, qos: 'default', source: 'Camera' }).catch(() => {});
   const view = host.addView({ id: 'camera', title: 'Camera' });
   const root = element('div', 'camera-view');
   const toolbar = element('div', 'camera-toolbar');
@@ -157,7 +157,7 @@ export function init(host) {
   particles.type = 'checkbox';
   particles.checked = true;
   particleLabel.append(particles, document.createTextNode(' particles'));
-  // 검출 박스 토글 (objects/tracked: RealSense 영상)
+  // 검출 박스 토글 (recycle/seen: RealSense 영상)
   const boxToggle = (text, topicName) => {
     const label = document.createElement('label');
     label.className = 'stat';
@@ -168,7 +168,7 @@ export function init(host) {
     label.append(input, document.createTextNode(` ${text}`));
     return { label, input };
   };
-  const rsBoxes = boxToggle('검출 박스', 'objects/tracked');
+  const rsBoxes = boxToggle('검출 박스', 'recycle/seen');
   const boxStat = element('div', 'stat', '');
   toolbar.append(title, colorStat, depthStat, linkStat, particleLabel, rsBoxes.label, boxStat);
   const grid = element('div', 'camera-grid');
@@ -180,7 +180,7 @@ export function init(host) {
   const legend = element('div', 'camera-legend', 'depth: 0.2 m(파랑) → 3.0 m(빨강) · 정렬되지 않은 depth 센서 시점');
   depth.pane.append(legend);
 
-  // ---- 검출 박스: objects/tracked 의 bbox(0~1000, 영상 가로세로를 1000 으로 본 값) 를 RealSense 화면에 그린다 ----
+  // ---- 검출 박스: recycle/seen 의 bbox(0~1000, 영상 가로세로를 1000 으로 본 값) 를 RealSense 화면에 그린다 ----
   //   물체·회수통·태그. 지금 노리는 것(target)은 굵게.
   const BOX_COLOR = { can: '#ff5a4e', pet: '#4ea8ff', paper: '#54d18c', obstacle: '#f0c060', bin: '#c58cff', tag: '#ffffff' };
   const BOX_TTL_MS = 4000;  // recycler 가 볼 때마다 온다. 미션이 멈추면 박스를 오래 남기지 않는다
@@ -223,9 +223,9 @@ export function init(host) {
       const y = (b[1] / 1000) * height;
       const w = ((b[2] - b[0]) / 1000) * width;
       const h = ((b[3] - b[1]) / 1000) * height;
-      const color = object.locked ? '#ff2bd6' : object.predicted ? '#9aa3ad' : (BOX_COLOR[object.category] || '#f0c060');  // lock on = 분홍 굵게, 예측 = 회색
+      const color = object.locked ? '#ff2bd6' : (BOX_COLOR[object.category] || '#f0c060');  // lock on = 분홍 굵게
       ctx.strokeStyle = color;
-      ctx.lineWidth = object.locked ? line * 3 : object.predicted ? Math.max(1, line / 2) : line;
+      ctx.lineWidth = object.locked ? line * 3 : line;
       roundRect(ctx, x, y, w, h, Math.min(10, w / 4, h / 4));
       ctx.stroke();
       const text = object.label ? `${object.category} · ${object.label}` : object.category;
@@ -383,25 +383,14 @@ export function init(host) {
     setLink('연결', 'ok');
     drawColor(message);
   });
-  // recycler 가 지금 lock on 한 추적 번호 (그 상자를 굵게 강조한다)
-  let lockedTrack = 0;
-  host.registerTopic({ name: 'recycle/status', kind: 2, qos: 'latched', source: 'Camera' }).catch(() => {});
-  host.onTopic('recycle/status', (message) => {
-    try { lockedTrack = JSON.parse(message.data).locked_track || 0; } catch { /* 무시 */ }
-  }, { kind: 2, qos: 'latched' });
-  // object_tracker: 검출기가 본 상자는 색으로, 검출 사이에 움직인 만큼 예측한 상자는 회색으로
-  host.onTopic('objects/tracked', (message) => {
+  // recycler: 영상마다 검출 상자 (lock on 한 것은 분홍 굵게 LOCK), AprilTag, 그리퍼 끝이 화면에 비친 자리 (노란 십자)
+  host.onTopic('recycle/seen', (message) => {
     let data;
     try { data = JSON.parse(message.data); } catch { return; }
-    const objects = [];
-    for (const t of Array.isArray(data.tracks) ? data.tracks : []) {
-      const locked = lockedTrack !== 0 && t.id === lockedTrack;
-      if (Array.isArray(t.bbox)) objects.push({ category: t.category, label: `${locked ? 'LOCK ' : ''}#${t.id} ${t.label || ''}`, bbox: t.bbox, predicted: !locked, locked });
-      if (t.detected && Array.isArray(t.detected_bbox)) objects.push({ category: t.category, label: t.label, bbox: t.detected_bbox });
-    }
+    const objects = (Array.isArray(data.objects) ? data.objects : []).map((o) => ({ ...o, label: `${o.locked ? 'LOCK ' : ''}${o.label || ''}` }));
     for (const t of Array.isArray(data.tags) ? data.tags : []) objects.push({ category: 'tag', label: String(t.id), bbox: t.bbox });
     detections[COLOR_TOPIC] = { objects, received: performance.now(), gripper: Array.isArray(data.gripper) ? data.gripper : null };
-    boxStat.textContent = `추적 ${(data.tracks || []).length}`;
+    boxStat.textContent = `검출 ${objects.length}`;
   });
   host.onTopic(DEPTH_TOPIC, (message) => {
     depthFrames += 1;

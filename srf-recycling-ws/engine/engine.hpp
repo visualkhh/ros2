@@ -53,7 +53,6 @@ class OpenCrImu;
 class Lds03Sensor;
 class RealSenseSensor;
 class RobotStatus;
-class ObjectTracker;
 class Recycler;
 
 struct EngineOptions {
@@ -150,7 +149,6 @@ class Engine {
   std::unique_ptr<RealSenseSensor> camera_sensor_;
   std::unique_ptr<RobotStatus> status_;
   std::unique_ptr<srf::nodes::ResourceMonitor> resource_monitor_;
-  std::unique_ptr<ObjectTracker> tracker_;
   std::unique_ptr<Recycler> recycler_;
   std::unique_ptr<srf::sensor::SensorManager> sensors_;
   std::unique_ptr<srf::control::ControlManager> controls_;

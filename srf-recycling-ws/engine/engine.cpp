@@ -45,7 +45,6 @@
 #include "controls/opencr/opencr_control.hpp"
 #include "hardwares/lds03/lds_device.hpp"
 #include "hardwares/opencr/opencr_device.hpp"
-#include "nodes/object_tracker/object_tracker.hpp"
 #include "nodes/recycler/recycler.hpp"
 #include "nodes/robot_status/robot_status.hpp"
 #include "srf/nodes/resource_monitor.hpp"
@@ -120,21 +119,13 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     resource_monitor_ = std::make_unique<srf::nodes::ResourceMonitor>(context_, "diagnostics", options_.resource_period);
   }
   // 분리수거 미션: 명령 ("캔 분리수거해") → 서치 · lock on · 정렬 · pick · 회수통 · place (documents/strategy-1v.md)
-  //   물체 추적기: 영상마다 검출기 서버 → 그 영상 시각의 TF 로 3D 추적, 움직이는 동안 예측 (objects/tracked)
-  if (options_.enable_recycler && options_.enable_camera) {
-    ObjectTracker::Options tracker;
-    tracker.detect_url = options_.detect_url;
-    tracker.detect_timeout = options_.detect_timeout;
-    tracker.color_topic = options_.camera_color_topic;
-    tracker.depth_topic = options_.camera_depth_topic;
-    tracker.camera_frame = options_.camera_color_frame;
-    tracker.camera.color_hfov_deg = options_.camera_color_hfov_deg;
-    tracker.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
-    tracker.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
-    tracker_ = std::make_unique<ObjectTracker>(context_, std::move(tracker));
-  }
   if (options_.enable_recycler && options_.enable_moveit && options_.enable_arm) {
     Recycler::Options recycler;
+    recycler.detect_url = options_.detect_url;
+    recycler.detect_timeout = options_.detect_timeout;
+    recycler.color_topic = options_.camera_color_topic;
+    recycler.depth_topic = options_.camera_depth_topic;
+    recycler.camera_frame = options_.camera_color_frame;
     recycler.camera.color_hfov_deg = options_.camera_color_hfov_deg;
     recycler.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
     recycler.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;

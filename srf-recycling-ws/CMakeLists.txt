@@ -20,7 +20,6 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/engine.cpp
   engine/nodes/robot_status/robot_status.cpp
   engine/nodes/recycler/recycler.cpp
-  engine/nodes/object_tracker/object_tracker.cpp
   engine/nodes/recycler/perception.cpp
   engine/nodes/recycler/mission.cpp
   engine/controls/opencr/opencr_control.cpp
@@ -274,8 +273,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/engine.cpp
     engine/nodes/robot_status/robot_status.cpp
     engine/nodes/recycler/recycler.cpp
-    engine/nodes/object_tracker/object_tracker.cpp
-    engine/nodes/recycler/perception.cpp
+      engine/nodes/recycler/perception.cpp
     engine/nodes/recycler/mission.cpp
     engine/controls/opencr/opencr_control.cpp
     engine/sensors/lds03/lds03_sensor.cpp

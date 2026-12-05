@@ -397,6 +397,11 @@ int main(int argc, char** argv) {
       truth.next_time = 0.0;  // 다음 스텝에 진실값을 다시 만든다
     });
   };
+  // 같은 장면 편집을 서비스로도 (시험 스크립트가 로봇 앞에 물체를 정확히 놓는다): String JSON 위와 같은 형식
+  ui_node.create_service<srf::msgs::String, srf::msgs::String>("sim/edit", [&shared_scene](const srf::msgs::String& request) {
+    shared_scene.edit(request.data);
+    return srf::msgs::String{R"({"ok":true})"};
+  });
   simulator.runner().add_listener([&shared_scene, &camera, robot_model](srf::simulator::World& current) {
     // 장면 복사는 실시간 60Hz로 제한한다. 배속을 올려도 화면 스레드/뮤텍스가 과부하되지 않는다.
     const double wall =
