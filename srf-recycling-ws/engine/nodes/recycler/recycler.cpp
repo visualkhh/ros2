@@ -467,7 +467,7 @@ bool Recycler::on_body(const Vector3& p) const { return p.x > kBodyRear - 0.02 &
 // 이 검출이 아는 (태그로 확인한) 지금 종류 회수통 자리 둘레인가
 bool Recycler::near_known_bin(const Detection& bin) const {
   const auto known = known_bins_.find(kind_);
-  if (known == known_bins_.end() || !bin.base) return false;
+  if (known == known_bins_.end() || !bin.base || !confirmed_bins_.count(kind_)) return false;  // 멀리서 본 대략 자리로는 맞는 통이라 하지 않는다
   const auto odom = to_odom(*bin.base);
   return odom && std::hypot(odom->x - known->second.x, odom->y - known->second.y) < 0.35;
 }
