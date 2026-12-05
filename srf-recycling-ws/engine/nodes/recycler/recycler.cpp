@@ -45,7 +45,8 @@ constexpr double kSkipRadius = 0.12;  // 넘긴 물체와 같은 자리로 보�
 constexpr double kBinRadius = 0.30;   // 회수통 자리 (그 안의 물체는 대상이 아니다)
 
 constexpr double kFrontStop = 0.24;    // 충돌 감시를 끈 바로 앞 접근에서도, 로봇이 지나갈 폭 안의 라이다 점이 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 m + 10 cm)
-constexpr double kCorridor = 0.16;     // 로봇이 지나갈 폭의 절반 (몸 반폭 0.14 + 2 cm)
+constexpr double kCorridor = 0.16;
+constexpr double kArmMargin = 0.06;    // 라이다 점이 팔 링크 선분에서 이 안이면 자기 팔이다     // 로봇이 지나갈 폭의 절반 (몸 반폭 0.14 + 2 cm)
 constexpr double kNavRange = 0.75;     // 이보다 멀면 Nav2 로 물체 앞까지 (벽을 돌아간다)
 constexpr double kNavStandoff = 0.45;  // Nav2 로 설 자리: 물체에서 이만큼 앞
 constexpr double kServoGain = 0.5;     // 추종: 한 영상에 화면 중앙까지의 몇 할을 맞추나
@@ -797,8 +798,26 @@ Recycler::Joints Recycler::joints() const {
   return joints_seen_ ? joints_ : kSearchPose;
 }
 
-// 로봇이 곧게 나아갈 길(폭 ±kCorridor) 안에서 가장 가까운 라이다 점까지 앞 거리. 옆으로 지나치는 벽은 세지 않는다.
+// 로봇이 곧게 나아갈 길(폭 ±kCorridor) 안에서 가장 가까운 라이다 점까지 앞 거리 (라이다 좌표). 옆으로 지나치는 벽은 세지 않는다.
+//   고개를 숙이면 팔·그리퍼가 라이다 높이로 내려와 자기 몸을 장애물로 본다 → 팔 링크 둘레 점은 뺀다.
 double Recycler::front_clearance() const {
+  // 팔 링크 위치 (라이다 좌표). 링크 사이 선분 둘레 kArmMargin 안의 점은 팔이다
+  std::vector<Vector3> arm;
+  for (const char* link : {"link3", "link4", "link5", "end_effector_link"}) {
+    try {
+      arm.push_back(tf_buffer_.lookup_transform("base_scan", link).transform.translation);
+    } catch (const std::exception&) {
+    }
+  }
+  const auto near_arm = [&](double x, double y) {
+    for (std::size_t k = 0; k + 1 < arm.size(); ++k) {
+      const double ax = arm[k].x, ay = arm[k].y, bx = arm[k + 1].x, by = arm[k + 1].y;
+      const double len2 = (bx - ax) * (bx - ax) + (by - ay) * (by - ay);
+      const double t = len2 > 1e-9 ? std::clamp(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / len2, 0.0, 1.0) : 0.0;
+      if (std::hypot(x - (ax + t * (bx - ax)), y - (ay + t * (by - ay))) < kArmMargin) return true;
+    }
+    return false;
+  };
   std::lock_guard<std::mutex> lock(mutex_);
   if (!scan_seen_ || scan_.angle_increment == 0.0) return 10.0;
   double best = 10.0;
@@ -807,7 +826,7 @@ double Recycler::front_clearance() const {
     const double r = scan_.ranges[i];
     if (!std::isfinite(r) || r <= scan_.range_min) continue;
     const double x = r * std::cos(angle), y = r * std::sin(angle);
-    if (x > 0.0 && std::abs(y) < kCorridor) best = std::min(best, x);
+    if (x > 0.0 && std::abs(y) < kCorridor && !near_arm(x, y)) best = std::min(best, x);
   }
   return best;
 }
