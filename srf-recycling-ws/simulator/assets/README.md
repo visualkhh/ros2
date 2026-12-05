@@ -5,4 +5,4 @@
 
 사진은 직접 찍은 것이고 저장소에 함께 올린다 (없는 PC 에서는 분홍으로 보인다).
 필요한 폴더: `coca-cola-250ml` `namyang-chocoemong-190ml` `namyang-malchaemong-190ml` `pokemon-monsterball-soda-220ml` `carpet-floor` `acrylic-wall` `cardboard-obstacle` `bin`
-각 폴더의 `make_*.py` 가 원본 사진에서 텍스처 png 를 만든다 (원본은 폴더에 직접 둔다).
+원본 사진은 각 폴더의 `orig*.jpg` (가로세로 절반으로 줄여 저장). 텍스처는 `tools/.venv/bin/python simulator/assets/make_textures.py` 로 만든다 (자르는 비율은 그 스크립트에). 회수통(`bin`)은 시뮬레이터에서 흰 단색이라 사진은 참고용이다.
