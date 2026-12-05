@@ -3,10 +3,6 @@ build-*/
 cmake-build-*/
 compile_commands.json
 
-# 시뮬레이터 실물 사진 텍스처: 제품 사진(저작권)과 직접 찍은 사진(사람·사무실이 비칠 수 있음)이라 저장소에 올리지 않는다.
-# AprilTag 만 올린다. 없으면 텍스처가 분홍 8x8 로 떨어진다 (simulator/assets/README.md)
-simulator/assets/photos/*
-!simulator/assets/photos/apriltag-36h11/
 snapshot/
 
 # labeler 전용 venv / 내려받은 YOLO 가중치

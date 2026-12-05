@@ -6,6 +6,7 @@
 #include <thread>
 #include <utility>
 
+#include "recycle_codec.hpp"
 #include "srf/qos.hpp"
 #include "srf/tf/math.hpp"
 #include "srf/util/http.hpp"
@@ -72,6 +73,7 @@ srf::msgs::String result_json(bool ok, const std::string& category, int placed, 
 
 Recycler::Recycler(srf::Context& context, Options options)
     : Node(context, "recycler"), options_(std::move(options)) {
+  register_recycle_action_codec();  // viz-web 등 다른 프로세스가 recycle goal 을 보낸다
   move_ = std::make_unique<MoveClient>(context, srf::msgs::moveit::MOVE_ACTION);
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   color_subscription_ = subscribe<srf::msgs::Image>(options_.color_topic, [this](const srf::msgs::Image& m) {
@@ -553,7 +555,7 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
 
 std::optional<Vector3> Recycler::to_odom(const Vector3& p) const {
   try {
-    const auto t = tf_buffer_.lookup_transform("odom", "base_link", now());
+    const auto t = tf_buffer_.lookup_transform("odom", "base_link");
     return srf::tfmath::apply(t.transform, p);
   } catch (const std::exception&) {
     return std::nullopt;
@@ -562,7 +564,7 @@ std::optional<Vector3> Recycler::to_odom(const Vector3& p) const {
 
 std::optional<Vector3> Recycler::to_base(const Vector3& p) const {
   try {
-    const auto t = tf_buffer_.lookup_transform("base_link", "odom", now());
+    const auto t = tf_buffer_.lookup_transform("base_link", "odom");
     return srf::tfmath::apply(t.transform, p);
   } catch (const std::exception&) {
     return std::nullopt;
@@ -703,7 +705,7 @@ bool Recycler::move_base(double meters, double degrees, bool close_range, std::s
   const std::string topic = close_range ? "cmd_vel_recycle" : "cmd_vel_nav";
   srf::msgs::Transform start;
   try {
-    start = tf_buffer_.lookup_transform("odom", "base_link", now()).transform;
+    start = tf_buffer_.lookup_transform("odom", "base_link").transform;
   } catch (const std::exception& e) {
     error = std::string("odom TF 없음: ") + e.what();
     return false;
@@ -723,7 +725,7 @@ bool Recycler::move_base(double meters, double degrees, bool close_range, std::s
     }
     srf::msgs::Transform t;
     try {
-      t = tf_buffer_.lookup_transform("odom", "base_link", now()).transform;
+      t = tf_buffer_.lookup_transform("odom", "base_link").transform;
     } catch (const std::exception&) {
       if (!wait(0.05)) return false;
       continue;

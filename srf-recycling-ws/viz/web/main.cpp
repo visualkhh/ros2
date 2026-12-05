@@ -7,6 +7,7 @@
 #include <thread>
 #include <utility>
 
+#include "nodes/recycler/recycle_codec.hpp"
 #include "srf/action.hpp"
 #include "srf/app.hpp"
 #include "srf/tf/math.hpp"
@@ -175,6 +176,7 @@ void register_arm_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
 using RecycleClient = srf::ActionClient<srf::msgs::String, srf::msgs::String, srf::msgs::String>;
 
 void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
+  srf_recycling_ws::register_recycle_action_codec();
   auto client = std::make_shared<RecycleClient>(context, "recycle");
   rpc.add("recycle/start", [client](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
     srf::Json result = srf::Json::object();
