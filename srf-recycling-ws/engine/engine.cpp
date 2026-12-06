@@ -283,12 +283,12 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           // keepout_filter·speed_filter: 지도 마커의 keepout·speed 구역 (Nav2 costmap filter 대응)
           {"plugins", std::vector<std::string>{"static_layer", "keepout_filter", "inflation_layer", "speed_filter"}},
           {"resolution", 0.05},
-          // 미로(2.4 x 2.0 m)가 작아 예전 값(반경 0.22 · 팽창 0.55)이면 통로가 다 막혔다. footprint 가 있으면 막힌 띠는 inscribed(0.069 m)뿐이고,
-          // 팽창은 몸 옆 반폭(0.133)~뒤 꼭짓점(0.24) 까지 비용만 올려 계획 경로가 통로 가운데로 가게 한다 (통로는 막지 않는다)
+          // 미로(2.4 x 2.0 m)가 작아 예전 값(반경 0.22 · 팽창 0.55)이면 통로가 다 막혔다. footprint 가 있으면 막힌 띠는 inscribed(0.069 m)뿐이다
           {"robot_radius", 0.11},  // footprint 가 있으면 안 쓴다 (Nav2 와 같이)
           {"footprint", footprint},
-          {"inflation_radius", 0.25},
-          {"cost_scaling_factor", 15.0}});
+          // 최소값으로 (사용자 지시 2026-12-06): 팽창 0.1 m · 감쇠 1 — 막힌 띠는 footprint inscribed(0.069) 뿐, 그 밖 0.1 m 만 비용
+          {"inflation_radius", 0.1},
+          {"cost_scaling_factor", 1.0}});
   local_costmap_ = std::make_unique<srf::nodes::nav2::Costmap2DROS>(
       context_, "local_costmap",
       std::map<std::string, srf::ParamValue>{
@@ -297,8 +297,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           // 로컬 costmap 은 라이다 장애물만 본다 (벽·상자·사람). 지도 마커의 keepout/speed 구역은 전역 costmap (계획) 에만 적용한다.
           {"plugins", std::vector<std::string>{"obstacle_layer", "inflation_layer"}},
           {"rolling_window", true},
-          {"width", 3.0},
-          {"height", 3.0},
+          {"width", 1.0},  // 최소값으로 (사용자 지시 2026-12-06): 몸 둘레 1 x 1 m 만 본다
+          {"height", 1.0},
           {"resolution", 0.05},
           {"update_frequency", 10.0},
           {"observation_sources", std::vector<std::string>{"scan"}},
@@ -309,8 +309,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           // 라이다로 본 박스·사람은 controller 가 몸 다각형(footprint)으로 피한다 — 원 반경을 키우지 않아도 된다
           {"robot_radius", 0.11},  // footprint 가 있으면 안 쓴다 (Nav2 와 같이)
           {"footprint", footprint},
-          {"inflation_radius", 0.12},
-          {"cost_scaling_factor", 15.0}});
+          {"inflation_radius", 0.1},  // 최소값으로 (사용자 지시 2026-12-06)
+          {"cost_scaling_factor", 1.0}});
 
   planner_ = std::make_unique<srf::nodes::nav2::PlannerServer>(
       context_, *global_costmap_, "planner_server",
