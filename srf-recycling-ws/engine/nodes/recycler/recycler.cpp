@@ -59,8 +59,8 @@ constexpr double kWrongBinRadius = 0.18;  // 틀린 통과 같은 통으로 보�
 constexpr double kBinInside = 0.13;     // 회수통 안쪽 가운데에서 이 안이면 회수통 안 물체 (24.5×16 cm — 바로 옆에 선 물체는 대상)
 constexpr double kMemoryGate = 0.15;    // 기억: 같은 물체로 보는 바닥 거리 (odom)
 constexpr double kItemClearRadius = 0.10; // Nav2 스캔에서 기억한 물품 둘레를 지우는 반경
-constexpr double kBoxClearRadius = 0.25;  // 기억한 박스 앞면 둘레를 지우는 반경 (박스 20×30 cm 의 보이는 면)
-constexpr double kBoxGate = 0.25;       // 박스 기억: 같은 박스로 보는 거리 (박스 20×30 cm — 앞면 자리는 보는 방향마다 다르다)
+constexpr double kBoxClearRadius = 0.25;  // 기억한 박스 가운데 둘레를 지우는 반경 (박스 20×30 cm — 모서리까지 0.18 m + 여유)
+constexpr double kBoxGate = 0.25;       // 박스 기억: 같은 박스로 보는 거리 · 막은 라이다 점 (박스 겉면) 이 그 박스인가 (가운데에서 모서리까지 0.18 m)
 constexpr double kBinDepth = 0.08;      // 앞면 → 안쪽 가운데 (깊이 16 cm 의 반)
 constexpr double kBinOuterDepth = 0.195; // 회수통 바깥 깊이 (앞 턱 ~ 뒷벽)
 constexpr double kFrontStop = 0.24;   // 바로 앞 접근: 로봇이 지나갈 폭 안 라이다 점이 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 + 10 cm)
@@ -554,18 +554,42 @@ void Recycler::remember(const Look& view) {
     if (!confirmed_bins_.count(kind) && (fresh || range < 1.0)) known_bins_[kind] = *center;  // 가까이서 본 것이 더 정확하다 (확인한 자리는 덮지 않는다)
     if (fresh) logger().info("Recycler: [memory] 회수통 %s (태그 %d) odom %s — %s 카메라에서 %.2f m", kind.c_str(), *tag, xyz(*center).c_str(), view.pi ? "Pi" : "손목", range);
   }
-  // 박스 기억: 본 박스 앞면 자리 (odom). 지금 화면에 없어도 막은 라이다 점이 기억한 박스면 박스다
+  // 박스 기억: 박스 가운데 (odom). 검출의 3D 자리는 상자 가운데 화소를 역투영한 앞면 점 → 카메라 시선 방향으로 반 깊이 (보이는 폭의 반,
+  //   박스 20×30 cm 라 0.10~0.15 m) 더 들어간 곳이 가운데. 지금 화면에 없어도 막은 라이다 점이 기억한 박스면 박스다
+  const auto camera = view.frame.base_from_camera.translation;
+  std::vector<bool> box_hit(boxes_.size(), false);
   for (const auto& b : view.seen.objects) {
     if ((b.category != "obstacle" && !too_big(b)) || !b.base || b.label == "gripper") continue;
-    const auto odom = to_odom(*b.base);
+    const double range = std::max(1e-6, std::hypot(b.base->x - camera.x, b.base->y - camera.y));
+    const double half = b.size[0] > 0.0 ? std::clamp(b.size[0] * 0.5, 0.10, 0.15) : 0.10;  // Pi 는 깊이가 없어 크기 0 → 짧은 변의 반
+    const auto odom = to_odom({b.base->x + half * (b.base->x - camera.x) / range, b.base->y + half * (b.base->y - camera.y) / range, b.base->z});
     if (!odom) continue;
-    auto same = std::find_if(boxes_.begin(), boxes_.end(), [&](const Vector3& k) { return std::hypot(k.x - odom->x, k.y - odom->y) < kBoxGate; });
+    auto same = std::find_if(boxes_.begin(), boxes_.end(), [&](const Box& k) { return std::hypot(k.at.x - odom->x, k.at.y - odom->y) < kBoxGate; });
     if (same == boxes_.end()) {
-      boxes_.push_back(*odom);
-      logger().info("Recycler: [memory] 박스 odom %s (기억 %zu)", xyz(*odom).c_str(), boxes_.size());
+      boxes_.push_back(Box{*odom, 1, 0});
+      box_hit.push_back(true);
+      logger().info("Recycler: [memory] 박스 가운데 odom %s %s (기억 %zu)", xyz(*odom).c_str(), map_text(to_base(*odom).value_or(*b.base)).c_str(), boxes_.size());
     } else {
-      *same = *odom;
+      same->at = *odom;
+      ++same->seen;
+      same->misses = 0;
+      box_hit[static_cast<std::size_t>(same - boxes_.begin())] = true;
     }
+  }
+  // 보일 자리 (화면 안, 카메라에서 0.3~2.0 m — 박스는 커서 멀리서도 보인다) 인데 안 보였다 → 놓친 횟수. 연달아 2번이면 지운다 (밀려 갔다)
+  for (std::size_t k = 0; k < boxes_.size(); ++k) {
+    if (box_hit[k]) continue;
+    const auto here = to_base(boxes_[k].at);
+    if (!here) continue;
+    const double distance = std::hypot(here->x - camera.x, here->y - camera.y);
+    const auto at = recycler::project(view.frame, *here);
+    if (!at || (*at)[0] < 60.0 || (*at)[0] > 940.0 || (*at)[1] < 60.0 || (*at)[1] > 940.0 || distance < 0.3 || distance > 2.0) continue;
+    ++boxes_[k].misses;
+  }
+  for (std::size_t k = boxes_.size(); k-- > 0;) {
+    if (boxes_[k].misses < 2) continue;
+    logger().info("Recycler: [memory] - 박스 odom %s (보일 자리인데 없다)", xyz(boxes_[k].at).c_str());
+    boxes_.erase(boxes_.begin() + static_cast<std::ptrdiff_t>(k));
   }
   std::vector<bool> hit(memory_.size(), false);
   for (const auto& d : view.seen.objects) {
@@ -599,7 +623,6 @@ void Recycler::remember(const Look& view) {
     }
   }
   // 보일 자리 (화면 안, 카메라에서 0.3~1.2 m) 인데 안 보였다 → 놓친 횟수. 연달아 2번이면 지운다
-  const auto camera = view.frame.base_from_camera.translation;
   for (std::size_t k = 0; k < memory_.size(); ++k) {
     if (hit[k]) continue;
     const auto here = to_base(memory_[k].at);
@@ -653,7 +676,10 @@ void Recycler::publish_memory() {
     add(unique("item_" + m.category + "_" + m.label), m.at, kItemClearRadius,
         {{"category", m.category}, {"label", m.label}, {"seen", std::to_string(m.seen)}, {"misses", std::to_string(m.misses)}});
   }
-  for (std::size_t k = 0; k < boxes_.size(); ++k) add("box_" + std::to_string(k), boxes_[k], kBoxClearRadius, {{"category", "obstacle"}, {"label", "box"}});
+  for (std::size_t k = 0; k < boxes_.size(); ++k) {
+    add("box_" + std::to_string(k), boxes_[k].at, kBoxClearRadius,
+        {{"category", "obstacle"}, {"label", "box"}, {"seen", std::to_string(boxes_[k].seen)}, {"misses", std::to_string(boxes_[k].misses)}});
+  }
   // 회수통: 종류 → 안쪽 가운데. 진짜 장애물이라 scan_object_filter 는 category=bin 을 지우지 않는다.
   //   confirmed = 앞에 서서 태그를 읽었다 (자리를 믿는다) · 아니면 멀리서 본 대략의 자리
   for (const auto& [kind, at] : known_bins_) {
@@ -1054,7 +1080,7 @@ std::optional<Detection> Recycler::blocking_box(const Look& view) const {
   }
   // 화면에 없으면 (손목 카메라가 물체를 보느라 아래를 본다) 기억한 박스: 막은 점이 그 둘레면 그 박스
   for (const auto& k : boxes_) {
-    const auto here = to_base(k);
+    const auto here = to_base(k.at);
     if (!here || std::hypot(here->x - block_point_->x, here->y - block_point_->y) > kBoxGate) continue;
     Detection remembered;
     remembered.category = "obstacle";
@@ -2242,7 +2268,7 @@ bool Recycler::creep_to(double stop_x, double& front) {
 
 bool Recycler::push_box(const Detection& box, double side, bool holding, std::string& error) {
   if (const auto odom = to_odom(*box.base)) {  // 밀면 자리가 바뀐다 → 옛 자리는 잊고 다음에 보면 다시 배운다
-    boxes_.erase(std::remove_if(boxes_.begin(), boxes_.end(), [&](const Vector3& k) { return std::hypot(k.x - odom->x, k.y - odom->y) < kBoxGate; }),
+    boxes_.erase(std::remove_if(boxes_.begin(), boxes_.end(), [&](const Box& k) { return std::hypot(k.at.x - odom->x, k.at.y - odom->y) < kBoxGate; }),
                  boxes_.end());
     publish_memory();
   }

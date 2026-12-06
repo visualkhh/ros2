@@ -220,7 +220,11 @@ class Recycler final : public srf::Node {
   std::vector<Memory> memory_;
   std::map<std::string, srf::msgs::Vector3> known_bins_;  // 회수통: 종류 → 안쪽 가운데 (odom)
   std::set<std::string> confirmed_bins_;  // 앞에 서서 태그를 읽은 회수통 종류 (자리를 믿는다 — 멀리서 본 것은 대략)
-  std::vector<srf::msgs::Vector3> boxes_;  // 본 박스 앞면 자리 (odom) — 화면에 없어도 막은 라이다 점이 박스인지 안다
+  struct Box {
+    srf::msgs::Vector3 at;  // 박스 가운데 (odom): 검출 상자 가운데를 역투영한 앞면 점 → 시선 방향으로 반 깊이 안쪽
+    int seen = 0, misses = 0;
+  };
+  std::vector<Box> boxes_;  // 본 박스 — 화면에 없어도 막은 라이다 점이 박스인지 안다. 보일 자리인데 없으면 지운다 (밀려 갔다)
   void remember(const Look& view);  // 영상마다: 검출을 기억에 더하고, 보일 자리인데 없으면 지운다
   void publish_memory();  // 기억 → map_marker 휘발성 마커 (persistent=false, owner=recycler): scan_object_filter · viz
   std::set<std::string> memory_markers_;  // map_marker 에 넣어 둔 기억 마커 이름 (없어진 것은 지운다)
