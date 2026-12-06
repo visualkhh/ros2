@@ -206,12 +206,30 @@ Recycler::Recycler(srf::Context& context, Options options)
   markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
     std::vector<Station> stations;
     std::vector<srf::msgs::Point> spots;
-    std::optional<std::array<double, 3>> approach;
+    std::vector<Lane> lanes;
+    std::map<int, std::pair<double, double>> gates;  // lane 번호 → 문 자리
     for (const auto& marker : m.markers) {
-      if (marker.kind == "approach") {
-        approach = std::array<double, 3>{marker.pose.position.x, marker.pose.position.y, srf::tfmath::yaw_of(marker.pose.orientation)};
-        continue;
+      if (marker.kind != "gate") continue;
+      try {
+        gates[std::stoi(marker.name.substr(marker.name.rfind('_') + 1))] = {marker.pose.position.x, marker.pose.position.y};
+      } catch (const std::exception&) {
       }
+    }
+    for (const auto& z : m.zones) {
+      if (z.kind != "lane" || z.shape != "box") continue;
+      int order = 1000;
+      if (const auto u = z.name.rfind('_'); u != std::string::npos) {
+        try {
+          order = std::stoi(z.name.substr(u + 1));
+        } catch (const std::exception&) {
+        }
+      }
+      const auto gate = gates.find(order);  // 구역의 문 (없으면 구역 가운데)
+      lanes.push_back({z.pose.position.x - z.size.x / 2.0, z.pose.position.x + z.size.x / 2.0, gate != gates.end() ? gate->second.first : z.pose.position.x,
+                       gate != gates.end() ? gate->second.second : z.pose.position.y, order});
+    }
+    std::sort(lanes.begin(), lanes.end(), [](const Lane& l, const Lane& r) { return l.cx < r.cx; });
+    for (const auto& marker : m.markers) {
       if (marker.kind == "search") {
         double order = 1e9;  // 이름 끝 번호 (search_3 → 3) = 둘러보는 순서
         if (const auto u = marker.name.rfind('_'); u != std::string::npos) {
@@ -232,7 +250,7 @@ Recycler::Recycler(srf::Context& context, Options options)
     std::lock_guard<std::mutex> lock(mutex_);
     stations_ = std::move(stations);
     search_spots_ = std::move(spots);
-    approach_bin_ = approach;
+    lanes_ = std::move(lanes);
   }, srf::QOS_LATCHED);
   server_ = std::make_unique<Server>(
       context, "recycle", [this](srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>& handle) { return run(handle); },
@@ -1045,6 +1063,17 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
   }
   Joints q = joints();
   // 시작: 고개를 그 물체 쪽으로 먼저 돌려 놓고 (기억한 곳·Pi 로 찾은 물체는 손목 카메라 화각 밖일 수 있다 — 바로 찍으면 검출 없음 3번으로 놓쳤다)
+  // 옆으로 크게 벗어난 물체 (고개 한계 근처): 고개만 돌리면 손목 카메라가 못 봐 "검출 없음" 3번으로 놓쳤다 (몸 앞 0.28 · 왼쪽 0.33 의 캔 5번) → 먼저 몸을 그쪽으로 돌린다
+  if (target.base && std::abs(std::atan2(target.base->y, target.base->x + kArmYawX)) > 0.45) {
+    std::string ignore;
+    const auto at = to_map(*target.base);
+    if (turn_safely(std::atan2(target.base->y, target.base->x + kArmYawX) / kDeg, ignore) && at) {
+      if (const auto now_here = to_base(*at)) {
+        target.base = *now_here;
+        where = *now_here;
+      }
+    }
+  }
   if (target.base) {
     q[0] = std::clamp(std::atan2(target.base->y, target.base->x + kArmYawX), -kPanLimit, kPanLimit);
     command_arm(q, kGripOpen);
@@ -1482,19 +1511,6 @@ bool Recycler::deliver(std::string& error) {
   }
   const double normal = bin_normal_.count(kind_) ? bin_normal_[kind_] : kPi;
   const srf::msgs::Vector3 front_map{known->second.x + kBinDepth * std::cos(normal), known->second.y + kBinDepth * std::sin(normal), 0.0};
-  // 회수통 가는 길목 (approach_bin 마커): 어느 통이든 먼저 여기로 간 다음 그 종류 통 앞으로 간다 — 벽·옆 통을 피해 같은 길로 다닌다
-  std::optional<std::array<double, 3>> hub;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    hub = approach_bin_;
-  }
-  if (hub && !stopping()) {
-    set_phase("bin_stage", "회수통 길목 (approach_bin) 으로 (Nav2) 지도 " + fixed((*hub)[0]) + "," + fixed((*hub)[1]));
-    logger().info("Recycler: [bin] 길목 approach_bin (%.2f,%.2f) 먼저", (*hub)[0], (*hub)[1]);
-    std::string nav_error;
-    if (!navigate_to((*hub)[0], (*hub)[1], (*hub)[2], nav_error)) logger().info("Recycler: [bin] 길목 Nav2 실패: %s", nav_error.c_str());
-    if (stopping() || !still_holding(error)) return false;
-  }
   for (int tries = 0; tries < 3; ++tries) {
     Vector3 front;
     {
@@ -2097,7 +2113,50 @@ std::optional<srf::msgs::Point> Recycler::next_spot() {
 // 가고 싶은 곳이 먼저: Nav2 로 간다 → 가다가 앞이 막혀 서 있으면 (라이다) 막은 것이 박스인지 본다 (라이다 점을 Pi 영상 박스 상자에 겹쳐 본다).
 //   박스면 팔로 옆으로 밀어 길을 내고 같은 곳으로 다시, 박스가 아니면 (벽·회수통) 실패 — 부른 쪽이 되돌아가거나 다른 길로.
 //   (전역 계획은 지도 벽만 보고 박스를 지나는 길을 낸다 → 로컬은 막혀 복구만 되풀이하다 60 s 를 넘겼다)
+// 길 구역 (lane_N 마커): 다른 구역으로 가면 구역 가운데를 차례로 거쳐 간다 — 세로 벽에 끼지 않게 (조금 돌아도 확실하게)
 bool Recycler::navigate_to(double x, double y, std::optional<double> yaw, std::string& error) {
+  std::vector<Lane> lanes;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    lanes = lanes_;
+  }
+  if (lanes.size() >= 2) {
+    const auto zone_of = [&](double px) {
+      std::size_t best = 0;
+      double best_d = 1e18;
+      for (std::size_t k = 0; k < lanes.size(); ++k) {
+        const double d = px < lanes[k].x0 ? lanes[k].x0 - px : (px > lanes[k].x1 ? px - lanes[k].x1 : 0.0);
+        if (d < best_d || (d == best_d && std::abs(px - lanes[k].cx) < std::abs(px - lanes[best].cx))) {
+          best_d = d;
+          best = k;
+        }
+      }
+      return best;
+    };
+    try {
+      const auto t = tf_buffer_.lookup_transform("map", "base_link").transform;
+      const std::size_t a = zone_of(t.translation.x), b = zone_of(x);
+      if (a != b) {
+        const int dir = b > a ? 1 : -1;
+        for (int k = static_cast<int>(a); k != static_cast<int>(b) + dir; k += dir) {
+          const auto& lane = lanes[static_cast<std::size_t>(k)];
+          const auto now_t = tf_buffer_.lookup_transform("map", "base_link").transform;
+          if (std::hypot(now_t.translation.x - lane.cx, now_t.translation.y - lane.cy) < 0.35) continue;
+          logger().info("Recycler: [lane] 구역 %zu → %zu: 구역 %d 문 (%.2f,%.2f) 경유", a + 1, b + 1, k + 1, lane.cx, lane.cy);
+          std::string leg_error;
+          if (!navigate_leg(lane.cx, lane.cy, std::nullopt, leg_error)) {
+            if (stopping()) return false;
+            logger().info("Recycler: [lane] 경유 실패: %s — 그대로 간다", leg_error.c_str());
+          }
+        }
+      }
+    } catch (const std::exception&) {
+    }
+  }
+  return navigate_leg(x, y, yaw, error);
+}
+
+bool Recycler::navigate_leg(double x, double y, std::optional<double> yaw, std::string& error) {
   bool made_room = false;
   for (int pushes = 0;; ++pushes) {
     nav_blocked_ = false;

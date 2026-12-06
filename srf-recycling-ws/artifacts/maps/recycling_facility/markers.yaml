@@ -1,7 +1,6 @@
 # srf map markers (map_marker). 단위: m, rad. 자세 = position + orientation[x,y,z,w]
 # 회수통 자리: position = 안쪽 가운데, yaw = 통 안쪽을 보는 방향 (앞면은 반대), scale = 안쪽 가로·세로·높이, tag = 뒷벽 AprilTag 번호
 # search_N = 둘러볼 자리 — 번호 순서대로 간다 (1 = 회수통에 가장 가까운 자리). 카메라로 보며 지나가고 본 물품은 마커로 기억한다). 접근·집기·넣기는 카메라로
-# approach_bin = 회수통 가는 길목 (search_1 자리): 넣으러 갈 때 항상 여기를 먼저 거쳐 그 종류 통으로 간다 (벽·옆 통에 안 걸리게)
 # recycler 는 이 자리로 가서 앞에서 멈추고, 태그는 참고로만 본다 (안 보여도 넣는다)
 markers:
   - name: station_can
@@ -70,10 +69,44 @@ markers:
     frame_id: map
     position: [0.5, 1.5, 0.0]
     properties: {category: search}
-  - name: approach_bin
-    kind: approach
+  # gate_N = lane_N 의 문. 구역 사이는 문끼리만 통해 다닌다 (문 = 구역 세로 가운데 y=1.0 — 두 벽 사이 틈이 이 높이에 열려 있다).
+  # gate_3 은 회수통 앞길 (통 정면 줄 앞 구역) 이라 어느 통이든 먼저 여기를 거친다
+  - name: gate_1
+    kind: gate
     frame_id: map
-    position: [1.6, 1.0, 0.0]
-    yaw: 0.0
-    properties: {category: approach}
+    position: [0.45, 1.0, 0.0]
+    properties: {category: gate}
+  - name: gate_2
+    kind: gate
+    frame_id: map
+    position: [1.2, 1.0, 0.0]
+    properties: {category: gate}
+  - name: gate_3
+    kind: gate
+    frame_id: map
+    position: [1.79, 1.0, 0.0]
+    properties: {category: gate}
 zones:
+  # 세로 안쪽 벽 (I2 x=0.82 위에서 · I1 x=1.575 아래에서) 으로 지도를 가로로 3등분한 길 구역. 구역이 다른 곳으로 갈 때는
+  # 구역의 문 (gate_N) 을 차례로 거쳐 간다 (lane_3 은 통 앞 0.5 m 는 뺀 구역): 벽에 끼는 대신 조금 돌아도 확실하게
+  - name: lane_1
+    kind: lane
+    frame_id: map
+    shape: box
+    position: [0.45, 1.0, 0.0]
+    size: [0.745, 1.9, 0.1]
+    properties: {category: lane}
+  - name: lane_2
+    kind: lane
+    frame_id: map
+    shape: box
+    position: [1.2, 1.0, 0.0]
+    size: [0.755, 1.9, 0.1]
+    properties: {category: lane}
+  - name: lane_3
+    kind: lane
+    frame_id: map
+    shape: box
+    position: [1.79, 1.0, 0.0]
+    size: [0.425, 1.9, 0.1]
+    properties: {category: lane}

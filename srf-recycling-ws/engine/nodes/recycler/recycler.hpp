@@ -153,6 +153,7 @@ class Recycler final : public srf::Node {
   bool move_base(double meters, double degrees, bool close_range, std::string& error, double turn_speed = 0.0);
   bool turn_safely(double degrees, std::string& error);  // 몸 둘레가 비었을 때만 (아니면 조금 물러나서) 돈다
   bool navigate_to(double x, double y, std::optional<double> yaw, std::string& error);
+  bool navigate_leg(double x, double y, std::optional<double> yaw, std::string& error);  // Nav2 한 번 (박스 막힘 처리 포함)
   bool nav2_goal(double x, double y, std::optional<double> yaw, std::string& error);  // Nav2 한 번 (막혀 서면 nav_blocked_)
   bool nav_blocked_ = false;
   bool manual_arm(bool on);
@@ -186,7 +187,11 @@ class Recycler final : public srf::Node {
     double yaw = 0;  // 통 안쪽을 보는 방향
   };
   std::vector<srf::msgs::Point> search_spots_;  // 지도 마커 (kind=search) 의 둘러볼 자리 (mutex_ 로 지킨다)
-  std::optional<std::array<double, 3>> approach_bin_;  // 지도 마커 (kind=approach) 회수통 길목 x, y, yaw (mutex_ 로 지킨다)
+  struct Lane {
+    double x0, x1, cx, cy;  // 구역 x 범위와 가운데
+    int order;
+  };
+  std::vector<Lane> lanes_;  // 지도 마커 zones (kind=lane) 세로로 나눈 길 구역 (mutex_ 로 지킨다)
   std::vector<Station> stations_;  // mutex_ 로 지킨다
 
   mutable std::mutex mutex_;
