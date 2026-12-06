@@ -597,7 +597,8 @@ void Recycler::remember(const Look& view) {
   }
 }
 
-// 기억을 지도 마커로 낸다 (recycle/memory, map 좌표 · kind=dynamic): scan_object_filter 가 이 둘레 라이다 점을 Nav2 에서 지운다 · viz 에도 보인다
+// 기억을 지도 마커 (srf map_marker 의 휘발성 마커: persistent=false — 지도 파일에 저장되지 않는다 · owner=recycler · kind=dynamic) 로 둔다.
+//   map_marker 가 map_markers 토픽으로 내면 scan_object_filter 가 이 둘레 라이다 점을 Nav2 에서 지우고, viz 지도에도 보인다
 void Recycler::publish_memory() {
   srf::msgs::Transform map_from_odom;
   try {
@@ -621,9 +622,22 @@ void Recycler::publish_memory() {
     m.persistent = false;
     out.markers.push_back(std::move(m));
   };
-  for (std::size_t k = 0; k < memory_.size(); ++k) add("item" + std::to_string(k), memory_[k].category, memory_[k].at, kItemClearRadius);
-  for (std::size_t k = 0; k < boxes_.size(); ++k) add("box" + std::to_string(k), "obstacle", boxes_[k], kBoxClearRadius);
-  publish<srf::msgs::MapMarkers>("recycle/memory", out, srf::QOS_LATCHED);
+  for (std::size_t k = 0; k < memory_.size(); ++k) add("recycle_item_" + std::to_string(k), memory_[k].category, memory_[k].at, kItemClearRadius);
+  for (std::size_t k = 0; k < boxes_.size(); ++k) add("recycle_box_" + std::to_string(k), "obstacle", boxes_[k], kBoxClearRadius);
+  std::set<std::string> now;
+  for (const auto& m : out.markers) now.insert(m.name);
+  try {
+    if (!out.markers.empty()) {
+      (void)context().services().call<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", out);
+    }
+    for (const auto& name : memory_markers_) {  // 지금 기억에 없는 것은 지운다
+      if (!now.count(name)) (void)context().services().call<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name});
+    }
+  } catch (const std::exception& e) {
+    logger().warn("Recycler: [memory] map_marker 에 못 넣었다: %s", e.what());
+    return;
+  }
+  memory_markers_ = std::move(now);
 }
 
 std::optional<Recycler::Memory> Recycler::recall(const std::string& what) {

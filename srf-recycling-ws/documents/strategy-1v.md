@@ -80,7 +80,7 @@
 - 박스: 본 박스 앞면 자리. 막은 라이다 점이 화면에 없어도 기억한 박스면 민다. 밀면 옛 자리는 잊는다.
 
 ## 길 (Nav2 + 가까운 주행)
-- **라이다 둘로 나눠 쓴다**: recycler 가 기억한 박스·물품을 `recycle/memory` (MapMarkers) 로 내고, `scan_object_filter` 가 원본 `scan` 에서 그 둘레 점을 지워
+- **라이다 둘로 나눠 쓴다**: recycler 가 기억한 박스·물품을 srf `map_marker` 의 **휘발성 마커** (`persistent=false` — 지도 파일에 저장 안 됨, `owner=recycler`, `kind=dynamic`) 로 두고, `scan_object_filter` 가 원본 `scan` 에서 그 둘레 점을 지워
   `scan_localcostmap` 을 낸다 → **Nav2 로컬 costmap 은 물체가 없을 때의 길** (가고 싶은 길) 을 낸다. recycler·충돌 감시는 **원본 scan** 으로 보고,
   가는 길 앞이 막혔는데 그 점이 기억한 박스면 바로 세우고 팔로 민 뒤 같은 곳으로 다시 간다 (돌아가는 길로 헤매지 않는다).
 - `navigate_to`: Nav2 로 간다 → 앞이 막혀 2 s 서 있으면 막은 것이 박스인지 보고 박스면 밀고 다시. 목표 25 cm 앞에서 마지막 방향 돌기가 막혀 2 s 서 있으면 도착 (방향은 뒤따르는 폐루프가 맞춘다).

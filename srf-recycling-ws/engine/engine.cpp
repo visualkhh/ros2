@@ -138,7 +138,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     recycler.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
     recycler.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
     recycler_ = std::make_unique<Recycler>(context_, std::move(recycler));
-    // 원본 scan → (recycler 기억 recycle/memory 의 물체 둘레를 지움) → scan_localcostmap: Nav2 로컬 costmap 만 쓴다 (충돌 감시·recycler 는 원본)
+    // 원본 scan → (recycler 기억 = map_marker 휘발성 마커 owner=recycler 의 물체 둘레를 지움) → scan_localcostmap: Nav2 로컬 costmap 만 쓴다 (충돌 감시·recycler 는 원본)
     scan_object_filter_ = std::make_unique<ScanObjectFilter>(context_);
   }
 

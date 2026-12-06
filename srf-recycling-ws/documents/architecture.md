@@ -83,7 +83,7 @@ flowchart TB
   SOF["ScanObjectFilter<br/>scan → scan_localcostmap<br/>(기억한 박스·물품 둘레를 지움)"]
   LDS --> SLAM & REC & SOF
   SOF --> LC
-  REC -- "recycle/memory (MapMarkers)" --> SOF
+  REC -- "map_marker/upsert (휘발성 · owner=recycler)" --> MM["MapMarker → map_markers"] --> SOF
   MS --> GC
   RS --> REC
   PI --> REC
