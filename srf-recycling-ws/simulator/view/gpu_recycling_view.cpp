@@ -234,7 +234,8 @@ QMatrix4x4 GpuRecyclingView::view_projection(const render::Camera& camera, int w
   return projection * view_matrix;
 }
 
-unsigned GpuRecyclingView::mesh_buffer(const render::Mesh& mesh) {
+unsigned GpuRecyclingView::mesh_buffer(const std::shared_ptr<const render::Mesh>& mesh_ptr) {
+  const render::Mesh& mesh = *mesh_ptr;
   if (const auto found = meshes_.find(&mesh); found != meshes_.end()) {
     return found->second.vbo;
   }
@@ -261,6 +262,7 @@ unsigned GpuRecyclingView::mesh_buffer(const render::Mesh& mesh) {
     }
   }
   GpuMesh gpu;
+  gpu.keep = mesh_ptr;
   gpu.vertices = static_cast<int>(mesh.positions.size() * 3);
   glGenBuffers(1, &gpu.vbo);
   glBindBuffer(GL_ARRAY_BUFFER, gpu.vbo);
@@ -270,12 +272,14 @@ unsigned GpuRecyclingView::mesh_buffer(const render::Mesh& mesh) {
   return gpu.vbo;
 }
 
-unsigned GpuRecyclingView::texture_id(const render::Texture& texture, bool decal) {
+unsigned GpuRecyclingView::texture_id(const std::shared_ptr<const render::Texture>& texture_ptr, bool decal) {
+  const render::Texture& texture = *texture_ptr;
   auto& cache = decal ? decal_textures_ : textures_;
   if (const auto found = cache.find(&texture); found != cache.end()) {
     return found->second.id;
   }
   GpuTexture gpu;
+  gpu.keep = texture_ptr;
   glGenTextures(1, &gpu.id);
   glBindTexture(GL_TEXTURE_2D, gpu.id);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -335,7 +339,7 @@ void GpuRecyclingView::draw_instance(const render::Instance& instance) {
 
   unsigned texture = 0;
   if (material.texture) {
-    texture = texture_id(*material.texture, decal);
+    texture = texture_id(material.texture, decal);
   }
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, texture);
@@ -408,7 +412,7 @@ void GpuRecyclingView::paintGL() {
       }
       // 첫 사용이면 여기서 GPU 버퍼를 만든다.
       if (meshes_.find(instance.mesh.get()) == meshes_.end()) {
-        mesh_buffer(*instance.mesh);
+        mesh_buffer(instance.mesh);
       }
       if (instance.material.see_through && instance.material.blend == render::Blend::Alpha) {
         see_through.push_back(&instance);  // 불투명을 다 그린 뒤 먼 것부터 섞는다

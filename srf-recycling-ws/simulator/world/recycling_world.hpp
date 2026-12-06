@@ -217,6 +217,7 @@ class RecyclableItem final : public VisualObject {
   [[nodiscard]] render::Pose world_pose() const;
 
  private:
+  mutable std::shared_ptr<const render::Mesh> fill_axis_mesh_;  // 들렸을 때 병 몸통에 붙은 액체 (축 방향 원기둥)
   mutable std::shared_ptr<const render::Mesh> fill_mesh_;  // add_render 가 처음 만든 액체 모양 (fill·눕힘은 바뀌지 않는다)
 
  public:

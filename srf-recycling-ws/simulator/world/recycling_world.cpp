@@ -206,6 +206,12 @@ void RecyclableItem::add_render(std::vector<render::Instance>& out, double time)
     out.push_back({fill_mesh_, pose_world * Pose::translation(0, 0, fill_start + level / 2), fill_material, id});
     return;
   }
+  // 들렸거나 로봇 위: 병이 기울어 있다 — 월드 수평 직육면체로 그리면 병과 따로 논다. 병 몸통에 고정된 원기둥 (병 축을 따라 찬 만큼) 으로 같이 돈다
+  if (held || on_robot) {
+    if (!fill_axis_mesh_) fill_axis_mesh_ = render::make_cylinder(fill_radius, level, 5);
+    out.push_back({fill_axis_mesh_, pose_world * Pose::translation(0, 0, fill_start + level / 2), fill_material, id});
+    return;
+  }
   // 누움: 단면 원 (반지름 R) 의 아래쪽 깊이 d 만큼 — 수면 너비 w 의 직육면체로 근사한다
   const double depth = fill * 2 * fill_radius;
   if (!fill_mesh_) {

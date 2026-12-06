@@ -339,7 +339,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       std::map<std::string, srf::ParamValue>{
           {"controller_plugins", std::vector<std::string>{"FollowPath"}},
           {"FollowPath.plugin", follow_plugin},
-          {"FollowPath.desired_linear_vel", 0.20},
+          {"FollowPath.desired_linear_vel", 0.26},  // 로봇 최대 선속도(0.26)까지 — 1배속에서 너무 느리다는 사용자 지시 (2026-12-06)
           {"FollowPath.lookahead_dist", 0.35},
           {"FollowPath.use_collision_detection", true},
           {"FollowPath.rotate_to_heading_min_angle", 0.35},

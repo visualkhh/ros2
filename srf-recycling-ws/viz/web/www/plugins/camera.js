@@ -170,12 +170,22 @@ export function init(host) {
     input.type = 'checkbox';
     input.checked = true;
     label.title = `${topicName} 의 물체 상자를 그 카메라 영상 위에 둥근 박스로 표시`;
-    label.append(input, document.createTextNode(` ${text}`));
-    return { label, input };
+    const text_node = document.createTextNode(` ${text}`);
+    label.append(input, text_node);
+    return { label, input, text_node, text };
   };
-  const rsBoxes = boxToggle('검출 박스', 'recycle/seen');
+  // 카메라마다 검출 박스를 따로 (rs = 손목 RealSense · pi = 차체 Pi 카메라), 글씨 옆에 검출 fps (recycle/seen 이 오는 빈도)
+  const rsBoxes = boxToggle('rs 검출 박스', 'recycle/seen');
+  const piBoxes = boxToggle('pi 검출 박스', 'recycle/seen');
+  const detectCount = { rs: 0, pi: 0 };
+  setInterval(() => {
+    rsBoxes.text_node.textContent = ` rs 검출 박스 (${detectCount.rs.toFixed(1)} fps)`;
+    piBoxes.text_node.textContent = ` pi 검출 박스 (${detectCount.pi.toFixed(1)} fps)`;
+    detectCount.rs = 0;
+    detectCount.pi = 0;
+  }, 1000);
   const boxStat = element('div', 'stat', '');
-  toolbar.append(title, colorStat, depthStat, piStat, linkStat, particleLabel, rsBoxes.label, boxStat);
+  toolbar.append(title, colorStat, depthStat, piStat, linkStat, particleLabel, rsBoxes.label, piBoxes.label, boxStat);
   const grid = element('div', 'camera-grid');
   root.append(toolbar, grid);
   view.panel.append(root);
@@ -205,7 +215,7 @@ export function init(host) {
   // 영상을 그린 직후에 부른다. topic = 이 화면의 영상 토픽.
   function drawBoxes(target, topic) {
     const found = detections[topic];
-    if (!rsBoxes.input.checked || !found || performance.now() - found.received > BOX_TTL_MS) return;
+    if (!(topic === PI_TOPIC ? piBoxes : rsBoxes).input.checked || !found || performance.now() - found.received > BOX_TTL_MS) return;
     const ctx = target.context;
     const width = target.canvas.width;
     const height = target.canvas.height;
@@ -499,6 +509,7 @@ export function init(host) {
     for (const t of Array.isArray(data.tags) ? data.tags : []) objects.push({ category: 'tag', label: String(t.id), bbox: t.bbox });
     // camera: 어느 카메라 영상의 검출인가 (pi = 차체 Pi 카메라 — 회수통 찾기·다가가기, 없으면 손목 RealSense)
     const topic = data.camera === 'pi' ? PI_TOPIC : COLOR_TOPIC;
+    detectCount[data.camera === 'pi' ? 'pi' : 'rs'] += 1;
     detections[topic] = { objects, received: performance.now(), gripper: Array.isArray(data.gripper) ? data.gripper : null };
     boxStat.textContent = `검출 ${objects.length}`;
   });

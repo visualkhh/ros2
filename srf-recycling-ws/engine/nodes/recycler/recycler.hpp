@@ -125,8 +125,9 @@ class Recycler final : public srf::Node {
   std::optional<recycler::Detection> find_bin(Look& view, std::string& error);  // 몸을 Pi 화각씩 돌리며
   bool approach_bin(recycler::Detection& bin, Look& view, srf::msgs::Vector3& front, std::optional<int>& tag, std::string& error);
   void publish_seen(const Look& view, const std::optional<recycler::Detection>& locked);
-  std::optional<srf::msgs::Vector3> to_odom(const srf::msgs::Vector3& base_point) const;
+  std::optional<srf::msgs::Vector3> to_map(const srf::msgs::Vector3& base_point) const;
   std::optional<srf::msgs::Vector3> to_base(const srf::msgs::Vector3& odom_point) const;
+  bool in_known_bin(const srf::msgs::Vector3& map_point) const;  // 기억한 회수통 (아는 모든 종류) 안인가
   bool near_known(const std::vector<srf::msgs::Vector3>& places, const srf::msgs::Vector3& odom_point, double radius) const;
   Joints joints() const;
   // 로봇이 곧게 지나갈 폭 안 라이다 점까지 앞 거리 (자기 팔은 뺀다). target(base_link) 이 있으면 그 둘레 점도 뺀다
@@ -157,7 +158,7 @@ class Recycler final : public srf::Node {
   bool stopping() const;
 
   void set_phase(const std::string& phase, const std::string& detail = {});
-  // 상태 (viz 분리수거 탭): 향하는 곳 — kind: item|bin|spot|home, 자리는 지도(odom) 좌표로 남긴다 (base_link 는 움직이면 바뀐다)
+  // 상태 (viz 분리수거 탭): 향하는 곳 — kind: item|bin|spot|home, 자리는 지도(map) 좌표로 남긴다 (base_link 는 움직이면 바뀐다)
   void set_focus(const std::string& kind, const std::string& label, const std::optional<srf::msgs::Vector3>& base_point);
   void publish_status(const std::string& state);
 
@@ -205,34 +206,35 @@ class Recycler final : public srf::Node {
   bool blocked_ = false;                        // 마지막 추종 접근이 앞이 막혀 멈췄나
   bool in_bin_ = false;                         // 마지막 추종 접근에서 놓친 자리가 회수통 상자 안이었나 (회수통에 든 물체)
   struct Skipped {
-    srf::msgs::Vector3 at;    // 넘긴 물체 자리 (odom)
-    srf::msgs::Vector3 from;  // 그때 로봇 자리 (odom) — 여기서 떠나 다른 방향에서 보면 다시 해 본다
+    srf::msgs::Vector3 at;    // 넘긴 물체 자리 (map)
+    srf::msgs::Vector3 from;  // 그때 로봇 자리 (map) — 여기서 떠나 다른 방향에서 보면 다시 해 본다
     int times = 0;            // 넘긴 횟수 (kMaxSkips 번이면 이 미션에서는 그만)
   };
   std::vector<Skipped> skipped_;
-  // 물체 기억 (tracker): 본 캔·페트·종이 자리 (odom). 로봇이 움직여도 TF 로 지금 어디 있는지 안다 → 찾기는 기억한 곳부터 간다.
+  // 물체 기억 (tracker): 본 캔·페트·종이 자리 (지도 map 좌표 — 지도 위에 체크해 두는 것과 같다. 위치 보정이 되어도 틀어지지 않는다). 로봇이 움직여도 TF 로 지금 어디 있는지 안다 → 찾기는 기억한 곳부터 간다.
   //   다시 보면 고치고, 보일 자리인데 연달아 안 보이면 지운다
   struct Memory {
     std::string category, label;
     srf::msgs::Vector3 at;  // odom (z = 물체 가운데 높이)
     int seen = 0, misses = 0;
     srf::msgs::Vector3 scale;  // 크기 (m): x 긴 축 · y 짧은 축 · z 높이 — 손목 깊이로 잰 보이는 폭·높이 (Pi 는 깊이가 없어 안 잰다)
-    double yaw = 0.0;          // 긴 축 방향 (odom, rad)
+    double yaw = 0.0;          // 긴 축 방향 (map, rad)
   };
   std::vector<Memory> memory_;
-  std::map<std::string, srf::msgs::Vector3> known_bins_;  // 회수통: 종류 → 안쪽 가운데 (odom)
-  std::map<std::string, double> bin_yaw_;  // 회수통: 종류 → 앞에서 안쪽으로 보는 방향 (odom, rad) — 마커 상자 방향
-  double odom_yaw(double base_yaw) const;  // base_link 방향 → odom 방향
+  std::map<std::string, srf::msgs::Vector3> known_bins_;  // 회수통: 종류 → 안쪽 가운데 (map)
+  std::map<std::string, double> bin_yaw_;  // 회수통: 종류 → 앞에서 안쪽으로 보는 방향 (map, rad) — 마커 상자 방향
+  double yaw_in_map(double base_yaw) const;  // base_link 방향 → map 방향
   // 영상을 찍은 때의 몸 기준 3D (검출·카메라 자세) 를 지금 몸 기준으로 옮긴다 — 검출기 왕복 동안 로봇이 움직이거나 돌면
   //   (100배속이면 수 초) 그만큼 기억·접근이 통째로 틀어졌다. 검출 직후 한 번 (기억하기 전)
   bool to_now(Look& view);
   std::optional<srf::msgs::Transform> odom_from_base_at(double stamp) const;  // 영상 찍은 때의 odom ← base_link
+  std::set<std::string> bins_by_wrist_;  // 손목 깊이로 본 회수통 종류 (Pi 의 대략 자리가 덮지 못한다)
   std::set<std::string> confirmed_bins_;  // 앞에 서서 태그를 읽은 회수통 종류 (자리를 믿는다 — 멀리서 본 것은 대략)
   struct Box {
-    srf::msgs::Vector3 at;  // 박스 가운데 (odom): 검출 상자 가운데를 역투영한 앞면 점 → 시선 방향으로 반 깊이 안쪽
+    srf::msgs::Vector3 at;  // 박스 가운데 (map): 검출 상자 가운데를 역투영한 앞면 점 → 시선 방향으로 반 깊이 안쪽
     int seen = 0, misses = 0;
     srf::msgs::Vector3 scale{0.20, 0.20, 0.20};  // x 시선 방향 깊이 · y 보이는 폭 · z 높이 (m)
-    double yaw = 0.0;                            // 처음 본 시선 방향 (odom, rad)
+    double yaw = 0.0;                            // 처음 본 시선 방향 (map, rad)
   };
   std::vector<Box> boxes_;  // 본 박스 — 화면에 없어도 막은 라이다 점이 박스인지 안다. 보일 자리인데 없으면 지운다 (밀려 갔다)
   void remember(const Look& view);  // 영상마다: 검출을 기억에 더하고, 보일 자리인데 없으면 지운다
@@ -246,15 +248,15 @@ class Recycler final : public srf::Node {
   std::optional<Memory> recall(const std::string& what);  // 지금 갈 기억 (가까운 것, 넘긴 것·회수통 안은 빼고)
   void forget(const srf::msgs::Vector3& odom);            // 그 자리 기억을 지운다 (집었다·가 봤더니 없다)
   std::optional<recycler::Detection> visit(const Memory& m, const std::string& what, Look& view, std::string& error);
-  std::vector<srf::msgs::Vector3> bins_;        // 본 회수통 자리 (odom) — 안에 든 물체는 대상에서 뺀다
-  std::vector<srf::msgs::Vector3> wrong_bins_;  // 태그가 다른 종류였던 회수통 (odom)
+  std::vector<srf::msgs::Vector3> bins_;        // 본 회수통 자리 (map) — 안에 든 물체는 대상에서 뺀다
+  std::vector<srf::msgs::Vector3> wrong_bins_;  // 태그가 다른 종류였던 회수통 (map)
   std::vector<srf::msgs::Point> visited_spots_; // 둘러본 자리 (지도)
   std::optional<std::array<double, 3>> start_;  // 출발 자리 (지도 x, y, yaw) — 다 끝나면 돌아온다
   mutable std::mutex status_mutex_;
   std::string phase_, detail_, state_ = "idle";
   std::string holding_;                         // 쥔 물체 (종류/이름, 없으면 빈 글자)
   std::string focus_kind_, focus_label_;        // 향하는 곳
-  std::optional<srf::msgs::Vector3> focus_at_;  // 향하는 곳 (odom)
+  std::optional<srf::msgs::Vector3> focus_at_;  // 향하는 곳 (map)
 };
 
 }  // namespace srf_recycling_ws

@@ -390,7 +390,7 @@ RecyclingWindow::RecyclingWindow(SharedScene& scene, srf::simulator::SnapshotSto
 
 void RecyclingWindow::apply_speed(double speed) {
   constexpr double kMinSpeed = 0.125;
-  constexpr double kMaxSpeed = 100.0;
+  constexpr double kMaxSpeed = 200.0;  // 150·200 배속도 (사용자 요청). 실제로는 계산이 따라가는 만큼만 (main.cpp 의 속도 governor 가 낮춘다)
   if (!std::isfinite(speed) || speed < 0.0) {
     speed = 0.0;
   }
