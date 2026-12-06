@@ -5,6 +5,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QTime>
 #include <QScrollArea>
 #include <QShortcut>
 #include <QSplitter>
@@ -141,7 +142,7 @@ void RecyclingView::paintEvent(QPaintEvent* event) {
   }
   if (snapshot) {
     const QString hud = QStringLiteral(
-                            "SIM (TRUTH)\nt=%1 s   pose: x=%2 y=%3 yaw=%4°\ncmd: v=%5 w=%6\nobjects: %7   "
+                            "SIM (TRUTH)\nt=%1 s   벽시계 %13   pose: x=%2 y=%3 yaw=%4°\ncmd: v=%5 w=%6\nobjects: %7   "
                             "fps: %8 (%9 ms)\nfollow: %10   lidar: %11   teleop x%12")
                             .arg(snapshot->time, 0, 'f', 1)
                             .arg(snapshot->robot_pose.x, 0, 'f', 2)
@@ -154,7 +155,8 @@ void RecyclingView::paintEvent(QPaintEvent* event) {
                             .arg(render_ms_, 0, 'f', 0)
                             .arg(follow_ ? "on" : "off")
                             .arg(show_scan_ ? "on" : "off")
-                            .arg(teleop_scale_, 0, 'f', 2);
+                            .arg(teleop_scale_, 0, 'f', 2)
+                            .arg(QTime::currentTime().toString("HH:mm:ss.zzz"));  // 벽시계: 로그 (HH:MM:SS) 와 맞춰 찾는다
     QFont font("Menlo");
     font.setStyleHint(QFont::Monospace);
     font.setPointSize(11);

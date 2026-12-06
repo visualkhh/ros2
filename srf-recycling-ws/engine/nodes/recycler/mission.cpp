@@ -43,6 +43,14 @@ std::optional<std::string> category_of_command(const std::string& text) {
   return found;
 }
 
+bool is_home_command(const std::string& text) {
+  const std::string t = lower(text);
+  // "처음위치로" · "처음 위치로 가" · "원위치" · "출발 자리로" · "복귀" · "home"
+  const bool first = t.find("처음") != std::string::npos && (t.find("위치") != std::string::npos || t.find("자리") != std::string::npos);
+  return first || t.find("원위치") != std::string::npos || t.find("출발 자리") != std::string::npos || t.find("출발자리") != std::string::npos ||
+         t.find("복귀") != std::string::npos || t.find("home") != std::string::npos;
+}
+
 std::string category_of_tag(int id) {
   switch (id) {
     case 30: return "can";

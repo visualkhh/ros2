@@ -1,7 +1,7 @@
 import { button, buttonRow, element, row, setLevel } from './util.js';
 
 // 분리수거 패널: recycler 노드 (documents/strategy-1v.md).
-//   하는 것: 명령 4개 (모두 · 캔 · 종이 · 페트 분리수거해) · 중지
+//   하는 것: 명령 5개 (모두 · 캔 · 종이 · 페트 분리수거해 · 처음 위치로) · 중지
 //   보는 것: recycle/status (단계·설명·넣은 개수) · 단계 기록 · 시뮬레이터 진실 (recycling/truth: 맞게 넣었나)
 // 브라우저는 srf action 을 직접 못 부르므로 viz-web RPC (recycle/start|stop) 를 거친다.
 
@@ -10,12 +10,13 @@ const COMMANDS = [
   { text: '캔 분리수거해', label: '캔 (can)' },
   { text: '종이 분리수거해', label: '종이 (paper)' },
   { text: '페트 분리수거해', label: '페트 (pet)' },
+  { text: '처음위치로', label: '처음 위치로' },  // 하던 미션을 멈추고 출발 자리로 (미션 중에도 받는다)
 ];
 const STATE = { idle: ['대기', ''], running: ['진행 중', 'warn'], done: ['끝', 'ok'], failed: ['실패', 'bad'], stopped: ['중지됨', 'warn'] };
 const PHASE = {
   search: '서치', found: '찾음', approach: 'lock on 접근', align: '정렬 (축 위로 돌아가 섬)', pick: '집기', verify: '집었나 확인',
   picked: '집음', retry: '다시', bin_search: '회수통 서치', bin_found: '회수통 찾음', bin_approach: '회수통 접근',
-  tag: '태그 읽기', wrong_bin: '다른 회수통', place: '넣기', placed: '넣음',
+  tag: '태그 읽기', wrong_bin: '다른 회수통', place: '넣기', placed: '넣음', return: '출발 자리로',
 };
 const HISTORY = 40;
 

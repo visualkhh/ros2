@@ -13,6 +13,8 @@ namespace srf_recycling_ws::recycler {
 // 명령 → 분리수거 종류 "can" | "pet" | "paper". 세 가지 말고는 처리하지 않는다 (nullopt).
 //   "캔 분리수거해" · "종이류(paper) 분리수거해" · "페트 분리수거해" · 종류 이름만 ("can") 도 받는다.
 std::optional<std::string> category_of_command(const std::string& text);
+// "처음위치로" (하던 일을 멈추고 출발 자리로) 명령인가
+bool is_home_command(const std::string& text);
 
 // 회수통 안쪽 뒷벽 AprilTag 번호 → 그 회수통 종류 (30 can · 31 pet · 32 paper). 모르는 번호면 빈 문자열
 std::string category_of_tag(int id);

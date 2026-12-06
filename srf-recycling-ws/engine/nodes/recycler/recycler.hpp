@@ -1,13 +1,16 @@
 #pragma once
 
+#include <chrono>
 #include <array>
 #include <atomic>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "mission.hpp"
@@ -70,6 +73,8 @@ class Recycler final : public srf::Node {
   };
 
   srf::msgs::String run(srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>& handle);
+  srf::msgs::String go_home(srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>& handle);  // "처음위치로"
+  bool return_home(std::string& error);  // 출발 자리로 가서 팔을 접는다
 
   // ---- 미션 단계 (실패하면 error 에 사유) ----
   // 찾기: 고개 좌우 → 몸 60° 씩 한 바퀴 → 안 둘러본 자리로. what = 물체 종류 또는 "bin". 없으면 nullopt (물체: error 비움)
@@ -189,6 +194,13 @@ class Recycler final : public srf::Node {
   bool map_seen_ = false;
 
   std::atomic<bool> running_{false};
+  // 비동기 관측 (미션 동안): 관측 스레드가 영상을 계속 검출기에 보내 결과를 큐에 쌓고, 미션 스레드가 wait 동안 기억에 넣는다
+  std::thread observer_;
+  std::atomic<bool> observing_{false};
+  std::optional<std::pair<srf::msgs::Vector3, std::chrono::steady_clock::time_point>> lock_shown_;  // viz 에 LOCK 으로 그린 대상 (지도 자리 · 때) — 미션 스레드만
+  std::mutex observed_mutex_;
+  std::deque<Look> observed_;
+  std::thread::id mission_thread_;
   std::atomic<bool> stop_{false};
   srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>* handle_ = nullptr;  // 도는 goal (run 안에서만)
   std::shared_ptr<srf::ClientGoalHandle<srf::msgs::moveit::MoveGroupGoal, srf::msgs::moveit::MoveGroupFeedback,
@@ -219,14 +231,23 @@ class Recycler final : public srf::Node {
     int seen = 0, misses = 0;
     srf::msgs::Vector3 scale;  // 크기 (m): x 긴 축 · y 짧은 축 · z 높이 — 손목 깊이로 잰 보이는 폭·높이 (Pi 는 깊이가 없어 안 잰다)
     double yaw = 0.0;          // 긴 축 방향 (map, rad)
+    int id = 0;                // 처음 기억할 때 붙는 고유 번호 — 자리가 갱신돼도 그대로 (마커 이름·속성 id)
   };
   std::vector<Memory> memory_;
+  int next_id_ = 1;  // 기억 고유 번호 (물품·박스 공통, 미션이 바뀌어도 이어진다)
   std::map<std::string, srf::msgs::Vector3> known_bins_;  // 회수통: 종류 → 안쪽 가운데 (map)
   std::map<std::string, double> bin_yaw_;  // 회수통: 종류 → 앞에서 안쪽으로 보는 방향 (map, rad) — 마커 상자 방향
   double yaw_in_map(double base_yaw) const;  // base_link 방향 → map 방향
   // 영상을 찍은 때의 몸 기준 3D (검출·카메라 자세) 를 지금 몸 기준으로 옮긴다 — 검출기 왕복 동안 로봇이 움직이거나 돌면
   //   (100배속이면 수 초) 그만큼 기억·접근이 통째로 틀어졌다. 검출 직후 한 번 (기억하기 전)
   bool to_now(Look& view);
+  std::optional<Look> capture_rs(double after, bool observer, std::string& error);  // 영상 + 검출 + 3D (기억은 하지 않는다)
+  std::optional<Look> capture_pi(double after, bool observer, std::string& error);
+  void start_observer();
+  void stop_observer();
+  void observe_loop();
+  void absorb_observations();  // 관측 큐 → 자세 보정 → 기억 (미션 스레드에서만)
+  bool pause(double seconds, bool observer);  // 벽시계로 잠깐 (관측을 끄면 관측 스레드는 바로 나온다)
   std::optional<srf::msgs::Transform> odom_from_base_at(double stamp) const;  // 영상 찍은 때의 odom ← base_link
   std::set<std::string> bins_by_wrist_;  // 손목 깊이로 본 회수통 종류 (Pi 의 대략 자리가 덮지 못한다)
   std::set<std::string> confirmed_bins_;  // 앞에 서서 태그를 읽은 회수통 종류 (자리를 믿는다 — 멀리서 본 것은 대략)
@@ -235,7 +256,9 @@ class Recycler final : public srf::Node {
     int seen = 0, misses = 0;
     srf::msgs::Vector3 scale{0.20, 0.20, 0.20};  // x 시선 방향 깊이 · y 보이는 폭 · z 높이 (m)
     double yaw = 0.0;                            // 처음 본 시선 방향 (map, rad)
+    int id = 0;                                  // 고유 번호 (Memory 와 같다)
   };
+  std::vector<std::pair<srf::msgs::Vector3, int>> pushed_at_;  // 민 자리 (map) · 횟수 — 같은 자리를 계속 밀면 박스가 아니다
   std::vector<Box> boxes_;  // 본 박스 — 화면에 없어도 막은 라이다 점이 박스인지 안다. 보일 자리인데 없으면 지운다 (밀려 갔다)
   void remember(const Look& view);  // 영상마다: 검출을 기억에 더하고, 보일 자리인데 없으면 지운다
   void publish_memory();  // 기억 → map_marker 휘발성 마커 (persistent=false, owner=recycler): scan_object_filter · viz

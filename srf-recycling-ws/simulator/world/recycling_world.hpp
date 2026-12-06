@@ -241,6 +241,9 @@ class RecyclingWorld final : public srf::simulator::World {
     double x = 0.0, y = 0.0;
     double yaw = 0.0;  // 넓은 면(20.5 cm)이 향하는 방향 (rad). 다른 물품처럼 아무 각도로 돈다
     std::string body;  // 3D 물리 몸 이름 (자유 상자 — 밀리면 밀린다)
+    double z = 0.0;  // 가운데 높이 (물리에서 — 넘어지면 낮아진다)
+    std::array<double, 4> q{1.0, 0.0, 0.0, 0.0};  // 물리 자세 (넘어짐도 그대로 그린다)
+    bool synced = false;
     [[nodiscard]] static constexpr double half_w() { return kObstacleWidth / 2; }
     [[nodiscard]] static constexpr double half_t() { return kObstacleThickness / 2; }
     // 점 (px, py) 에서 상자 바깥면까지 거리 (안쪽이면 0)

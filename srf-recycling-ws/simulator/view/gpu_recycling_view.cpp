@@ -6,6 +6,7 @@
 #include <QOpenGLContext>
 #include <QOpenGLShaderProgram>
 #include <QPainter>
+#include <QTime>
 #include <QSurfaceFormat>
 #include <QTimer>
 #include <QWheelEvent>
@@ -479,7 +480,7 @@ void GpuRecyclingView::paintGL() {
       last_speed_wall_ = now;
     }
     const QString hud = QStringLiteral(
-                            "SIM (TRUTH · GPU)\nt=%1 s   pose: x=%2 y=%3 yaw=%4°\ncmd: v=%5 w=%6\nobjects: %7   "
+                            "SIM (TRUTH · GPU)\nt=%1 s   벽시계 %13   pose: x=%2 y=%3 yaw=%4°\ncmd: v=%5 w=%6\nobjects: %7   "
                             "fps: %8   real: %9×\nfollow: %10   lidar: %11   teleop x%12")
                             .arg(snapshot->time, 0, 'f', 1)
                             .arg(snapshot->robot_pose.x, 0, 'f', 2)
@@ -492,7 +493,8 @@ void GpuRecyclingView::paintGL() {
                             .arg(real_speed_, 0, 'f', 2)
                             .arg(follow_ ? "on" : "off")
                             .arg(show_scan_ ? "on" : "off")
-                            .arg(teleop_scale_, 0, 'f', 2);
+                            .arg(teleop_scale_, 0, 'f', 2)
+                            .arg(QTime::currentTime().toString("HH:mm:ss.zzz"));  // 벽시계: 로그 (HH:MM:SS) 와 맞춰 찾는다
     QFont font("DejaVu Sans Mono");
     font.setStyleHint(QFont::Monospace);
     font.setPointSize(10);

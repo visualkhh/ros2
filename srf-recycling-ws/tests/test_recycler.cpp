@@ -36,6 +36,15 @@ SRF_TEST(recycler_command_picks_one_of_three_categories) {
   CHECK(category_of_command("모두 분리수거해") == std::optional<std::string>("all"));
 }
 
+SRF_TEST(recycler_home_command) {
+  using srf_recycling_ws::recycler::is_home_command;
+  CHECK(is_home_command("처음위치로"));
+  CHECK(is_home_command("처음 위치로 가"));
+  CHECK(is_home_command("원위치"));
+  CHECK(!is_home_command("캔 분리수거해"));
+  CHECK(!is_home_command("분리수거해"));
+}
+
 SRF_TEST(recycler_tag_ids_name_bins) {
   using srf_recycling_ws::recycler::category_of_tag;
   CHECK_EQ(std::string("can"), category_of_tag(30));

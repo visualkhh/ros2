@@ -534,6 +534,9 @@ void RecyclingWorld::after_step() {
     o.x = p.x;
     o.y = p.y;
     o.yaw = p.yaw();
+    o.z = p.z;
+    o.q = p.q;
+    o.synced = true;
   }
   // 감점: 로봇 몸 (팔 끝·그리퍼·손목 카메라 빼고) 이 박스·벽·기둥·회수통에 새로 닿을 때마다 1회.
   //   그리퍼로 일부러 미는 것은 감점이 아니다 (규칙)
@@ -1068,13 +1071,15 @@ void RecyclingWorld::add_obstacle_instances(std::vector<render::Instance>& out) 
     int index = 0;
     for (const auto& o : obstacles_) {
       const int id = kObstacleIdBase + index++;
-      const Pose base = Pose::translation(o.x, o.y, 0.0) * Pose::yaw(o.yaw);
-      out.push_back({big, base * Pose::translation(0, t - 0.001, kObstacleHeight / 2), big_m, id});
-      out.push_back({big, base * Pose::translation(0, -t + 0.001, kObstacleHeight / 2), big_m, id});
-      out.push_back({side, base * Pose::translation(w - 0.001, 0, kObstacleHeight / 2), side_m, id});
-      out.push_back({side, base * Pose::translation(-w + 0.001, 0, kObstacleHeight / 2), side_m, id});
-      out.push_back({cap, base * Pose::translation(0, 0, kObstacleHeight - 0.001), cap_m, id});
-      out.push_back({cap, base * Pose::translation(0, 0, 0.001), cap_m, id});
+      // 가운데 기준: 물리가 알려 준 자세 (밀려 넘어진 것도 그대로). 아직 물리가 안 돌았으면 바닥에 세운 자세
+      const Pose base = o.synced ? pose_of({o.x, o.y, o.z, o.q}) : Pose::translation(o.x, o.y, kObstacleHeight / 2) * Pose::yaw(o.yaw);
+      const double hh = kObstacleHeight / 2;
+      out.push_back({big, base * Pose::translation(0, t - 0.001, 0), big_m, id});
+      out.push_back({big, base * Pose::translation(0, -t + 0.001, 0), big_m, id});
+      out.push_back({side, base * Pose::translation(w - 0.001, 0, 0), side_m, id});
+      out.push_back({side, base * Pose::translation(-w + 0.001, 0, 0), side_m, id});
+      out.push_back({cap, base * Pose::translation(0, 0, hh - 0.001), cap_m, id});
+      out.push_back({cap, base * Pose::translation(0, 0, -hh + 0.001), cap_m, id});
     }
   }
 }
