@@ -354,7 +354,7 @@ int main(int argc, char** argv) {
     truth.items = std::move(items);
   });
   ui_node.create_service<srf::msgs::String, srf::msgs::String>(
-      "recycling/reset", [&simulator, &truth](const srf::msgs::String& request) {
+      "recycling/reset", [&simulator, &truth, &ui_node, &context](const srf::msgs::String& request) {
         // {"seed":7,"scene":"multi","target":"can","items":5} — 빠진 값은 지금 값을 쓴다.
         const srf::Json request_json = srf::Json::parse(request.data).value_or(srf::Json::object());
         simulator.runner().post([request_json, &truth](srf::simulator::World& current) {
@@ -371,8 +371,29 @@ int main(int argc, char** argv) {
           config.bin_capacity = static_cast<int>(r["bin_capacity"].as_int(config.bin_capacity));
           config.obstacles = static_cast<int>(r["obstacles"].as_int(config.obstacles));  // 박스 수 (-1 = seed 로 1~3개)
           recycling.randomize(config);
+          // robot_home: 로봇도 출발 자리로 옮긴다 (시험마다 경기처럼 출발 칸에서 시작 — 지난 미션이 못 돌아온 자리에서 시작하면 다음 장면도 함께 망가졌다)
+          if (r["robot_home"].as_bool(false) && recycling.physics() != nullptr) {
+            const auto start = recycling.layout().robot_start;
+            auto& physics = *recycling.physics();
+            const int id = physics.body("base_footprint");
+            if (id >= 0) {
+              srf::simulator::Pose3D pose = physics.body_pose(id);
+              pose.x = start.x;
+              pose.y = start.y;
+              pose.q = {std::cos(start.theta / 2.0), 0.0, 0.0, std::sin(start.theta / 2.0)};
+              physics.place("base_footprint", pose);
+            }
+          }
           truth.next_time = 0.0;  // 다음 스텝에 진실값을 다시 만든다
         });
+        if (request_json["robot_home"].as_bool(false)) {  // 옮긴 자리를 위치 추정에 알린다 (실기에서 사람이 출발 칸에 놓고 initialpose 를 주는 것과 같다)
+          srf::msgs::PoseWithCovarianceStamped pose;
+          pose.header = srf::msgs::Header{context.now(), "map"};
+          const auto start = static_cast<srf_recycling_ws::sim::RecyclingWorld&>(simulator.world()).layout().robot_start;
+          pose.pose.pose.position = srf::msgs::Point{start.x, start.y, 0.0};
+          pose.pose.pose.orientation = srf::tfmath::from_yaw(start.theta);
+          ui_node.publish<srf::msgs::PoseWithCovarianceStamped>("initialpose", pose);
+        }
         return srf::msgs::String{R"({"ok":true})"};
       });
   ui_node.create_service<srf::msgs::String, srf::msgs::String>(

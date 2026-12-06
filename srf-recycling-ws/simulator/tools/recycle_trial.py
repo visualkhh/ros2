@@ -188,8 +188,9 @@ SIM_LOG = Path("/tmp/srf_recycling_ws_simulator.log")
 
 
 def trial_mission(viz, seed, items, categories, scene, obstacles, log_dir, limit=1800.0):
-    call("recycling/reset", {"seed": seed, "scene": scene, "target": "none", "items": items, "obstacles": obstacles})
-    time.sleep(2.0)
+    # robot_home: 로봇도 출발 칸으로 (경기처럼). 지난 장면이 못 돌아온 자리에서 시작하면 다음 장면도 함께 망가졌다 — 복귀는 장면 끝에 따로 잰다
+    call("recycling/reset", {"seed": seed, "scene": scene, "target": "none", "items": items, "obstacles": obstacles, "robot_home": True})
+    time.sleep(4.0)  # 위치 추정이 옮긴 자리를 받아들일 때까지
     truth = latest("recycling/truth")
     print(f"장면 seed {seed} {scene} · 물품 {' '.join(i['category'] for i in truth['items'])} · 박스 {len(truth['obstacles'])}", flush=True)
     ok_all = True
