@@ -106,7 +106,9 @@ class Recycler final : public srf::Node {
   std::optional<PiSeen> refine_with_pi(const recycler::Detection& target, const srf::msgs::Vector3& where);  // Pi 로 바닥 물체 가운데·높이
   std::optional<double> grasp_height_error(const recycler::Detection& target, const srf::msgs::Vector3& grasp, bool standing);  // Pi: 그리퍼 끝이 물체보다 얼마나 위 (m)
   bool pick_from_deck(const recycler::Detection& target, const srf::msgs::Vector3& where, std::string& error);  // 상판에 떨어진 것
-  double rear_clearance() const;  // 몸 뒤 끝에서 바로 뒤 라이다 점까지
+  double rear_clearance() const;
+  std::optional<srf::msgs::Vector3> held_at(const std::string& frame) const;
+  mutable srf::msgs::Vector3 around_point_;  // around_clearance 가 찾은 가장 가까운 점 (라이다 좌표, 로그용)  // 쥐고 있으면 그리퍼 끝 자리 (라이다 판단에서 뺀다)  // 몸 뒤 끝에서 바로 뒤 라이다 점까지
   bool would_hit(const srf::msgs::Twist& twist, double dt, const std::optional<srf::msgs::Vector3>& target, double margin) const;  // 움직일 몸에 라이다 점이 드나
   bool safe_twist(srf::msgs::Twist& twist, const std::optional<srf::msgs::Vector3>& target, double margin) const;  // 닿으면 돌기만→가기만→멈춤 (멈추면 true)
   bool nudge_item(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, double diff, double length, double width, std::string& error);
@@ -231,7 +233,7 @@ class Recycler final : public srf::Node {
   std::vector<srf::msgs::Vector3> wrong_bins_;  // 태그가 다른 종류였던 회수통 (odom)
   std::vector<srf::msgs::Point> visited_spots_; // 둘러본 자리 (지도)
   std::optional<std::array<double, 3>> start_;  // 출발 자리 (지도 x, y, yaw) — 다 끝나면 돌아온다
-  std::mutex status_mutex_;
+  mutable std::mutex status_mutex_;
   std::string phase_, detail_, state_ = "idle";
   std::string holding_;                         // 쥔 물체 (종류/이름, 없으면 빈 글자)
   std::string focus_kind_, focus_label_;        // 향하는 곳

@@ -64,6 +64,7 @@ constexpr double kBinDepth = 0.08;      // 앞면 → 안쪽 가운데 (깊이 1
 constexpr double kBinOuterDepth = 0.195; // 회수통 바깥 깊이 (앞 턱 ~ 뒷벽)
 constexpr double kFrontStop = 0.24;   // 바로 앞 접근: 로봇이 지나갈 폭 안 라이다 점이 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 + 10 cm)
 constexpr double kCorridor = 0.16;    // 로봇이 지나갈 폭의 절반 (몸 반폭 0.14 + 2 cm)
+constexpr double kHeldMargin = 0.12;  // 쥔 물체 (그리퍼 끝 둘레) 를 라이다 판단에서 빼는 반경 (물품 길이의 반쯤 + 흔들림)
 constexpr double kArmMargin = 0.06;   // 라이다 점이 팔 링크 선분에서 이 안이면 자기 팔이다
 constexpr double kItemMaxSize = 0.25;   // 물품 실제 크기 위 끝 (m) — 넘으면 박스를 잘못 본 것
 constexpr double kBodyFront = 0.069;    // 몸 앞 끝 (base_link x)
@@ -1707,7 +1708,22 @@ void Recycler::publish_seen(const Look& view, const std::optional<Detection>& lo
 }
 
 // 사방 라이다 최소 거리 (팔 링크 둘레 점은 뺀다) — 제자리에서 돌아도 되나
+// 쥔 물체 자리 (그 프레임의 그리퍼 끝) — 쥐고 있을 때만. 쥔 물체는 그리퍼 아래로 늘어져 라이다 높이 (12.2 cm) 에 걸린다:
+//   라이다가 그것을 0.21 m 장애물로 봐 어디서도 돌지 못했다 → 라이다 판단에서 이 둘레 kHeldMargin 을 뺀다
+std::optional<Vector3> Recycler::held_at(const std::string& frame) const {
+  {
+    std::lock_guard<std::mutex> lock(status_mutex_);
+    if (holding_.empty()) return std::nullopt;
+  }
+  try {
+    return tf_buffer_.lookup_transform(frame, "end_effector_link").transform.translation;
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+}
+
 double Recycler::around_clearance() const {
+  const auto held = held_at("base_scan");
   std::vector<Vector3> arm;
   for (const char* link : {"link3", "link4", "link5", "end_effector_link"}) {
     try {
@@ -1723,9 +1739,12 @@ double Recycler::around_clearance() const {
     const double r = scan_.ranges[i];
     if (!std::isfinite(r) || r <= scan_.range_min) continue;
     const double x = r * std::cos(angle), y = r * std::sin(angle);
-    bool on_arm = false;
+    bool on_arm = held && std::hypot(x - held->x, y - held->y) < kHeldMargin;
     for (const auto& a : arm) on_arm = on_arm || std::hypot(x - a.x, y - a.y) < kArmMargin;
-    if (!on_arm) best = std::min(best, static_cast<double>(r));
+    if (!on_arm && r < best) {
+      best = r;
+      around_point_ = Vector3{x, y, 0.0};
+    }
   }
   return best;
 }
@@ -1736,7 +1755,10 @@ bool Recycler::turn_safely(double degrees, std::string& error) {
     std::string ignore;
     (void)move_base(-jitter(0.08, 0.18), 0.0, true, ignore);  // 조금 물러난다 (매번 같은 자리에 서지 않게)
     if (around_clearance() < kTurnClear) {
-      error = "몸 둘레가 좁아 돌 수 없다 (라이다 " + fixed(around_clearance()) + " m)";
+      const double c = around_clearance();
+      const auto held = held_at("base_scan");
+      error = "몸 둘레가 좁아 돌 수 없다 (라이다 " + fixed(c) + " m · 가장 가까운 점 (라이다) " + xyz(around_point_) +
+              (held ? " · 쥔 물체 끝 " + xyz(*held) : std::string()) + ")";
       return false;
     }
   }
@@ -2045,8 +2067,10 @@ bool Recycler::would_hit(const srf::msgs::Twist& twist, double dt, const std::op
       points.emplace_back(lx + r * std::cos(angle), ly + r * std::sin(angle));
     }
   }
+  const auto held = held_at("base_link");
   const auto ignored = [&](double x, double y) {
     if (target && std::hypot(x - target->x, y - target->y) < margin) return true;
+    if (held && std::hypot(x - held->x, y - held->y) < kHeldMargin) return true;
     for (std::size_t k = 0; k + 1 < arm.size(); ++k) {
       const double ax = arm[k].x, ay = arm[k].y, bx = arm[k + 1].x, by = arm[k + 1].y;
       const double len2 = (bx - ax) * (bx - ax) + (by - ay) * (by - ay);
@@ -2807,8 +2831,10 @@ double Recycler::front_clearance(const std::optional<Vector3>& target, double ma
     } catch (const std::exception&) {
     }
   }
+  const auto held = held_at("base_scan");
   const auto near_arm = [&](double x, double y) {
     if (ignore && std::hypot(x - ignore->x, y - ignore->y) < margin) return true;
+    if (held && std::hypot(x - held->x, y - held->y) < kHeldMargin) return true;
     for (std::size_t k = 0; k + 1 < arm.size(); ++k) {
       const double ax = arm[k].x, ay = arm[k].y, bx = arm[k + 1].x, by = arm[k + 1].y;
       const double len2 = (bx - ax) * (bx - ax) + (by - ay) * (by - ay);
