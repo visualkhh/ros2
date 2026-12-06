@@ -2291,7 +2291,10 @@ std::optional<Recycler::PiSeen> Recycler::refine_with_pi(const Detection& target
   for (const auto& d : view->seen.objects) {
     if (d.category != target.category || !d.base) continue;
     const double range = std::max(1e-6, std::hypot(d.base->x - camera.x, d.base->y - camera.y));
-    const auto size = recycler::metric_size(view->frame, d.bbox, range);  // [폭, 높이] (m) — 옆에서 본 실제 크기
+    // [폭, 높이] (m) — 옆에서 본 실제 크기. Pi 는 깊이가 없어 metric_size (깊이 내부값) 가 0 을 냈다 → Pi 화각으로 직접
+    const double f = (view->frame.color.width * 0.5) / std::tan(view->frame.model.color_hfov_deg * kDeg / 2.0);
+    const std::array<double, 2> size{(d.bbox[2] - d.bbox[0]) / 1000.0 * view->frame.color.width * range / f,
+                                     (d.bbox[3] - d.bbox[1]) / 1000.0 * view->frame.color.height * range / f};
     const double radius = std::clamp(size[0] / 2.0, 0.015, 0.04);
     const Vector3 center{d.base->x + radius * (d.base->x - camera.x) / range, d.base->y + radius * (d.base->y - camera.y) / range, where.z};
     const double gap = std::hypot(center.x - where.x, center.y - where.y);
@@ -2402,17 +2405,21 @@ std::optional<double> Recycler::grasp_height_error(const Detection& target, cons
   const auto tip_px = recycler::project(view->frame, tip);
   const auto spot_px = recycler::project(view->frame, Vector3{grasp.x, grasp.y, 0.0});
   if (!tip_px || !spot_px) return std::nullopt;
+  // 그리퍼 끝이 Pi 화면 밖이면 (서 있는 것을 위에서 쥘 때 끝은 화면 위로 나간다) 판단하지 않는다 — 화면 밖 끝으로 재면 바닥까지 내렸다
+  if ((*tip_px)[0] < 0.0 || (*tip_px)[0] > 1000.0 || (*tip_px)[1] < 0.0 || (*tip_px)[1] > 1000.0) return std::nullopt;
+  // 같은 물체: Pi 바닥점 (상자 아래 끝) 이 집을 자리 10 cm 안 (화면 가로만 보면 같은 방향 먼 물체를 골라 13 cm 위라고 했다)
   std::optional<Detection> best;
-  double best_gap = kImageGate * 1.5;
+  double best_gap = 0.10;
   for (const auto& d : view->seen.objects) {
-    if (d.category != target.category) continue;
-    const double gap = std::abs(d.cx() - (*spot_px)[0]);
+    if (d.category != target.category || !d.base) continue;
+    const double gap = std::hypot(d.base->x - grasp.x, d.base->y - grasp.y);
     if (gap < best_gap) {
       best_gap = gap;
       best = d;
     }
   }
   if (!best) return std::nullopt;
+  (void)spot_px;
   const double want_v = standing ? best->bbox[1] + 0.3 * (best->bbox[3] - best->bbox[1]) : 0.5 * (best->bbox[1] + best->bbox[3]);
   const double dv = want_v - (*tip_px)[1];  // 양수 = 끝이 화면에서 위 (실제로 높다)
   const auto camera = view->frame.base_from_camera.translation;
@@ -2522,7 +2529,7 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   for (int k = 0; k < 2; ++k) {
     const auto dz = grasp_height_error(target, grasp, standing);
     if (!dz || *dz < 0.008) break;
-    const double lowered = std::max(0.02, grasp.z - *dz);
+    const double lowered = std::max(standing ? 0.05 : 0.02, grasp.z - std::min(*dz, 0.03));  // 한 번에 3 cm 까지, 서 있는 것은 5 cm 아래로 안 간다
     logger().info("Recycler: [pi] 그리퍼 끝이 물체보다 %.1f cm 위 → %.3f → %.3f m 로 내린다", *dz * 100.0, grasp.z, lowered);
     if (lowered >= grasp.z - 0.002) break;
     grasp.z = lowered;
