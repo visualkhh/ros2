@@ -96,7 +96,12 @@ class Recycler final : public srf::Node {
   bool arm_reaches_any(const srf::msgs::Vector3& tcp) const;  // 어떤 pitch 로든 (내려가기 전 자리까지) 닿나
   // VLA (tools/vla_server.py /act): 지금 관측 → 첫 행동의 팔 관절 → 정기구학 손끝 (base_link). 서버가 없거나 답이 이상하면 nullopt
   std::optional<srf::msgs::Vector3> vla_suggest(const recycler::Detection& target, const srf::msgs::Vector3& where);
-  std::optional<srf::msgs::Vector3> refine_with_pi(const recycler::Detection& target, const srf::msgs::Vector3& where);  // Pi 로 바닥 물체 가운데
+  struct PiSeen {
+    srf::msgs::Vector3 center;  // 바닥 물체 가운데 (base_link)
+    double height = 0.0;        // 옆에서 본 실제 높이 (m) — 누움 3~5 cm · 서 있음 10~17 cm
+    bool top_cut = false;       // 화면 위로 잘렸다 (실제는 더 높다)
+  };
+  std::optional<PiSeen> refine_with_pi(const recycler::Detection& target, const srf::msgs::Vector3& where);  // Pi 로 바닥 물체 가운데·높이
   bool pick_from_deck(const recycler::Detection& target, const srf::msgs::Vector3& where, std::string& error);  // 상판에 떨어진 것
   double rear_clearance() const;  // 몸 뒤 끝에서 바로 뒤 라이다 점까지
   bool would_hit(const srf::msgs::Twist& twist, double dt, const std::optional<srf::msgs::Vector3>& target, double margin) const;  // 움직일 몸에 라이다 점이 드나

@@ -2280,23 +2280,24 @@ bool Recycler::reposition_along_axis(Detection& target, Vector3& where, double d
 //   서 있는 것: 윗면 4 cm 아래를 거의 수직으로 (옆에서 수평으로 가면 손이 몸 앞 Pi 카메라 브라켓·몸통에 닿고, 비스듬히 가면 윗테에 걸린다)
 // Pi 카메라로 바닥 물체 가운데를 다시 잰다: 같은 종류 검출 중 기억한 자리 (where) 12 cm 안 · 화면 아래로 안 잘린 것 →
 //   상자 아래 가운데를 바닥에 투영한 점 (앞쪽 닿는 곳) + 보는 방향으로 반지름 (상자 폭 / 2)
-std::optional<Vector3> Recycler::refine_with_pi(const Detection& target, const Vector3& where) {
+std::optional<Recycler::PiSeen> Recycler::refine_with_pi(const Detection& target, const Vector3& where) {
   std::string error;
   auto view = look_pi(error);
   if (!view) return std::nullopt;
   publish_seen(*view, std::nullopt);
   const auto camera = view->frame.base_from_camera.translation;
-  std::optional<Vector3> best;
+  std::optional<PiSeen> best;
   double best_gap = 0.12;
   for (const auto& d : view->seen.objects) {
     if (d.category != target.category || !d.base) continue;
     const double range = std::max(1e-6, std::hypot(d.base->x - camera.x, d.base->y - camera.y));
-    const double radius = std::clamp(recycler::metric_size(view->frame, d.bbox, range)[0] / 2.0, 0.015, 0.04);
+    const auto size = recycler::metric_size(view->frame, d.bbox, range);  // [폭, 높이] (m) — 옆에서 본 실제 크기
+    const double radius = std::clamp(size[0] / 2.0, 0.015, 0.04);
     const Vector3 center{d.base->x + radius * (d.base->x - camera.x) / range, d.base->y + radius * (d.base->y - camera.y) / range, where.z};
     const double gap = std::hypot(center.x - where.x, center.y - where.y);
     if (gap < best_gap) {
       best_gap = gap;
-      best = center;
+      best = PiSeen{center, size[1], d.bbox[1] < 5.0};  // 화면 위 끝에 붙었으면 윗면이 잘렸다 (실제는 더 높다)
     }
   }
   return best;
@@ -2391,24 +2392,30 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   (void)view;
   const double length = std::clamp(target.size[1], 0.0, 0.20);
   const double bearing = std::atan2(where.y, where.x + kArmYawX);
-  const double top = 2.0 * where.z;  // 깊이로 잰 윗면 높이 (중심 높이 = 바닥~윗면 가운데). 누운 캔·페트 ~5 cm, 선 것 12~17 cm
+  // 서 있나·누웠나: Pi 카메라 (바닥 5.6 cm 에서 옆으로) 가 본 실제 높이로 — 손목 깊이는 뒤에 벽·회수통이 있으면 섞여
+  //   누운 종이팩을 "윗면 16 cm 로 서 있다" 로 보고 12 cm 허공을 쥐었다. Pi 가 못 보면 손목 깊이로 잰 윗면 (중심 높이의 두 배)
+  const auto pi = refine_with_pi(target, where);
+  double top = 2.0 * where.z;
+  if (pi && (pi->height > kStandingTop || !pi->top_cut)) top = pi->top_cut ? std::max(top, pi->height) : pi->height;
   const bool standing = top > kStandingTop;
+  if (pi) {
+    logger().info("Recycler: [pi] %s 높이: 손목 깊이 윗면 %.0f cm · Pi 옆에서 %.0f cm%s → %s", target.category.c_str(), 200.0 * where.z, pi->height * 100.0,
+                  pi->top_cut ? " (위 잘림)" : "", standing ? "서 있다" : "누웠다");
+  }
   // 누운 것은 팔에서 먼 쪽으로 조금 (들었을 때 손목 카메라를 덜 가리게). 페트는 안 민다: 먼 끝이 좁은 목·뚜껑 쪽이면 손가락이 경사진 어깨에 걸려 미끄러졌다
   //   → 검출 상자 가운데 (몸통 가운데) 를 쥔다
   const double shift = standing || target.category == "pet" ? 0.0 : std::min(0.03, length * 0.25);
   // 서 있는 것: 윗면 4 cm 아래, 단 12 cm 위로는 안 간다 (이 물품들은 10~17 cm — 뒤 회수통 깊이가 섞이면 윗면이 21 cm 로 나와 팔이 못 닿았다)
-  const double height = standing ? std::min(kStandingGraspMax, std::max(where.z, top - kGraspBelowTop)) : std::max(0.03, where.z + 0.005);
+  const double height = standing ? std::min(kStandingGraspMax, std::max(where.z, top - kGraspBelowTop)) : std::max(0.03, std::min(where.z, top / 2.0) + 0.005);
   // 물체 실제 자리를 쥔다 (0.23 m 로 자르면 벽에 붙어 더 못 다가간 물체 앞 빈 곳을 쥐었다) — 팔은 닿는 pitch 를 다 써 앞으로 뻗고, 그래도 안 닿으면 몸을 붙인다
   Vector3 grasp{where.x + shift * std::cos(bearing), where.y + shift * std::sin(bearing), height};
   // 서 있는 것: 손목 카메라는 위에서 보아 가운데가 어긋난다 (진실값으로 선 캔 39 %·선 종이팩 27 % 만 쥐었다) →
   //   바닥 가까이 정면을 보는 Pi 카메라로 다시 잰다: 상자 아래 끝 = 바닥에 닿은 앞쪽, 가운데 = 거기서 보는 방향으로 반지름
-  if (standing) {
-    if (const auto pi = refine_with_pi(target, where)) {
-      logger().info("Recycler: [pi] 서 있는 %s 가운데: 손목 %s %s → Pi %s %s (차이 %.1f cm)", target.category.c_str(), xyz(where).c_str(), map_text(where).c_str(),
-                    xyz(*pi).c_str(), map_text(*pi).c_str(), 100.0 * std::hypot(pi->x - where.x, pi->y - where.y));
-      grasp.x = pi->x;
-      grasp.y = pi->y;
-    }
+  if (standing && pi) {
+    logger().info("Recycler: [pi] 서 있는 %s 가운데: 손목 %s %s → Pi %s %s (차이 %.1f cm)", target.category.c_str(), xyz(where).c_str(), map_text(where).c_str(),
+                  xyz(pi->center).c_str(), map_text(pi->center).c_str(), 100.0 * std::hypot(pi->center.x - where.x, pi->center.y - where.y));
+    grasp.x = pi->center.x;
+    grasp.y = pi->center.y;
   }
   // VLA 제안: 노드가 계산한 자리와 3 cm 안이면 VLA 제안을 쓰고, 아니면 버린다 (VLA 는 옛 시뮬레이터로 배워 정밀하지 않다 — 제안값일 뿐)
   if (const auto vla = vla_suggest(target, grasp)) {
@@ -2432,8 +2439,24 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
     const double along = jitter(-0.015, 0.015), across = jitter(-0.01, 0.01);
     grasp.x = grasp.x + along * std::cos(bearing) - across * std::sin(bearing);
     grasp.y += along * std::sin(bearing) + across * std::cos(bearing);
-    std::rotate(pitches.begin(), pitches.begin() + static_cast<std::ptrdiff_t>(jitter(0.0, 3.0)), pitches.end());
-    set_phase("pick", "다시 (" + std::to_string(attempt_) + "번째): 잡는 자리 " + fixed(along * 100, 1) + "," + fixed(across * 100, 1) +
+    std::string how;
+    if (attempt_ == 2) {
+      // 2번째: 낮은 손목 각도부터 — 관절 2·3 을 앞으로 길게 뻗어 쥔다. 누운 것은 1 cm 낮게
+      std::sort(pitches.begin(), pitches.end());
+      for (const double low : {30.0, 20.0, 10.0}) {
+        if (std::find(pitches.begin(), pitches.end(), low) == pitches.end()) pitches.insert(pitches.begin(), low);
+      }
+      if (!standing) grasp.z = std::max(0.025, grasp.z - 0.01);
+      how = "낮은 손목 각도로 길게 뻗기";
+    } else {
+      // 3번째부터: 몸을 3 cm 움직여 (멀면 붙고, 가까우면 물러나) 다른 자리·다른 자세에서
+      std::rotate(pitches.begin(), pitches.begin() + static_cast<std::ptrdiff_t>(jitter(0.0, 3.0)), pitches.end());
+      const double step = grasp.x > 0.17 ? 0.03 : -0.03;
+      std::string ignore;
+      if (move_base(step, 0.0, true, ignore)) grasp.x -= step;
+      how = std::string("몸을 ") + (step > 0 ? "앞으로" : "뒤로") + " 3 cm";
+    }
+    set_phase("pick", "다시 (" + std::to_string(attempt_) + "번째): " + how + " · 잡는 자리 " + fixed(along * 100, 1) + "," + fixed(across * 100, 1) +
                           " cm 옮김 · 팔 " + fixed(pitches.front(), 0) + "° 먼저");
   }
   // 어떤 pitch 로도 팔이 안 닿으면 (관절 3 기계 한계 -54° 가 팔을 다 펴지 못하게 막는다) 몸을 3 cm 씩 붙이거나 물려 닿게 한다 (3번까지)
