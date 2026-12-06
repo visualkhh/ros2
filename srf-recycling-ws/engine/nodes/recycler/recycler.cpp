@@ -1736,6 +1736,7 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
                                           return holding && d.base && std::hypot(d.base->x - tip.x, d.base->y - tip.y, d.base->z - tip.z) < kNearGripper;
                                         }),
                          out.seen.objects.end());
+  to_now(out);
   remember(out);
   return out;
 }
@@ -1787,6 +1788,7 @@ std::optional<Recycler::Look> Recycler::look_pi(std::string& error) {
     // 상자 아래 끝 가운데 = 바닥에 닿는 앞쪽 (Pi 카메라는 낮게 정면이라 아래 끝이 바닥 접점이다). 화면 아래로 잘렸으면 못 쓴다
     if (d.bbox[3] < 990.0) d.base = recycler::floor_point(out.frame, d.cx(), d.bbox[3]);
   }
+  to_now(out);
   remember(out);
   return out;
 }
@@ -2925,6 +2927,27 @@ std::optional<Vector3> Recycler::to_odom(const Vector3& p) const {
     return srf::tfmath::apply(t.transform, p);
   } catch (const std::exception&) {
     return std::nullopt;
+  }
+}
+
+void Recycler::to_now(Look& view) {
+  try {
+    const auto then = tf_buffer_.lookup_transform("odom", "base_link", view.frame.color.header.stamp, 0.05).transform;  // odom ← 그때 몸
+    const auto now_from_odom = tf_buffer_.lookup_transform("base_link", "odom").transform;                              // 지금 몸 ← odom
+    const auto now_from_then = srf::tfmath::compose(now_from_odom, then);
+    const double dyaw = srf::tfmath::yaw_of(now_from_then.rotation);
+    const double moved = std::hypot(now_from_then.translation.x, now_from_then.translation.y);
+    if (moved < 1e-4 && std::abs(dyaw) < 1e-4) return;
+    view.frame.base_from_camera = srf::tfmath::compose(now_from_then, view.frame.base_from_camera);
+    if (view.frame.base_from_depth) view.frame.base_from_depth = srf::tfmath::compose(now_from_then, *view.frame.base_from_depth);
+    for (auto& d : view.seen.objects) {
+      if (d.base) d.base = srf::tfmath::apply(now_from_then, *d.base);
+      d.axis_yaw += dyaw;
+    }
+    if (moved > 0.02 || std::abs(dyaw) > 2.0 * kDeg) {
+      logger().info("Recycler: [look] 검출 동안 몸이 %.2f m · %.0f° 움직였다 → 지금 몸 기준으로 옮긴다", moved, dyaw / kDeg);
+    }
+  } catch (const std::exception&) {  // 그 시각 TF 가 없다 (버퍼 밖): 그대로 (지금 몸 = 그때 몸으로 본다)
   }
 }
 

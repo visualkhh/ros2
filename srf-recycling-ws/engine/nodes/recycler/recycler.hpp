@@ -223,6 +223,9 @@ class Recycler final : public srf::Node {
   std::map<std::string, srf::msgs::Vector3> known_bins_;  // 회수통: 종류 → 안쪽 가운데 (odom)
   std::map<std::string, double> bin_yaw_;  // 회수통: 종류 → 앞에서 안쪽으로 보는 방향 (odom, rad) — 마커 상자 방향
   double odom_yaw(double base_yaw) const;  // base_link 방향 → odom 방향
+  // 영상을 찍은 때의 몸 기준 3D (검출·카메라 자세) 를 지금 몸 기준으로 옮긴다 — 검출기 왕복 동안 로봇이 움직이거나 돌면
+  //   (100배속이면 수 초) 그만큼 기억·접근이 통째로 틀어졌다. 검출 직후 한 번 (기억하기 전)
+  void to_now(Look& view);
   std::set<std::string> confirmed_bins_;  // 앞에 서서 태그를 읽은 회수통 종류 (자리를 믿는다 — 멀리서 본 것은 대략)
   struct Box {
     srf::msgs::Vector3 at;  // 박스 가운데 (odom): 검출 상자 가운데를 역투영한 앞면 점 → 시선 방향으로 반 깊이 안쪽
