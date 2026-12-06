@@ -214,15 +214,21 @@ class Recycler final : public srf::Node {
   //   다시 보면 고치고, 보일 자리인데 연달아 안 보이면 지운다
   struct Memory {
     std::string category, label;
-    srf::msgs::Vector3 at;  // odom
+    srf::msgs::Vector3 at;  // odom (z = 물체 가운데 높이)
     int seen = 0, misses = 0;
+    srf::msgs::Vector3 scale;  // 크기 (m): x 긴 축 · y 짧은 축 · z 높이 — 손목 깊이로 잰 보이는 폭·높이 (Pi 는 깊이가 없어 안 잰다)
+    double yaw = 0.0;          // 긴 축 방향 (odom, rad)
   };
   std::vector<Memory> memory_;
   std::map<std::string, srf::msgs::Vector3> known_bins_;  // 회수통: 종류 → 안쪽 가운데 (odom)
+  std::map<std::string, double> bin_yaw_;  // 회수통: 종류 → 앞에서 안쪽으로 보는 방향 (odom, rad) — 마커 상자 방향
+  double odom_yaw(double base_yaw) const;  // base_link 방향 → odom 방향
   std::set<std::string> confirmed_bins_;  // 앞에 서서 태그를 읽은 회수통 종류 (자리를 믿는다 — 멀리서 본 것은 대략)
   struct Box {
     srf::msgs::Vector3 at;  // 박스 가운데 (odom): 검출 상자 가운데를 역투영한 앞면 점 → 시선 방향으로 반 깊이 안쪽
     int seen = 0, misses = 0;
+    srf::msgs::Vector3 scale{0.20, 0.20, 0.20};  // x 시선 방향 깊이 · y 보이는 폭 · z 높이 (m)
+    double yaw = 0.0;                            // 처음 본 시선 방향 (odom, rad)
   };
   std::vector<Box> boxes_;  // 본 박스 — 화면에 없어도 막은 라이다 점이 박스인지 안다. 보일 자리인데 없으면 지운다 (밀려 갔다)
   void remember(const Look& view);  // 영상마다: 검출을 기억에 더하고, 보일 자리인데 없으면 지운다

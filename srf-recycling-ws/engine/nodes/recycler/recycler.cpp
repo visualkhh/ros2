@@ -243,6 +243,7 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
   skipped_.clear();
   memory_.clear();
   known_bins_.clear();
+  bin_yaw_.clear();
   confirmed_bins_.clear();
   boxes_.clear();
   wrong_bins_.clear();
@@ -551,7 +552,10 @@ void Recycler::remember(const Look& view) {
     const auto center = to_odom({b.base->x + kBinDepth * b.base->x / range, b.base->y + kBinDepth * b.base->y / range, 0.0});
     if (!center) continue;
     const bool fresh = !known_bins_.count(kind);
-    if (!confirmed_bins_.count(kind) && (fresh || range < 1.0)) known_bins_[kind] = *center;  // 가까이서 본 것이 더 정확하다 (확인한 자리는 덮지 않는다)
+    if (!confirmed_bins_.count(kind) && (fresh || range < 1.0)) {
+      known_bins_[kind] = *center;
+      bin_yaw_[kind] = odom_yaw(std::atan2(b.base->y, b.base->x));
+    }  // 가까이서 본 것이 더 정확하다 (확인한 자리는 덮지 않는다)
     if (fresh) logger().info("Recycler: [memory] 회수통 %s (태그 %d) odom %s — %s 카메라에서 %.2f m", kind.c_str(), *tag, xyz(*center).c_str(), view.pi ? "Pi" : "손목", range);
   }
   // 박스 기억: 박스 가운데 (odom). 검출의 3D 자리는 상자 가운데 화소를 역투영한 앞면 점 → 카메라 시선 방향으로 반 깊이 (보이는 폭의 반,
@@ -565,12 +569,20 @@ void Recycler::remember(const Look& view) {
     const auto odom = to_odom({b.base->x + half * (b.base->x - camera.x) / range, b.base->y + half * (b.base->y - camera.y) / range, b.base->z});
     if (!odom) continue;
     auto same = std::find_if(boxes_.begin(), boxes_.end(), [&](const Box& k) { return std::hypot(k.at.x - odom->x, k.at.y - odom->y) < kBoxGate; });
+    Box seen_box{*odom, 1, 0};
+    seen_box.yaw = odom_yaw(std::atan2(b.base->y - camera.y, b.base->x - camera.x));
+    if (b.size[0] > 0.0) {  // 손목 깊이로 잰 보이는 폭·높이. 가운데 높이 = 높이의 반
+      seen_box.scale = {2.0 * half, std::clamp(b.size[0], 0.10, 0.40), std::clamp(b.size[1], 0.05, 0.50)};
+    }
+    seen_box.at.z = seen_box.scale.z / 2.0;
     if (same == boxes_.end()) {
-      boxes_.push_back(Box{*odom, 1, 0});
+      boxes_.push_back(seen_box);
       box_hit.push_back(true);
       logger().info("Recycler: [memory] 박스 가운데 odom %s %s (기억 %zu)", xyz(*odom).c_str(), map_text(to_base(*odom).value_or(*b.base)).c_str(), boxes_.size());
     } else {
-      same->at = *odom;
+      same->at = seen_box.at;
+      if (b.size[0] > 0.0) same->scale = seen_box.scale;  // Pi (크기 없음) 로 본 것은 크기를 덮지 않는다
+      same->at.z = same->scale.z / 2.0;
       ++same->seen;
       same->misses = 0;
       box_hit[static_cast<std::size_t>(same - boxes_.begin())] = true;
@@ -606,6 +618,13 @@ void Recycler::remember(const Look& view) {
         best = k;
       }
     }
+    // 크기: 보이는 폭·높이 (손목 깊이). 누웠으면 (길쭉함 1.5 넘게) 짧은 축 = 폭 / 길쭉함. 방향 = 바닥 위 긴 축
+    const auto measure = [&](Memory& m) {
+      if (d.size[0] <= 0.0) return;
+      const double w = std::clamp(d.size[0], 0.03, kItemMaxSize), h = std::clamp(d.size[1], 0.03, kItemMaxSize);
+      m.scale = {w, d.elongation > 1.5 ? std::max(0.03, w / d.elongation) : w, h};
+      m.yaw = odom_yaw(d.axis_yaw);
+    };
     if (best < memory_.size()) {
       auto& m = memory_[best];
       m.at.x = 0.5 * (m.at.x + odom->x);
@@ -614,9 +633,11 @@ void Recycler::remember(const Look& view) {
       m.label = d.label;
       ++m.seen;
       m.misses = 0;
+      measure(m);
       hit[best] = true;
     } else {
       memory_.push_back(Memory{d.category, d.label, *odom, 1, 0});
+      measure(memory_.back());
       hit.push_back(true);
       logger().info("Recycler: [memory] + %s/%s odom %s %s (기억 %zu)", d.category.c_str(), d.label.c_str(), xyz(*odom).c_str(), map_text(*d.base).c_str(),
                     memory_.size());
@@ -653,17 +674,20 @@ void Recycler::publish_memory() {
   out.header.frame_id = "map";
   out.header.stamp = now();
   // 이름만 봐도 무엇인지 안다 (item_can_coca_cola_250ml · bin_can · box_0), 속성에 아는 것을 모두 담는다 (다른 노드·viz 가 그대로 쓴다)
-  const auto add = [&](const std::string& name, const Vector3& odom, double radius, std::vector<srf::msgs::KeyValue> properties) {
+  // 3D 공간 마커: 자리 = 물체 가운데 (z 포함), 방향 = 긴 축 (box 는 시선 방향), scale = 부피 (x·y·z m) — viz 가 상자로 그린다
+  const double map_yaw = srf::tfmath::yaw_of(map_from_odom.rotation);
+  const auto add = [&](const std::string& name, const Vector3& odom, double yaw, const Vector3& scale, double radius,
+                       std::vector<srf::msgs::KeyValue> properties) {
     srf::msgs::MapMarker m;
     m.name = name;
     m.kind = "dynamic";
     m.owner = "recycler";
     const auto p = srf::tfmath::apply(map_from_odom, odom);
-    m.pose.position = srf::msgs::Point{p.x, p.y, 0.0};
-    m.pose.orientation.w = 1.0;
+    m.pose.position = srf::msgs::Point{p.x, p.y, p.z};
+    m.pose.orientation = srf::tfmath::from_yaw(yaw + map_yaw);
+    m.scale = scale;
     m.properties = std::move(properties);
     m.properties.push_back({"radius", fixed(radius, 3)});  // scan_object_filter 가 이 반경의 라이다 점을 지운다 (bin 은 빼고)
-    m.properties.push_back({"height", fixed(odom.z, 3)});
     m.persistent = false;
     out.markers.push_back(std::move(m));
   };
@@ -673,17 +697,19 @@ void Recycler::publish_memory() {
     return n == 1 ? base : base + "_" + std::to_string(n);
   };
   for (const auto& m : memory_) {
-    add(unique("item_" + m.category + "_" + m.label), m.at, kItemClearRadius,
+    add(unique("item_" + m.category + "_" + m.label), m.at, m.yaw, m.scale, kItemClearRadius,
         {{"category", m.category}, {"label", m.label}, {"seen", std::to_string(m.seen)}, {"misses", std::to_string(m.misses)}});
   }
   for (std::size_t k = 0; k < boxes_.size(); ++k) {
-    add("box_" + std::to_string(k), boxes_[k].at, kBoxClearRadius,
+    add("box_" + std::to_string(k), boxes_[k].at, boxes_[k].yaw, boxes_[k].scale, kBoxClearRadius,
         {{"category", "obstacle"}, {"label", "box"}, {"seen", std::to_string(boxes_[k].seen)}, {"misses", std::to_string(boxes_[k].misses)}});
   }
   // 회수통: 종류 → 안쪽 가운데. 진짜 장애물이라 scan_object_filter 는 category=bin 을 지우지 않는다.
   //   confirmed = 앞에 서서 태그를 읽었다 (자리를 믿는다) · 아니면 멀리서 본 대략의 자리
   for (const auto& [kind, at] : known_bins_) {
-    add("bin_" + kind, at, kBinInside,
+    const auto yaw = bin_yaw_.find(kind);
+    add("bin_" + kind, Vector3{at.x, at.y, kBinHeight / 2.0}, yaw == bin_yaw_.end() ? 0.0 : yaw->second,
+        Vector3{2.0 * kBinDepth, 0.245, kBinHeight}, kBinInside,
         {{"category", "bin"}, {"kind", kind}, {"tag", std::to_string(recycler::tag_of_category(kind))},
          {"confirmed", confirmed_bins_.count(kind) ? "true" : "false"}});
   }
@@ -1315,7 +1341,10 @@ bool Recycler::deliver(std::string& error) {
       }
     }
     if (const auto center = to_odom({front.x + kBinDepth, front.y, 0.0}); center && !kind.empty()) {
-      if (tag || !known_bins_.count(kind)) known_bins_[kind] = *center;  // 회수통은 움직이지 않는다: 종류 → 자리 (다음엔 바로 간다)
+      if (tag || !known_bins_.count(kind)) {  // 회수통은 움직이지 않는다: 종류 → 자리 (다음엔 바로 간다)
+        known_bins_[kind] = *center;
+        bin_yaw_[kind] = odom_yaw(std::atan2(front.y, front.x));
+      }
       if (tag) confirmed_bins_.insert(kind);  // 앞에 서서 태그를 읽었다 — 이 자리는 믿는다
     }
     if (kind != kind_) {
@@ -2896,6 +2925,14 @@ std::optional<Vector3> Recycler::to_odom(const Vector3& p) const {
     return srf::tfmath::apply(t.transform, p);
   } catch (const std::exception&) {
     return std::nullopt;
+  }
+}
+
+double Recycler::odom_yaw(double base_yaw) const {
+  try {
+    return base_yaw + srf::tfmath::yaw_of(tf_buffer_.lookup_transform("odom", "base_link").transform.rotation);
+  } catch (const std::exception&) {
+    return base_yaw;
   }
 }
 
