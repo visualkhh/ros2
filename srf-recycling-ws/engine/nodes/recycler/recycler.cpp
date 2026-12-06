@@ -1207,7 +1207,19 @@ bool Recycler::deliver(std::string& error) {
     }
     // 종류: 태그가 먼저. 바짝 붙으면 태그가 Pi 화면 끝에 잘려 못 읽는다 → 그때는 검출기 이름표(bin/can·pet·paper)를 믿는다
     const std::string kind = tag ? recycler::category_of_tag(*tag) : bin->label;
-    if (!tag) logger().info("Recycler: [bin] 태그를 못 읽었다 → 이름표 %s 로 본다", bin->label.c_str());
+    if (!tag) {
+      logger().info("Recycler: [bin] 태그를 못 읽었다 → 이름표 %s 로 본다", bin->label.c_str());
+      // 이름표만 믿기 전에 라이다로 속이 빈 통인지 본다: 회수통 앞은 낮은 턱이라 라이다가 19.5 cm 뒤 뒷벽까지 본다. 박스는 앞면에서 막힌다
+      //   (이름표만 보고 회수통이 아닌 곳 앞에서 캔을 놓았다)
+      const auto wall = front_wall();
+      if (!wall || *wall < front.x + 0.10) {
+        logger().info("Recycler: [bin] 정면 라이다 %s — 속이 막혔다 (회수통이 아니다) → 다른 회수통", wall ? fixed(*wall, 3).c_str() : "없음");
+        if (const auto odom = to_odom({front.x + kBinDepth, front.y, 0.0})) wrong_bins_.push_back(*odom);
+        std::string ignore;
+        (void)move_base(-0.3, 0.0, true, ignore);
+        continue;
+      }
+    }
     if (const auto center = to_odom({front.x + kBinDepth, front.y, 0.0}); center && !kind.empty()) {
       if (tag || !known_bins_.count(kind)) known_bins_[kind] = *center;  // 회수통은 움직이지 않는다: 종류 → 자리 (다음엔 바로 간다)
       if (tag) confirmed_bins_.insert(kind);  // 앞에 서서 태그를 읽었다 — 이 자리는 믿는다
@@ -1242,6 +1254,14 @@ bool Recycler::deliver(std::string& error) {
       // 입구가 낮은 턱이라 정면 라이다는 뒷벽을 본다 → 앞면 = 뒷벽 − 바깥 깊이 (긴 페트를 앞쪽에 놓으면 턱 밖으로 넘어갔다)
       logger().info("Recycler: [place] 앞면 추정 %s · 라이다 정면 %.3f = 뒷벽 → 앞면 %.3f", xyz(front).c_str(), *wall, *wall - kBinOuterDepth);
       front.x = *wall - kBinOuterDepth;
+      if (front.x > kBinStop + 0.02) {  // 앞면이 멀면 팔 끝 (0.25 m) 이 턱 바로 안이라 놓은 것이 밖으로 넘어갔다 → 붙는다
+        const auto back = Vector3{*wall, front.y, 0.0};
+        const double before = front.x;
+        if (shift_for_grasp(front.x - kBinStop, back)) {
+          if (const auto again = front_wall(); again && *again > kBinOuterDepth) front.x = *again - kBinOuterDepth;
+        }
+        logger().info("Recycler: [place] 앞면 %.3f → %.3f 까지 붙었다", before, front.x);
+      }
     } else {
       logger().info("Recycler: [place] 앞면 추정 %s (라이다 정면 %s)", xyz(front).c_str(), wall ? fixed(*wall, 3).c_str() : "없음");
     }
