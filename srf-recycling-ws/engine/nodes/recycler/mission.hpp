@@ -16,6 +16,8 @@ std::optional<std::string> category_of_command(const std::string& text);
 
 // 회수통 안쪽 뒷벽 AprilTag 번호 → 그 회수통 종류 (30 can · 31 pet · 32 paper). 모르는 번호면 빈 문자열
 std::string category_of_tag(int id);
+// 거꾸로: 종류 → 태그 번호. 모르는 종류면 -1
+int tag_of_category(const std::string& category);
 
 // 찾은 것 중 고르기: 그 종류(category) 중 bbox 가 가장 큰 것. skip 이 true 를 돌려주는 것은 뺀다.
 std::optional<Detection> largest(const std::vector<Detection>& seen, const std::string& category,

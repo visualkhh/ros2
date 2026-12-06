@@ -17,7 +17,7 @@ namespace srf_recycling_ws {
 // 그대로 두면 로컬 costmap 이 그것을 돌아가는 길을 내고 (가고 싶은 길이 아니다), 대상 앞에서는 서 버린다.
 // 이 노드는 scan 을 받아 recycler 가 기억한 물체 (srf map_marker 의 휘발성 마커 — map_markers 토픽, kind=dynamic · owner=recycler) 둘레의 점만 지워 (inf) 새 토픽으로 낸다.
 //   → Nav2 로컬 costmap 은 물체가 없을 때의 길을 내고, recycler 는 원본 scan 으로 가는 길의 박스를 보고 팔로 민다.
-//   벽·사람·기억에 없는 것은 그대로 장애물. 충돌 감시는 원본 scan 을 본다 (안전).
+//   벽·사람·기억에 없는 것·회수통 (category=bin) 은 그대로 장애물. 충돌 감시는 원본 scan 을 본다 (안전).
 //   map TF 가 없으면 (SLAM 시작 직후) 지우지 않고 그대로 낸다 (안전한 쪽: 전부 장애물).
 // topic:   scan (구독) · map_markers (구독) · scan_localcostmap (발행)
 // param:   scan_in ("scan"), scan_out ("scan_localcostmap"), markers_topic ("map_markers"), owner ("recycler"), map_frame ("map"),

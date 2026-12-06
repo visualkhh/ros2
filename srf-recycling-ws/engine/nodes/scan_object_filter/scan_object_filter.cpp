@@ -33,6 +33,7 @@ void ScanObjectFilter::on_markers(const srf::msgs::MapMarkers& markers) {
   std::vector<Target> targets;
   for (const auto& marker : markers.markers) {
     if (marker.kind != "dynamic" || marker.owner != owner_.value()) continue;  // recycler 가 기억한 것만 (사람이 둔 마커는 그대로)
+    if (srf::nodes::marker_property(marker.properties, "category") == "bin") continue;  // 회수통은 진짜 장애물 (밀지도 치우지도 않는다)
     Target t{marker.pose.position.x, marker.pose.position.y, clear_radius_.value()};
     if (const auto r = srf::nodes::marker_property_number(marker.properties, "radius")) t.radius = *r;
     targets.push_back(t);

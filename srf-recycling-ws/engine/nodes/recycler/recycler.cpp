@@ -629,7 +629,8 @@ void Recycler::publish_memory() {
   srf::msgs::MapMarkers out;
   out.header.frame_id = "map";
   out.header.stamp = now();
-  const auto add = [&](const std::string& name, const std::string& category, const Vector3& odom, double radius) {
+  // 이름만 봐도 무엇인지 안다 (item_can_coca_cola_250ml · bin_can · box_0), 속성에 아는 것을 모두 담는다 (다른 노드·viz 가 그대로 쓴다)
+  const auto add = [&](const std::string& name, const Vector3& odom, double radius, std::vector<srf::msgs::KeyValue> properties) {
     srf::msgs::MapMarker m;
     m.name = name;
     m.kind = "dynamic";
@@ -637,13 +638,29 @@ void Recycler::publish_memory() {
     const auto p = srf::tfmath::apply(map_from_odom, odom);
     m.pose.position = srf::msgs::Point{p.x, p.y, 0.0};
     m.pose.orientation.w = 1.0;
-    m.properties.push_back({"category", category});
-    m.properties.push_back({"radius", fixed(radius, 3)});
+    m.properties = std::move(properties);
+    m.properties.push_back({"radius", fixed(radius, 3)});  // scan_object_filter 가 이 반경의 라이다 점을 지운다 (bin 은 빼고)
+    m.properties.push_back({"height", fixed(odom.z, 3)});
     m.persistent = false;
     out.markers.push_back(std::move(m));
   };
-  for (std::size_t k = 0; k < memory_.size(); ++k) add("recycle_item_" + std::to_string(k), memory_[k].category, memory_[k].at, kItemClearRadius);
-  for (std::size_t k = 0; k < boxes_.size(); ++k) add("recycle_box_" + std::to_string(k), "obstacle", boxes_[k], kBoxClearRadius);
+  std::map<std::string, int> used;  // 같은 이름이 둘이면 _2, _3
+  const auto unique = [&](const std::string& base) {
+    const int n = ++used[base];
+    return n == 1 ? base : base + "_" + std::to_string(n);
+  };
+  for (const auto& m : memory_) {
+    add(unique("item_" + m.category + "_" + m.label), m.at, kItemClearRadius,
+        {{"category", m.category}, {"label", m.label}, {"seen", std::to_string(m.seen)}, {"misses", std::to_string(m.misses)}});
+  }
+  for (std::size_t k = 0; k < boxes_.size(); ++k) add("box_" + std::to_string(k), boxes_[k], kBoxClearRadius, {{"category", "obstacle"}, {"label", "box"}});
+  // 회수통: 종류 → 안쪽 가운데. 진짜 장애물이라 scan_object_filter 는 category=bin 을 지우지 않는다.
+  //   confirmed = 앞에 서서 태그를 읽었다 (자리를 믿는다) · 아니면 멀리서 본 대략의 자리
+  for (const auto& [kind, at] : known_bins_) {
+    add("bin_" + kind, at, kBinInside,
+        {{"category", "bin"}, {"kind", kind}, {"tag", std::to_string(recycler::tag_of_category(kind))},
+         {"confirmed", confirmed_bins_.count(kind) ? "true" : "false"}});
+  }
   std::set<std::string> now;
   for (const auto& m : out.markers) now.insert(m.name);
   try {

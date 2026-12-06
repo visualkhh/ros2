@@ -52,6 +52,13 @@ std::string category_of_tag(int id) {
   }
 }
 
+int tag_of_category(const std::string& category) {
+  for (int id = 30; id <= 32; ++id) {
+    if (category_of_tag(id) == category) return id;
+  }
+  return -1;
+}
+
 std::optional<Detection> largest(const std::vector<Detection>& seen, const std::string& category,
                                  const std::function<bool(const Detection&)>& skip) {
   std::optional<Detection> best;
