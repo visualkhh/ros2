@@ -501,7 +501,18 @@ std::optional<srf::Json> Coordinator::plan(Job& job, const std::string& text, st
         problem = "다시 계획에서는 " + name + " 을 하지 않는다 (실패를 고치거나 알리는 task 만)";
       }
     }
-    if (problem.empty()) return tasks;
+    if (problem.empty()) {
+      // 작은 LLM 은 "분리수거해" 에도 target=can 을 고르곤 한다: 문장에 종류 말이 없으면 전부 (all)
+      static const char* kKinds[] = {"캔", "can", "페트", "pet", "병", "bottle", "종이", "paper", "우유", "팩"};
+      bool named = false;
+      for (const char* k : kKinds) named = named || text.find(k) != std::string::npos;
+      srf::Json fixed = srf::Json::array();
+      for (srf::Json t : tasks.as_array()) {
+        if (!named && t["task"].as_string() == "sort") t["target"] = "all";
+        fixed.push(std::move(t));
+      }
+      return fixed;
+    }
     if (++rejections >= 2) break;
     goal["rejected"] = make({{"tasks", tasks}, {"reason", problem}});
     event(job, "retry", "LLM 답 거부, 이유를 붙여 다시: " + problem);
