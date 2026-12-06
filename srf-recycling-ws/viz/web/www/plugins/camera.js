@@ -146,6 +146,7 @@ export function init(host) {
   host.registerTopic({ name: PI_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
       .catch(() => {});
   // recycler 가 내는 검출 (손목 RealSense 영상 기준): 로봇이 이미 알리고 있으면 onTopic 은 구독하지 않고 표시만 하므로 명시적으로 구독한다
+  host.registerTopic({ name: 'camera/fov', kind: 2, qos: 'latched', source: 'Camera' }).catch(() => {});
   host.registerTopic({ name: 'recycle/seen', kind: 2, qos: 'default', source: 'Camera' }).catch(() => {});
   const view = host.addView({ id: 'camera', title: 'Camera' });
   const root = element('div', 'camera-view');
@@ -395,6 +396,89 @@ export function init(host) {
     depth.info.textContent =
         `${width}×${height} · ${(message.data.length / 1024).toFixed(0)} KB`;
   }
+
+  // ---- 카메라 방향·화각: 지도(2D)에 부채꼴, 3D 에 사각뿔로 그린다 (Displays 에서 카메라별로 켜고 끈다) ----
+  // 카메라 목록(이름·프레임·화각·거리)은 recycler 노드가 내는 latched 토픽 camera/fov 에서 받는다. 위치·방향은 로봇 pose 와 URDF 로 구한다.
+  const BASE_LINK_Z = 0.010;  // base_link 는 base_footprint 보다 10 mm 위 (urdf)
+  const FOV_RGB = { RealSense: '78,168,255', Pi: '255,170,60' };
+  const fovCameras = new Map();  // 이름 → { name, frame, hfov_deg, vfov_deg, range_m }
+
+  // map 에서 본 카메라: 위치와 광학 축 (forward=z, right=x, down=y). 로봇 pose 나 URDF 를 모르면 null
+  function framePose(frame) {
+    const pose = host.robotPose();
+    const link = host.urdfLinkTransform(frame);
+    if (!pose || !link) return null;
+    const c = Math.cos(pose.yaw), s = Math.sin(pose.yaw);
+    const base = [[c, -s, 0, pose.x], [s, c, 0, pose.y], [0, 0, 1, BASE_LINK_Z], [0, 0, 0, 1]];  // map ← base_link
+    const m = [0, 1, 2].map((r) => [0, 1, 2, 3].map((q) => base[r].reduce((sum, v, k) => sum + v * link[k][q], 0)));
+    const col = (i) => [m[0][i], m[1][i], m[2][i]];
+    return { origin: col(3), right: col(0), down: col(1), forward: col(2) };
+  }
+
+  function frustum(camera, pose) {  // 먼 면의 네 모서리 (map)
+    const th = Math.tan((camera.hfov_deg * Math.PI) / 360), tv = Math.tan((camera.vfov_deg * Math.PI) / 360);
+    return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => [0, 1, 2].map((i) =>
+      pose.origin[i] + camera.range_m * (pose.forward[i] + x * th * pose.right[i] + y * tv * pose.down[i])));
+  }
+
+  function addFovOverlay(name) {
+    const rgb = FOV_RGB[name] || '180,190,205';
+    host.addOverlay({
+      key: `camera_fov_${name.toLowerCase()}`,
+      label: `Camera FOV · ${name}`,
+      tool: `${name} FOV`,
+      draw2d(ctx, { worldToScreen }) {
+        const camera = fovCameras.get(name);
+        const pose = camera && framePose(camera.frame);
+        if (!pose) return;
+        const heading = Math.atan2(pose.forward[1], pose.forward[0]);
+        const half = (camera.hfov_deg * Math.PI) / 360;
+        const o = worldToScreen(pose.origin[0], pose.origin[1]);
+        ctx.beginPath();
+        ctx.moveTo(o.x, o.y);
+        for (let i = 0; i <= 24; ++i) {
+          const a = heading - half + (2 * half * i) / 24;
+          const p = worldToScreen(pose.origin[0] + camera.range_m * Math.cos(a), pose.origin[1] + camera.range_m * Math.sin(a));
+          ctx.lineTo(p.x, p.y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = `rgba(${rgb},0.14)`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${rgb},0.85)`;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        const tip = worldToScreen(pose.origin[0] + camera.range_m * Math.cos(heading), pose.origin[1] + camera.range_m * Math.sin(heading));
+        ctx.beginPath();  // 바라보는 방향
+        ctx.moveTo(o.x, o.y);
+        ctx.lineTo(tip.x, tip.y);
+        ctx.stroke();
+      },
+      draw3d(ctx, { project3d }) {
+        const camera = fovCameras.get(name);
+        const pose = camera && framePose(camera.frame);
+        if (!pose) return;
+        const corners = frustum(camera, pose).map((p) => project3d(p[0], p[1], p[2]));
+        const origin = project3d(pose.origin[0], pose.origin[1], pose.origin[2]);
+        if (!origin || corners.some((p) => !p)) return;
+        ctx.strokeStyle = `rgba(${rgb},0.9)`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        for (const p of corners) { ctx.moveTo(origin.x, origin.y); ctx.lineTo(p.x, p.y); }  // 모서리 네 줄
+        corners.forEach((p, i) => { const q = corners[(i + 1) % 4]; ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); });  // 먼 면
+        ctx.stroke();
+      },
+    });
+  }
+
+  host.onTopic('camera/fov', (message) => {
+    let data;
+    try { data = JSON.parse(message.data); } catch { return; }
+    for (const camera of Array.isArray(data.cameras) ? data.cameras : []) {
+      if (!camera.name || !camera.frame) continue;
+      if (!fovCameras.has(camera.name)) addFovOverlay(camera.name);  // 처음 본 카메라만 Displays 칸이 생긴다
+      fovCameras.set(camera.name, camera);
+    }
+  }, { kind: 2, qos: 'latched' });
 
   host.onTopic(COLOR_TOPIC, (message) => {
     colorFrames += 1;

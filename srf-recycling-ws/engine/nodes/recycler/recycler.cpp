@@ -195,6 +195,25 @@ Recycler::Recycler(srf::Context& context, Options options)
     return srf::msgs::TriggerResponse{true, "중지"};
   });
   publish_status("idle");
+  {
+    // 두 카메라의 방향·화각 (viz 가 TF·URDF 로 구한 카메라 자리에서 지도엔 부채꼴, 3D 엔 사각뿔로 그린다). 세로 화각 = 영상 비율 (RealSense 16:9, Pi 4:3)
+    const auto vfov = [](double hfov_deg, double aspect) { return 2.0 * std::atan(std::tan(hfov_deg * kDeg / 2.0) * aspect) / kDeg; };
+    srf::Json cameras = srf::Json::array();
+    const auto add = [&](const char* name, const std::string& frame, double hfov_deg, double aspect, double range_m) {
+      srf::Json c = srf::Json::object();
+      c["name"] = name;
+      c["frame"] = frame;
+      c["hfov_deg"] = hfov_deg;
+      c["vfov_deg"] = vfov(hfov_deg, aspect);
+      c["range_m"] = range_m;
+      cameras.push(c);
+    };
+    add("RealSense", options_.camera_frame, options_.camera.color_hfov_deg, 9.0 / 16.0, 1.6);
+    add("Pi", options_.pi_frame, options_.pi_hfov_deg, 3.0 / 4.0, 1.6);
+    srf::Json out = srf::Json::object();
+    out["cameras"] = cameras;
+    publish<srf::msgs::String>("camera/fov", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);
+  }
   logger().info("Recycler: ready (action=recycle, service=recycle/stop, topic=recycle/status|seen, detect=%s)",
                 options_.detect_url.c_str());
 }
