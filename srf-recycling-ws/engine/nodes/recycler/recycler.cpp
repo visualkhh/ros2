@@ -54,7 +54,8 @@ constexpr double kFuseTolerance = 0.05; // 깊이 위치가 바운딩 박스 바
 constexpr double kSkipRadius = 0.20;  // 넘긴 물체와 같은 자리로 보는 거리
 constexpr int kMaxSkips = 2;           // 한 물체를 이만큼 넘기면 이 미션에서는 그만
 constexpr double kRetryMove = 0.30;    // 넘긴 자리에서 이만큼 떠나면 (다른 방향에서) 다시 해 본다
-constexpr double kBinRadius = 0.30;   // 같은 회수통으로 보는 거리
+constexpr double kBinRadius = 0.30;
+constexpr double kWrongBinRadius = 0.18;  // 틀린 통과 같은 통으로 보는 거리 — 회수통은 50 cm 사이로 붙어 있어 0.30 이면 바로 옆 맞는 통까지 틀린 통으로 뺐다   // 같은 회수통으로 보는 거리
 constexpr double kBinInside = 0.13;     // 회수통 안쪽 가운데에서 이 안이면 회수통 안 물체 (24.5×16 cm — 바로 옆에 선 물체는 대상)
 constexpr double kMemoryGate = 0.15;    // 기억: 같은 물체로 보는 바닥 거리 (odom)
 constexpr double kItemClearRadius = 0.10; // Nav2 스캔에서 기억한 물품 둘레를 지우는 반경
@@ -774,7 +775,7 @@ std::optional<Detection> Recycler::choose(const std::string& what, const Look& v
       continue;
     }
     if (bin) {
-      if (near_known(wrong_bins_, *odom, kBinRadius)) continue;
+      if (near_known(wrong_bins_, *odom, kWrongBinRadius)) continue;
     } else if (skipped_here(*odom)) {
       reject("넘긴 물체 (아직 다른 자리로 안 옮겼다)");
       continue;
@@ -1340,7 +1341,7 @@ std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
       for (const auto& d : view.seen.objects) {
         if (d.category != "bin" || !d.base) continue;
         const auto odom = to_odom({d.base->x + kBinDepth, d.base->y, 0.0});
-        if (!odom || near_known(wrong_bins_, *odom, kBinRadius)) continue;
+        if (!odom || near_known(wrong_bins_, *odom, kWrongBinRadius)) continue;
         const auto tag = tag_of(view, d.bbox);
         if (tag && recycler::category_of_tag(*tag) != kind_) {  // 멀리서도 태그가 읽히면 바로 거른다
           wrong_bins_.push_back(*odom);
@@ -1406,7 +1407,7 @@ std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
       view = std::move(*seen);
       for (const auto& d : view.seen.objects) {
         const auto odom = d.base ? to_odom({d.base->x + kBinDepth, d.base->y, 0.0}) : std::nullopt;
-        if (odom && near_known(wrong_bins_, *odom, kBinRadius)) continue;  // 틀린 통은 다시 고르지 않는다
+        if (odom && near_known(wrong_bins_, *odom, kWrongBinRadius)) continue;  // 틀린 통은 다시 고르지 않는다
         if (d.category == "bin" && d.base && std::abs(std::atan2(d.base->y, d.base->x)) < 0.6) {
           set_focus("bin", "회수통 " + d.label + " (태그로 확인)", d.base);
           set_phase("bin_found", "이름표 맞는 통이 없다 → bin/" + d.label + " " + xyz(*d.base) + " 를 태그로 확인");
