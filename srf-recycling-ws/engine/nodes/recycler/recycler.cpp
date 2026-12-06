@@ -1454,7 +1454,15 @@ bool Recycler::deliver(std::string& error) {
       const auto wall = front_wall();
       if (!wall || *wall < front.x + 0.10) {
         logger().info("Recycler: [bin] 정면 라이다 %s — 속이 막혔다 (회수통이 아니다) → 다른 회수통", wall ? fixed(*wall, 3).c_str() : "없음");
-        if (const auto odom = to_map({front.x + kBinDepth, front.y, 0.0})) wrong_bins_.push_back(*odom);
+        if (const auto odom = to_map({front.x + kBinDepth, front.y, 0.0})) {
+          wrong_bins_.push_back(*odom);
+          // 마커 (멀리서 배운 자리) 가 이 막힌 곳이었다 → 잊는다 (확인한 통은 지우지 않는다)
+          if (const auto known = known_bins_.find(kind_); known != known_bins_.end() && !confirmed_bins_.count(kind_) &&
+                                                          std::hypot(known->second.x - odom->x, known->second.y - odom->y) < kBinRadius) {
+            logger().info("Recycler: [bin] 마커 %s 회수통 자리가 속 막힌 곳이었다 → 잊는다", kind_.c_str());
+            known_bins_.erase(known);
+          }
+        }
         std::string ignore;
         (void)move_base(-0.3, 0.0, true, ignore);
         continue;
@@ -1550,7 +1558,8 @@ std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
   const double step = options_.pi_hfov_deg - kViewOverlap;
   std::optional<Vector3> fallback;  // 이름표가 다른 통 (odom 자리)
   while (!stopping()) {
-    if (const auto known = known_bins_.find(kind_); known != known_bins_.end() ) {
+    // 틀린 통으로 판명된 자리 (속이 막혔다·다른 종류) 는 다시 가지 않는다 — 안 그러면 같은 마커로 되돌아가 끝없이 돈다
+    if (const auto known = known_bins_.find(kind_); known != known_bins_.end() && !near_known(wrong_bins_, known->second, kWrongBinRadius)) {
       // 마커 (기억) 에 이 종류 통 자리가 있다: 가려져 (박스 뒤·화각 밖) 안 보여도 그 자리로 먼저 간다 — 다가가며 Pi 로 보이면 고치고, 틀리면 approach_bin 이 기억을 지운다
       if (const auto center = to_base(known->second)) {
         const double range = std::max(1e-6, std::hypot(center->x, center->y));
