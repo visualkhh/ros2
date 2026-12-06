@@ -42,10 +42,19 @@ struct Tag {
 struct Seen {
   std::vector<Detection> objects;
   std::vector<Tag> tags;
+  // 검출기가 요청에 실린 것을 그대로 돌려준 것: 영상을 찍은 때의 odom ← base_link (없으면 nullopt)
+  std::optional<srf::msgs::Transform> odom_from_base;
+  double stamp = 0.0;  // 같은 영상의 시각
 };
 
 // POST /detect 본문 (영상 한 장)
-std::string detect_request(const srf::msgs::Image& image);
+// odom_from_base: 영상 찍은 때의 몸 자세 — 검출기가 답에 그대로 실어 돌려준다 (주기가 안 맞아도 그때 자세로 보정)
+struct DetectRequest {
+  std::string content_type;  // multipart/form-data; boundary=…
+  std::string body;
+};
+// 영상은 바이트 그대로 (base64 로 부풀리지 않는다): 부분 "info" (JSON: encoding·width·height·meta) + "image" (원본 바이트)
+DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<srf::msgs::Transform>& odom_from_base = std::nullopt);
 // /detect 답 → Seen. 형식이 틀리면 nullopt + error
 std::optional<Seen> parse_detect_reply(const std::string& body, std::string& error);
 
@@ -75,7 +84,8 @@ struct FindStats {  // 진단용: 왜 못 찾았나
 std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera,
                                        const srf::msgs::Transform& base_from_optical, const std::array<int, 4>& box,
                                        double floor_z, double radius, FindStats* stats = nullptr,
-                                       double top_z = 1e9);  // 이보다 높은 점은 뺀다 (그리퍼 끝 — 손목 카메라에 비친 자기 그리퍼)
+                                       double top_z = 1e9,  // 이보다 높은 점은 뺀다 (그리퍼 끝 — 손목 카메라에 비친 자기 그리퍼)
+                                       double max_height = 0.25);  // 바닥 위 이 높이까지가 덩어리 (물품 25 cm · 회수통 0.30 · 박스 0.45)
 
 // 카메라 화각 (컬러·깊이). RealSense D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
 struct CameraModel {
@@ -98,7 +108,8 @@ struct Frame {
 // 바닥의 물체: bbox(0~1000) → 깊이 덩어리 중심 (base_link). 못 잡으면 bbox 안 가까운 면(20 백분위) + 반지름
 std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::array<double, 4>& bbox, double radius);
 // 같지만 깊이 덩어리를 잡았으면 긴 축 방향·길쭉함까지 (못 잡으면 중심만, elongation 1)
-std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius);
+// max_height: 덩어리로 보는 바닥 위 높이 한계 (큰 물체는 키운다). radius 0 이면 보이는 면 (앞면) 의 자리
+std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius, double max_height = 0.25);
 // bbox 안 한 점(0~1000)의 3D: 그 둘레 깊이의 percentile (0~1). 회수통처럼 큰 것의 앞면·윗면에 쓴다.
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile);
 // base_link 의 점 → 컬러 영상 좌표 (0~1000). 카메라 뒤면 nullopt (화면 밖이어도 값은 준다: 0~1000 밖)

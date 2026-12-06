@@ -6,7 +6,7 @@
   GET  /            모델 선택 페이지 (artifacts/models/detector/* 폴더 목록)
   GET  /health      {"ok":true,"model":...,"name":...,"models":[...]}
   GET  /models      {"ok":true,"models":[...],"name":...}
-  POST /detect      {"image_b64","encoding","width","height"} → {"ok":true,"objects":[{"category","label","bbox"(0~1000)}],
+  POST /detect      multipart/form-data: info(JSON {"encoding","width","height","meta"(선택 — 그대로 돌려준다)}) + image(원본 바이트). 옛 JSON {"image_b64",…} 도 받는다 → {"ok":true,"objects":[{"category","label","bbox"(0~1000)}],
                     "tags":[{"id","center"(0~1000),"bbox"(0~1000)}],"answer":"<objects JSON 글자>"}
                     tags = AprilTag tag36h11 (회수통 안쪽 뒷벽: 30 can · 31 pet · 32 paper). 엔진 recycler 가 회수통 종류를 확인한다.
   POST /model       {"name":"v11"} → 그 폴더의 검출기로 교체 (vlm_server·vla_server 와 같은 방식)
@@ -14,6 +14,8 @@
 """
 import argparse
 import json
+from email.parser import BytesParser
+from email.policy import default
 import os
 import sys
 import threading
@@ -113,7 +115,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            body = self.rfile.read(length) if length else b""
+            raw_image = None
+            content_type = self.headers.get("Content-Type", "")
+            if content_type.startswith("multipart/form-data"):  # 영상은 바이트 그대로 (info = JSON: encoding·width·height·meta)
+                parts = {p.get_param("name", header="content-disposition"): p.get_payload(decode=True)
+                         for p in BytesParser(policy=default).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + body).iter_parts()}
+                payload = json.loads(parts["info"].decode("utf-8"))
+                raw_image = parts["image"]
+            else:
+                payload = json.loads(body.decode("utf-8")) if body else {}
             if self.path == "/model":
                 name = str(payload.get("name", "")).strip()
                 server_log.log("detect_server", "REQUEST", path=self.path, name=name)
@@ -124,13 +135,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.path != "/detect":
                 self.reply(404, {"ok": False, "error": "not found"})
                 return
-            image = image_from(payload)
+            image = image_from(payload, raw_image)
             started = time.time()
             answer = self.state.detector.answer(image)
             tags = read_tags(image)
             server_log.log("detect_server", "RESPONSE", size=list(image.size), n=len(json.loads(answer)), tags=[t["id"] for t in tags],
                            ms=round((time.time() - started) * 1000))
-            self.reply(200, {"ok": True, "objects": json.loads(answer), "tags": tags, "answer": answer})
+            self.reply(200, {"ok": True, "objects": json.loads(answer), "tags": tags, "answer": answer, "meta": payload.get("meta")})
         except Exception as error:  # noqa: BLE001 - 노드에 그대로 알린다
             server_log.log("detect_server", "ERROR", path=self.path, error=str(error))
             self.reply(400, {"ok": False, "error": str(error)})

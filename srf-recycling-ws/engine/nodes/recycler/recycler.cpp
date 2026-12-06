@@ -91,6 +91,8 @@ constexpr double kPiMountX = 0.073;        // Pi 카메라가 base_link 에서 �
 constexpr double kBinHeight = 0.195;       // 회수통 높이 (실측 19.5 cm)
 constexpr double kBinMargin = 0.25;        // 회수통에 다가갈 때 라이다에서 빼는 앞면 둘레 (m)
 constexpr double kNearGripper = 0.15;      // 그리퍼 끝에서 이 안의 검출은 무시한다 (쥔 물체·손목에 비친 그리퍼 — 바닥 대상이 아니다)
+constexpr double kStaleMove = 0.10;       // 찍은 때 → 결과 받은 때 몸이 이만큼 (m) 움직였으면 그 검출은 기억하지 않는다 (폐루프 — 주기 안 맞음)
+constexpr double kStaleYaw = 4.0 * kDeg;    // 같은 뜻, 회전 (rad). 회전 중 검출이 사방에 마커를 찍던 것
 constexpr double kImageGate = 120.0;   // 같은 물체로 보는 화면 거리 (기억한 자리를 비춘 점에서, 0~1000)
 constexpr double kServoGate = 250.0;   // 같은 물체로 보는 화면 거리 (0~1000)
 
@@ -553,6 +555,9 @@ void Recycler::remember(const Look& view) {
     if (!center) continue;
     const bool fresh = !known_bins_.count(kind);
     if (!confirmed_bins_.count(kind) && (fresh || range < 1.0)) {
+      // 진단: 갱신마다 지도 좌표·거리 (진실값 [truth] 의 bin 자리와 견준다 — 멀수록 얼마나 틀어지나)
+      logger().info("Recycler: [memory] 회수통 %s 갱신 %s · 카메라에서 %.2f m · %s", kind.c_str(), map_text(to_base(*center).value_or(*b.base)).c_str(), range,
+                    view.pi ? "Pi" : "손목");
       known_bins_[kind] = *center;
       bin_yaw_[kind] = odom_yaw(std::atan2(b.base->y, b.base->x));
     }  // 가까이서 본 것이 더 정확하다 (확인한 자리는 덮지 않는다)
@@ -1669,7 +1674,8 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
     error = std::string("TF base_link<-") + options_.camera_frame + ": " + e.what();
     return std::nullopt;
   }
-  const auto response = srf::http::post_json(options_.detect_url, recycler::detect_request(out.frame.color), options_.detect_timeout);
+  const auto request = recycler::detect_request(out.frame.color, odom_from_base_at(out.frame.color.header.stamp));
+  const auto response = srf::http::post(options_.detect_url, request.content_type, request.body, options_.detect_timeout);
   if (!response.ok) {
     error = "검출기 서버(" + options_.detect_url + "): " + (response.error.empty() ? "http " + std::to_string(response.status) : response.error);
     return std::nullopt;
@@ -1681,7 +1687,11 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
   for (auto& d : out.seen.objects) {
     d.detected = true;
     if (d.category == "bin" || d.category == "obstacle") {
-      d.base = recycler::locate_point(out.frame, d.bbox, 0.2);  // 큰 것: 앞면
+      // 큰 것: 앞면. 상자 안 깊이의 20 백분위는 상자에 섞인 바닥·앞 턱·뒷벽을 같이 세서 멀수록 로봇 쪽으로 당겨졌다 (회수통 -6 cm → 1.5 m 에서 -30 cm).
+      //   작은 물품과 같게: 바닥을 빼고 깊이가 이어진 덩어리를 골라 (높이는 종류별 한계) 그 보이는 면의 자리를 쓴다. 덩어리가 없으면 옛 방식
+      const double tall = d.category == "bin" ? kBinHeight + 0.10 : 0.45;
+      const auto front = recycler::locate_shape(out.frame, d.bbox, 0.0, tall);
+      d.base = front && front->pixels > 0 ? std::optional<Vector3>(front->center) : recycler::locate_point(out.frame, d.bbox, 0.2);
     } else if (d.category != "tag") {
       if (const auto shape = recycler::locate_shape(out.frame, d.bbox, kItemRadius)) {
         d.base = shape->center;
@@ -1736,8 +1746,7 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
                                           return holding && d.base && std::hypot(d.base->x - tip.x, d.base->y - tip.y, d.base->z - tip.z) < kNearGripper;
                                         }),
                          out.seen.objects.end());
-  to_now(out);
-  remember(out);
+  if (!to_now(out)) remember(out);
   return out;
 }
 
@@ -1774,7 +1783,8 @@ std::optional<Recycler::Look> Recycler::look_pi(std::string& error) {
       return std::nullopt;
     }
   }
-  const auto response = srf::http::post_json(options_.detect_url, recycler::detect_request(out.frame.color), options_.detect_timeout);
+  const auto request = recycler::detect_request(out.frame.color, odom_from_base_at(out.frame.color.header.stamp));
+  const auto response = srf::http::post(options_.detect_url, request.content_type, request.body, options_.detect_timeout);
   if (!response.ok) {
     error = "검출기 서버(" + options_.detect_url + "): " + (response.error.empty() ? "http " + std::to_string(response.status) : response.error);
     return std::nullopt;
@@ -1788,8 +1798,7 @@ std::optional<Recycler::Look> Recycler::look_pi(std::string& error) {
     // 상자 아래 끝 가운데 = 바닥에 닿는 앞쪽 (Pi 카메라는 낮게 정면이라 아래 끝이 바닥 접점이다). 화면 아래로 잘렸으면 못 쓴다
     if (d.bbox[3] < 990.0) d.base = recycler::floor_point(out.frame, d.cx(), d.bbox[3]);
   }
-  to_now(out);
-  remember(out);
+  if (!to_now(out)) remember(out);
   return out;
 }
 
@@ -2930,14 +2939,16 @@ std::optional<Vector3> Recycler::to_odom(const Vector3& p) const {
   }
 }
 
-void Recycler::to_now(Look& view) {
+bool Recycler::to_now(Look& view) {
   try {
-    const auto then = tf_buffer_.lookup_transform("odom", "base_link", view.frame.color.header.stamp, 0.05).transform;  // odom ← 그때 몸
+    // 검출기가 돌려준 (요청에 실어 보낸) 찍은 때의 자세. 없으면 그 시각 TF
+    const auto then = view.seen.odom_from_base ? *view.seen.odom_from_base
+                                               : tf_buffer_.lookup_transform("odom", "base_link", view.frame.color.header.stamp, 0.05).transform;  // odom ← 그때 몸
     const auto now_from_odom = tf_buffer_.lookup_transform("base_link", "odom").transform;                              // 지금 몸 ← odom
     const auto now_from_then = srf::tfmath::compose(now_from_odom, then);
     const double dyaw = srf::tfmath::yaw_of(now_from_then.rotation);
     const double moved = std::hypot(now_from_then.translation.x, now_from_then.translation.y);
-    if (moved < 1e-4 && std::abs(dyaw) < 1e-4) return;
+    if (moved < 1e-4 && std::abs(dyaw) < 1e-4) return false;
     view.frame.base_from_camera = srf::tfmath::compose(now_from_then, view.frame.base_from_camera);
     if (view.frame.base_from_depth) view.frame.base_from_depth = srf::tfmath::compose(now_from_then, *view.frame.base_from_depth);
     for (auto& d : view.seen.objects) {
@@ -2947,7 +2958,18 @@ void Recycler::to_now(Look& view) {
     if (moved > 0.02 || std::abs(dyaw) > 2.0 * kDeg) {
       logger().info("Recycler: [look] 검출 동안 몸이 %.2f m · %.0f° 움직였다 → 지금 몸 기준으로 옮긴다", moved, dyaw / kDeg);
     }
+    // 폐루프: 찍은 때와 결과 받은 때가 많이 어긋났다 (회전 중) 면 그 검출은 기억하지 않는다 — 옮겨도 시각·자세 오차가 남아 사방에 마커가 찍힌다
+    return moved > kStaleMove || std::abs(dyaw) > kStaleYaw;
   } catch (const std::exception&) {  // 그 시각 TF 가 없다 (버퍼 밖): 그대로 (지금 몸 = 그때 몸으로 본다)
+    return true;  // 언제 찍힌 건지 모르니 기억하지 않는다
+  }
+}
+
+std::optional<srf::msgs::Transform> Recycler::odom_from_base_at(double stamp) const {
+  try {
+    return tf_buffer_.lookup_transform("odom", "base_link", stamp, 0.05).transform;
+  } catch (const std::exception&) {
+    return std::nullopt;  // 그 시각 TF 가 없다: 실어 보내지 않고, 받은 뒤에도 기억하지 않는다 (to_now)
   }
 }
 

@@ -73,13 +73,31 @@ srf::msgs::Vector3 ray_point(const Frame& frame, const Pinhole& p, double u, dou
 
 }  // namespace
 
-std::string detect_request(const srf::msgs::Image& image) {
-  srf::Json body = srf::Json::object();
-  body["image_b64"] = srf::base64::encode(image.data);
-  body["encoding"] = image.encoding;
-  body["width"] = static_cast<std::int64_t>(image.width);
-  body["height"] = static_cast<std::int64_t>(image.height);
-  return body.dump();
+DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<srf::msgs::Transform>& odom_from_base) {
+  srf::Json info = srf::Json::object();
+  info["encoding"] = image.encoding;
+  info["width"] = static_cast<std::int64_t>(image.width);
+  info["height"] = static_cast<std::int64_t>(image.height);
+  if (odom_from_base) {
+    srf::Json meta = srf::Json::object();
+    meta["stamp"] = image.header.stamp;
+    meta["x"] = odom_from_base->translation.x;
+    meta["y"] = odom_from_base->translation.y;
+    meta["z"] = odom_from_base->translation.z;
+    meta["qx"] = odom_from_base->rotation.x;
+    meta["qy"] = odom_from_base->rotation.y;
+    meta["qz"] = odom_from_base->rotation.z;
+    meta["qw"] = odom_from_base->rotation.w;
+    info["meta"] = meta;
+  }
+  const std::string boundary = "srfdetect7f3a9c";
+  DetectRequest request;
+  request.content_type = "multipart/form-data; boundary=" + boundary;
+  request.body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"info\"\r\nContent-Type: application/json\r\n\r\n" + info.dump() +
+                 "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"image\"\r\nContent-Type: application/octet-stream\r\n\r\n";
+  request.body.append(reinterpret_cast<const char*>(image.data.data()), image.data.size());
+  request.body += "\r\n--" + boundary + "--\r\n";
+  return request;
 }
 
 std::optional<Seen> parse_detect_reply(const std::string& body, std::string& error) {
@@ -94,6 +112,14 @@ std::optional<Seen> parse_detect_reply(const std::string& body, std::string& err
     return std::nullopt;
   }
   Seen seen;
+  if (r["meta"].is_object()) {
+    const srf::Json& m = r["meta"];
+    srf::msgs::Transform t;
+    t.translation = {m["x"].as_double(), m["y"].as_double(), m["z"].as_double()};
+    t.rotation = {m["qx"].as_double(), m["qy"].as_double(), m["qz"].as_double(), m["qw"].as_double(1.0)};
+    seen.odom_from_base = t;
+    seen.stamp = m["stamp"].as_double();
+  }
   for (const auto& o : r["objects"].as_array()) {
     Detection d;
     d.category = o["category"].as_string();
@@ -119,7 +145,7 @@ std::optional<Seen> parse_detect_reply(const std::string& body, std::string& err
 
 std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera,
                                        const srf::msgs::Transform& base_from_optical, const std::array<int, 4>& box,
-                                       double floor_z, double radius, FindStats* stats, double top_z) {
+                                       double floor_z, double radius, FindStats* stats, double top_z, double max_height) {
   FindStats local;
   FindStats& st = stats != nullptr ? *stats : local;
   const int w = camera.width, h = camera.height;
@@ -132,7 +158,8 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
   if (x1 - x0 < 3 || y1 - y0 < 3) return std::nullopt;
   const int cw = x1 - x0, ch = y1 - y0;
   st.window_pixels = cw * ch;
-  constexpr double kMinHeight = 0.015, kMaxHeight = 0.25;  // 바닥 위 1.5~25 cm: 물품 (더 높은 것은 팔·사람·벽)
+  constexpr double kMinHeight = 0.015;  // 바닥 위 1.5 cm 부터 (바닥 잡음 빼기) ~ max_height: 물품 25 cm (더 높은 것은 팔·사람·벽). 회수통·박스는 부른 쪽이 키운다
+  const double kMaxHeight = max_height;
   std::vector<srf::msgs::Vector3> point(static_cast<std::size_t>(cw) * static_cast<std::size_t>(ch));
   std::vector<char> solid(point.size(), 0);
   for (int y = y0; y < y1; ++y) {
@@ -267,7 +294,7 @@ std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::a
   return shape->center;
 }
 
-std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius) {
+std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius, double max_height) {
   const auto p = pinhole(frame);
   if (!p) return std::nullopt;
   // 1) 깊이에서 bbox 가 가리키는 덩어리 (bbox 는 어느 덩어리인지 고르는 데만)
@@ -294,7 +321,7 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
   dc.width = p->dw;
   dc.height = p->dh;
   if (const auto found = find_object(mm, dc, frame.base_from_depth.value_or(frame.base_from_camera), box, kFloorZ, radius, nullptr,
-                                     frame.gripper_z - 0.035))  // 손가락 끝은 그리퍼 끝(TCP) 보다 3 cm 쯤 아래까지
+                                     frame.gripper_z - 0.035, max_height))  // 손가락 끝은 그리퍼 끝(TCP) 보다 3 cm 쯤 아래까지
     return found;
   // 2) bbox 가운데 60 % 의 가까운 면(20 백분위) → 시선 방향으로 반지름만큼 안쪽
   const auto depths = depths_in(frame, *p, bbox, 0.2);

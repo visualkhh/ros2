@@ -17,8 +17,10 @@ sys.path.append(str(ROOT / "ml" / "common"))
 import devices  # noqa: E402  (ml/common/devices.py: cuda → gpu → cpu 폴백)
 
 
-def image_from(payload):
-    raw = base64.b64decode(payload["image_b64"])
+def image_from(payload, raw=None):
+    """payload: encoding·width·height (+ image_b64). raw: 이미 바이트면 base64 를 풀지 않는다 (multipart)"""
+    if raw is None:
+        raw = base64.b64decode(payload["image_b64"])
     encoding = str(payload.get("encoding", "jpeg")).lower()
     if encoding in ("jpeg", "jpg", "png"):
         return Image.open(io.BytesIO(raw)).convert("RGB")
