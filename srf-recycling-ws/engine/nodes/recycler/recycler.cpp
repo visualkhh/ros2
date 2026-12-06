@@ -1312,8 +1312,15 @@ std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
       }
       if (!turn_safely(step, error)) {
         if (stopping()) return std::nullopt;
+        // 이 자리에서 못 돌면 반대쪽·작게 돌아 본다 (한 장만 보고 다음 자리로 가다 다 둘러봤다고 끝났다)
+        logger().info("Recycler: [bin_search] 돌기 실패 (%s) → 반대쪽·작게", error.c_str());
+        std::string again;
+        if (!turn_safely(-step, again) && !turn_safely(step / 2.0, again) && !turn_safely(-step / 2.0, again)) {
+          logger().info("Recycler: [bin_search] 여기서는 돌 수 없다 (%s) → 다른 자리로", again.c_str());
+          error.clear();
+          break;
+        }
         error.clear();
-        break;
       }
     }
     if (const auto known = known_bins_.find(kind_); known != known_bins_.end() && confirmed_bins_.count(kind_)) {
@@ -2886,7 +2893,9 @@ bool Recycler::move_pose(const Vector3& tcp, const std::vector<double>& pitches_
   for (std::size_t k = 0; k < extra.size() && k < 4; ++k) order.push_back(extra[k]);  // 더 해 볼 것은 4개까지 (MoveIt 계획이 느리다)
   if (order.empty()) order = pitches_deg;  // 기구학으로는 어디도 안 닿는다 — 그래도 MoveIt 에 한 번 (모델 차이)
   std::string last;
-  for (const double pitch : order) {
+  std::vector<double> hinted;  // MoveIt 이 알려 준 손목 각도 (아래에서 채운다)
+  for (std::size_t k = 0; k < order.size() + hinted.size(); ++k) {
+    const double pitch = k < order.size() ? order[k] : hinted[k - order.size()];
     srf::msgs::moveit::MoveGroupGoal request;
     request.target_pose.header.frame_id = "base_link";
     request.target_pose.pose.position = srf::msgs::Point{tcp.x, tcp.y, tcp.z};
@@ -2928,6 +2937,23 @@ bool Recycler::move_pose(const Vector3& tcp, const std::vector<double>& pitches_
     const auto* r = std::any_cast<srf::msgs::moveit::MoveGroupResult>(&result.result);
     if (result.status == srf::GoalStatus::Succeeded && r != nullptr && r->error_code == srf::msgs::moveit::MoveGroupResult::NONE) return true;
     last = r != nullptr ? r->error_msg : std::string("MoveIt 실패");
+    // MoveIt IK 가 "Pitch 48° 또는 -50°로 조정하면 가능" 처럼 알려 주면 그 각도들을 다음에 해 본다 (한 번씩)
+    if (const auto at = last.find("Pitch "); at != std::string::npos) {
+      const char* p = last.c_str() + at + 6;
+      while (*p != '\0' && hinted.size() < 2) {
+        char* end = nullptr;
+        const double hint = std::strtod(p, &end);
+        if (end == p) {
+          ++p;
+          continue;
+        }
+        p = end;
+        if (std::find(order.begin(), order.end(), hint) == order.end() && std::find(hinted.begin(), hinted.end(), hint) == hinted.end()) {
+          hinted.push_back(hint);
+          logger().info("Recycler: [arm] MoveIt 이 손목 %.0f° 를 알려 줬다 → 해 본다", hint);
+        }
+      }
+    }
     // 계획 단계 실패(IK)면 다른 pitch 로. 실행 중 실패(컨트롤러)면 그만둔다
     if (r != nullptr && r->error_code == srf::msgs::moveit::MoveGroupResult::CONTROLLER_FAILED) break;
   }
