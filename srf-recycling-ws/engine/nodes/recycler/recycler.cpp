@@ -67,6 +67,7 @@ constexpr double kCorridor = 0.16;    // 로봇이 지나갈 폭의 절반 (몸 
 constexpr double kArmMargin = 0.06;   // 라이다 점이 팔 링크 선분에서 이 안이면 자기 팔이다
 constexpr double kItemMaxSize = 0.25;   // 물품 실제 크기 위 끝 (m) — 넘으면 박스를 잘못 본 것
 constexpr double kBodyFront = 0.069;    // 몸 앞 끝 (base_link x)
+constexpr double kDeckTop = 0.094;      // 로봇 상판 윗면 높이 (몸 상자 0.094)
 constexpr double kDeckMinZ = 0.08;      // 이보다 높으면 로봇 상판 위 (몸 상자 윗면 0.094)
 constexpr double kBodyHalfWidth = 0.133;
 constexpr double kBodyRear = -0.197;    // 몸 뒤 끝 (base_link x) — 바퀴 축 뒤로 길다
@@ -738,8 +739,10 @@ std::optional<Detection> Recycler::choose(const std::string& what, const Look& v
       reject("물품치고 너무 크다 (박스를 잘못 본 것)");
       continue;
     }
-    if (on_body(*d.base) && d.base->z < kDeckMinZ) {  // 몸 둘레 바닥 높이 = 자기 몸을 잘못 본 것. 상판 높이면 떨어진 물체 → 상판에서 집는다
-      reject("로봇 몸 (바닥 높이)");
+    // 몸 네모 안 (몸 앞 끝 0.069 보다 뒤) 의 재활용품은 바닥에 있을 수 없다 → 상판 위. 깊이로 잰 높이가 낮게 나와도 (상판 종이팩을 6 cm 로 쟀다)
+    //   "로봇 몸" 으로 빼지 않는다 (검출기에는 로봇 몸 종류가 없다 — 그리퍼만 따로 뺀다). 몸 앞 띠 (0.069~0.09) 의 낮은 것만 바닥 물체
+    if (on_body(*d.base) && d.base->x >= kBodyFront && d.base->z < kDeckMinZ) {
+      reject("몸 바로 앞 바닥 (팔이 닿게 물러나야 한다)");
       continue;
     }
     if (on_body(*d.base) && !arm_reaches_any(*d.base)) {  // 몸 뒤 바닥 물체를 깊이가 섞여 상판 높이로 잘못 보기도 했다 — 팔이 안 닿으면 상판 물체로 집지 않는다
@@ -1570,6 +1573,12 @@ std::optional<Recycler::Look> Recycler::look(std::string& error) {
         }
       }
     }
+    // 멀리 (0.8 m 넘게) 있는데 깊이 높이가 위 끝 (≥9 cm) 이면 뒤 벽·회수통 깊이가 섞인 것 — 그 높이로 낸 자리는 1 m 넘게 어긋났다.
+    //   바닥 물품이면 상자 아래 끝 = 앞쪽 바닥 닿는 곳 → 바닥에 투영한 자리 (반지름쯤 어긋남) 를 쓴다
+    if (d.base && d.category != "bin" && d.category != "obstacle" && d.category != "tag" && d.base->z >= 0.09 &&
+        std::hypot(d.base->x - camera.x, d.base->y - camera.y) > 0.8 && d.bbox[3] < 990.0) {
+      if (const auto floor = recycler::floor_point(out.frame, d.cx(), d.bbox[3], 0.0)) d.base = Vector3{floor->x, floor->y, kLyingAxisZ};
+    }
     if (d.base) {
       const double distance = std::hypot(d.base->x - camera.x, d.base->y - camera.y, d.base->z - camera.z);
       d.size = recycler::metric_size(out.frame, d.bbox, distance);
@@ -2231,7 +2240,7 @@ bool Recycler::align_item(Detection& target, Look& view, Vector3& where, std::st
 bool Recycler::pick_from_deck(const Detection& target, const Vector3& where, std::string& error) {
   set_phase("pick", "로봇 상판에 떨어진 " + target.label + " → 그 자리에서 집는다 " + xyz(where));
   logger().info("Recycler: [deck] 상판 물체 %s/%s %s", target.category.c_str(), target.label.c_str(), xyz(where).c_str());
-  const Vector3 grasp{where.x, where.y, std::max(where.z, kDeckMinZ + 0.015)};
+  const Vector3 grasp{where.x, where.y, std::max(where.z, kDeckTop + 0.02)};  // 상판 윗면 (0.094) + 2 cm — 깊이 높이가 낮게 나와도 상판을 치지 않게
   const std::vector<double> pitches{88.0, 80.0, 70.0, 60.0, 50.0, 40.0};
   if (!grip(kGripOpen, error)) return false;
   if (!move_pose({grasp.x, grasp.y, grasp.z + 0.07}, pitches, kGripOpen, error)) return false;
