@@ -90,7 +90,8 @@ class Recycler final : public srf::Node {
   bool pick_item(const recycler::Detection& target, const Look& view, const srf::msgs::Vector3& where, std::string& error);
   bool verify_pick(const srf::msgs::Vector3& where, std::string& error);
   bool deliver(std::string& error);  // 회수통 찾기 → 접근 → 태그 → 넣기
-  bool creep_to(double stop_x, double& front);  // 앞 라이다 점이 stop_x 가 될 때까지 천천히 붙는다
+  bool creep_to(double stop_x, double& front);
+  bool shift_for_grasp(double meters, const srf::msgs::Vector3& target);  // 집기 자리 맞추기: 벽 4 cm 앞까지 붙을 수 있다  // 앞 라이다 점이 stop_x 가 될 때까지 천천히 붙는다
   bool still_holding(std::string& error);        // 쥔 물체가 빠졌으면 false (dropped_)
   bool arm_reaches(const srf::msgs::Vector3& tcp, double pitch, double footprint_z) const;  // 기구학으로 닿나 (기계 관절 범위)
   bool arm_reaches_any(const srf::msgs::Vector3& tcp) const;  // 어떤 pitch 로든 (내려가기 전 자리까지) 닿나

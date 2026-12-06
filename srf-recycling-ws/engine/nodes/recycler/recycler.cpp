@@ -101,7 +101,7 @@ constexpr int kMaxNudges = 2;           // 정렬: 팔로 끝을 밀어 돌려 �
 constexpr double kAxisStandoff = 0.40;  // 축 위로 돌아가 설 때 물체 가운데에서 (m) — 몸이 돌아도 물체에 닿지 않게
 constexpr double kElongated = 1.6;     // 발자국 긴 축/짧은 축 이 이상이면 누운 것 (방향이 맞아야 집힌다)
 constexpr double kJawOpening = 0.065;  // 그리퍼 손가락이 벌어지는 폭 (최대 70 mm, 여유를 뺐다)
-constexpr int kMaxAttempts = 3;         // 한 물체를 다시 집어 보는 횟수
+constexpr int kMaxAttempts = 4;         // 한 물체를 다시 집어 보는 횟수
 constexpr double kStandingTop = 0.08;     // 윗면이 이보다 높으면 서 있는 물체 (누운 것은 지름·두께 ~5 cm)
 constexpr double kGraspBelowTop = 0.04; // 서 있는 물체는 윗면에서 이만큼 아래를 쥔다
 constexpr double kVlaAgree = 0.03;      // VLA 제안 손끝이 계산한 집기 자리와 이 안이면 쓴다
@@ -2014,6 +2014,36 @@ bool Recycler::safe_twist(srf::msgs::Twist& twist, const std::optional<Vector3>&
   return true;
 }
 
+// 집기 자리 맞추기: 몸을 meters 만큼 (앞 + / 뒤 −) 천천히. 앞으로 갈 때는 몸 앞 끝과 앞 라이다 점 (대상 물체 둘레는 뺀다) 이 4 cm 가 될 때까지만
+//   — move_base 는 앞 0.24 m 에서 서서 벽에 붙은 물체 쪽으로는 거의 못 갔다
+bool Recycler::shift_for_grasp(double meters, const Vector3& target) {
+  const auto start = to_odom({0.0, 0.0, 0.0});
+  if (!start) return false;
+  for (int k = 0; k < 200 && !stopping(); ++k) {
+    const auto here = to_odom({0.0, 0.0, 0.0});
+    if (!here) break;
+    if (std::hypot(here->x - start->x, here->y - start->y) >= std::abs(meters) - 0.003) break;
+    if (meters > 0.0) {
+      const double front = front_clearance(target, kTargetMargin);  // 라이다 좌표 x (몸 앞 끝은 kBodyFront - 라이다 x)
+      double lidar_x = -0.024;
+      try {
+        lidar_x = tf_buffer_.lookup_transform("base_link", "base_scan").transform.translation.x;
+      } catch (const std::exception&) {
+      }
+      if (front + lidar_x - kBodyFront < 0.04) break;
+    } else if (rear_clearance() < kRearStop) {
+      break;
+    }
+    srf::msgs::Twist step;
+    step.linear.x = meters > 0.0 ? 0.03 : -0.03;
+    publish<srf::msgs::Twist>("cmd_vel_recycle", step);
+    if (!wait(0.05)) break;
+  }
+  stop_base();
+  const auto end = to_odom({0.0, 0.0, 0.0});
+  return end && std::hypot(end->x - start->x, end->y - start->y) > 0.005;
+}
+
 bool Recycler::creep_to(double stop_x, double& front) {
   for (int k = 0; k < 80; ++k) {
     (void)front_clearance();
@@ -2295,7 +2325,8 @@ std::optional<Recycler::PiSeen> Recycler::refine_with_pi(const Detection& target
     const double f = (view->frame.color.width * 0.5) / std::tan(view->frame.model.color_hfov_deg * kDeg / 2.0);
     const std::array<double, 2> size{(d.bbox[2] - d.bbox[0]) / 1000.0 * view->frame.color.width * range / f,
                                      (d.bbox[3] - d.bbox[1]) / 1000.0 * view->frame.color.height * range / f};
-    const double radius = std::clamp(size[0] / 2.0, 0.015, 0.04);
+    // 가운데 = 앞쪽 닿는 곳 + 종류별 실제 반지름 (상자 폭의 반은 그리퍼·옆 물체가 섞여 2~3 cm 더 밀었다 — 선 페트 빈손 8번)
+    const double radius = target.category == "can" ? 0.026 : target.category == "pet" ? 0.027 : 0.022;
     const Vector3 center{d.base->x + radius * (d.base->x - camera.x) / range, d.base->y + radius * (d.base->y - camera.y) / range, where.z};
     const double gap = std::hypot(center.x - where.x, center.y - where.y);
     if (gap < best_gap) {
@@ -2441,7 +2472,9 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   //   누운 종이팩을 "윗면 16 cm 로 서 있다" 로 보고 12 cm 허공을 쥐었다. Pi 가 못 보면 손목 깊이로 잰 윗면 (중심 높이의 두 배)
   const auto pi = refine_with_pi(target, where);
   double top = 2.0 * where.z;
-  if (pi && (pi->height > kStandingTop || !pi->top_cut)) top = pi->top_cut ? std::max(top, pi->height) : pi->height;
+  // Pi 높이는 손목이 "서 있다" 할 때만 고친다 (벽·회수통 앞 깊이 섞임): Pi 가 확실히 낮게 (6 cm 아래, 위 안 잘림) 보면 누운 것.
+  //   손목이 "누웠다" 하면 그대로 — 쥘 때 그리퍼가 물체 바로 위라 Pi 상자가 그리퍼까지 담아 누운 페트를 10 cm 로 봤다
+  if (pi && top > kStandingTop && !pi->top_cut && pi->height < 0.06) top = pi->height;
   const bool standing = top > kStandingTop;
   if (pi) {
     logger().info("Recycler: [pi] %s 높이: 손목 깊이 윗면 %.0f cm · Pi 옆에서 %.0f cm%s → %s", target.category.c_str(), 200.0 * where.z, pi->height * 100.0,
@@ -2496,10 +2529,12 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
     } else {
       // 3번째부터: 몸을 3 cm 움직여 (멀면 붙고, 가까우면 물러나) 다른 자리·다른 자세에서
       std::rotate(pitches.begin(), pitches.begin() + static_cast<std::ptrdiff_t>(jitter(0.0, 3.0)), pitches.end());
-      const double step = grasp.x > 0.17 ? 0.03 : -0.03;
-      std::string ignore;
-      if (move_base(step, 0.0, true, ignore)) grasp.x -= step;
-      how = std::string("몸을 ") + (step > 0 ? "앞으로" : "뒤로") + " 3 cm";
+      const double step = grasp.x > 0.17 ? 0.05 : -0.05;
+      const auto odom = to_odom(grasp);
+      if (odom && shift_for_grasp(step, grasp)) {
+        if (const auto again = to_base(*odom)) grasp = Vector3{again->x, again->y, grasp.z};
+      }
+      how = std::string("몸을 ") + (step > 0 ? "앞으로" : "뒤로") + " 5 cm";
     }
     set_phase("pick", "다시 (" + std::to_string(attempt_) + "번째): " + how + " · 잡는 자리 " + fixed(along * 100, 1) + "," + fixed(across * 100, 1) +
                           " cm 옮김 · 팔 " + fixed(pitches.front(), 0) + "° 먼저");
@@ -2513,12 +2548,12 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
     }
     (void)footprint_z;
     const auto any_pitch = [&](const Vector3& p) { return arm_reaches_any(p); };
-    for (int k = 0; k < 3 && !any_pitch(grasp); ++k) {
-      const double step = grasp.x > 0.18 ? 0.03 : -0.03;  // 멀면 다가가고, 너무 가까우면 물러난다
+    for (int k = 0; k < 4 && !any_pitch(grasp); ++k) {
+      const double step = grasp.x > 0.18 ? 0.05 : -0.05;  // 멀면 다가가고, 너무 가까우면 물러난다 (5 cm 씩 4번까지)
       logger().info("Recycler: [pick] 팔이 %s 에 안 닿는다 → 몸을 %+.0f cm", xyz(grasp).c_str(), step * 100.0);
-      std::string ignore;
-      if (!move_base(step, 0.0, true, ignore)) break;
-      grasp.x -= step;
+      const auto odom = to_odom(grasp);
+      if (!odom || !shift_for_grasp(step, grasp)) break;
+      if (const auto again = to_base(*odom)) grasp = Vector3{again->x, again->y, grasp.z};  // 실제로 간 만큼
     }
   }
   if (!grip(kGripOpen, error)) return false;
