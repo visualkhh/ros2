@@ -2387,6 +2387,44 @@ std::optional<Vector3> Recycler::vla_suggest(const Detection& target, const Vect
   return Vector3{reach * std::cos(q1) - 0.080, reach * std::sin(q1), height + 0.1775 + footprint_z};
 }
 
+// 그리퍼 끝이 물체 잡을 높이보다 얼마나 위인가 (m, 양수 = 위): Pi 영상에 그리퍼 끝 (end_effector_link, TF) 을 비추고,
+//   같은 종류 검출 (집을 자리 둘레) 상자의 목표 줄 (누움: 세로 가운데 · 서 있음: 위에서 30 %) 과의 화면 차이를 거리로 미터로 바꾼다
+std::optional<double> Recycler::grasp_height_error(const Detection& target, const Vector3& grasp, bool standing) {
+  std::string error;
+  auto view = look_pi(error);
+  if (!view) return std::nullopt;
+  srf::msgs::Vector3 tip;
+  try {
+    tip = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation;
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+  const auto tip_px = recycler::project(view->frame, tip);
+  const auto spot_px = recycler::project(view->frame, Vector3{grasp.x, grasp.y, 0.0});
+  if (!tip_px || !spot_px) return std::nullopt;
+  std::optional<Detection> best;
+  double best_gap = kImageGate * 1.5;
+  for (const auto& d : view->seen.objects) {
+    if (d.category != target.category) continue;
+    const double gap = std::abs(d.cx() - (*spot_px)[0]);
+    if (gap < best_gap) {
+      best_gap = gap;
+      best = d;
+    }
+  }
+  if (!best) return std::nullopt;
+  const double want_v = standing ? best->bbox[1] + 0.3 * (best->bbox[3] - best->bbox[1]) : 0.5 * (best->bbox[1] + best->bbox[3]);
+  const double dv = want_v - (*tip_px)[1];  // 양수 = 끝이 화면에서 위 (실제로 높다)
+  const auto camera = view->frame.base_from_camera.translation;
+  const double range = std::hypot(tip.x - camera.x, tip.y - camera.y);
+  const double height_px = view->frame.color.height;
+  const double f = (view->frame.color.width * 0.5) / std::tan(view->frame.model.color_hfov_deg * kDeg / 2.0);
+  const double dz = dv / 1000.0 * height_px / f * range;
+  publish_seen(*view, best);
+  logger().info("Recycler: [pi] 그리퍼 끝 화면 %.0f · 물체 목표 줄 %.0f (상자 %.0f~%.0f) → 높이 차이 %.1f cm", (*tip_px)[1], want_v, best->bbox[1], best->bbox[3], dz * 100.0);
+  return dz;
+}
+
 bool Recycler::pick_item(const Detection& target, const Look& view, const Vector3& where, std::string& error) {
   set_phase("pick", "집기 " + xyz(where) + " " + map_text(where));
   (void)view;
@@ -2479,6 +2517,17 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   if (!grip(kGripOpen, error)) return false;
   if (!move_pose({grasp.x, grasp.y, grasp.z + 0.06}, pitches, kGripOpen, error)) return false;
   if (!move_pose(grasp, pitches, kGripOpen, error, 0.5)) return false;
+  // 닫기 전 마지막 확인 (Pi 옆모습): 그리퍼 끝 (TF) 을 Pi 영상에 비춰 물체 상자와 높이를 맞춘다 — 끝이 물체보다 위면 그만큼 더 내려간다
+  //   (누운 것은 상자 세로 가운데, 서 있는 것은 위에서 30 %). 허공에서 닫던 헛손질을 막는다
+  for (int k = 0; k < 2; ++k) {
+    const auto dz = grasp_height_error(target, grasp, standing);
+    if (!dz || *dz < 0.008) break;
+    const double lowered = std::max(0.02, grasp.z - *dz);
+    logger().info("Recycler: [pi] 그리퍼 끝이 물체보다 %.1f cm 위 → %.3f → %.3f m 로 내린다", *dz * 100.0, grasp.z, lowered);
+    if (lowered >= grasp.z - 0.002) break;
+    grasp.z = lowered;
+    if (!move_pose(grasp, pitches, kGripOpen, error, 0.5)) return false;
+  }
   if (!grip(kGripClosed, error) || !wait(0.3)) return false;
   // 든다: 곧게 8 cm (손목 각도는 닿는 아무것이나 — 같은 각도로는 높이 못 든다) → 찾기 자세 (천천히)
   std::vector<double> lift = pitches;

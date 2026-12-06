@@ -102,6 +102,7 @@ class Recycler final : public srf::Node {
     bool top_cut = false;       // 화면 위로 잘렸다 (실제는 더 높다)
   };
   std::optional<PiSeen> refine_with_pi(const recycler::Detection& target, const srf::msgs::Vector3& where);  // Pi 로 바닥 물체 가운데·높이
+  std::optional<double> grasp_height_error(const recycler::Detection& target, const srf::msgs::Vector3& grasp, bool standing);  // Pi: 그리퍼 끝이 물체보다 얼마나 위 (m)
   bool pick_from_deck(const recycler::Detection& target, const srf::msgs::Vector3& where, std::string& error);  // 상판에 떨어진 것
   double rear_clearance() const;  // 몸 뒤 끝에서 바로 뒤 라이다 점까지
   bool would_hit(const srf::msgs::Twist& twist, double dt, const std::optional<srf::msgs::Vector3>& target, double margin) const;  // 움직일 몸에 라이다 점이 드나
