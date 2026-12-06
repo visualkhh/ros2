@@ -91,6 +91,7 @@ class Recycler final : public srf::Node {
   bool deliver(std::string& error);  // 회수통 찾기 → 접근 → 태그 → 넣기
   bool creep_to(double stop_x, double& front);
   bool still_holding(std::string& error);
+  bool arm_reaches(const srf::msgs::Vector3& tcp, double pitch, double footprint_z) const;  // 기구학으로 닿나 (기계 관절 범위)
   // VLA (tools/vla_server.py /act): 지금 관측 → 첫 행동의 팔 관절 → 정기구학 손끝 (base_link). 서버가 없거나 답이 이상하면 nullopt
   std::optional<srf::msgs::Vector3> vla_suggest(const recycler::Detection& target, const srf::msgs::Vector3& where);
   std::optional<srf::msgs::Vector3> refine_with_pi(const recycler::Detection& target, const srf::msgs::Vector3& where);  // Pi 로 바닥 물체 가운데

@@ -2370,6 +2370,27 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
     set_phase("pick", "다시 (" + std::to_string(attempt_) + "번째): 잡는 자리 " + fixed(along * 100, 1) + "," + fixed(across * 100, 1) +
                           " cm 옮김 · 팔 " + fixed(pitches.front(), 0) + "° 먼저");
   }
+  // 어떤 pitch 로도 팔이 안 닿으면 (관절 3 기계 한계 -54° 가 팔을 다 펴지 못하게 막는다) 몸을 3 cm 씩 붙이거나 물려 닿게 한다 (3번까지)
+  {
+    double footprint_z = 0.0;
+    try {
+      footprint_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
+    } catch (const std::exception&) {
+    }
+    const auto any_pitch = [&](const Vector3& p) {
+      for (double pitch = -60.0; pitch <= 90.0; pitch += 5.0) {
+        if (arm_reaches(p, pitch * kDeg, footprint_z) && arm_reaches({p.x, p.y, p.z + 0.06}, pitch * kDeg, footprint_z)) return true;
+      }
+      return false;
+    };
+    for (int k = 0; k < 3 && !any_pitch(grasp); ++k) {
+      const double step = grasp.x > 0.18 ? 0.03 : -0.03;  // 멀면 다가가고, 너무 가까우면 물러난다
+      logger().info("Recycler: [pick] 팔이 %s 에 안 닿는다 → 몸을 %+.0f cm", xyz(grasp).c_str(), step * 100.0);
+      std::string ignore;
+      if (!move_base(step, 0.0, true, ignore)) break;
+      grasp.x -= step;
+    }
+  }
   if (!grip(kGripOpen, error)) return false;
   if (!move_pose({grasp.x, grasp.y, grasp.z + 0.06}, pitches, kGripOpen, error)) return false;
   if (!move_pose(grasp, pitches, kGripOpen, error, 0.5)) return false;
@@ -2569,11 +2590,45 @@ bool Recycler::move_joints(const Joints& goal, double grip, std::string& error, 
   return true;
 }
 
+// OpenMANIPULATOR-X 기하로 손끝 (base_link) 을 그 pitch (아래로, rad) 로 둘 수 있나 — 링크 길이·기계 관절 범위 (simulator/robot/arm_ik.hpp 와 같다)
+bool Recycler::arm_reaches(const Vector3& tcp, double pitch, double footprint_z) const {
+  constexpr double kPiValue = 3.14159265358979323846;
+  const double X = std::hypot(tcp.y, tcp.x + 0.080), Z = tcp.z - footprint_z - 0.1775;  // joint2 기준 (joint1 축 base_footprint x -0.080)
+  const double a = std::hypot(0.024, 0.128), e0 = std::atan2(0.128, 0.024), b = 0.124, c = 0.126;
+  const double wx = X - c * std::cos(pitch), wz = Z + c * std::sin(pitch);
+  const double cosine = (wx * wx + wz * wz - a * a - b * b) / (2 * a * b);
+  if (std::abs(cosine) > 1.0) return false;
+  const double gamma = std::acos(cosine);
+  const double alpha = std::atan2(wz, wx) + std::atan2(b * std::sin(gamma), a + b * std::cos(gamma));
+  const double q2 = e0 - alpha, q3 = gamma - e0, q4 = pitch - q2 - q3;
+  return q2 >= -kPiValue * 0.57 && q2 <= kPiValue * 0.5 && q3 >= -kPiValue * 0.3 && q3 <= kPiValue * 0.44 && q4 >= -kPiValue * 0.57 &&
+         q4 <= kPiValue * 0.65;
+}
+
 bool Recycler::move_pose(const Vector3& tcp, const std::vector<double>& pitches_deg, double grip, std::string& error, double speed) {
   // 도구 방향(yaw)은 joint1 축에서 목표 쪽. pitch 는 닿는 것을 차례로 해 본다 (IK 가 못 풀면 다음).
   const double yaw = std::atan2(tcp.y, tcp.x + kArmYawX);
-  std::string last;
+  // 팔이 닿는 데까지 다 쓴다: 준 pitch 중 기구학으로 닿는 것 먼저, 그다음 -60~90° 중 닿는 각을 첫 pitch 에 가까운 차례로
+  //   (준 몇 각도만 해 보고 "IK 도달 불가" 로 그만뒀다 — IK 는 "Pitch 48° 로 하면 된다" 고 알려 주고 있었다)
+  std::vector<double> order;
+  double footprint_z = 0.0;
+  try {
+    footprint_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
+  } catch (const std::exception&) {
+  }
   for (const double pitch : pitches_deg) {
+    if (arm_reaches(tcp, pitch * kDeg, footprint_z)) order.push_back(pitch);
+  }
+  std::vector<double> extra;
+  for (double pitch = -60.0; pitch <= 90.0; pitch += 5.0) {
+    if (std::find(order.begin(), order.end(), pitch) == order.end() && arm_reaches(tcp, pitch * kDeg, footprint_z)) extra.push_back(pitch);
+  }
+  const double prefer = pitches_deg.empty() ? 60.0 : pitches_deg.front();
+  std::sort(extra.begin(), extra.end(), [&](double a, double b) { return std::abs(a - prefer) < std::abs(b - prefer); });
+  for (std::size_t k = 0; k < extra.size() && k < 4; ++k) order.push_back(extra[k]);  // 더 해 볼 것은 4개까지 (MoveIt 계획이 느리다)
+  if (order.empty()) order = pitches_deg;  // 기구학으로는 어디도 안 닿는다 — 그래도 MoveIt 에 한 번 (모델 차이)
+  std::string last;
+  for (const double pitch : order) {
     srf::msgs::moveit::MoveGroupGoal request;
     request.target_pose.header.frame_id = "base_link";
     request.target_pose.pose.position = srf::msgs::Point{tcp.x, tcp.y, tcp.z};
