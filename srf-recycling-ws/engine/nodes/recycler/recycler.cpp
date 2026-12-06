@@ -1708,6 +1708,18 @@ void Recycler::publish_seen(const Look& view, const std::optional<Detection>& lo
 }
 
 // 사방 라이다 최소 거리 (팔 링크 둘레 점은 뺀다) — 제자리에서 돌아도 되나
+// 라이다 점 (base_scan) 이 로봇 몸 네모 안인가 — 상판에 떨어진 물체가 라이다 높이에 걸려 늘 0.22 m 장애물로 보여 어디서도 돌지 못했다.
+//   몸 안의 점은 로봇 위에 있는 것이지 로봇이 부딪힐 것이 아니다
+bool Recycler::in_own_body(double x, double y) const {
+  double lidar_x = -0.024;
+  try {
+    lidar_x = tf_buffer_.lookup_transform("base_link", "base_scan").transform.translation.x;
+  } catch (const std::exception&) {
+  }
+  const double bx = x + lidar_x;  // base_link x
+  return bx > kBodyRear - 0.01 && bx < kBodyFront + 0.01 && std::abs(y) < kBodyHalfWidth + 0.01;
+}
+
 // 쥔 물체 자리 (그 프레임의 그리퍼 끝) — 쥐고 있을 때만. 쥔 물체는 그리퍼 아래로 늘어져 라이다 높이 (12.2 cm) 에 걸린다:
 //   라이다가 그것을 0.21 m 장애물로 봐 어디서도 돌지 못했다 → 라이다 판단에서 이 둘레 kHeldMargin 을 뺀다
 std::optional<Vector3> Recycler::held_at(const std::string& frame) const {
@@ -1739,7 +1751,7 @@ double Recycler::around_clearance() const {
     const double r = scan_.ranges[i];
     if (!std::isfinite(r) || r <= scan_.range_min) continue;
     const double x = r * std::cos(angle), y = r * std::sin(angle);
-    bool on_arm = held && std::hypot(x - held->x, y - held->y) < kHeldMargin;
+    bool on_arm = (held && std::hypot(x - held->x, y - held->y) < kHeldMargin) || in_own_body(x, y);
     for (const auto& a : arm) on_arm = on_arm || std::hypot(x - a.x, y - a.y) < kArmMargin;
     if (!on_arm && r < best) {
       best = r;
@@ -2071,6 +2083,7 @@ bool Recycler::would_hit(const srf::msgs::Twist& twist, double dt, const std::op
   const auto ignored = [&](double x, double y) {
     if (target && std::hypot(x - target->x, y - target->y) < margin) return true;
     if (held && std::hypot(x - held->x, y - held->y) < kHeldMargin) return true;
+    if (x > kBodyRear - 0.01 && x < kBodyFront + 0.01 && std::abs(y) < kBodyHalfWidth + 0.01) return true;  // 지금 몸 안 = 상판 위 물체
     for (std::size_t k = 0; k + 1 < arm.size(); ++k) {
       const double ax = arm[k].x, ay = arm[k].y, bx = arm[k + 1].x, by = arm[k + 1].y;
       const double len2 = (bx - ax) * (bx - ax) + (by - ay) * (by - ay);
@@ -2835,6 +2848,7 @@ double Recycler::front_clearance(const std::optional<Vector3>& target, double ma
   const auto near_arm = [&](double x, double y) {
     if (ignore && std::hypot(x - ignore->x, y - ignore->y) < margin) return true;
     if (held && std::hypot(x - held->x, y - held->y) < kHeldMargin) return true;
+    if (in_own_body(x, y)) return true;
     for (std::size_t k = 0; k + 1 < arm.size(); ++k) {
       const double ax = arm[k].x, ay = arm[k].y, bx = arm[k + 1].x, by = arm[k + 1].y;
       const double len2 = (bx - ax) * (bx - ax) + (by - ay) * (by - ay);

@@ -13,7 +13,11 @@ ScanObjectFilter::ScanObjectFilter(srf::Context& context, std::map<std::string, 
     : Node(context, "scan_object_filter", std::move(parameters)),
       scan_out_(declare_parameter<std::string>("scan_out", "scan_localcostmap")),
       map_frame_(declare_parameter<std::string>("map_frame", "map")),
-      clear_radius_(declare_parameter<double>("clear_radius", 0.15, [](double v) { return v > 0.0; })) {
+      clear_radius_(declare_parameter<double>("clear_radius", 0.15, [](double v) { return v > 0.0; })),
+      body_frame_(declare_parameter<std::string>("body_frame", "base_link")),
+      body_min_x_(declare_parameter<double>("body_min_x", -0.207)),
+      body_max_x_(declare_parameter<double>("body_max_x", 0.079)),
+      body_half_width_(declare_parameter<double>("body_half_width", 0.143)) {
   const std::string scan_in = declare_parameter<std::string>("scan_in", "scan").value();
   const std::string markers_topic = declare_parameter<std::string>("markers_topic", "recycle/memory").value();
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
@@ -56,11 +60,27 @@ srf::msgs::LaserScan ScanObjectFilter::filtered(const srf::msgs::LaserScan& scan
   return out;
 }
 
-void ScanObjectFilter::on_scan(const srf::msgs::LaserScan& scan) {
+void ScanObjectFilter::on_scan(const srf::msgs::LaserScan& in) {
   std::vector<Target> targets;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     targets = targets_;
+  }
+  // 몸 네모 안 점은 지운다 (Nav2 obstacle layer 의 footprint_clearing 과 같은 뜻): 상판에 떨어진 물체가 라이다 높이에 걸려
+  //   로컬 costmap 이 몸 안을 장애물로 보고 "제자리 회전에 몸이 벽에 닿는다" 로 움직이지 못했다
+  srf::msgs::LaserScan scan = in;
+  try {
+    const auto body = tf_buffer_.lookup_transform(body_frame_.value(), scan.header.frame_id).transform;
+    for (std::size_t i = 0; i < scan.ranges.size(); ++i) {
+      const double r = scan.ranges[i];
+      if (!std::isfinite(r) || r < scan.range_min || r > scan.range_max) continue;
+      const double a = scan.angle_min + static_cast<double>(i) * scan.angle_increment;
+      const auto p = srf::tfmath::apply(body, srf::msgs::Vector3{r * std::cos(a), r * std::sin(a), 0.0});
+      if (p.x > body_min_x_.value() && p.x < body_max_x_.value() && std::abs(p.y) < body_half_width_.value()) {
+        scan.ranges[i] = std::numeric_limits<float>::infinity();
+      }
+    }
+  } catch (const std::exception&) {
   }
   if (targets.empty()) {
     publish<srf::msgs::LaserScan>(scan_out_.value(), scan, srf::QOS_SENSOR_DATA);

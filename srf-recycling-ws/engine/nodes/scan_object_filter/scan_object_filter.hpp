@@ -21,7 +21,8 @@ namespace srf_recycling_ws {
 //   map TF 가 없으면 (SLAM 시작 직후) 지우지 않고 그대로 낸다 (안전한 쪽: 전부 장애물).
 // topic:   scan (구독) · recycle/memory (구독) · scan_localcostmap (발행)
 // param:   scan_in ("scan"), scan_out ("scan_localcostmap"), markers_topic ("recycle/memory"), map_frame ("map"),
-//          clear_radius (m, 0.15 — 마커에 radius 속성이 없을 때)
+//          clear_radius (m, 0.15 — 마커에 radius 속성이 없을 때),
+//          body_frame ("base_link"), body_min_x · body_max_x · body_half_width (몸 네모 안 점도 지운다 — 상판 위 물체)
 class ScanObjectFilter final : public srf::Node {
  public:
   struct Target {
@@ -42,6 +43,10 @@ class ScanObjectFilter final : public srf::Node {
   srf::Parameter<std::string> scan_out_;
   srf::Parameter<std::string> map_frame_;
   srf::Parameter<double> clear_radius_;
+  srf::Parameter<std::string> body_frame_;  // 몸 네모 안 점을 지운다 (Nav2 footprint_clearing 처럼) — 몸 네모 (body_frame 좌표, 실제 몸 + 1 cm)
+  srf::Parameter<double> body_min_x_;
+  srf::Parameter<double> body_max_x_;
+  srf::Parameter<double> body_half_width_;
   std::mutex mutex_;
   std::vector<Target> targets_;
   srf::Buffer tf_buffer_;

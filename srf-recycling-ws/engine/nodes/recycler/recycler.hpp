@@ -108,6 +108,7 @@ class Recycler final : public srf::Node {
   bool pick_from_deck(const recycler::Detection& target, const srf::msgs::Vector3& where, std::string& error);  // 상판에 떨어진 것
   double rear_clearance() const;
   std::optional<srf::msgs::Vector3> held_at(const std::string& frame) const;
+  bool in_own_body(double x, double y) const;  // 라이다 점 (base_scan) 이 로봇 몸 네모 안 (상판 위 물체)
   mutable srf::msgs::Vector3 around_point_;  // around_clearance 가 찾은 가장 가까운 점 (라이다 좌표, 로그용)  // 쥐고 있으면 그리퍼 끝 자리 (라이다 판단에서 뺀다)  // 몸 뒤 끝에서 바로 뒤 라이다 점까지
   bool would_hit(const srf::msgs::Twist& twist, double dt, const std::optional<srf::msgs::Vector3>& target, double margin) const;  // 움직일 몸에 라이다 점이 드나
   bool safe_twist(srf::msgs::Twist& twist, const std::optional<srf::msgs::Vector3>& target, double margin) const;  // 닿으면 돌기만→가기만→멈춤 (멈추면 true)
