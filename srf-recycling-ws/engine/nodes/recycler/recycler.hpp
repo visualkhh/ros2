@@ -135,7 +135,8 @@ class Recycler final : public srf::Node {
   bool move_base(double meters, double degrees, bool close_range, std::string& error, double turn_speed = 0.0);
   bool turn_safely(double degrees, std::string& error);  // 몸 둘레가 비었을 때만 (아니면 조금 물러나서) 돈다
   bool navigate_to(double x, double y, std::optional<double> yaw, std::string& error);
-  bool nav2_goal(double x, double y, std::optional<double> yaw, std::string& error);  // Nav2 한 번 (막혀 서면 nav_blocked_)
+  bool nav2_goal(double x, double y, std::optional<double> yaw, std::string& error);
+  void clear_path_to(double x, double y);  // 목표까지 곧은 길에 기억한 박스가 있으면 먼저 민다  // Nav2 한 번 (막혀 서면 nav_blocked_)
   bool nav_blocked_ = false;
   bool manual_arm(bool on);
   void command_arm(const Joints& q, double grip);
