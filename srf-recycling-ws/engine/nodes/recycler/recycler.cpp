@@ -2252,6 +2252,26 @@ bool Recycler::nudge_item(Detection& target, Look& view, Vector3& where, double 
 // 물체 긴 축 위로 돌아가 선다: 로봇 쪽 끝으로 축을 따라 물체 가운데에서 kAxisStandoff — 거기서 물체 쪽으로 돌면 팔 방향이 축과 나란하고,
 //   남은 거리는 lock on 접근이 보면서 다가간다. 팔을 접고 → 조금 물러나 → 그 자리로 돌고·가고 → 물체 쪽으로 돌고 고개를 숙인다 (오도메트리로).
 //   (가까이 (0.2 m) 서서 돌면 몸 모서리 (도는 반경 ~0.19 m) 가 물체를 쳤다)
+// 지도 (map 좌표) 에서 (x, y) 둘레 radius 가 다 비어 있나 (벽·모르는 곳 없음)
+bool Recycler::map_free(double x, double y, double radius) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!map_seen_) return true;  // 지도가 없으면 막지 않는다
+  const auto& map = map_;
+  const double res = map.info.resolution, ox = map.info.origin.position.x, oy = map.info.origin.position.y;
+  const int w = static_cast<int>(map.info.width), h = static_cast<int>(map.info.height);
+  const int cx = static_cast<int>((x - ox) / res), cy = static_cast<int>((y - oy) / res), reach = static_cast<int>(std::ceil(radius / res));
+  for (int dy = -reach; dy <= reach; ++dy) {
+    for (int dx = -reach; dx <= reach; ++dx) {
+      if (dx * dx + dy * dy > reach * reach) continue;
+      const int gx = cx + dx, gy = cy + dy;
+      if (gx < 0 || gy < 0 || gx >= w || gy >= h) return false;
+      const int v = map.data[static_cast<std::size_t>(gy * w + gx)];
+      if (v < 0 || v > 50) return false;
+    }
+  }
+  return true;
+}
+
 bool Recycler::reposition_along_axis(Detection& target, Vector3& where, double diff, std::string& error) {
   double ux = std::cos(target.axis_yaw), uy = std::sin(target.axis_yaw);
   if (ux * where.x + uy * where.y > 0.0) {  // u: 물체 가운데 → 로봇 쪽 끝
@@ -2272,10 +2292,24 @@ bool Recycler::reposition_along_axis(Detection& target, Vector3& where, double d
   try {
     const auto map_from_base = tf_buffer_.lookup_transform("map", "base_link").transform;
     const auto item_map = srf::tfmath::apply(map_from_base, where);
-    for (const double end : {1.0, -1.0}) {
-      const auto spot_map = srf::tfmath::apply(map_from_base, Vector3{where.x + end * ux * kAxisStandoff, where.y + end * uy * kAxisStandoff, 0.0});
+    // 후보: 축 위 (양 끝) → 축에서 옆으로 17 cm 비킨 비스듬한 자리 (벽을 따라 누운 물체: 축 위에 서면 몸이 벽에 들어간다.
+    //   축 0.30 m · 옆 0.17 m 면 팔이 축과 ~29° — 그리퍼가 쥘 수 있는 안). 지도에서 몸 (반경 0.16 m) 이 벽에 안 닿는 첫 자리
+    std::vector<std::pair<Vector3, std::string>> spots;
+    for (const double side : {0.0, 1.0, -1.0}) {
+      for (const double end : {1.0, -1.0}) {
+        const double along = side == 0.0 ? kAxisStandoff : 0.30, lateral = side * 0.17;
+        spots.emplace_back(Vector3{where.x + end * ux * along - uy * lateral, where.y + end * uy * along + ux * lateral, 0.0},
+                           std::string(end > 0 ? "가까운" : "먼") + " 끝" + (side == 0.0 ? "" : side > 0 ? " · 왼쪽으로 비킴" : " · 오른쪽으로 비킴"));
+      }
+    }
+    for (const auto& [spot_base, name] : spots) {
+      const auto spot_map = srf::tfmath::apply(map_from_base, spot_base);
+      if (!map_free(spot_map.x, spot_map.y, 0.16)) {
+        logger().info("Recycler: [align] 자리 %s 지도 (%.2f,%.2f) 는 벽에 닿는다 → 다음", name.c_str(), spot_map.x, spot_map.y);
+        continue;
+      }
       const double yaw = std::atan2(item_map.y - spot_map.y, item_map.x - spot_map.x);
-      logger().info("Recycler: [align] Nav2 축 위 자리 지도 (%.2f,%.2f) %.0f° (%s 끝)", spot_map.x, spot_map.y, yaw / kDeg, end > 0 ? "가까운" : "먼");
+      logger().info("Recycler: [align] Nav2 축 자리 지도 (%.2f,%.2f) %.0f° (%s)", spot_map.x, spot_map.y, yaw / kDeg, name.c_str());
       std::string nav_error;
       if (navigate_to(spot_map.x, spot_map.y, yaw, nav_error)) {
         placed = true;
