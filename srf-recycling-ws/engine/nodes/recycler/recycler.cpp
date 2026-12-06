@@ -742,6 +742,10 @@ std::optional<Detection> Recycler::choose(const std::string& what, const Look& v
       reject("로봇 몸 (바닥 높이)");
       continue;
     }
+    if (on_body(*d.base) && !arm_reaches_any(*d.base)) {  // 몸 뒤 바닥 물체를 깊이가 섞여 상판 높이로 잘못 보기도 했다 — 팔이 안 닿으면 상판 물체로 집지 않는다
+      reject("상판 뒤쪽 (팔이 안 닿는다)");
+      continue;
+    }
     const auto odom = to_odom(*d.base);
     if (!odom) {
       reject("odom TF 없음");
@@ -1361,6 +1365,20 @@ std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
 bool Recycler::approach_bin(Detection& bin, Look& view, Vector3& front, std::optional<int>& tag, std::string& error) {
   auto remembered = to_odom(*bin.base);
   int blind = 0, blocked = 0, detours = 0, pushes = 0;
+  std::map<std::string, int> labels;
+  if (!bin.label.empty()) ++labels[bin.label];
+  // 다가가는 동안 가장 많이 본 이름표로 (마지막 한 장이 아니라)
+  const auto majority = [&]() {
+    std::string best = bin.label;
+    int most = 0;
+    for (const auto& [label, count] : labels) {
+      if (count > most) {
+        most = count;
+        best = label;
+      }
+    }
+    return best;
+  };
   for (int step = 0; step < kServoMaxSteps; ++step) {
     if (stopping() || !still_holding(error)) return false;
     auto seen = look_pi(error);
@@ -1376,6 +1394,7 @@ bool Recycler::approach_bin(Detection& bin, Look& view, Vector3& front, std::opt
     publish_seen(view, next);
     if (next) {
       blind = 0;
+      ++labels[next->label];  // 걸음마다 본 이름표를 센다 — 가까우면 같은 통 이름표가 바뀌기도 한다 (can → paper 로 보고 맞는 통을 버렸다)
       bin = *next;
       front = *bin.base;
       remembered = to_odom(front);
@@ -1390,6 +1409,10 @@ bool Recycler::approach_bin(Detection& bin, Look& view, Vector3& front, std::opt
     set_phase("bin_approach", "회수통 앞면 " + xyz(front) + (tag ? " 태그 " + std::to_string(*tag) : ""));
     if (front.x <= kBinStop + 0.03 && std::abs(bearing) < 0.12) {
       stop_base();
+      if (!labels.empty() && majority() != bin.label) {
+        logger().info("Recycler: [bin] 이름표: 마지막 %s · 다가가며 가장 많이 %s → %s", bin.label.c_str(), majority().c_str(), majority().c_str());
+        bin.label = majority();
+      }
       return true;
     }
     srf::msgs::Twist twist;
