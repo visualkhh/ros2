@@ -56,6 +56,7 @@ class RealSenseSensor;
 class PiCameraSensor;
 class RobotStatus;
 class Recycler;
+class ScanObjectFilter;
 
 struct EngineOptions {
   std::string urdf_path;
@@ -160,6 +161,7 @@ class Engine {
   std::unique_ptr<RobotStatus> status_;
   std::unique_ptr<srf::nodes::ResourceMonitor> resource_monitor_;
   std::unique_ptr<Recycler> recycler_;
+  std::unique_ptr<ScanObjectFilter> scan_object_filter_;
   std::unique_ptr<srf::sensor::SensorManager> sensors_;
   std::unique_ptr<srf::control::ControlManager> controls_;
   std::unique_ptr<srf::control::ControllerManager> controller_manager_;

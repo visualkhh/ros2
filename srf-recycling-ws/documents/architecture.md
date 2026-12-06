@@ -64,7 +64,7 @@ flowchart TB
   MS["MapServer → map"]
   subgraph NAV["Nav2 (srf)"]
     GC["global_costmap<br/>(지도 벽 · footprint)"]
-    LC["local_costmap<br/>(라이다 · footprint)"]
+    LC["local_costmap<br/>(scan_localcostmap · footprint)"]
     PS["PlannerServer"]
     CS["ControllerServer (RPP)"]
     BS["BehaviorServer (spin·backup)"]
@@ -80,7 +80,10 @@ flowchart TB
   OC -- joint_states --> RSP
   OC --> CM
   OC -- imu · 바퀴 --> EKF
-  LDS --> SLAM & LC & REC
+  SOF["ScanObjectFilter<br/>scan → scan_localcostmap<br/>(기억한 박스·물품 둘레를 지움)"]
+  LDS --> SLAM & REC & SOF
+  SOF --> LC
+  REC -- "recycle/memory (MapMarkers)" --> SOF
   MS --> GC
   RS --> REC
   PI --> REC

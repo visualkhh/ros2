@@ -46,6 +46,7 @@
 #include "hardwares/lds03/lds_device.hpp"
 #include "hardwares/opencr/opencr_device.hpp"
 #include "nodes/recycler/recycler.hpp"
+#include "nodes/scan_object_filter/scan_object_filter.hpp"
 #include "nodes/robot_status/robot_status.hpp"
 #include "srf/nodes/resource_monitor.hpp"
 #include "sensors/lds03/lds03_sensor.hpp"
@@ -137,6 +138,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     recycler.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
     recycler.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
     recycler_ = std::make_unique<Recycler>(context_, std::move(recycler));
+    // 원본 scan → (recycler 기억 recycle/memory 의 물체 둘레를 지움) → scan_localcostmap: Nav2 로컬 costmap 만 쓴다 (충돌 감시·recycler 는 원본)
+    scan_object_filter_ = std::make_unique<ScanObjectFilter>(context_);
   }
 
   std::vector<std::string> controller_plugins{"joint_state_broadcaster", "diff_drive_controller"};
@@ -299,7 +302,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"resolution", 0.05},
           {"update_frequency", 10.0},
           {"observation_sources", std::vector<std::string>{"scan"}},
-          {"scan.topic", std::string("scan")},
+          // recycler 가 기억한 박스·물품 둘레 점을 지운 스캔 (scan_object_filter) — 물체가 없을 때의 길을 낸다. 박스는 recycler 가 원본 scan 으로 보고 민다
+          {"scan.topic", std::string(recycler_ ? "scan_localcostmap" : "scan")},
           {"obstacle_max_range", 2.5},
           {"raytrace_max_range", 3.0},
           // 라이다로 본 박스·사람은 controller 가 몸 다각형(footprint)으로 피한다 — 원 반경을 키우지 않아도 된다

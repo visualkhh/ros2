@@ -57,7 +57,8 @@ constexpr double kRetryMove = 0.30;    // 넘긴 자리에서 이만큼 떠나�
 constexpr double kBinRadius = 0.30;   // 같은 회수통으로 보는 거리
 constexpr double kBinInside = 0.13;     // 회수통 안쪽 가운데에서 이 안이면 회수통 안 물체 (24.5×16 cm — 바로 옆에 선 물체는 대상)
 constexpr double kMemoryGate = 0.15;    // 기억: 같은 물체로 보는 바닥 거리 (odom)
-constexpr double kPathHalfWidth = 0.25; // 가는 길 띠 반폭: 몸 반폭 0.133 + 박스 반폭 ~0.10 + 여유
+constexpr double kItemClearRadius = 0.10; // Nav2 스캔에서 기억한 물품 둘레를 지우는 반경
+constexpr double kBoxClearRadius = 0.25;  // 기억한 박스 앞면 둘레를 지우는 반경 (박스 20×30 cm 의 보이는 면)
 constexpr double kBoxGate = 0.25;       // 박스 기억: 같은 박스로 보는 거리 (박스 20×30 cm — 앞면 자리는 보는 방향마다 다르다)
 constexpr double kBinDepth = 0.08;      // 앞면 → 안쪽 가운데 (깊이 16 cm 의 반)
 constexpr double kBinOuterDepth = 0.195; // 회수통 바깥 깊이 (앞 턱 ~ 뒷벽)
@@ -582,11 +583,41 @@ void Recycler::remember(const Look& view) {
     if (!at || (*at)[0] < 60.0 || (*at)[0] > 940.0 || (*at)[1] < 60.0 || (*at)[1] > 940.0 || distance < 0.3 || distance > 1.2) continue;
     ++memory_[k].misses;
   }
+  publish_memory();
   for (std::size_t k = memory_.size(); k-- > 0;) {
     if (memory_[k].misses < 2) continue;
     logger().info("Recycler: [memory] - %s/%s odom %s (보일 자리인데 없다)", memory_[k].category.c_str(), memory_[k].label.c_str(), xyz(memory_[k].at).c_str());
     memory_.erase(memory_.begin() + static_cast<std::ptrdiff_t>(k));
   }
+}
+
+// 기억을 지도 마커로 낸다 (recycle/memory, map 좌표 · kind=dynamic): scan_object_filter 가 이 둘레 라이다 점을 Nav2 에서 지운다 · viz 에도 보인다
+void Recycler::publish_memory() {
+  srf::msgs::Transform map_from_odom;
+  try {
+    map_from_odom = tf_buffer_.lookup_transform("map", "odom").transform;
+  } catch (const std::exception&) {
+    return;
+  }
+  srf::msgs::MapMarkers out;
+  out.header.frame_id = "map";
+  out.header.stamp = now();
+  const auto add = [&](const std::string& name, const std::string& category, const Vector3& odom, double radius) {
+    srf::msgs::MapMarker m;
+    m.name = name;
+    m.kind = "dynamic";
+    m.owner = "recycler";
+    const auto p = srf::tfmath::apply(map_from_odom, odom);
+    m.pose.position = srf::msgs::Point{p.x, p.y, 0.0};
+    m.pose.orientation.w = 1.0;
+    m.properties.push_back({"category", category});
+    m.properties.push_back({"radius", fixed(radius, 3)});
+    m.persistent = false;
+    out.markers.push_back(std::move(m));
+  };
+  for (std::size_t k = 0; k < memory_.size(); ++k) add("item" + std::to_string(k), memory_[k].category, memory_[k].at, kItemClearRadius);
+  for (std::size_t k = 0; k < boxes_.size(); ++k) add("box" + std::to_string(k), "obstacle", boxes_[k], kBoxClearRadius);
+  publish<srf::msgs::MapMarkers>("recycle/memory", out, srf::QOS_LATCHED);
 }
 
 std::optional<Recycler::Memory> Recycler::recall(const std::string& what) {
@@ -1676,61 +1707,10 @@ std::optional<srf::msgs::Point> Recycler::next_spot() {
 }
 
 // 지도 좌표 (x, y) 로 Nav2. yaw 가 없으면 가는 방향으로 선다
-// 가는 길 비우기: 목표까지 곧은 길 (몸 반폭 + 박스 반폭 25 cm 띠) 에 기억한 박스가 있으면 그쪽을 보고 팔로 길 밖으로 민다 (2개까지).
-//   Nav2 경로는 라이다로 본 박스를 돌아가는 길이라 그것으로 보면 안 된다 — 전역 계획은 지도 벽만 보니 곧은 길·지도 길이 "가고 싶은 길" 이다
-void Recycler::clear_path_to(double x, double y) {
-  for (int pushed = 0; pushed < 2 && !stopping(); ++pushed) {
-    Vector3 goal;
-    try {
-      const auto base_from_map = tf_buffer_.lookup_transform("base_link", "map").transform;
-      goal = srf::tfmath::apply(base_from_map, Vector3{x, y, 0.0});
-    } catch (const std::exception&) {
-      return;
-    }
-    const double length = std::hypot(goal.x, goal.y);
-    if (length < 0.3) return;
-    const double ux = goal.x / length, uy = goal.y / length;
-    std::optional<Vector3> box;
-    double box_along = 1e9, box_side = 0.0;
-    for (const auto& k : boxes_) {
-      const auto here = to_base(k);
-      if (!here) continue;
-      const double along = here->x * ux + here->y * uy, side = -here->x * uy + here->y * ux;  // 길 방향 거리 · 길에서 옆 거리 (왼쪽 +)
-      // 앞 1 m 까지만 (먼 목표로 가는 곧은 선은 벽을 지나기도 한다 — 그 너머 박스는 실제 길이 아닐 수 있다)
-      if (along > 0.1 && along < std::min(length, 1.0) && std::abs(side) < kPathHalfWidth && along < box_along) {
-        box_along = along;
-        box_side = side;
-        box = here;
-      }
-    }
-    if (!box) return;
-    logger().info("Recycler: [path] 가는 길 (%.2f m 앞) 에 박스 %s (길에서 옆 %+.2f m) → 먼저 밀어 길을 낸다", box_along, xyz(*box).c_str(), box_side);
-    set_phase("push_box", "가는 길에 박스 → 먼저 밀어 길을 낸다");
-    std::string error;
-    if (!turn_safely(std::atan2(box->y, box->x) / kDeg, error)) return;  // 박스를 본다
-    const auto now_box = to_base(*to_odom(*box));
-    if (!now_box) return;
-    Detection d;
-    d.category = "obstacle";
-    d.label = "cardboard_box";
-    d.base = *now_box;
-    bool holding = false;
-    {
-      std::lock_guard<std::mutex> lock(status_mutex_);
-      holding = !holding_.empty();
-    }
-    // 길 밖으로: 박스가 길 왼쪽에 있으면 왼쪽으로 (지금은 박스를 보고 있으니 길 방향 기준 옆 = 로봇 기준 옆)
-    const double side = box_side >= 0.0 ? 1.0 : -1.0;
-    if (!push_box(d, side, holding, error)) return;
-    (void)move_joints(kSearchPose, holding ? -1.0 : kGripOpen, error, kCarrySpeed);
-  }
-}
-
 // 가고 싶은 곳이 먼저: Nav2 로 간다 → 가다가 앞이 막혀 서 있으면 (라이다) 막은 것이 박스인지 본다 (라이다 점을 Pi 영상 박스 상자에 겹쳐 본다).
 //   박스면 팔로 옆으로 밀어 길을 내고 같은 곳으로 다시, 박스가 아니면 (벽·회수통) 실패 — 부른 쪽이 되돌아가거나 다른 길로.
 //   (전역 계획은 지도 벽만 보고 박스를 지나는 길을 낸다 → 로컬은 막혀 복구만 되풀이하다 60 s 를 넘겼다)
 bool Recycler::navigate_to(double x, double y, std::optional<double> yaw, std::string& error) {
-  clear_path_to(x, y);  // 가는 길에 기억한 박스가 있으면 먼저 민다 (돌아가지 않는다)
   bool made_room = false;
   for (int pushes = 0;; ++pushes) {
     nav_blocked_ = false;
@@ -1838,6 +1818,17 @@ bool Recycler::nav2_goal(double x, double y, std::optional<double> yaw, std::str
     const auto here = to_odom({0.0, 0.0, 0.0});
     const auto ahead = to_odom({1.0, 0.0, 0.0});
     const double heading_now = here && ahead ? std::atan2(ahead->y - here->y, ahead->x - here->x) : 0.0;
+    // Nav2 는 기억한 물체 둘레를 지운 스캔으로 길을 내 박스를 지나는 길로 온다 → 원본 라이다로 앞이 막혔고 그 점이 기억한 박스면 바로 세우고 민다
+    if (front_clearance() < kFrontStop && blocking_box(Look{})) {
+      try {
+        (void)handle->cancel();
+      } catch (const std::exception&) {
+      }
+      stop_base();
+      nav_blocked_ = true;
+      error = "Nav2: 가는 길에 박스";
+      return false;
+    }
     if (here && front_clearance() < kFrontStop) {
       const bool moved = stuck_at && (std::hypot(here->x - stuck_at->x, here->y - stuck_at->y) > 0.03 ||
                                       std::abs(std::remainder(heading_now - stuck_heading, 2.0 * kPi)) > 0.1);
@@ -1903,13 +1894,6 @@ std::optional<double> Recycler::front_wall() const {
   if (xs.empty()) return std::nullopt;
   std::nth_element(xs.begin(), xs.begin() + static_cast<long>(xs.size() / 2), xs.end());
   return xs[xs.size() / 2];
-}
-
-// 제자리 돌기 보호: 몸은 바퀴 축 뒤로 길어 돌면 뒤 모서리가 반경 ~0.24 m 를 쓴다. 둘레 라이다가 그보다 가까우면 돌지 않고 조금 물러난다
-void Recycler::guard_turn(srf::msgs::Twist& twist) const {
-  if (std::abs(twist.angular.z) < 0.05 || around_clearance() >= kTurnClear) return;
-  twist.angular.z = 0.0;
-  twist.linear.x = rear_clearance() > kRearStop ? -0.03 : 0.0;
 }
 
 // 몸 뒤 끝에서 바로 뒤 (몸 폭 안) 가장 가까운 라이다 점까지 (m). 몸 뒤 끝 = base_link -0.197 (바퀴 축 뒤로 길다)
@@ -2029,6 +2013,7 @@ bool Recycler::push_box(const Detection& box, double side, bool holding, std::st
   if (const auto odom = to_odom(*box.base)) {  // 밀면 자리가 바뀐다 → 옛 자리는 잊고 다음에 보면 다시 배운다
     boxes_.erase(std::remove_if(boxes_.begin(), boxes_.end(), [&](const Vector3& k) { return std::hypot(k.x - odom->x, k.y - odom->y) < kBoxGate; }),
                  boxes_.end());
+    publish_memory();
   }
   // 팔이 옆으로 ±20 cm 쓸 수 있는 건 앞 0.21 m 까지다 → 먼저 박스 앞면이 0.19 m 가 될 때까지 천천히 붙는다 (라이다로 잰다, 몸 앞 끝 0.14)
   double front = box.base->x;
