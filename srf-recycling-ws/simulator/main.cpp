@@ -340,9 +340,10 @@ int main(int argc, char** argv) {
                       t["robot"]["yaw"].as_double() * 57.2958);
         line = buffer;
         for (const srf::Json& i : t["items"].as_array()) {
-          std::snprintf(buffer, sizeof buffer, " %s#%lld %s (%.2f,%.2f,%.2f)", i["category"].as_string().c_str(), static_cast<long long>(i["id"].as_int()),
+          // 끝에 [누움 방향°] / [섬] — 정렬 (축 각도) 이 맞았나 recycler 로그와 비교한다
+          std::snprintf(buffer, sizeof buffer, " %s#%lld %s (%.2f,%.2f,%.2f) [%s%.0f]", i["category"].as_string().c_str(), static_cast<long long>(i["id"].as_int()),
                         (i["state"].as_string() + (i["bin"].is_string() ? "(" + i["bin"].as_string() + ")" : std::string())).c_str(), i["x"].as_double(),
-                        i["y"].as_double(), i["z"].as_double());
+                        i["y"].as_double(), i["z"].as_double(), i["lying"].as_bool(false) ? "누움 " : "섬 ", i["yaw"].as_double() * 57.2958);
           line += buffer;
         }
         std::fprintf(stderr, "%s\n", line.c_str());

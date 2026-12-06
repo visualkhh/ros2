@@ -2136,7 +2136,17 @@ bool Recycler::align_item(Detection& target, Look& view, Vector3& where, std::st
     //   닫히는 손가락이 물체를 돌려 맞추며 쥔다 (물리 시험: 캔·페트 45° 까지). 캔(5.25 cm)이면 약 36°
     const double long_side = std::clamp(std::max(target.size[0], target.size[1]), 0.05, 0.20);
     const double short_side = std::clamp(long_side / std::max(1.0, target.elongation), 0.03, 0.06);
-    const double tolerance = std::acos(std::clamp(short_side / kJawOpening, 0.0, 1.0));
+    double tolerance = std::acos(std::clamp(short_side / kJawOpening, 0.0, 1.0));
+    if (target.category == "paper") {
+      // 종이팩은 네모 (≈4.8 × 9.6 cm): θ 돌면 손가락이 가로지를 폭 = 짧은 변·cosθ + 긴 변·sinθ — 11° 쯤에서 벌어짐 (6.5 cm) 을 넘는다.
+      //   원기둥처럼 닫히는 손가락이 돌려 맞춰 주지 않는다 (원기둥 공식 42° 로 봐 빈손이 났다)
+      const double w = std::clamp(short_side, 0.03, 0.05), l = std::clamp(long_side, 0.08, 0.12);
+      tolerance = 0.0;
+      for (double a = 0.0; a < 0.6; a += 0.005) {
+        if (w * std::cos(a) + l * std::sin(a) > kJawOpening * 0.95) break;
+        tolerance = a;
+      }
+    }
     if (standing || target.elongation < kElongated || std::abs(diff) < tolerance) {
       if (move > 0) set_phase("align", "팔 방향과 나란해졌다 (" + std::to_string(move) + "번 돌아가 섬)");
       return true;
@@ -2516,7 +2526,9 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   }
   // 누운 것은 팔에서 먼 쪽으로 조금 (들었을 때 손목 카메라를 덜 가리게). 페트는 안 민다: 먼 끝이 좁은 목·뚜껑 쪽이면 손가락이 경사진 어깨에 걸려 미끄러졌다
   //   → 검출 상자 가운데 (몸통 가운데) 를 쥔다
-  const double shift = standing || target.category == "pet" ? 0.0 : std::min(0.03, length * 0.25);
+  //   (예전엔 누운 것을 먼 끝 쪽으로 3 cm 밀었다 — 축이 팔과 어긋나 있으면 그만큼 옆으로 벗어나 누운 캔 빈손 때 집기 자리가 4.5 cm 어긋나 있었다) → 가운데
+  const double shift = 0.0;
+  (void)length;
   // 서 있는 것: 윗면 4 cm 아래, 단 12 cm 위로는 안 간다 (이 물품들은 10~17 cm — 뒤 회수통 깊이가 섞이면 윗면이 21 cm 로 나와 팔이 못 닿았다)
   const double height = standing ? std::min(kStandingGraspMax, std::max(where.z, top - kGraspBelowTop)) : std::max(0.03, std::min(where.z, top / 2.0) + 0.005);
   // 물체 실제 자리를 쥔다 (0.23 m 로 자르면 벽에 붙어 더 못 다가간 물체 앞 빈 곳을 쥐었다) — 팔은 닿는 pitch 를 다 써 앞으로 뻗고, 그래도 안 닿으면 몸을 붙인다
