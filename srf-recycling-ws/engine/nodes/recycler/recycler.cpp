@@ -854,6 +854,12 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
     const double own = what == "bin" ? kBinMargin : kTargetMargin;
     if (twist.linear.x > 0.0 && front_clearance(where, own) < kFrontStop) {  // 박스·벽 (닿으면 감점)
       twist.linear.x = 0.0;
+      // 벽에 붙은 물체: 더 못 다가가도 팔이 (어떤 pitch 로든 앞으로 뻗어) 닿으면 여기가 도착이다 — 박스면 아래에서 민다
+      if (what != "bin" && std::abs(where.y) < max_y && std::abs(q[0]) < 0.15 && !blocking_box(view) &&
+          arm_reaches_any({where.x, where.y, std::max(0.03, where.z)})) {
+        logger().info("Recycler: [approach] 앞이 막혔지만 (벽) 팔이 %s 에 닿는다 → 여기서 집는다", xyz(where).c_str());
+        return finish(true);
+      }
       if (blocked_since < 0.0) blocked_since = now();
       if (blocking_box(view) || now() - blocked_since > 3.0) {  // 박스면 망설이지 않고 바로 (부른 쪽이 민다), 아니면 3 s 보고
         error = "앞이 막혔다 (라이다 " + fixed(front_clearance(where, own)) + " m)";
@@ -2385,14 +2391,15 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
   const double shift = standing || target.category == "pet" ? 0.0 : std::min(0.03, length * 0.25);
   // 서 있는 것: 윗면 4 cm 아래, 단 12 cm 위로는 안 간다 (이 물품들은 10~17 cm — 뒤 회수통 깊이가 섞이면 윗면이 21 cm 로 나와 팔이 못 닿았다)
   const double height = standing ? std::min(kStandingGraspMax, std::max(where.z, top - kGraspBelowTop)) : std::max(0.03, where.z + 0.005);
-  Vector3 grasp{std::min(kGraspMaxX, where.x + shift * std::cos(bearing)), where.y + shift * std::sin(bearing), height};
+  // 물체 실제 자리를 쥔다 (0.23 m 로 자르면 벽에 붙어 더 못 다가간 물체 앞 빈 곳을 쥐었다) — 팔은 닿는 pitch 를 다 써 앞으로 뻗고, 그래도 안 닿으면 몸을 붙인다
+  Vector3 grasp{where.x + shift * std::cos(bearing), where.y + shift * std::sin(bearing), height};
   // 서 있는 것: 손목 카메라는 위에서 보아 가운데가 어긋난다 (진실값으로 선 캔 39 %·선 종이팩 27 % 만 쥐었다) →
   //   바닥 가까이 정면을 보는 Pi 카메라로 다시 잰다: 상자 아래 끝 = 바닥에 닿은 앞쪽, 가운데 = 거기서 보는 방향으로 반지름
   if (standing) {
     if (const auto pi = refine_with_pi(target, where)) {
       logger().info("Recycler: [pi] 서 있는 %s 가운데: 손목 %s %s → Pi %s %s (차이 %.1f cm)", target.category.c_str(), xyz(where).c_str(), map_text(where).c_str(),
                     xyz(*pi).c_str(), map_text(*pi).c_str(), 100.0 * std::hypot(pi->x - where.x, pi->y - where.y));
-      grasp.x = std::min(kGraspMaxX, pi->x);
+      grasp.x = pi->x;
       grasp.y = pi->y;
     }
   }
@@ -2406,17 +2413,17 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
       vla_note_ = std::string(adopt ? "씀" : "버림") + " (차이 " + fixed(gap * 100.0, 1) + " cm)";
     }
     if (adopt) {
-      grasp.x = std::min(kGraspMaxX, vla->x);
+      grasp.x = vla->x;
       grasp.y = vla->y;
     }
   }
   set_phase("pick", std::string(standing ? "서 있다" : "누웠다") + " (윗면 " + fixed(top * 100, 0) + " cm) → " + fixed(height * 100, 0) +
                         " cm 높이를 쥔다");
-  std::vector<double> pitches = standing ? std::vector<double>{88.0, 80.0, 70.0, 65.0, 60.0, 55.0, 50.0, 45.0, 40.0}
+  std::vector<double> pitches = standing ? std::vector<double>{88.0, 80.0, 70.0, 65.0, 60.0, 55.0, 50.0, 45.0, 40.0, 30.0, 20.0}
                                          : std::vector<double>{60.0, 70.0, 50.0, 80.0, 40.0, 30.0, 25.0, 20.0};
   if (attempt_ > 1) {  // 다시: 잡는 자리와 먼저 해 볼 팔 각도를 바꾼다 (같은 자세로 같은 실패를 되풀이하지 않게)
     const double along = jitter(-0.015, 0.015), across = jitter(-0.01, 0.01);
-    grasp.x = std::min(kGraspMaxX, grasp.x + along * std::cos(bearing) - across * std::sin(bearing));
+    grasp.x = grasp.x + along * std::cos(bearing) - across * std::sin(bearing);
     grasp.y += along * std::sin(bearing) + across * std::cos(bearing);
     std::rotate(pitches.begin(), pitches.begin() + static_cast<std::ptrdiff_t>(jitter(0.0, 3.0)), pitches.end());
     set_phase("pick", "다시 (" + std::to_string(attempt_) + "번째): 잡는 자리 " + fixed(along * 100, 1) + "," + fixed(across * 100, 1) +
@@ -2429,12 +2436,8 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
       footprint_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
     } catch (const std::exception&) {
     }
-    const auto any_pitch = [&](const Vector3& p) {
-      for (double pitch = -60.0; pitch <= 90.0; pitch += 5.0) {
-        if (arm_reaches(p, pitch * kDeg, footprint_z) && arm_reaches({p.x, p.y, p.z + 0.06}, pitch * kDeg, footprint_z)) return true;
-      }
-      return false;
-    };
+    (void)footprint_z;
+    const auto any_pitch = [&](const Vector3& p) { return arm_reaches_any(p); };
     for (int k = 0; k < 3 && !any_pitch(grasp); ++k) {
       const double step = grasp.x > 0.18 ? 0.03 : -0.03;  // 멀면 다가가고, 너무 가까우면 물러난다
       logger().info("Recycler: [pick] 팔이 %s 에 안 닿는다 → 몸을 %+.0f cm", xyz(grasp).c_str(), step * 100.0);
@@ -2643,6 +2646,19 @@ bool Recycler::move_joints(const Joints& goal, double grip, std::string& error, 
 }
 
 // OpenMANIPULATOR-X 기하로 손끝 (base_link) 을 그 pitch (아래로, rad) 로 둘 수 있나 — 링크 길이·기계 관절 범위 (simulator/robot/arm_ik.hpp 와 같다)
+// 어떤 pitch (-60~90°) 로든 손끝이 닿나 — 내려가기 전 자리 (6 cm 위) 도 함께
+bool Recycler::arm_reaches_any(const Vector3& tcp) const {
+  double footprint_z = 0.0;
+  try {
+    footprint_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
+  } catch (const std::exception&) {
+  }
+  for (double pitch = -60.0; pitch <= 90.0; pitch += 5.0) {
+    if (arm_reaches(tcp, pitch * kDeg, footprint_z) && arm_reaches({tcp.x, tcp.y, tcp.z + 0.06}, pitch * kDeg, footprint_z)) return true;
+  }
+  return false;
+}
+
 bool Recycler::arm_reaches(const Vector3& tcp, double pitch, double footprint_z) const {
   constexpr double kPiValue = 3.14159265358979323846;
   const double X = std::hypot(tcp.y, tcp.x + 0.080), Z = tcp.z - footprint_z - 0.1775;  // joint2 기준 (joint1 축 base_footprint x -0.080)
