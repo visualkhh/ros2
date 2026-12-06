@@ -78,6 +78,7 @@ class Recycler final : public srf::Node {
   std::optional<recycler::Detection> choose(const std::string& what, const Look& view);  // 지금 본 것 중 가장 가까운 것
   bool in_bin(const recycler::Detection& item, const Look& view) const;  // 같은 영상에서 회수통 안에 든 물체
   std::optional<recycler::Detection> blocking_box(const Look& view) const;  // 앞을 막은 라이다 점 = 카메라가 본 박스·기억한 박스
+  std::optional<recycler::Detection> box_blocking(const Look* view);  // 두 카메라 (가진 영상 · 기억 · Pi 새 한 장, 쥐고 있으면 Pi 먼저)
   // 추종 접근: target 을 영상마다 다시 찾아 고개로 붙들고 (lock on) 천천히 다가가 stop_x 에서 선다. 길이 막히면 blocked_
   bool approach(const std::string& what, recycler::Detection& target, Look& view, double stop_x, double max_y,
                 srf::msgs::Vector3& where, std::string& error);

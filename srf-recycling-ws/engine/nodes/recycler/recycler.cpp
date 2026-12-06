@@ -886,13 +886,13 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
     if (twist.linear.x > 0.0 && front_clearance(where, own) < kFrontStop) {  // 박스·벽 (닿으면 감점)
       twist.linear.x = 0.0;
       // 벽에 붙은 물체: 더 못 다가가도 팔이 (어떤 pitch 로든 앞으로 뻗어) 닿으면 여기가 도착이다 — 박스면 아래에서 민다
-      if (what != "bin" && std::abs(where.y) < max_y && std::abs(q[0]) < 0.15 && !blocking_box(view) &&
+      if (what != "bin" && std::abs(where.y) < max_y && std::abs(q[0]) < 0.15 && !box_blocking(&view) &&
           arm_reaches_any({where.x, where.y, std::max(0.03, where.z)})) {
         logger().info("Recycler: [approach] 앞이 막혔지만 (벽) 팔이 %s 에 닿는다 → 여기서 집는다", xyz(where).c_str());
         return finish(true);
       }
       if (blocked_since < 0.0) blocked_since = now();
-      if (blocking_box(view) || now() - blocked_since > 3.0) {  // 박스면 망설이지 않고 바로 (부른 쪽이 민다), 아니면 3 s 보고
+      if (box_blocking(&view) || now() - blocked_since > 3.0) {  // 박스면 망설이지 않고 바로 (부른 쪽이 민다), 아니면 3 s 보고
         error = "앞이 막혔다 (라이다 " + fixed(front_clearance(where, own)) + " m)";
         blocked_ = true;
         return finish(false);
@@ -906,7 +906,7 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
     } else {
       hit_since = -1.0;
     }
-    if (hit_since >= 0.0 && (blocking_box(view) || now() - hit_since > 3.0)) {
+    if (hit_since >= 0.0 && (box_blocking(&view) || now() - hit_since > 3.0)) {
       error = "몸이 닿아 더 못 간다 (라이다)";
       blocked_ = true;
       return finish(false);
@@ -925,6 +925,31 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
   }
   error = "추종 접근: 시간 안에 닿는 거리에 오지 못했다";
   return finish(false);
+}
+
+// 막은 라이다 점이 박스인가 — 두 카메라 다 쓴다: ① 지금 가진 영상 (손목 또는 Pi) 에 겹쳐 보기 ② 박스 기억 ③ Pi 새 한 장에 겹쳐 보기.
+//   물체를 쥐고 있으면 손목 카메라는 쥔 물체에 가려 거의 못 본다 → Pi 를 먼저 본다
+std::optional<Detection> Recycler::box_blocking(const Look* view) {
+  bool holding = false;
+  {
+    std::lock_guard<std::mutex> lock(status_mutex_);
+    holding = !holding_.empty();
+  }
+  const auto from_pi = [&]() -> std::optional<Detection> {
+    std::string error;
+    auto pi = look_pi(error);
+    if (!pi) return std::nullopt;
+    auto box = blocking_box(*pi);
+    publish_seen(*pi, box);
+    return box;
+  };
+  const bool wrist = view != nullptr && !view->pi;
+  if (holding && wrist) {
+    if (auto box = from_pi()) return box;
+  }
+  if (auto box = blocking_box(view != nullptr ? *view : Look{})) return box;  // 겹쳐 보기 + 기억
+  if (view == nullptr || (wrist && !holding)) return from_pi();
+  return std::nullopt;
 }
 
 // 앞을 막은 라이다 점이 카메라가 박스로 본 것이면 그 박스 (박스 앞면 가운데에서 박스 반 폭 + 여유 안). 벽·회수통이면 없음 → 밀지 않고 비켜 간다
@@ -999,7 +1024,7 @@ bool Recycler::approach_item(Detection& target, Look& view, Vector3& where, std:
     if (!blocked_ || stopping()) return false;
     const auto goal = to_odom(where);
     if (!goal) return false;
-    const auto box = blocking_box(view);
+    const auto box = box_blocking(&view);
     if (box && pushes < kMaxPushes) {
       ++pushes;
       const double side = std::abs(box->base->y) > 0.03 ? (box->base->y > 0.0 ? 1.0 : -1.0)
@@ -1732,11 +1757,8 @@ bool Recycler::navigate_to(double x, double y, std::optional<double> yaw, std::s
       continue;
     }
     if (pushes >= kMaxPushes) return false;
-    std::string look_error;
-    auto view = look_pi(look_error);
     (void)front_clearance();  // 막은 점 (block_point_) 을 지금 것으로
-    const auto box = view ? blocking_box(*view) : std::nullopt;
-    if (view) publish_seen(*view, box);
+    const auto box = box_blocking(nullptr);
     if (!box) {
       logger().info("Recycler: [nav] 앞을 막은 것이 박스가 아니다 (%s) → 되돌아간다", block_point_ ? xyz(*block_point_).c_str() : "점 없음");
       error = "가는 길이 막혔다 (박스가 아니다)";
@@ -1819,7 +1841,7 @@ bool Recycler::nav2_goal(double x, double y, std::optional<double> yaw, std::str
     const auto ahead = to_odom({1.0, 0.0, 0.0});
     const double heading_now = here && ahead ? std::atan2(ahead->y - here->y, ahead->x - here->x) : 0.0;
     // Nav2 는 기억한 물체 둘레를 지운 스캔으로 길을 내 박스를 지나는 길로 온다 → 원본 라이다로 앞이 막혔고 그 점이 기억한 박스면 바로 세우고 민다
-    if (front_clearance() < kFrontStop && blocking_box(Look{})) {
+    if (front_clearance() < kFrontStop && box_blocking(nullptr)) {
       try {
         (void)handle->cancel();
       } catch (const std::exception&) {
