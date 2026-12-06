@@ -14,6 +14,7 @@
 """
 import argparse
 import json
+import math
 from email.parser import BytesParser
 from email.policy import default
 import os
@@ -68,19 +69,32 @@ TAGS = TagDetector(families="tag36h11")
 TAGS_LOCK = threading.Lock()  # pupil_apriltags 검출기는 스레드 안전하지 않다
 
 
-def read_tags(image):
-    """RGB PIL 이미지 → [{"id","center","bbox"}] (0~1000, 검출기 bbox 와 같은 좌표)"""
+def read_tags(image, hfov_deg=None, tag_size=None):
+    """RGB PIL 이미지 → [{"id","center","bbox","pose"?}] (bbox 는 0~1000, 검출기 bbox 와 같은 좌표).
+    hfov_deg·tag_size (검은 테두리 한 변, m) 를 받으면 pose 도 낸다: t = 카메라 광학 좌표(+z 앞) 의 태그 가운데 (m),
+    n = 태그 면의 법선 (카메라 쪽을 향한다) — 정면으로 마주 보는지·어느 쪽에서 보는지를 알 수 있다."""
     gray = np.asarray(image.convert("L"))
     h, w = gray.shape
+    params = None
+    if hfov_deg and tag_size:
+        fx = (w / 2.0) / math.tan(math.radians(float(hfov_deg)) / 2.0)
+        params = (fx, fx, w / 2.0, h / 2.0)
     with TAGS_LOCK:
-        found = TAGS.detect(gray)
+        found = TAGS.detect(gray, estimate_tag_pose=params is not None, camera_params=params, tag_size=float(tag_size) if params else None)
     out = []
     for tag in found:
         xs, ys = tag.corners[:, 0], tag.corners[:, 1]
-        out.append({"id": int(tag.tag_id),
-                    "center": [round(float(tag.center[0]) * 1000 / w), round(float(tag.center[1]) * 1000 / h)],
-                    "bbox": [round(float(xs.min()) * 1000 / w), round(float(ys.min()) * 1000 / h),
-                             round(float(xs.max()) * 1000 / w), round(float(ys.max()) * 1000 / h)]})
+        item = {"id": int(tag.tag_id),
+                "center": [round(float(tag.center[0]) * 1000 / w), round(float(tag.center[1]) * 1000 / h)],
+                "bbox": [round(float(xs.min()) * 1000 / w), round(float(ys.min()) * 1000 / h),
+                         round(float(xs.max()) * 1000 / w), round(float(ys.max()) * 1000 / h)]}
+        if params is not None and tag.pose_t is not None:
+            t = np.asarray(tag.pose_t, dtype=float).reshape(3)
+            n = np.asarray(tag.pose_R, dtype=float)[:, 2]
+            if float(n @ t) > 0.0:  # 카메라 쪽을 향하게
+                n = -n
+            item["pose"] = {"t": [round(float(v), 4) for v in t], "n": [round(float(v), 4) for v in n]}
+        out.append(item)
     return out
 
 
@@ -138,7 +152,7 @@ class Handler(BaseHTTPRequestHandler):
             image = image_from(payload, raw_image)
             started = time.time()
             answer = self.state.detector.answer(image)
-            tags = read_tags(image)
+            tags = read_tags(image, payload.get("hfov_deg"), payload.get("tag_size"))
             server_log.log("detect_server", "RESPONSE", size=list(image.size), n=len(json.loads(answer)), tags=[t["id"] for t in tags],
                            ms=round((time.time() - started) * 1000))
             self.reply(200, {"ok": True, "objects": json.loads(answer), "tags": tags, "answer": answer, "meta": payload.get("meta")})

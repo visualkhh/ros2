@@ -1,3 +1,79 @@
 # srf map markers (map_marker). 단위: m, rad. 자세 = position + orientation[x,y,z,w]
+# 회수통 자리: position = 안쪽 가운데, yaw = 통 안쪽을 보는 방향 (앞면은 반대), scale = 안쪽 가로·세로·높이, tag = 뒷벽 AprilTag 번호
+# search_N = 둘러볼 자리 — 번호 순서대로 간다 (1 = 회수통에 가장 가까운 자리). 카메라로 보며 지나가고 본 물품은 마커로 기억한다). 접근·집기·넣기는 카메라로
+# approach_bin = 회수통 가는 길목 (search_1 자리): 넣으러 갈 때 항상 여기를 먼저 거쳐 그 종류 통으로 간다 (벽·옆 통에 안 걸리게)
+# recycler 는 이 자리로 가서 앞에서 멈추고, 태그는 참고로만 본다 (안 보여도 넣는다)
 markers:
+  - name: station_can
+    kind: station
+    frame_id: map
+    position: [2.20, 0.50, 0.08]
+    yaw: 0.0
+    scale: [0.1888, 0.2388, 0.16]
+    properties: {category: bin, kind: can, tag: 30}
+  - name: station_pet
+    kind: station
+    frame_id: map
+    position: [2.20, 1.00, 0.08]
+    yaw: 0.0
+    scale: [0.1888, 0.2388, 0.16]
+    properties: {category: bin, kind: pet, tag: 31}
+  - name: station_paper
+    kind: station
+    frame_id: map
+    position: [2.20, 1.50, 0.08]
+    yaw: 0.0
+    scale: [0.1888, 0.2388, 0.16]
+    properties: {category: bin, kind: paper, tag: 32}
+  - name: search_1
+    kind: search
+    frame_id: map
+    position: [1.6, 1.0, 0.0]
+    properties: {category: search}
+  - name: search_2
+    kind: search
+    frame_id: map
+    position: [1.6, 0.5, 0.0]
+    properties: {category: search}
+  - name: search_3
+    kind: search
+    frame_id: map
+    position: [1.6, 1.5, 0.0]
+    properties: {category: search}
+  - name: search_4
+    kind: search
+    frame_id: map
+    position: [1.1, 1.0, 0.0]
+    properties: {category: search}
+  - name: search_5
+    kind: search
+    frame_id: map
+    position: [1.1, 0.5, 0.0]
+    properties: {category: search}
+  - name: search_6
+    kind: search
+    frame_id: map
+    position: [1.1, 1.5, 0.0]
+    properties: {category: search}
+  - name: search_7
+    kind: search
+    frame_id: map
+    position: [0.5, 1.0, 0.0]
+    properties: {category: search}
+  - name: search_8
+    kind: search
+    frame_id: map
+    position: [0.5, 0.5, 0.0]
+    properties: {category: search}
+  - name: search_9
+    kind: search
+    frame_id: map
+    position: [0.5, 1.5, 0.0]
+    properties: {category: search}
+  - name: approach_bin
+    kind: approach
+    frame_id: map
+    position: [1.6, 1.0, 0.0]
+    yaw: 0.0
+    properties: {category: approach}
 zones:

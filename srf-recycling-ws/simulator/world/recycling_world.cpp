@@ -556,7 +556,10 @@ void RecyclingWorld::after_step() {
       const int other_body = m->geom_bodyid[other_geom];
       const char* name = mj_id2name(m, mjOBJ_BODY, other_body);
       const std::string what = other_body == 0 ? "wall" + std::to_string(other_geom) : (name ? name : "");
-      if (what.rfind("box", 0) == 0 || other_body == 0) now.insert(what);
+      if (what.rfind("box", 0) == 0 || other_body == 0) {
+        now.insert(what);
+        touch_link_[what] = link ? link : "?";  // 진단: 어느 로봇 링크가 닿았나
+      }
     }
   }
   // 접촉은 스텝마다 붙었다 떨어졌다 한다 → 0.5 s 넘게 떨어졌다가 다시 닿을 때만 새로 센다
@@ -567,11 +570,12 @@ void RecyclingWorld::after_step() {
     if (!fresh) continue;
     if (what.rfind("box", 0) == 0) {
       ++obstacle_collisions_;
-      std::fprintf(stderr, "[recycling_world] 로봇 몸이 박스(%s)에 부딪힘 (박스 %d회 · 벽 %d회 — 감점)\n", what.c_str(), obstacle_collisions_,
-                   wall_collisions_);
+      std::fprintf(stderr, "[recycling_world] 로봇 몸(%s)이 박스(%s)에 부딪힘 (박스 %d회 · 벽 %d회 — 감점)\n", touch_link_[what].c_str(), what.c_str(),
+                   obstacle_collisions_, wall_collisions_);
     } else {
       ++wall_collisions_;
-      std::fprintf(stderr, "[recycling_world] 로봇 몸이 벽에 부딪힘 (박스 %d회 · 벽 %d회 — 감점)\n", obstacle_collisions_, wall_collisions_);
+      std::fprintf(stderr, "[recycling_world] 로봇 몸(%s)이 벽·회수통(%s)에 부딪힘 (박스 %d회 · 벽 %d회 — 감점)\n", touch_link_[what].c_str(), what.c_str(),
+                   obstacle_collisions_, wall_collisions_);
     }
   }
 }

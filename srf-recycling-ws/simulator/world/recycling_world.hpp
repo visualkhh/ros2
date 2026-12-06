@@ -355,6 +355,7 @@ class RecyclingWorld final : public srf::simulator::World {
   SceneConfig scene_;
   std::vector<render::Instance> static_instances_;
   std::vector<Obstacle> obstacles_;      // randomize 가 seed 마다 다시 놓는다
+  std::map<std::string, std::string> touch_link_;  // 닿은 대상 → 닿은 로봇 링크 (진단 로그)
   std::map<std::string, double> last_touch_;  // 로봇 몸이 박스·벽에 마지막으로 닿은 시각 (새로 닿을 때만 센다)
   int obstacle_collisions_ = 0;          // 로봇 몸이 박스에 부딪힌 횟수 (감점)
   int wall_collisions_ = 0;              // 로봇 몸이 벽·기둥·회수통에 부딪힌 횟수 (감점)

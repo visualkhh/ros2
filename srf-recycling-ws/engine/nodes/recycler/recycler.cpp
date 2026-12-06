@@ -9,6 +9,7 @@
 
 #include "recycle_codec.hpp"
 #include "srf/control/controller_manager.hpp"
+#include "srf/nodes/map/map_marker.hpp"
 #include "srf/qos.hpp"
 #include "srf/tf/math.hpp"
 #include "srf/util/base64.hpp"
@@ -42,10 +43,12 @@ constexpr double kEmptyGrip = -0.008;  // 닫은 뒤 그리퍼 관절이 이보�
 constexpr double kArmYawX = 0.08;     // joint1 축이 base_link 뒤 0.08 m (도구 방향 yaw = atan2(y, x + 0.08))
 
 // ---- 거리 (base_link, m) ----
-constexpr double kPickX = 0.20;       // 물체 중심이 이 거리면 팔이 바닥까지 닿는다 (0.25 m 바닥은 joint3 한계 밖)
+constexpr double kPickX = 0.23;       // 물체 중심이 이 거리면 팔이 바닥까지 닿는다 (0.25 m 바닥은 joint3 한계 밖). 0.20 이하는 팔이 접혀 몸 (base_link↔link4·5) 에 부딪혀 멈췄다 (집기 시도의 절반 넘게)
 constexpr double kGraspMaxX = 0.23;   // 바닥 물체를 잡을 수 있는 가장 먼 손끝 거리
 constexpr double kPickMinX = 0.12;    // 너무 가까우면 팔이 몸에 걸린다 → 물러난다
 constexpr double kPickMaxY = 0.10;    // 옆으로 이보다 벗어나면 몸을 돌려 맞춘다
+constexpr double kBinContactGap = 0.05;  // 회수통 접근: 라이다로 몸 앞 끝이 어떤 점 (통 포함) 에서 이 안이면 더 가지 않는다 (m)
+constexpr double kPlaceReach = 0.20;  // 통 안쪽 가운데가 몸 앞 이 거리에 오게 붙는다 (팔 끝 0.26 안)
 constexpr double kBinStop = 0.17;       // 회수통 앞면이 이 거리면 멈춰 넣는다
 constexpr double kStageDistance = 0.45;  // 회수통 앞면에서 대기 자리까지 (Nav2 로 간다)
 constexpr double kStageClearance = 0.18; // 대기 자리 둘레가 지도에서 비어 있어야 하는 반경 (몸 반폭 0.14 + 여유)
@@ -54,6 +57,7 @@ constexpr double kAngleConfidence = 0.5;  // 검출기 긴 축 각도를 믿는 
 constexpr double kLyingAxisZ = 0.025;     // 누운 물품 긴 축 높이 (반지름쯤, m)
 constexpr double kFuseTolerance = 0.05; // 깊이 위치가 바운딩 박스 바닥 위치와 이보다 어긋나면 상자를 믿는다 (m)
 constexpr double kSkipRadius = 0.20;  // 넘긴 물체와 같은 자리로 보는 거리
+constexpr int kMaxRevisits = 4;        // 넘긴 물체를 다시 해 보는 라운드 (눈앞에 있는 물품을 두고 끝내지 않는다)
 constexpr int kMaxSkips = 2;           // 한 물체를 이만큼 넘기면 이 미션에서는 그만
 constexpr double kRetryMove = 0.30;    // 넘긴 자리에서 이만큼 떠나면 (다른 방향에서) 다시 해 본다
 constexpr double kBinRadius = 0.30;
@@ -199,6 +203,37 @@ Recycler::Recycler(srf::Context& context, Options options)
     map_ = m;
     map_seen_ = true;
   }, srf::QOS_LATCHED);
+  markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
+    std::vector<Station> stations;
+    std::vector<srf::msgs::Point> spots;
+    std::optional<std::array<double, 3>> approach;
+    for (const auto& marker : m.markers) {
+      if (marker.kind == "approach") {
+        approach = std::array<double, 3>{marker.pose.position.x, marker.pose.position.y, srf::tfmath::yaw_of(marker.pose.orientation)};
+        continue;
+      }
+      if (marker.kind == "search") {
+        double order = 1e9;  // 이름 끝 번호 (search_3 → 3) = 둘러보는 순서
+        if (const auto u = marker.name.rfind('_'); u != std::string::npos) {
+          try {
+            order = std::stod(marker.name.substr(u + 1));
+          } catch (const std::exception&) {
+          }
+        }
+        spots.push_back({marker.pose.position.x, marker.pose.position.y, order});
+        continue;
+      }
+      if (marker.kind != "station" || srf::nodes::marker_property(marker.properties, "category") != "bin") continue;
+      const auto kind = srf::nodes::marker_property(marker.properties, "kind");
+      if (!kind) continue;
+      stations.push_back({*kind, srf::msgs::Vector3{marker.pose.position.x, marker.pose.position.y, marker.pose.position.z},
+                          srf::tfmath::yaw_of(marker.pose.orientation)});
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    stations_ = std::move(stations);
+    search_spots_ = std::move(spots);
+    approach_bin_ = approach;
+  }, srf::QOS_LATCHED);
   server_ = std::make_unique<Server>(
       context, "recycle", [this](srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>& handle) { return run(handle); },
       [this](const srf::msgs::String& goal) {
@@ -260,6 +295,12 @@ bool Recycler::return_home(std::string& error) {
     set_phase("return", "출발 자리로 돌아간다");
     for (int k = 0; k < 5 && !home && !stopping(); ++k) {
       home = navigate_to((*start_)[0], (*start_)[1], (*start_)[2], error);
+      if (home) {  // 도착했다고 해도 실제 자리를 본다 — Nav2 가 막혀 선 자리를 도착으로 치는 경우가 있다 (1.3 m 떨어져 끝났다)
+        if (const auto at = to_map({0.0, 0.0, 0.0}); at && std::hypot(at->x - (*start_)[0], at->y - (*start_)[1]) > 0.30) {
+          error = "도착으로 봤지만 출발 자리에서 " + fixed(std::hypot(at->x - (*start_)[0], at->y - (*start_)[1])) + " m";
+          home = false;
+        }
+      }
       if (!home) {
         logger().info("Recycler: [return] %d번째 실패: %s", k + 1, error.c_str());
         // 회수통·벽 옆에서 Nav2 가 "제자리 회전에 몸이 벽에 닿는다" 로 못 도는 자리: 몸으로 트인 쪽으로 조금 빠져나와 (뒤 → 안 되면 앞) 다시 계획한다
@@ -314,12 +355,18 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
   skipped_.clear();
   memory_.clear();
   known_bins_.clear();
-  bins_by_wrist_.clear();
   bin_yaw_.clear();
-  confirmed_bins_.clear();
+  bin_normal_.clear();
+  {  // 지도 파일에 적어둔 회수통 자리: 믿는 자리로 시작한다 (태그를 가까이서 읽으면 그 값으로 고친다)
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& s : stations_) {
+      known_bins_[s.kind] = s.at;
+      bin_yaw_[s.kind] = s.yaw;
+      bin_normal_[s.kind] = s.yaw + kPi;
+    }
+  }
   boxes_.clear();
   pushed_at_.clear();
-  wrong_bins_.clear();
   visited_spots_.clear();
   start_.reset();
   {
@@ -335,6 +382,23 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
     visited_spots_.push_back(srf::msgs::Point{t.translation.x, t.translation.y, 0.0});
   } catch (const std::exception&) {
   }
+  // 전략: 먼저 회수통 앞으로 가서 거기서부터 찾는다 — 통 가까운 물품이 통 접근을 막는다. 통 앞을 먼저 치우고 멀리로 간다
+  if (!known_bins_.empty() && !stopping()) {
+    double cx = 0.0, cy = 0.0, nx = 0.0, ny = 0.0;
+    for (const auto& [kind, at] : known_bins_) {
+      cx += at.x;
+      cy += at.y;
+      const double n = bin_normal_.count(kind) ? bin_normal_[kind] : kPi;
+      nx += std::cos(n);
+      ny += std::sin(n);
+    }
+    const double k = static_cast<double>(known_bins_.size()), n = std::atan2(ny, nx);
+    const double gx = cx / k + 1.0 * std::cos(n), gy = cy / k + 1.0 * std::sin(n);  // 통 줄 가운데 앞 1 m
+    set_phase("search", "먼저 회수통 앞으로 (Nav2) 지도 " + fixed(gx) + "," + fixed(gy));
+    logger().info("Recycler: [strategy] 회수통 앞 (%.2f,%.2f) 에서 찾기 시작", gx, gy);
+    std::string nav_error;
+    if (!navigate_to(gx, gy, n + kPi, nav_error)) logger().info("Recycler: [strategy] Nav2 실패: %s — 이 자리에서 시작", nav_error.c_str());
+  }
   const unsigned seed = std::random_device{}();
   rng_.seed(seed);
   publish_status("running");
@@ -343,7 +407,8 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
   std::string error;
   bool ok = true;
   int failures = 0;
-  bool revisited = false;
+  int revisits = 0;  // 넘긴 물체를 다시 해 본 횟수
+  std::set<std::string> delivered_kinds;  // 넣은 종류 — 캔·페트·종이팩이 종류마다 1개씩이라 셋 다 넣으면 더 찾지 않고 끝낸다
   while (!stopping()) {
     Look view;
     set_phase("search", (category_ == "all" ? std::string("캔·페트·종이") : category_) + " 찾기");
@@ -352,8 +417,8 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
     if (!target) {
       if (!stopping() && !error.empty()) ok = false;
       // 넘긴 물체가 남았으면 한 번 더: 지금 자리(다른 방향)에서 다시 해 본다
-      if (ok && !stopping() && !skipped_.empty() && !revisited) {
-        revisited = true;
+      if (ok && !stopping() && !skipped_.empty() && revisits < kMaxRevisits) {
+        ++revisits;
         set_phase("retry", "넘긴 물체 " + std::to_string(skipped_.size()) + "개를 다른 방향에서 다시");
         skipped_.clear();
         failures = 0;
@@ -438,7 +503,17 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
       continue;
     }
     failures = 0;
-    if (!deliver(error)) {
+    bool delivered = deliver(error);
+    // 못 넣었는데 아직 쥐고 있다 (통 앞 막힘·못 섰다): 미션을 끝내지 않고 조금 물러나 다시 (2번까지) — 쥔 채로 끝내면 물품도 못 넣고 끝난다
+    for (int again = 0; !delivered && !dropped_ && !stopping() && again < 2; ++again) {
+      logger().info("Recycler: [deliver] 못 넣었다 (%s) → 물러나 다시 (%d/2)", error.c_str(), again + 1);
+      set_phase("retry", error + " → 물러나 다시");
+      std::string ignore;
+      (void)move_base(-0.3, 0.0, true, ignore);
+      error.clear();
+      delivered = deliver(error);
+    }
+    if (!delivered) {
       if (dropped_ && !stopping()) {  // 가다가 떨어뜨렸다: 미션을 끝내지 않고 다시 찾는다 (떨어진 물체도 다시 보인다)
         logger().info("Recycler: [drop] %s → 다시 찾는다", error.c_str());
         set_phase("dropped", error + " → 다시 찾는다");
@@ -459,6 +534,11 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
       holding_.clear();
     }
     set_phase("placed", std::to_string(placed_) + "개 넣음");
+    delivered_kinds.insert(kind_);
+    if (category_ == "all" && delivered_kinds.count("can") && delivered_kinds.count("pet") && delivered_kinds.count("paper")) {
+      logger().info("Recycler: 캔·페트·종이팩을 다 넣었다 → 더 찾지 않고 출발 자리로");
+      break;
+    }
   }
   stop_base();
   const bool stopped = stopping();
@@ -496,6 +576,13 @@ std::optional<Detection> Recycler::find(const std::string& what, Look& view, std
       if (stopping()) return std::nullopt;
       forget(m->at);  // 가 봤는데 못 골랐다 (없다·못 갔다) — 같은 기억으로 헛돌지 않게
       error.clear();
+    }
+    // 기억에 있는데 넘긴 것뿐이면 두리번거리지 않는다 — 찾기를 끝내 미션이 넘긴 물체를 바로 다시 해 보게 한다 (눈앞의 물품을 두고 헛돌았다)
+    if (!bin && std::any_of(memory_.begin(), memory_.end(), [&](const Memory& m) {
+          return (what == "all" || m.category == what) && !in_known_bin(m.at) && skipped_here(m.at);
+        })) {
+      logger().info("Recycler: [search] 기억한 물품이 넘긴 것뿐이다 → 두리번거리지 않고 바로 다시 해 본다");
+      return std::nullopt;
     }
     if (!bin) {
       // 연속 훑기 (비동기 관측): 멈춰 서서 한 장씩 답을 기다리지 않는다. 고개를 발밑 → 왼쪽 끝 → 오른쪽 끝 → 가운데로 멈추지 않고 돌리고,
@@ -614,57 +701,7 @@ bool Recycler::too_big(const Detection& d) const {
 // 로봇 몸 위 (base_link: 몸 네모 -0.197~0.069 · ±0.133 + 여유) — 상판에 떨어진 물체·자기 몸은 대상도 기억도 아니다
 bool Recycler::on_body(const Vector3& p) const { return p.x > kBodyRear - 0.02 && p.x < 0.09 && std::abs(p.y) < 0.16; }
 
-// 이 검출이 아는 (태그로 확인한) 지금 종류 회수통 자리 둘레인가
-bool Recycler::near_known_bin(const Detection& bin) const {
-  const auto known = known_bins_.find(kind_);
-  // 기억한 자리 (앞에서 확인했든 멀리서 태그로 배웠든) 둘레의 통은 맞는 통으로 바로 간다 — 넣기 전 앞에서 태그·이름표 다수·속 빈 통인지로
-  //   다시 확인하니 기억이 틀려도 거기서 걸러진다 (매번 통을 하나씩 다시 찾아 확인하지 않게)
-  if (known == known_bins_.end() || !bin.base) return false;
-  const auto odom = to_map({bin.base->x + kBinDepth, bin.base->y, 0.0});  // 기억은 통 안쪽 가운데 — 앞면 + 깊이 반으로 맞춰 견준다
-  const bool near = odom && std::hypot(odom->x - known->second.x, odom->y - known->second.y) < 0.35;
-  if (near) const_cast<Recycler*>(this)->logger().info("Recycler: [bin] 기억한 %s 회수통 자리의 통 → 바로 그리로", kind_.c_str());
-  return near;
-}
-
-// 회수통 상자 안 태그 번호: AprilTag 해독 (가까우면 된다) 먼저, 없으면 검출기가 본 태그 상자 (tag/30 등 — 멀리서도 보인다)
-std::optional<int> Recycler::tag_of(const Look& view, const std::array<double, 4>& bbox) const {
-  if (const auto tag = recycler::tag_in(view.seen.tags, bbox)) return tag;
-  const double pad_x = (bbox[2] - bbox[0]) * 0.15, pad_y = (bbox[3] - bbox[1]) * 0.15;
-  for (const auto& d : view.seen.objects) {
-    if (d.category != "tag") continue;
-    if (d.cx() < bbox[0] - pad_x || d.cx() > bbox[2] + pad_x || d.cy() < bbox[1] - pad_y || d.cy() > bbox[3] + pad_y) continue;
-    try {
-      return std::stoi(d.label);
-    } catch (const std::exception&) {
-    }
-  }
-  return std::nullopt;
-}
-
 void Recycler::remember(const Look& view) {
-  // 회수통 종류: 회수통 상자 안에 태그가 보이면 (멀리서도 — 찾기 중 손목·Pi 카메라 어느 쪽이든) 종류 → 자리를 기억한다.
-  //   그러면 넣을 때 회수통을 하나씩 들러 태그를 볼 필요 없이 맞는 통으로 바로 간다
-  for (const auto& b : view.seen.objects) {
-    if (b.category != "bin" || !b.base) continue;
-    const auto tag = tag_of(view, b.bbox);
-    if (!tag) continue;
-    const std::string kind = recycler::category_of_tag(*tag);
-    if (kind.empty()) continue;
-    const double range = std::max(1e-6, std::hypot(b.base->x, b.base->y));
-    const auto center = to_map({b.base->x + kBinDepth * b.base->x / range, b.base->y + kBinDepth * b.base->y / range, 0.0});
-    if (!center) continue;
-    const bool fresh = !known_bins_.count(kind);
-    if (!view.pi) bins_by_wrist_.insert(kind);
-    // Pi 는 깊이가 없어 바닥 투영이 거리에 비례해 틀린다 (−9 cm → 1.2 m 에서 −28 cm): 손목 깊이로 본 회수통은 덮지 않는다
-    if (!confirmed_bins_.count(kind) && (fresh || range < 1.0) && !(view.pi && bins_by_wrist_.count(kind))) {
-      // 진단: 갱신마다 지도 좌표·거리 (진실값 [truth] 의 bin 자리와 견준다 — 멀수록 얼마나 틀어지나)
-      logger().info("Recycler: [memory] 회수통 %s 갱신 %s · 카메라에서 %.2f m · %s", kind.c_str(), map_text(to_base(*center).value_or(*b.base)).c_str(), range,
-                    view.pi ? "Pi" : "손목");
-      known_bins_[kind] = *center;
-      bin_yaw_[kind] = yaw_in_map(std::atan2(b.base->y, b.base->x));
-    }  // 가까이서 본 것이 더 정확하다 (확인한 자리는 덮지 않는다)
-    if (fresh) logger().info("Recycler: [memory] 회수통 %s (태그 %d) odom %s — %s 카메라에서 %.2f m", kind.c_str(), *tag, xyz(*center).c_str(), view.pi ? "Pi" : "손목", range);
-  }
   // 박스 기억: 박스 가운데 (odom). 검출의 3D 자리는 상자 가운데 화소를 역투영한 앞면 점 → 카메라 시선 방향으로 반 깊이 (보이는 폭의 반,
   //   박스 20×30 cm 라 0.10~0.15 m) 더 들어간 곳이 가운데. 지금 화면에 없어도 막은 라이다 점이 기억한 박스면 박스다
   const auto camera = view.frame.base_from_camera.translation;
@@ -715,8 +752,13 @@ void Recycler::remember(const Look& view) {
   for (const auto& d : view.seen.objects) {
     if ((d.category != "can" && d.category != "pet" && d.category != "paper") || !d.base) continue;
     if (in_bin(d, view) || on_body(*d.base) || too_big(d)) continue;
+    // 쥐고 있는 물체는 기억하지 않는다: 손에 든 채 움직이면 가는 곳마다 바닥 물품으로 기억돼 헛것이 쌓이고, 그리로 되돌아갔다
+    if (const auto held = held_at("base_link"); held && std::hypot(d.base->x - held->x, d.base->y - held->y) < 0.20) continue;
     const auto odom = to_map(*d.base);
     if (!odom || in_known_bin(*odom)) continue;
+    // Pi 는 깊이가 없어 멀리서 바닥 투영이 어긋난다 (통 안 물품이 통 앞·옆 바닥으로 보인다 — 헛것이 기억돼 그리로 헛걸음): 멀리 본 Pi 는 통 둘레 40 cm 안이면 기억하지 않는다.
+    //   가까이 (손목 깊이) 보이면 그때 기억한다 — 통 앞에 떨어진 진짜는 손목으로 보인다
+    if (view.pi && std::hypot(d.base->x - camera.x, d.base->y - camera.y) > 0.8 && bin_distance(*odom) < 0.40) continue;
     std::size_t best = memory_.size();
     double best_gap = kMemoryGate;
     for (std::size_t k = 0; k < memory_.size(); ++k) {
@@ -760,6 +802,7 @@ void Recycler::remember(const Look& view) {
     const double distance = std::hypot(here->x - camera.x, here->y - camera.y, here->z - camera.z);
     const auto at = recycler::project(view.frame, *here);
     if (!at || (*at)[0] < 60.0 || (*at)[0] > 940.0 || (*at)[1] < 60.0 || (*at)[1] > 940.0 || distance < 0.3 || distance > 1.2) continue;
+    if (view.pi && distance > 0.8) continue;  // 멀리 Pi 로 안 보인 것은 놓친 게 아니다 (검출이 먼 작은 물체를 자주 놓친다) — 진짜 물품이 지워져 lock on 을 못 했다
     ++memory_[k].misses;
   }
   publish_memory();
@@ -804,15 +847,6 @@ void Recycler::publish_memory() {
         {{"id", std::to_string(b.id)}, {"category", "obstacle"}, {"label", "box"}, {"seen", std::to_string(b.seen)},
          {"misses", std::to_string(b.misses)}});
   }
-  // 회수통: 종류 → 안쪽 가운데. 진짜 장애물이라 scan_object_filter 는 category=bin 을 지우지 않는다.
-  //   confirmed = 앞에 서서 태그를 읽었다 (자리를 믿는다) · 아니면 멀리서 본 대략의 자리
-  for (const auto& [kind, at] : known_bins_) {
-    const auto yaw = bin_yaw_.find(kind);
-    add("bin_" + kind, Vector3{at.x, at.y, kBinHeight / 2.0}, yaw == bin_yaw_.end() ? 0.0 : yaw->second,
-        Vector3{2.0 * kBinDepth, 0.245, kBinHeight}, kBinInside,
-        {{"category", "bin"}, {"kind", kind}, {"tag", std::to_string(recycler::tag_of_category(kind))},
-         {"confirmed", confirmed_bins_.count(kind) ? "true" : "false"}});
-  }
   std::set<std::string> now;
   for (const auto& m : out.markers) now.insert(m.name);
   try {
@@ -837,7 +871,8 @@ std::optional<Recycler::Memory> Recycler::recall(const std::string& what) {
     if (skipped_here(m.at) || in_known_bin(m.at)) continue;
     const auto here = to_base(m.at);
     if (!here) continue;
-    const double distance = std::hypot(here->x, here->y);
+    // 순서: 회수통 가까운 것부터 (통 앞 물품이 있으면 통 접근을 막는다 — 먼저 치우고, 멀수록 나중에). 몸에서 가까운 것은 덜 쳐준다
+    const double distance = bin_distance(m.at) + 0.3 * std::hypot(here->x, here->y);
     if (distance < best_distance) {
       best_distance = distance;
       best = m;
@@ -900,7 +935,26 @@ std::optional<Detection> Recycler::visit(const Memory& m, const std::string& wha
     set_phase("found", found->category + "/" + found->label + " " + xyz(*found->base) + " " + map_text(*found->base) + " (기억한 곳)");
     return found;
   }
-  logger().info("Recycler: [memory] 없다 → 지운다 %s/%s", m.category.c_str(), m.label.c_str());
+  // 기억한 자리에 박스 (obstacle) 로 보이는 것이 있다: 검출기가 누운 종이팩 같은 것을 박스로 헷갈린 것이다 — 기억은 이 자리에서 물품을 봤다.
+  //   (박스는 크고 물품은 작다: 깊이로 잰 크기가 물품만 하거나 크기를 모를 때) 그 자리 물품으로 본다. 안 그러면 기억을 지우고 다시 기억하며 제자리에서 돌았다
+  for (const auto& d : view.seen.objects) {
+    if (d.category != "obstacle" || !d.base || (d.size[0] > 0.0 && std::max(d.size[0], d.size[1]) > 0.16)) continue;
+    if (std::hypot(d.base->x - here->x, d.base->y - here->y) > 0.12) continue;
+    Detection item = d;
+    item.category = m.category;
+    item.label = m.label;
+    logger().info("Recycler: [memory] 기억한 자리의 박스로 본 것 (%.0f cm) 을 %s 로 본다", 100.0 * std::max(d.size[0], d.size[1]), m.category.c_str());
+    publish_seen(view, item);
+    set_focus("item", item.category + "/" + item.label, item.base);
+    set_phase("found", item.category + "/" + item.label + " " + xyz(*item.base) + " " + map_text(*item.base) + " (기억한 곳)");
+    return item;
+  }
+  {  // 진단: 이 영상에서 본 것 전부 (기억한 자리에 왜 안 골랐나)
+    std::string list;
+    for (const auto& d : view.seen.objects) list += " " + d.category + "/" + d.label + (d.base ? xyz(*d.base) : std::string("(3D 없음)"));
+    logger().info("Recycler: [memory] 없다 → 지운다 %s/%s · 기억한 자리 %s · 고개 %.2f · 이 영상 검출%s", m.category.c_str(), m.label.c_str(),
+                  xyz(*here).c_str(), pose[0], list.empty() ? " 없음" : list.c_str());
+  }
   forget(m.at);
   return std::nullopt;
 }
@@ -916,14 +970,10 @@ bool Recycler::skipped_here(const Vector3& odom) const {
 
 // 회수통 안 물체 (화면): 상자 가운데가 같은 영상의 회수통 상자 안이고, 아래 끝이 회수통 아래 끝보다 위 (앞 벽에 가렸다).
 //   회수통 앞에 선 물체는 카메라에 더 가까워 아래 끝이 회수통보다 확실히 아래다. 3D 자리는 통 안에서 높이가 어긋나 못 믿는다
-bool Recycler::in_bin(const Detection& item, const Look& view) const {
-  return std::any_of(view.seen.objects.begin(), view.seen.objects.end(), [&](const Detection& b) {
-    // 회수통 앞은 낮은 턱이라 안에 든 물체 아래 끝이 회수통 아래 끝과 거의 같다 → 확실히 더 아래 (앞에 선 것) 가 아니면 안이다
-    if (!(b.category == "bin" && item.cx() > b.bbox[0] && item.cx() < b.bbox[2] && item.cy() > b.bbox[1] && item.bbox[3] < b.bbox[3] + 15.0)) return false;
-    // 3D 로 회수통 앞면보다 확실히 (3 cm) 가까우면 통 앞에 떨어진 것이다 (넣다 놓친 페트를 통 안으로 보고 다시 안 집었다)
-    if (item.base && b.base && std::hypot(item.base->x, item.base->y) < std::hypot(b.base->x, b.base->y)) return false;  // 앞면보다 조금이라도 가까우면 통 밖
-    return true;
-  });
+bool Recycler::in_bin(const Detection& item, const Look&) const {
+  if (!item.base) return false;
+  const auto at = to_map(*item.base);  // 검출 자리는 몸 기준 — 마커 자리 (지도) 와 같은 좌표로
+  return at && in_known_bin(*at);
 }
 
 // 지금 본 것 중 고르기: 그 종류에서 가장 가까운 것. 넘긴 것·회수통 안의 것·틀린 회수통은 뺀다. 회수통은 바라는 표지 먼저
@@ -963,7 +1013,6 @@ std::optional<Detection> Recycler::choose(const std::string& what, const Look& v
       continue;
     }
     if (bin) {
-      if (near_known(wrong_bins_, *odom, kWrongBinRadius)) continue;
     } else if (skipped_here(*odom)) {
       reject("넘긴 물체 (아직 다른 자리로 안 옮겼다)");
       continue;
@@ -974,7 +1023,7 @@ std::optional<Detection> Recycler::choose(const std::string& what, const Look& v
       reject("회수통 안 (화면에서 회수통 상자 안)");
       continue;
     }
-    const double score = std::hypot(d.base->x, d.base->y) + (bin && d.label != kind_ ? 1.0 : 0.0);
+    const double score = (bin && d.label != kind_ ? 1.0 : 0.0) + (bin ? std::hypot(d.base->x, d.base->y) : bin_distance(*odom) + 0.3 * std::hypot(d.base->x, d.base->y));
     if (score < best_score) {
       best_score = score;
       best = d;
@@ -995,6 +1044,12 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
     return false;
   }
   Joints q = joints();
+  // 시작: 고개를 그 물체 쪽으로 먼저 돌려 놓고 (기억한 곳·Pi 로 찾은 물체는 손목 카메라 화각 밖일 수 있다 — 바로 찍으면 검출 없음 3번으로 놓쳤다)
+  if (target.base) {
+    q[0] = std::clamp(std::atan2(target.base->y, target.base->x + kArmYawX), -kPanLimit, kPanLimit);
+    command_arm(q, kGripOpen);
+    if (!wait(0.7)) return false;
+  }
   double blocked_since = -1.0, hit_since = -1.0;
   int lost = 0;
   int blind = 0;  // 회수통을 못 보고 기억한 자리로 간 걸음 수
@@ -1073,7 +1128,7 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
       }
       // 기억한 자리가 이 영상의 회수통 상자 안이면 회수통에 든 물체다 (가까이 오면 앞 벽에 가려 안 보인다 — 4번 다시 쫓았다): 바로 넘긴다
       if (what != "bin" && at && std::any_of(view.seen.objects.begin(), view.seen.objects.end(), [&](const Detection& b) {
-            return b.category == "bin" && (*at)[0] > b.bbox[0] && (*at)[0] < b.bbox[2] && (*at)[1] > b.bbox[1] && (*at)[1] < b.bbox[3];
+            return b.category == "bin" && (*at)[0] > b.bbox[0] && (*at)[0] < b.bbox[2] && (*at)[1] > b.bbox[1] && (*at)[1] < b.bbox[3] - 12.0;  // 상자 아래 끝 (앞 바닥) 에 닿는 것은 통 앞에 떨어진 것
           })) {
         in_bin_ = true;
         error = "lock on: 기억한 자리가 회수통 상자 안 — 회수통에 든 " + what;
@@ -1331,7 +1386,7 @@ bool Recycler::still_holding(std::string& error) {
 
 // 회수통 앞 대기 자리 (지도): 앞면 점에서 kStageDistance 떨어진, 둘레가 비어 있는 곳. 방향은 빈 곳이 멀리 이어지는 쪽 (벽 반대 = 입구 쪽),
 //   비슷하면 로봇이 오는 쪽. Nav2 가 지도 벽·라이다 박스를 피해 그곳까지 가고, 거기서 회수통을 보고 선다 (x, y, yaw)
-std::optional<std::array<double, 3>> Recycler::staging_pose(const Vector3& front_base) {
+std::optional<std::array<double, 3>> Recycler::staging_pose(const Vector3& front_base, std::optional<double> prefer, bool only_normal) {
   srf::msgs::OccupancyGrid map;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1359,6 +1414,16 @@ std::optional<std::array<double, 3>> Recycler::staging_pose(const Vector3& front
     }
     return true;
   };
+  // 태그 자세에서 아는 통 법선: 그 줄 위 (통 정면) 대기 자리가 비었으면 바로 그곳 — 접근이 정면 직선이라 옆 통·모서리에 안 닿는다
+  if (prefer) {
+    const double c = std::cos(*prefer), sn = std::sin(*prefer);
+    // 정면 줄 위에서 지도가 비는 가장 먼 자리 (안쪽 벽 끝 기둥이 줄 가까이 있으면 (캔 통 앞 I1) 더 가까이 — 멀리 서면 기둥에 막힌다)
+    for (double d = kStageDistance; d >= 0.22; d -= 0.04) {
+      const double x = p.x + c * d, y = p.y + sn * d;
+      if (free_at(x, y, kStageClearance)) return std::array<double, 3>{x, y, *prefer + kPi};
+    }
+    if (only_normal) return std::nullopt;
+  }
   const double robot_dir = std::atan2(map_from_base.translation.y - p.y, map_from_base.translation.x - p.x);
   std::optional<std::array<double, 3>> best;
   double best_score = -1e18;
@@ -1382,7 +1447,6 @@ std::optional<std::array<double, 3>> Recycler::staging_pose(const Vector3& front
 }
 
 bool Recycler::deliver(std::string& error) {
-  wrong_bins_.clear();  // 틀린 통은 쥔 물체의 종류에 따라 다르다 (all 미션: 캔 통은 페트엔 틀리고 캔엔 맞다)
   dropped_ = false;
   // 회수통 찾기는 물체 찾기와 둘러본 자리를 따로 쓴다 (물체 찾느라 다 둘러봤다고 회수통을 못 찾고 끝났다)
   struct Spots {
@@ -1391,135 +1455,140 @@ bool Recycler::deliver(std::string& error) {
     ~Spots() { now = saved; }
   } spots{visited_spots_, visited_spots_};
   visited_spots_.clear();
-  // 이 종류 회수통 자리를 알면 (태그로 확인했던 통) 바로 그 앞으로 (Nav2)
-  if (const auto known = known_bins_.find(kind_); known != known_bins_.end()) {
-    if (const auto center = to_base(known->second)) {
-      const double range = std::max(1e-6, std::hypot(center->x, center->y));
-      const Vector3 front_base{center->x - kBinDepth * center->x / range, center->y - kBinDepth * center->y / range, 0.0};
-      if (range > kStageDistance + 0.2) {
-        if (const auto pose = staging_pose(front_base)) {
-          set_phase("bin_stage", "아는 " + kind_ + " 회수통 앞으로 (Nav2) 지도 " + fixed((*pose)[0]) + "," + fixed((*pose)[1]));
-          logger().info("Recycler: [bin] 아는 %s 회수통 odom %s → 대기 자리 (%.2f,%.2f)", kind_.c_str(), xyz(known->second).c_str(), (*pose)[0], (*pose)[1]);
-          std::string nav_error;
-          if (!navigate_to((*pose)[0], (*pose)[1], (*pose)[2], nav_error)) logger().info("Recycler: [bin] Nav2 실패: %s", nav_error.c_str());
-          if (stopping() || !still_holding(error)) return false;
-        }
+  // Nav2 는 20 cm 안이면 도착으로 본다: 회수통은 45 cm 간격으로 붙어 있어 그만큼 어긋나면 옆 통 앞면을 마주 본다 — 대기 자리를 직접 맞춘다
+  //   (자리로 돌아 곧게 간 뒤 통을 보는 방향으로 돌아선다)
+  const auto settle = [&](const std::array<double, 3>& pose) {
+    std::string e;
+    if (const auto rest = to_base({pose[0], pose[1], 0.0}); rest && std::hypot(rest->x, rest->y) > 0.05) {
+      logger().info("Recycler: [stage] Nav2 도착이 대기 자리에서 %.0f cm — 직접 맞춘다", 100.0 * std::hypot(rest->x, rest->y));
+      if (turn_safely(std::atan2(rest->y, rest->x) / kDeg, e)) {
+        if (const auto again = to_base({pose[0], pose[1], 0.0})) (void)move_base(std::hypot(again->x, again->y), 0.0, true, e);
       }
     }
+    try {
+      const auto t = tf_buffer_.lookup_transform("map", "base_link").transform;
+      const double yaw = srf::tfmath::yaw_of(t.rotation);
+      double d = pose[2] - yaw;
+      d = std::atan2(std::sin(d), std::cos(d));
+      if (std::abs(d) > 0.12) (void)turn_safely(d / kDeg, e);
+    } catch (const std::exception&) {
+    }
+  };
+  // 회수통은 인지하지 않는다: 지도 마커 (markers.yaml 의 station) 자리 앞으로 가서 그대로 넣는다
+  const auto known = known_bins_.find(kind_);
+  if (known == known_bins_.end()) {
+    error = "지도에 " + kind_ + " 회수통 마커(station)가 없다";
+    return false;
   }
-  int staged = 0;
-  bool force_stage = false;  // 바로 다가가다 막혔다 → 다음엔 가까워도 Nav2 로 앞 대기 자리부터 (몸 모양으로 피하고 박스는 민다)
-  for (int tries = 0; tries < 4; ++tries) {
-    Look view;
-    set_phase("bin_search", "회수통 찾기 (Pi 카메라)");
-    auto bin = find_bin(view, error);
-    if (!bin) return false;
-    // 멀면 Nav2 로 회수통 앞 대기 자리까지 (지도 벽·라이다 박스를 피한다) → 거기서 다시 보고 짧게 다가간다.
-    //   회수통 옆 벽은 회수통 둘레라 바로 앞 접근의 라이다 판단에서 빠져 부딪혔다
-    if ((std::hypot(bin->base->x, bin->base->y) > kStageDistance + 0.05 || (force_stage && std::hypot(bin->base->x, bin->base->y) > 0.3)) && staged < 2) {
-      force_stage = false;
-      if (const auto pose = staging_pose(*bin->base)) {
-        ++staged;
-        set_phase("bin_stage", "회수통 앞 대기 자리로 (Nav2) 지도 " + fixed((*pose)[0]) + "," + fixed((*pose)[1]));
-        logger().info("Recycler: [stage] 회수통 %s 앞면 %s → 대기 자리 지도 (%.2f,%.2f) %.0f°", bin->label.c_str(), xyz(*bin->base).c_str(), (*pose)[0], (*pose)[1],
-                      (*pose)[2] / kDeg);
-        std::string nav_error;
-        if (!navigate_to((*pose)[0], (*pose)[1], (*pose)[2], nav_error)) logger().info("Recycler: [stage] Nav2 실패: %s", nav_error.c_str());
-        if (stopping() || !still_holding(error)) return false;
-        --tries;
-        continue;
-      }
-      logger().info("Recycler: [stage] 대기 자리 없음 (지도) — 바로 다가간다");
-    }
+  const double normal = bin_normal_.count(kind_) ? bin_normal_[kind_] : kPi;
+  const srf::msgs::Vector3 front_map{known->second.x + kBinDepth * std::cos(normal), known->second.y + kBinDepth * std::sin(normal), 0.0};
+  // 회수통 가는 길목 (approach_bin 마커): 어느 통이든 먼저 여기로 간 다음 그 종류 통 앞으로 간다 — 벽·옆 통을 피해 같은 길로 다닌다
+  std::optional<std::array<double, 3>> hub;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    hub = approach_bin_;
+  }
+  if (hub && !stopping()) {
+    set_phase("bin_stage", "회수통 길목 (approach_bin) 으로 (Nav2) 지도 " + fixed((*hub)[0]) + "," + fixed((*hub)[1]));
+    logger().info("Recycler: [bin] 길목 approach_bin (%.2f,%.2f) 먼저", (*hub)[0], (*hub)[1]);
+    std::string nav_error;
+    if (!navigate_to((*hub)[0], (*hub)[1], (*hub)[2], nav_error)) logger().info("Recycler: [bin] 길목 Nav2 실패: %s", nav_error.c_str());
+    if (stopping() || !still_holding(error)) return false;
+  }
+  for (int tries = 0; tries < 3; ++tries) {
     Vector3 front;
-    std::optional<int> tag;
-    set_phase("bin_approach", "회수통으로 (Pi 카메라)");
-    if (!approach_bin(*bin, view, front, tag, error)) {
-      // 길이 막혔거나 놓쳤다: 물러나 다시 찾는다 (다른 자리에서 보면 다른 길이 난다)
-      if (stopping() || dropped_) return false;
-      logger().info("Recycler: 회수통 접근 실패 (%d/4): %s", tries + 1, error.c_str());
-      set_phase("bin_retry", error + " → 물러나 다시 찾는다");
-      std::string ignore;
-      (void)move_base(-0.2, 0.0, true, ignore);
-      force_stage = true;
-      error = "회수통에 다가가지 못했다: " + error;
-      continue;
-    }
-    // 종류: 태그가 먼저. 바짝 붙으면 태그가 Pi 화면 끝에 잘려 못 읽는다 → 그때는 검출기 이름표(bin/can·pet·paper)를 믿는다
-    const std::string kind = tag ? recycler::category_of_tag(*tag) : bin->label;
-    if (!tag) {
-      logger().info("Recycler: [bin] 태그를 못 읽었다 → 이름표 %s 로 본다", bin->label.c_str());
-      // 이름표만 믿기 전에 라이다로 속이 빈 통인지 본다: 회수통 앞은 낮은 턱이라 라이다가 19.5 cm 뒤 뒷벽까지 본다. 박스는 앞면에서 막힌다
-      //   (이름표만 보고 회수통이 아닌 곳 앞에서 캔을 놓았다)
-      const auto wall = front_wall();
-      if (!wall || *wall < front.x + 0.10) {
-        logger().info("Recycler: [bin] 정면 라이다 %s — 속이 막혔다 (회수통이 아니다) → 다른 회수통", wall ? fixed(*wall, 3).c_str() : "없음");
-        if (const auto odom = to_map({front.x + kBinDepth, front.y, 0.0})) {
-          wrong_bins_.push_back(*odom);
-          // 마커 (멀리서 배운 자리) 가 이 막힌 곳이었다 → 잊는다 (확인한 통은 지우지 않는다)
-          if (const auto known = known_bins_.find(kind_); known != known_bins_.end() && !confirmed_bins_.count(kind_) &&
-                                                          std::hypot(known->second.x - odom->x, known->second.y - odom->y) < kBinRadius) {
-            logger().info("Recycler: [bin] 마커 %s 회수통 자리가 속 막힌 곳이었다 → 잊는다", kind_.c_str());
-            known_bins_.erase(known);
-          }
-        }
+    {
+      // 대기 자리는 통 정면 줄 위 (마커 법선) 에 고정한다: 빈 곳을 찾아 비스듬히 서면 옆 통 앞에 서서 엉뚱한 곳에 놓았다. 안 되면 더 멀리 (0.2 m 씩)
+      const auto fb = to_base(front_map);
+      if (!fb) {
+        error = "지도 자세를 모른다";
+        return false;
+      }
+      // 정면 줄 위, 지도가 빈 가장 먼 자리 (tries 가 늘면 더 가까이: 먼 자리가 못 가는 곳이었다)
+      auto pose = staging_pose(*fb, normal, true);
+      if (!pose) {
+        error = "회수통 정면 줄 위에 갈 수 있는 대기 자리가 없다";
+        return false;
+      }
+      const double dist = std::max(0.22, std::hypot((*pose)[0] - front_map.x, (*pose)[1] - front_map.y) - 0.04 * tries);
+      (*pose)[0] = front_map.x + dist * std::cos(normal);
+      (*pose)[1] = front_map.y + dist * std::sin(normal);
+      set_phase("bin_stage", kind_ + " 회수통 마커 앞으로 (Nav2) 지도 " + fixed((*pose)[0]) + "," + fixed((*pose)[1]));
+      logger().info("Recycler: [bin] %s 회수통 마커 → 대기 자리 (%.2f,%.2f) %.0f°", kind_.c_str(), (*pose)[0], (*pose)[1], (*pose)[2] / kDeg);
+      std::string nav_error;
+      if (!navigate_to((*pose)[0], (*pose)[1], (*pose)[2], nav_error)) logger().info("Recycler: [bin] Nav2 실패: %s", nav_error.c_str());
+      if (stopping()) return false;
+      settle(*pose);
+      if (stopping() || !still_holding(error)) return false;
+      const auto again = to_base(front_map);
+      if (!again) return false;
+      front = *again;
+      front.z = 0.0;
+      if (std::abs(front.y) > 0.15 || front.x > dist + 0.25) {
+        logger().info("Recycler: [bin] 마커 앞에 못 섰다 (앞면 %s) (%d/3)", xyz(front).c_str(), tries + 1);
+        error = "회수통 마커 앞에 서지 못했다";
         std::string ignore;
-        (void)move_base(-0.3, 0.0, true, ignore);
+        (void)move_base(-0.2, 0.0, true, ignore);
         continue;
       }
     }
-    if (const auto center = to_map({front.x + kBinDepth, front.y, 0.0}); center && !kind.empty()) {
-      if (tag || !known_bins_.count(kind)) {  // 회수통은 움직이지 않는다: 종류 → 자리 (다음엔 바로 간다)
-        known_bins_[kind] = *center;
-        bin_yaw_[kind] = yaw_in_map(std::atan2(front.y, front.x));
-      }
-      if (tag) confirmed_bins_.insert(kind);  // 앞에 서서 태그를 읽었다 — 이 자리는 믿는다
-    }
-    if (kind != kind_) {
-      set_phase("wrong_bin", tag ? "태그 " + std::to_string(*tag) + " = " + (kind.empty() ? "모름" : kind) + " → 다른 회수통"
-                                 : "이름표 " + kind + " → 다른 회수통");
-      if (const auto odom = to_map({front.x + kBinDepth, front.y, 0.0})) {
-        wrong_bins_.push_back(*odom);
-        // 멀리서 잘못 배운 "이 종류 회수통" 자리가 이 틀린 통이면 잊는다 (그 자리로 3번 되돌아갔다)
-        if (const auto known = known_bins_.find(kind_); known != known_bins_.end() && !confirmed_bins_.count(kind_) &&
-            std::hypot(known->second.x - odom->x, known->second.y - odom->y) < kBinRadius) {
-          logger().info("Recycler: [bin] 배운 %s 회수통 자리가 틀린 통이었다 → 잊는다", kind_.c_str());
-          known_bins_.erase(known);
-        }
-      }
-      std::string ignore;
-      (void)move_base(-0.3, 0.0, true, ignore);
-      continue;
-    }
+    const std::string kind = kind_;
+    const std::optional<int> tag;
     // 넣기: 먼저 몸 가까이에서 높이 들고 (쥔 물체가 앞 테두리에 걸리지 않게), 회수통 안 앞면에서 7 cm 위로 내민다.
     //   팔이 닿는 끝: 높이 28 cm 면 x 0.26 까지 (손목 거의 수평) — 그래서 앞면에 가까이(kBinStop) 선다
-    // 앞면 거리는 라이다로 잰다 (회수통 벽 19.5 cm > 라이다 12 cm): 카메라·오도메트리 추정이 몇 cm 어긋나면 깊이 16 cm 통을 벗어나 떨어뜨렸다
-    if (const auto wall = front_wall(); wall && std::abs(*wall - front.x) < 0.12) {
-      logger().info("Recycler: [place] 앞면 추정 %s → 라이다 정면 %.3f", xyz(front).c_str(), *wall);
-      front.x = *wall;
-      if (front.x > kBinStop + 0.02) {  // 팔이 통 안쪽까지 닿게 붙는다
-        if (!creep_to(kBinStop, front.x)) return false;
-        if (const auto again = front_wall()) front.x = *again;
+    // 통 안쪽 가운데 (마커) 가 팔 끝 (28 cm 높이에서 x 0.26) 안에 오게 붙는다 — 앞면이 아니라 안쪽 가운데 위에서 놓는다.
+    //   거리는 지도 마커 자리와 지금 몸으로 잰다 (카메라·라이다로 통을 보지 않는다). 라이다는 앞이 막히면 멈추는 안전용
+    {
+      auto center = to_base({known->second.x, known->second.y, 0.0});
+      if (!center) return false;
+      // 안쪽 가운데를 정면으로 마주 본다: 옆으로 어긋나 선 채 앞으로 가면 통 옆 벽에 닿거나 가운데가 옆으로 비껴 난다 (Nav2 는 20 cm 어긋나도 도착으로 본다)
+      if (std::abs(std::atan2(center->y, center->x)) > 0.04) {
+        std::string ignore;
+        (void)turn_safely(std::atan2(center->y, center->x) / kDeg, ignore);
+        if (const auto turned = to_base({known->second.x, known->second.y, 0.0})) center = turned;
       }
-    } else if (wall && *wall > front.x + 0.12 && *wall < front.x + 0.35) {
-      // 입구가 낮은 턱이라 정면 라이다는 뒷벽을 본다 → 앞면 = 뒷벽 − 바깥 깊이 (긴 페트를 앞쪽에 놓으면 턱 밖으로 넘어갔다)
-      logger().info("Recycler: [place] 앞면 추정 %s · 라이다 정면 %.3f = 뒷벽 → 앞면 %.3f", xyz(front).c_str(), *wall, *wall - kBinOuterDepth);
-      front.x = *wall - kBinOuterDepth;
-      if (front.x > kBinStop + 0.02) {  // 앞면이 멀면 팔 끝 (0.25 m) 이 턱 바로 안이라 놓은 것이 밖으로 넘어갔다 → 붙는다
-        const auto back = Vector3{*wall, front.y, 0.0};
-        const double before = front.x;
-        if (shift_for_grasp(front.x - kBinStop, back)) {
-          if (const auto again = front_wall(); again && *again > kBinOuterDepth) front.x = *again - kBinOuterDepth;
+      const double need = center->x - kPlaceReach;
+      if (need > 0.01) {
+        const double before = center->x;
+        (void)shift_for_grasp(need, Vector3{center->x, center->y, 0.0});
+        // 통 앞 줄에 박스가 있다 (라이다가 막혔다고 멈춘다): 박스면 쥔 채로 팔로 옆으로 밀어 길을 낸다 (Nav2 길 막힘과 같게) — 2번까지
+        for (int pushes = 0; pushes < 2; ++pushes) {
+          const auto mid = to_base({known->second.x, known->second.y, 0.0});
+          if (!mid || mid->x - kPlaceReach <= 0.02) break;
+          (void)front_clearance();
+          if (const auto box = box_blocking(nullptr); box && box->base && box->base->x < mid->x) {
+            const double side = std::abs(box->base->y) > 0.03 ? (box->base->y > 0.0 ? 1.0 : -1.0) : (side_clearance(true) >= side_clearance(false) ? 1.0 : -1.0);
+            logger().info("Recycler: [place] 통 앞 줄을 박스가 막았다 %s → 쥔 채 팔로 %s 으로 민다", xyz(*box->base).c_str(), side > 0 ? "왼쪽" : "오른쪽");
+            std::string push_error;
+            if (!push_box(*box, side, true, push_error)) {
+              logger().info("Recycler: [place] 박스 밀기 실패: %s", push_error.c_str());
+              break;
+            }
+            (void)move_joints(kSearchPose, -1.0, push_error, kCarrySpeed);
+          }
+          if (const auto left = to_base({known->second.x, known->second.y, 0.0}); left && left->x - kPlaceReach > 0.02) {
+            (void)shift_for_grasp(left->x - kPlaceReach, *left);  // 한 번에 30 cm 까지·막혀 멈췄다: 남으면 다시
+          }
         }
-        logger().info("Recycler: [place] 앞면 %.3f → %.3f 까지 붙었다", before, front.x);
+        if (const auto again = to_base({known->second.x, known->second.y, 0.0})) {
+          logger().info("Recycler: [place] 안쪽 가운데 %.3f → %.3f m 앞", before, again->x);
+          front = Vector3{again->x - kBinDepth, again->y, 0.0};
+          if (again->x > kPlaceReach + 0.06 || std::abs(again->y) > 0.07) {  // 팔이 안쪽 가운데에 못 닿는다: 놓으면 통 앞·옆에 떨어진다 → 물러나 다시 선다
+            logger().info("Recycler: [place] 안쪽 가운데가 팔 끝 밖 (앞 %.2f · 옆 %.2f) — 다시 선다 (%d/3)", again->x, again->y, tries + 1);
+            error = "회수통 안쪽 가운데에 팔이 닿게 붙지 못했다";
+            std::string ignore;
+            (void)move_base(-0.2, 0.0, true, ignore);
+            continue;
+          }
+        }
+      } else {
+        front = Vector3{center->x - kBinDepth, center->y, 0.0};
       }
-    } else {
-      logger().info("Recycler: [place] 앞면 추정 %s (라이다 정면 %s)", xyz(front).c_str(), wall ? fixed(*wall, 3).c_str() : "없음");
     }
     if (!still_holding(error)) return false;
-    set_phase("place", (tag ? "태그 " + std::to_string(*tag) : "이름표 " + kind) + " 확인 → 넣기 (앞면 " + fixed(front.x) + " m)");
+    set_phase("place", "마커 " + kind + " → 넣기 (앞면 " + fixed(front.x) + " m)");
     if (!move_pose({0.12, front.y, kBinHeight + 0.12}, {20.0, 30.0, 10.0, 40.0, 0.0}, -1.0, error, kCarrySpeed)) return false;
-    const Vector3 over{std::min(front.x + kBinOuterDepth / 2.0, 0.25), front.y, kBinHeight + 0.085};  // 통 가운데 (팔이 닿는 데까지)
+    const Vector3 over{std::min(front.x + kBinDepth, 0.25), front.y, kBinHeight + 0.085};  // 안쪽 가운데 위 (팔이 닿는 데까지)
     if (!move_pose(over, {15.0, 10.0, 5.0, 0.0, -10.0}, -1.0, error, kCarrySpeed)) return false;
     // 통 안으로 4 cm 더 내려 놓는다 (턱 위 높이에서 놓으면 긴 종이팩이 턱 밖으로 넘어갔다). 안 닿으면 그 높이 그대로
     {
@@ -1533,7 +1602,10 @@ bool Recycler::deliver(std::string& error) {
       std::string ignore;
       if (const auto pi = look_pi(ignore)) {
         for (const auto& d : pi->seen.objects) {
-          if (d.category != kind_ || !d.base || d.base->x >= front.x || std::abs(d.base->y - front.y) > 0.20) continue;
+          if (d.category != kind_ || !d.base) continue;
+          const auto at_map = to_map(*d.base);
+          if (!at_map || in_known_bin(*at_map)) continue;  // 통 안 (마커 네모) 이면 들어간 것
+          if (std::hypot(at_map->x - known->second.x, at_map->y - known->second.y) > 0.6) continue;  // 통에서 멀면 다른 물품
           logger().info("Recycler: [place] 넣었는데 통 앞 바닥에 %s %s → 다시 집는다", d.label.c_str(), xyz(*d.base).c_str());
           publish_seen(*pi, d);
           dropped_ = true;
@@ -1551,238 +1623,6 @@ bool Recycler::deliver(std::string& error) {
   return false;
 }
 
-// Pi 카메라로 회수통 찾기: 제자리에서 화각 (62° - 겹침) 씩 몸을 돌리며 멈춘 뒤 찍은 영상마다. 바라는 종류 (이름표·태그) 를 먼저,
-//   틀렸던 통은 뺀다. 한 바퀴에 없으면 안 둘러본 자리로
-std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
-  error.clear();
-  const double step = options_.pi_hfov_deg - kViewOverlap;
-  std::optional<Vector3> fallback;  // 이름표가 다른 통 (odom 자리)
-  while (!stopping()) {
-    // 틀린 통으로 판명된 자리 (속이 막혔다·다른 종류) 는 다시 가지 않는다 — 안 그러면 같은 마커로 되돌아가 끝없이 돈다
-    if (const auto known = known_bins_.find(kind_); known != known_bins_.end() && !near_known(wrong_bins_, known->second, kWrongBinRadius)) {
-      // 마커 (기억) 에 이 종류 통 자리가 있다: 가려져 (박스 뒤·화각 밖) 안 보여도 그 자리로 먼저 간다 — 다가가며 Pi 로 보이면 고치고, 틀리면 approach_bin 이 기억을 지운다
-      if (const auto center = to_base(known->second)) {
-        const double range = std::max(1e-6, std::hypot(center->x, center->y));
-        Detection remembered;
-        remembered.category = "bin";
-        remembered.label = kind_;
-        remembered.base = Vector3{center->x - kBinDepth * center->x / range, center->y - kBinDepth * center->y / range, 0.0};
-        set_focus("bin", "아는 회수통 " + kind_ + " (기억)", remembered.base);
-        set_phase("bin_found", "아는 " + kind_ + " 회수통 자리로 (기억) " + xyz(*remembered.base));
-        logger().info("Recycler: [bin] 마커에 아는 %s 회수통 자리 %s 로", kind_.c_str(), xyz(*remembered.base).c_str());
-        return remembered;
-      }
-    }
-    const int turns = static_cast<int>(std::ceil(360.0 / step));
-    for (int turn = 0; turn < turns; ++turn) {
-      if (!still_holding(error)) return std::nullopt;
-      auto seen = look_pi(error);
-      if (!seen) return std::nullopt;
-      view = std::move(*seen);
-      std::optional<Detection> best;
-      double best_score = 1e18;
-      for (const auto& d : view.seen.objects) {
-        if (d.category != "bin" || !d.base) continue;
-        const auto odom = to_map({d.base->x + kBinDepth, d.base->y, 0.0});
-        if (!odom || near_known(wrong_bins_, *odom, kWrongBinRadius)) continue;
-        const auto tag = tag_of(view, d.bbox);
-        if (tag && recycler::category_of_tag(*tag) != kind_) {  // 멀리서도 태그가 읽히면 바로 거른다
-          wrong_bins_.push_back(*odom);
-          continue;
-        }
-        const double score = std::hypot(d.base->x, d.base->y) - (tag ? 2.0 : 0.0) + (d.label == kind_ ? 0.0 : 1.0);
-        if (score < best_score) {
-          best_score = score;
-          best = d;
-        }
-      }
-      publish_seen(view, best);
-      {  // 진단: Pi 카메라로 본 것
-        std::string list;
-        for (const auto& d : view.seen.objects) list += " " + d.category + (d.base ? xyz(*d.base) : "(바닥점 없음)");
-        const auto& t = view.frame.base_from_camera;
-        const auto ahead = srf::tfmath::apply(t, Vector3{0.0, 0.0, 1.0});
-        logger().info("Recycler: [bin_look] Pi %ux%u 카메라 (%.3f,%.3f,%.3f) 시선 (%.2f,%.2f,%.2f) 검출%s 태그 %zu", view.frame.color.width,
-                      view.frame.color.height, t.translation.x, t.translation.y, t.translation.z, ahead.x - t.translation.x, ahead.y - t.translation.y,
-                      ahead.z - t.translation.z, list.empty() ? " 없음" : list.c_str(), view.seen.tags.size());
-        for (const auto& d : view.seen.objects) logger().info("Recycler: [bin_look]   %s bbox %.0f %.0f %.0f %.0f", d.category.c_str(), d.bbox[0], d.bbox[1], d.bbox[2], d.bbox[3]);
-      }
-      // 이름표(검출 종류)가 맞거나 태그가 맞는 통이면 바로. 아니면 한 바퀴 다 돌아 맞는 통을 찾아보고, 끝내 없을 때만 다른 이름표 통으로 (태그로 확인)
-      const bool right = best && (best->label == kind_ || tag_of(view, best->bbox) || near_known_bin(*best));
-      if (best && !right && !fallback) fallback = to_map(*best->base);
-      if (right) {
-        set_focus("bin", "회수통 " + best->label, best->base);
-        set_phase("bin_found", "bin/" + best->label + " " + xyz(*best->base));
-        return best;
-      }
-      if (!turn_safely(step, error)) {
-        if (stopping()) return std::nullopt;
-        // 이 자리에서 못 돌면 반대쪽·작게 돌아 본다 (한 장만 보고 다음 자리로 가다 다 둘러봤다고 끝났다)
-        logger().info("Recycler: [bin_search] 돌기 실패 (%s) → 반대쪽·작게", error.c_str());
-        std::string again;
-        if (!turn_safely(-step, again) && !turn_safely(step / 2.0, again) && !turn_safely(-step / 2.0, again)) {
-          logger().info("Recycler: [bin_search] 여기서는 돌 수 없다 (%s) → 다른 자리로", again.c_str());
-          error.clear();
-          break;
-        }
-        error.clear();
-      }
-    }
-    if (fallback) {  // 한 바퀴에 이름표 맞는 통이 없었다 → 본 다른 통으로 돌아가 (그쪽으로 몸을 돌려) 태그로 확인한다
-      std::string ignore;
-      if (const auto there = to_base(*fallback)) (void)turn_safely(std::atan2(there->y, there->x - kPiMountX) / kDeg, ignore);
-      auto seen = look_pi(error);
-      if (!seen) return std::nullopt;
-      view = std::move(*seen);
-      for (const auto& d : view.seen.objects) {
-        const auto odom = d.base ? to_map({d.base->x + kBinDepth, d.base->y, 0.0}) : std::nullopt;
-        if (odom && near_known(wrong_bins_, *odom, kWrongBinRadius)) continue;  // 틀린 통은 다시 고르지 않는다
-        if (d.category == "bin" && d.base && std::abs(std::atan2(d.base->y, d.base->x)) < 0.6) {
-          set_focus("bin", "회수통 " + d.label + " (태그로 확인)", d.base);
-          set_phase("bin_found", "이름표 맞는 통이 없다 → bin/" + d.label + " " + xyz(*d.base) + " 를 태그로 확인");
-          return d;
-        }
-      }
-      fallback.reset();
-    }
-    const auto spot = next_spot();
-    if (!spot) {
-      error = "트랙을 다 둘러봤는데 맞는 회수통이 없다";
-      return std::nullopt;
-    }
-    set_focus("spot", "안 둘러본 자리 (지도 " + fixed(spot->x) + "," + fixed(spot->y) + ")", std::nullopt);
-    set_phase("bin_search", "안 둘러본 자리로 " + fixed(spot->x) + "," + fixed(spot->y));
-    std::string ignore;
-    if (!navigate_to(spot->x, spot->y, std::nullopt, ignore) && stopping()) return std::nullopt;
-  }
-  return std::nullopt;
-}
-
-// Pi 카메라로 회수통에 다가간다 (폐루프: 걸음마다 멈춰 찍고 검출): 앞면 아래 끝 가운데로 몸을 돌리고 다가가 앞면이 kBinStop 이면 선다.
-//   안 보이면 기억한 자리(odom)로. 가는 동안 상자 안 태그를 읽는다
-bool Recycler::approach_bin(Detection& bin, Look& view, Vector3& front, std::optional<int>& tag, std::string& error) {
-  auto remembered = to_map(*bin.base);
-  int blind = 0, blocked = 0, detours = 0, pushes = 0;
-  std::map<std::string, int> labels;
-  if (!bin.label.empty()) ++labels[bin.label];
-  // 다가가는 동안 가장 많이 본 이름표로 (마지막 한 장이 아니라)
-  const auto majority = [&]() {
-    std::string best = bin.label;
-    int most = 0;
-    for (const auto& [label, count] : labels) {
-      if (count > most) {
-        most = count;
-        best = label;
-      }
-    }
-    return best;
-  };
-  int stalled = 0;
-  double last_front = 1e9;
-  for (int step = 0; step < kServoMaxSteps; ++step) {
-    if (stopping() || !still_holding(error)) return false;
-    auto seen = look_pi(error);
-    if (!seen) return false;
-    view = std::move(*seen);
-    const auto expected = remembered ? to_base(*remembered) : std::nullopt;
-    std::optional<Detection> next;
-    for (const auto& d : view.seen.objects) {
-      if (d.category != "bin" || !d.base || !expected) continue;
-      const double gap = std::hypot(d.base->x - expected->x, d.base->y - expected->y);
-      if (gap < kBinGateMeters && (!next || gap < std::hypot(next->base->x - expected->x, next->base->y - expected->y))) next = d;
-    }
-    publish_seen(view, next);
-    if (next) {
-      blind = 0;
-      ++labels[next->label];  // 걸음마다 본 이름표를 센다 — 가까우면 같은 통 이름표가 바뀌기도 한다 (can → paper 로 보고 맞는 통을 버렸다)
-      bin = *next;
-      front = *bin.base;
-      remembered = to_map(front);
-      if (const auto t = tag_of(view, bin.bbox)) tag = t;
-    } else if (expected && ++blind <= kBinBlindSteps) {
-      front = *expected;
-    } else {
-      error = "회수통을 놓쳤다";
-      return false;
-    }
-    const double bearing = std::atan2(front.y, front.x - kPiMountX);
-    set_phase("bin_approach", "회수통 앞면 " + xyz(front) + (tag ? " 태그 " + std::to_string(*tag) : ""));
-    // 앞면이 이미 가깝고 (kBinStop + 8 cm 안) 몇 걸음째 더 안 줄면 (라이다 여유·바닥 점 오차로 더 못 간다) 선 것으로 친다 — 넣기 단계가 붙는다
-    if (front.x <= kBinStop + 0.08 && std::abs(bearing) < 0.25 && last_front - front.x < 0.004) ++stalled; else stalled = 0;
-    last_front = front.x;
-    if ((front.x <= kBinStop + 0.03 && std::abs(bearing) < 0.12) || stalled >= 6) {
-      stop_base();
-      if (!labels.empty() && majority() != bin.label) {
-        logger().info("Recycler: [bin] 이름표: 마지막 %s · 다가가며 가장 많이 %s → %s", bin.label.c_str(), majority().c_str(), majority().c_str());
-        bin.label = majority();
-      }
-      return true;
-    }
-    srf::msgs::Twist twist;
-    twist.angular.z = std::clamp(1.5 * bearing, -0.4, 0.4);
-    const double ahead = front.x - kBinStop;
-    if (std::abs(bearing) < 0.25 && ahead > 0.0) twist.linear.x = std::clamp(0.5 * ahead, 0.015, ahead > 0.3 ? 0.15 : 0.06);
-    if (twist.linear.x > 0.0 && front_clearance(front, kBinMargin) < kFrontStop) {  // 박스·벽 → 비켜 간다
-      twist.linear.x = 0.0;
-      if (++blocked >= 3 || blocking_box(view)) {  // 박스면 바로 민다
-        blocked = 0;
-        blind = 0;
-        // 앞을 막은 박스가 보이면 쥔 채로 그리퍼로 옆으로 밀어 길을 낸다, 아니면 (또는 다 밀어 봤으면) 비켜 간다
-        const auto box = blocking_box(view);
-        if (box && pushes < kMaxPushes) {
-          ++pushes;
-          const double side = std::abs(box->base->y) > 0.03 ? (box->base->y > 0.0 ? 1.0 : -1.0)
-                                                             : (side_clearance(true) >= side_clearance(false) ? 1.0 : -1.0);
-          if (push_box(*box, side, true, error)) {
-            if (!move_joints(kSearchPose, -1.0, error, kCarrySpeed)) return false;
-            continue;
-          }
-          if (stopping() || !still_holding(error)) return false;
-          // 밀려 나지 않는다 (벽·기둥 — 박스가 아니다): 실패로 끝내지 않고 비켜 간다 (Nav2 가 지도 벽을 피해 간다)
-          logger().info("Recycler: [bin_approach] 막은 것을 밀 수 없다 (%s) → 비켜 간다", error.c_str());
-          error.clear();
-          pushes = kMaxPushes;
-        }
-        if (detours >= kMaxDetours || !remembered) {
-          error = "회수통 가는 길이 막혔다 (라이다)";
-          return false;
-        }
-        ++detours;
-        if (!detour(*remembered, -kPiMountX, "bin_approach", error)) return false;
-        continue;
-      }
-    } else {
-      blocked = 0;
-    }
-    if (safe_twist(twist, front, kBinMargin)) {  // 몸이 닿을 걸음은 하지 않는다 (막힘으로 센다 → 박스면 민다·비켜 간다)
-      ++blocked;
-      if (blocked % 3 == 1) {  // 진단: 앞 0.6 m · 옆 ±0.25 m 안 라이다 점 (몸 기준) — 무엇이 막았나
-        std::string pts;
-        std::lock_guard<std::mutex> lock(mutex_);
-        double lx = -0.024;
-        for (std::size_t i = 0; i < scan_.ranges.size() && pts.size() < 200; i += 4) {
-          const double a = scan_.angle_min + static_cast<double>(i) * scan_.angle_increment, r = scan_.ranges[i];
-          if (!std::isfinite(r) || r <= scan_.range_min || r > 0.8) continue;
-          const double x = lx + r * std::cos(a), y = r * std::sin(a);
-          if (x > 0.0 && x < 0.6 && std::abs(y) < 0.25) pts += " (" + fixed(x, 2) + "," + fixed(y, 2) + ")";
-        }
-        logger().info("Recycler: [bin_blocked] 앞면 %s 막힘 %d · 앞 라이다 점%s", xyz(front).c_str(), blocked, pts.c_str());
-      }
-    }
-    publish<srf::msgs::Twist>("cmd_vel_recycle", twist);
-    if (!wait(kServoStep)) return false;
-    stop_base();
-  }
-  error = "회수통에 다가가지 못했다";
-  return false;
-}
-
-// ---------------------------------------------------------------------------
-// 감각
-// ---------------------------------------------------------------------------
-
-// 지금 이후에 찍힌 color·depth 를 기다렸다가 검출하고, 검출마다 그 영상 시각의 자세로 3D·크기를 구한다.
-// 동기 관측 (정밀 구간: 락온·쥐기 — 지금 이후 찍힌 영상의 결과를 기다린다). 관측 스레드가 쌓아 둔 것을 먼저 기억에 넣는다
 std::optional<Recycler::Look> Recycler::look(std::string& error) {
   absorb_observations();
   auto out = capture_rs(now(), false, error);
@@ -1957,7 +1797,7 @@ std::optional<Recycler::Look> Recycler::capture_pi(double after, bool observer, 
       return std::nullopt;
     }
   }
-  const auto request = recycler::detect_request(out.frame.color, odom_from_base_at(out.frame.color.header.stamp));
+  const auto request = recycler::detect_request(out.frame.color, odom_from_base_at(out.frame.color.header.stamp), options_.pi_hfov_deg, options_.tag_size);  // Pi: 회수통 태그 자세도 푼다
   const auto response = srf::http::post(options_.detect_url, request.content_type, request.body, options_.detect_timeout);
   if (!response.ok) {
     error = "검출기 서버(" + options_.detect_url + "): " + (response.error.empty() ? "http " + std::to_string(response.status) : response.error);
@@ -2210,6 +2050,31 @@ std::optional<srf::msgs::Point> Recycler::next_spot() {
   };
   std::optional<srf::msgs::Point> best;
   double best_distance = 1e18;
+  // 둘러볼 자리는 지도 마커 (search_N) 로: 안 둘러본 가장 가까운 마커 자리. 마커가 없을 때만 아래 격자
+  {
+    std::vector<srf::msgs::Point> spots;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      spots = search_spots_;
+    }
+    const double mox = map.info.origin.position.x, moy = map.info.origin.position.y;
+    for (const auto& spot : spots) {
+      if (!free_around(static_cast<int>((spot.x - mox) / res), static_cast<int>((spot.y - moy) / res))) continue;
+      bool visited = false;
+      for (const auto& v : visited_spots_) visited = visited || std::hypot(v.x - spot.x, v.y - spot.y) < 0.4;
+      if (visited) continue;
+      if (spot.z < best_distance) {  // 번호가 작은 (회수통에 가까운) 자리부터
+        best_distance = spot.z;
+        best = spot;
+      }
+    }
+    if (best) {
+      visited_spots_.push_back(srf::msgs::Point{best->x, best->y, 0.0});
+      best->z = 0.0;
+      return best;
+    }
+    if (!spots.empty()) return std::nullopt;  // 마커 자리를 다 둘러봤다
+  }
   const double ox = map.info.origin.position.x, oy = map.info.origin.position.y;
   for (double y = oy + kSpotSpacing / 2; y < oy + h * res; y += kSpotSpacing) {
     for (double x = ox + kSpotSpacing / 2; x < ox + w * res; x += kSpotSpacing) {
@@ -3119,12 +2984,13 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
     } else {
       // 3번째부터: 몸을 3 cm 움직여 (멀면 붙고, 가까우면 물러나) 다른 자리·다른 자세에서
       std::rotate(pitches.begin(), pitches.begin() + static_cast<std::ptrdiff_t>(jitter(0.0, 3.0)), pitches.end());
-      const double step = grasp.x > 0.17 ? 0.05 : -0.05;
+      // 알맞은 거리 (kPickX) 로: 가까우면 물러나고 멀면 붙는다 — 가까이 붙을수록 팔이 접혀 몸에 부딪힌다 (예전엔 17 cm 보다 멀면 5 cm 붙어 더 나빠졌다)
+      const double step = std::clamp(grasp.x - kPickX, -0.06, 0.06) + (std::abs(grasp.x - kPickX) < 0.015 ? jitter(-0.03, 0.03) : 0.0);
       const auto odom = to_map(grasp);
       if (odom && shift_for_grasp(step, grasp)) {
         if (const auto again = to_base(*odom)) grasp = Vector3{again->x, again->y, grasp.z};
       }
-      how = std::string("몸을 ") + (step > 0 ? "앞으로" : "뒤로") + " 5 cm";
+      how = std::string("몸을 ") + (step > 0 ? "앞으로 " : "뒤로 ") + fixed(std::abs(step) * 100, 0) + " cm";
     }
     set_phase("pick", "다시 (" + std::to_string(attempt_) + "번째): " + how + " · 잡는 자리 " + fixed(along * 100, 1) + "," + fixed(across * 100, 1) +
                           " cm 옮김 · 팔 " + fixed(pitches.front(), 0) + "° 먼저");
@@ -3290,10 +3156,31 @@ std::optional<Vector3> Recycler::to_base(const Vector3& p) const {
   }
 }
 
+double Recycler::bin_distance(const Vector3& p) const {
+  double best = 0.0;
+  bool any = false;
+  for (const auto& [kind, at] : known_bins_) {
+    const double d = std::hypot(p.x - at.x, p.y - at.y);
+    if (!any || d < best) best = d;
+    any = true;
+  }
+  return best;
+}
+
 bool Recycler::in_known_bin(const Vector3& p) const {
   if (near_known(bins_, p, kBinInside)) return true;  // 실제로 넣은 자리
   for (const auto& [kind, at] : known_bins_) {
-    (void)kind;
+    // 앞에서 확인한 통 (자리 오차 작다) 은 통 모양 (24.5×16 cm 네모, 통을 보는 방향 기준) 으로 — 원 18 cm 로 하면 통 바로 앞 바닥에 떨어진 물품이
+    //   "이미 들어간 것" 이 되어 회수하지 못했다. 멀리서만 본 통은 자리가 15 cm 쯤 틀려 원으로
+    const auto yaw = bin_yaw_.find(kind);
+    if (yaw != bin_yaw_.end()) {
+      const double dx = p.x - at.x, dy = p.y - at.y, c = std::cos(yaw->second), sn = std::sin(yaw->second);
+      const double along = dx * c + dy * sn, lateral = -dx * sn + dy * c;
+      if (std::abs(along) <= kBinDepth + 0.03 && std::abs(lateral) <= 0.122 + 0.03) return true;
+      // 통 안 물체는 앞 벽·턱에 가려 깊이가 벽 윗면 (높이 8 cm 이상) 에 맺혀 통 앞 0.2 m 까지 앞으로 나와 보인다: 높이가 떠 있으면 통 안이다 (바닥 물체는 높이 6 cm 이하)
+      if (p.z >= 0.08 && along >= -0.22 && along <= kBinDepth + 0.03 && std::abs(lateral) <= 0.15) return true;
+      continue;
+    }
     if (std::hypot(p.x - at.x, p.y - at.y) <= kBinMemoryRadius) return true;
   }
   return false;
@@ -3327,8 +3214,22 @@ double Recycler::front_clearance(const std::optional<Vector3>& target, double ma
     }
   }
   const auto held = held_at("base_scan");
+  // 기억한 다른 물품 (캔·페트·종이) 둘레도 장애물이 아니다 — 치우러 가는 물건이다 (Nav2 의 scan_object_filter 와 같게). 가까이 붙어 있는 물품끼리
+  //   서로를 "앞이 막혔다" 로 보고 접근을 못 했다
+  std::vector<Vector3> items;
+  for (const auto& m : memory_) {
+    if (const auto b = to_base(m.at)) {
+      try {
+        items.push_back(srf::tfmath::apply(tf_buffer_.lookup_transform("base_scan", "base_link").transform, Vector3{b->x, b->y, 0.0}));
+      } catch (const std::exception&) {
+      }
+    }
+  }
   const auto near_arm = [&](double x, double y) {
     if (ignore && std::hypot(x - ignore->x, y - ignore->y) < margin) return true;
+    for (const auto& it : items) {
+      if (std::hypot(x - it.x, y - it.y) < kItemClearRadius) return true;
+    }
     if (held && std::hypot(x - held->x, y - held->y) < kHeldMargin) return true;
     if (in_own_body(x, y)) return true;
     for (std::size_t k = 0; k + 1 < arm.size(); ++k) {
@@ -3711,7 +3612,6 @@ void Recycler::publish_status(const std::string& state) {
   }
   out["attempt"] = static_cast<std::int64_t>(attempt_);
   out["skipped"] = static_cast<std::int64_t>(skipped_.size());
-  out["wrong_bins"] = static_cast<std::int64_t>(wrong_bins_.size());
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!std::isnan(gripper_)) out["gripper_mm"] = gripper_ * 1000.0;

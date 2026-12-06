@@ -49,6 +49,7 @@ class Recycler final : public srf::Node {
     std::string pi_topic = "pi_camera/image_raw";
     std::string pi_frame = "pi_camera_optical_frame";
     double pi_hfov_deg = 62.2;  // Pi 카메라 V2 (IMX219)
+    double tag_size = 0.08;     // 회수통 AprilTag 검은 테두리 한 변 (m) — 검출기가 태그 자세를 푼다
     recycler::CameraModel camera;
   };
 
@@ -118,7 +119,7 @@ class Recycler final : public srf::Node {
   bool would_hit(const srf::msgs::Twist& twist, double dt, const std::optional<srf::msgs::Vector3>& target, double margin) const;  // 움직일 몸에 라이다 점이 드나
   bool safe_twist(srf::msgs::Twist& twist, const std::optional<srf::msgs::Vector3>& target, double margin) const;  // 닿으면 돌기만→가기만→멈춤 (멈추면 true)
   bool nudge_item(recycler::Detection& target, Look& view, srf::msgs::Vector3& where, double diff, double length, double width, std::string& error);
-  std::optional<std::array<double, 3>> staging_pose(const srf::msgs::Vector3& front_base);  // 회수통 앞 대기 자리 (지도 x, y, yaw)
+  std::optional<std::array<double, 3>> staging_pose(const srf::msgs::Vector3& front_base, std::optional<double> prefer = std::nullopt, bool only_normal = false);  // 회수통 앞 대기 자리 (지도 x, y, yaw)
   bool dropped_ = false;
   std::optional<double> front_wall() const;  // 바로 정면 라이다 가운데값 (회수통 앞 벽·뒷벽)
   bool push_box(const recycler::Detection& box, double side, bool holding, std::string& error);
@@ -127,12 +128,11 @@ class Recycler final : public srf::Node {
   std::optional<Look> look(std::string& error);  // 지금 이후에 찍힌 영상으로 검출 + 3D
   // Pi 카메라: 지금 이후에 찍힌 영상으로 검출 + 태그. 3D 는 상자 아래 끝 가운데를 바닥에 투영 (깊이 없음 · 낮게 정면이라 정확하다)
   std::optional<Look> look_pi(std::string& error);
-  std::optional<recycler::Detection> find_bin(Look& view, std::string& error);  // 몸을 Pi 화각씩 돌리며
-  bool approach_bin(recycler::Detection& bin, Look& view, srf::msgs::Vector3& front, std::optional<int>& tag, std::string& error);
   void publish_seen(const Look& view, const std::optional<recycler::Detection>& locked);
   std::optional<srf::msgs::Vector3> to_map(const srf::msgs::Vector3& base_point) const;
   std::optional<srf::msgs::Vector3> to_base(const srf::msgs::Vector3& odom_point) const;
   bool in_known_bin(const srf::msgs::Vector3& map_point) const;  // 기억한 회수통 (아는 모든 종류) 안인가
+  double bin_distance(const srf::msgs::Vector3& map_point) const;  // 가장 가까운 회수통 마커 자리까지 (m) — 통 가까운 물품부터 치운다
   bool near_known(const std::vector<srf::msgs::Vector3>& places, const srf::msgs::Vector3& odom_point, double radius) const;
   Joints joints() const;
   // 로봇이 곧게 지나갈 폭 안 라이다 점까지 앞 거리 (자기 팔은 뺀다). target(base_link) 이 있으면 그 둘레 점도 뺀다
@@ -179,6 +179,15 @@ class Recycler final : public srf::Node {
   srf::Subscription<srf::msgs::JointState> joint_subscription_;
   srf::Subscription<srf::msgs::LaserScan> scan_subscription_;
   srf::Subscription<srf::msgs::OccupancyGrid> map_subscription_;
+  srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;  // 지도 파일의 회수통 자리 (kind=station · category=bin)
+  struct Station {
+    std::string kind;
+    srf::msgs::Vector3 at;  // 안쪽 가운데 (지도)
+    double yaw = 0;  // 통 안쪽을 보는 방향
+  };
+  std::vector<srf::msgs::Point> search_spots_;  // 지도 마커 (kind=search) 의 둘러볼 자리 (mutex_ 로 지킨다)
+  std::optional<std::array<double, 3>> approach_bin_;  // 지도 마커 (kind=approach) 회수통 길목 x, y, yaw (mutex_ 로 지킨다)
+  std::vector<Station> stations_;  // mutex_ 로 지킨다
 
   mutable std::mutex mutex_;
   srf::msgs::Image color_, depth_, pi_;
@@ -236,6 +245,7 @@ class Recycler final : public srf::Node {
   std::vector<Memory> memory_;
   int next_id_ = 1;  // 기억 고유 번호 (물품·박스 공통, 미션이 바뀌어도 이어진다)
   std::map<std::string, srf::msgs::Vector3> known_bins_;  // 회수통: 종류 → 안쪽 가운데 (map)
+  std::map<std::string, double> bin_normal_;  // 회수통: 종류 → 태그 면 법선 (map, rad: 통 밖 로봇 쪽) — 태그 자세에서만 (정확하다)
   std::map<std::string, double> bin_yaw_;  // 회수통: 종류 → 앞에서 안쪽으로 보는 방향 (map, rad) — 마커 상자 방향
   double yaw_in_map(double base_yaw) const;  // base_link 방향 → map 방향
   // 영상을 찍은 때의 몸 기준 3D (검출·카메라 자세) 를 지금 몸 기준으로 옮긴다 — 검출기 왕복 동안 로봇이 움직이거나 돌면
@@ -249,8 +259,6 @@ class Recycler final : public srf::Node {
   void absorb_observations();  // 관측 큐 → 자세 보정 → 기억 (미션 스레드에서만)
   bool pause(double seconds, bool observer);  // 벽시계로 잠깐 (관측을 끄면 관측 스레드는 바로 나온다)
   std::optional<srf::msgs::Transform> odom_from_base_at(double stamp) const;  // 영상 찍은 때의 odom ← base_link
-  std::set<std::string> bins_by_wrist_;  // 손목 깊이로 본 회수통 종류 (Pi 의 대략 자리가 덮지 못한다)
-  std::set<std::string> confirmed_bins_;  // 앞에 서서 태그를 읽은 회수통 종류 (자리를 믿는다 — 멀리서 본 것은 대략)
   struct Box {
     srf::msgs::Vector3 at;  // 박스 가운데 (map): 검출 상자 가운데를 역투영한 앞면 점 → 시선 방향으로 반 깊이 안쪽
     int seen = 0, misses = 0;
@@ -265,14 +273,11 @@ class Recycler final : public srf::Node {
   std::set<std::string> memory_markers_;  // map_marker 에 넣어 둔 기억 마커 이름 (없어진 것은 지운다)
   std::string map_text(const srf::msgs::Vector3& base_point) const;  // 로그용 지도 좌표
   bool on_body(const srf::msgs::Vector3& p) const;  // base_link 점이 로봇 몸 위인가
-  bool near_known_bin(const recycler::Detection& bin) const;  // 아는 지금 종류 회수통 자리 둘레
   bool too_big(const recycler::Detection& d) const;  // 물품 종류인데 실제 크기가 박스만 하다
-  std::optional<int> tag_of(const Look& view, const std::array<double, 4>& bbox) const;  // 회수통 상자 안 태그 (해독 또는 검출기)
   std::optional<Memory> recall(const std::string& what);  // 지금 갈 기억 (가까운 것, 넘긴 것·회수통 안은 빼고)
   void forget(const srf::msgs::Vector3& odom);            // 그 자리 기억을 지운다 (집었다·가 봤더니 없다)
   std::optional<recycler::Detection> visit(const Memory& m, const std::string& what, Look& view, std::string& error);
   std::vector<srf::msgs::Vector3> bins_;        // 본 회수통 자리 (map) — 안에 든 물체는 대상에서 뺀다
-  std::vector<srf::msgs::Vector3> wrong_bins_;  // 태그가 다른 종류였던 회수통 (map)
   std::vector<srf::msgs::Point> visited_spots_; // 둘러본 자리 (지도)
   std::optional<std::array<double, 3>> start_;  // 출발 자리 (지도 x, y, yaw) — 다 끝나면 돌아온다
   mutable std::mutex status_mutex_;

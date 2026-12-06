@@ -37,6 +37,8 @@ struct Tag {
   int id = -1;
   std::array<double, 2> center{};
   std::array<double, 4> bbox{};
+  // 검출기가 AprilTag 자세를 풀어 준 것 (카메라 광학 좌표: +z 앞): 태그 가운데 · 면 법선 (카메라 쪽을 향한다)
+  std::optional<std::array<double, 3>> position, normal;
 };
 
 struct Seen {
@@ -54,7 +56,9 @@ struct DetectRequest {
   std::string body;
 };
 // 영상은 바이트 그대로 (base64 로 부풀리지 않는다): 부분 "info" (JSON: encoding·width·height·meta) + "image" (원본 바이트)
-DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<srf::msgs::Transform>& odom_from_base = std::nullopt);
+// hfov_deg·tag_size (검은 테두리 한 변, m) 를 주면 검출기가 태그 자세도 푼다
+DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<srf::msgs::Transform>& odom_from_base = std::nullopt,
+                             double hfov_deg = 0.0, double tag_size = 0.0);
 // /detect 답 → Seen. 형식이 틀리면 nullopt + error
 std::optional<Seen> parse_detect_reply(const std::string& body, std::string& error);
 

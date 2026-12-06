@@ -73,11 +73,15 @@ srf::msgs::Vector3 ray_point(const Frame& frame, const Pinhole& p, double u, dou
 
 }  // namespace
 
-DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<srf::msgs::Transform>& odom_from_base) {
+DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<srf::msgs::Transform>& odom_from_base, double hfov_deg, double tag_size) {
   srf::Json info = srf::Json::object();
   info["encoding"] = image.encoding;
   info["width"] = static_cast<std::int64_t>(image.width);
   info["height"] = static_cast<std::int64_t>(image.height);
+  if (hfov_deg > 0.0 && tag_size > 0.0) {
+    info["hfov_deg"] = hfov_deg;
+    info["tag_size"] = tag_size;
+  }
   if (odom_from_base) {
     srf::Json meta = srf::Json::object();
     meta["stamp"] = image.header.stamp;
@@ -123,6 +127,7 @@ std::optional<Seen> parse_detect_reply(const std::string& body, std::string& err
   for (const auto& o : r["objects"].as_array()) {
     Detection d;
     d.category = o["category"].as_string();
+    if (d.category == "bin" || d.category == "tag") continue;  // 회수통·태그는 인지하지 않는다 (지도 마커가 알려준다)
     d.label = o["label"].as_string();
     d.bbox = box_of(o["bbox"]);
     if (o["angle"].is_number()) {
@@ -131,14 +136,6 @@ std::optional<Seen> parse_detect_reply(const std::string& body, std::string& err
     }
     if (d.width() <= 0.0 || d.height() <= 0.0) continue;
     seen.objects.push_back(std::move(d));
-  }
-  for (const auto& t : r["tags"].as_array()) {
-    Tag tag;
-    tag.id = static_cast<int>(t["id"].as_int(-1));
-    const auto& c = t["center"].as_array();
-    if (c.size() == 2) tag.center = {c[0].as_double(), c[1].as_double()};
-    tag.bbox = box_of(t["bbox"]);
-    seen.tags.push_back(tag);
   }
   return seen;
 }
