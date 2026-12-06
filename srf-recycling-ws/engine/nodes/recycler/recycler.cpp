@@ -11,6 +11,7 @@
 #include "srf/control/controller_manager.hpp"
 #include "srf/qos.hpp"
 #include "srf/tf/math.hpp"
+#include "srf/util/base64.hpp"
 #include "srf/util/http.hpp"
 
 namespace srf_recycling_ws {
@@ -100,6 +101,8 @@ constexpr double kJawOpening = 0.065;  // 그리퍼 손가락이 벌어지는 �
 constexpr int kMaxAttempts = 3;
 constexpr double kStandingTop = 0.08;     // 윗면이 이보다 높으면 서 있는 물체 (누운 것은 지름·두께 ~5 cm)
 constexpr double kGraspBelowTop = 0.04;
+constexpr double kVlaAgree = 0.03;      // VLA 제안 손끝이 계산한 집기 자리와 이 안이면 쓴다
+constexpr double kVlaTimeout = 5.0;     // VLA 서버 답 기다림 (s) — VLM 특징을 뽑느라 느리다
 constexpr double kStandingGraspMax = 0.12;  // 서 있는 것을 쥐는 높이 위 끝   // 서 있는 물체는 윗면에서 이만큼 아래를 쥔다        // 한 물체를 다시 집어 보는 횟수
 
 // ---- 둘러볼 자리 ----
@@ -2216,6 +2219,90 @@ std::optional<Vector3> Recycler::refine_with_pi(const Detection& target, const V
   return best;
 }
 
+// VLA 한 번: 학습 데이터 (simulator/tools/vla_demos.cpp) 와 같은 입력 — 지시문 · RGB · 깊이 · 상태 29 (odom · 팔 위치·속도·전류 · 손끝 · 앞 거리 · 대상 · 회수통)
+std::optional<Vector3> Recycler::vla_suggest(const Detection& target, const Vector3& where) {
+  if (options_.vla_url.empty()) return std::nullopt;
+  srf::msgs::Image color, depth;
+  std::array<double, 4> q{};
+  double gripper = 0.0, current = 0.05;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!color_seen_ || !depth_seen_) return std::nullopt;
+    color = color_;
+    depth = depth_;
+    for (std::size_t i = 0; i < 4; ++i) q[i] = joints_[i];
+    gripper = std::isnan(gripper_) ? 0.0 : gripper_;
+    current = std::isnan(gripper_current_) ? 0.05 : gripper_current_;
+  }
+  srf::msgs::Transform ee;
+  double footprint_z = 0.0;  // base_link 에서 base_footprint 높이 (정기구학은 base_footprint 기준)
+  try {
+    ee = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform;
+    footprint_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+  const std::string word = target.category == "can" ? "can" : target.category == "pet" ? "plastic bottle" : "paper carton";
+  srf::Json body = srf::Json::object();
+  body["instruction"] = "pick up the " + word;
+  srf::Json rgb = srf::Json::object();
+  rgb["b64"] = srf::base64::encode(color.data);
+  rgb["encoding"] = color.encoding;
+  rgb["width"] = static_cast<std::int64_t>(color.width);
+  rgb["height"] = static_cast<std::int64_t>(color.height);
+  body["rgb"] = std::move(rgb);
+  srf::Json dep = srf::Json::object();
+  dep["b64"] = srf::base64::encode(depth.data);
+  dep["width"] = static_cast<std::int64_t>(depth.width);
+  dep["height"] = static_cast<std::int64_t>(depth.height);
+  dep["step"] = static_cast<std::int64_t>(depth.step);
+  body["depth"] = std::move(dep);
+  const auto numbers = [](std::initializer_list<double> values) {
+    srf::Json a = srf::Json::array();
+    for (const double v : values) a.push(v);
+    return a;
+  };
+  srf::Json state = srf::Json::object();
+  srf::Json odom = srf::Json::object();
+  odom["v"] = 0.0;  // 집기 직전 로봇은 서 있다
+  odom["w"] = 0.0;
+  state["odom"] = std::move(odom);
+  srf::Json arm = srf::Json::object();
+  arm["position"] = numbers({q[0], q[1], q[2], q[3], gripper});
+  arm["velocity"] = numbers({0.0, 0.0, 0.0, 0.0, 0.0});
+  arm["current"] = numbers({0.05, 0.05, 0.05, 0.05, current});
+  state["arm"] = std::move(arm);
+  const auto tip = ee.translation;
+  const auto forward = srf::tfmath::apply(ee, Vector3{1.0, 0.0, 0.0});  // 손끝 앞 방향 → 아래 각·yaw
+  const double fx = forward.x - tip.x, fy = forward.y - tip.y, fz = forward.z - tip.z;
+  state["ee"] = numbers({tip.x, tip.y, tip.z, std::atan2(-fz, std::hypot(fx, fy)), std::atan2(fy, fx)});
+  state["scan_front_min"] = front_clearance();
+  state["target_xyz"] = numbers({where.x, where.y, where.z});
+  Vector3 bin{0.0, 0.0, 0.0};
+  if (const auto known = known_bins_.find(kind_); known != known_bins_.end()) {
+    if (const auto b = to_base(known->second)) bin = *b;
+  }
+  state["bin_xyz"] = numbers({bin.x, bin.y, bin.z});
+  body["state"] = std::move(state);
+  const auto response = srf::http::post_json(options_.vla_url, body.dump(), kVlaTimeout);
+  if (!response.ok) {
+    logger().info("Recycler: [vla] 서버 없음·실패 (%s) — 제안 없이 집는다", response.error.empty() ? std::to_string(response.status).c_str() : response.error.c_str());
+    return std::nullopt;
+  }
+  const auto reply = srf::Json::parse(response.body);
+  if (!reply || !(*reply)["ok"].as_bool(false) || (*reply)["actions"].as_array().empty()) return std::nullopt;
+  const auto& first = (*reply)["actions"].as_array().front().as_array();  // [v, w, j1..j4, gripper, buzzer, arm_speed]
+  if (first.size() < 6) return std::nullopt;
+  // 정기구학 (OpenMANIPULATOR-X, simulator/robot/arm_ik.hpp 와 같은 길이): joint1 축은 base_footprint x -0.080, 높이 0.1775
+  const double q1 = first[2].as_double(), q2 = first[3].as_double(), q3 = first[4].as_double(), q4 = first[5].as_double();
+  const double a = std::hypot(0.024, 0.128), e0 = std::atan2(0.128, 0.024), b = 0.124, c = 0.126;
+  const double alpha = e0 - q2, beta = -(q2 + q3), pitch = q2 + q3 + q4;
+  const double reach = a * std::cos(alpha) + b * std::cos(beta) + c * std::cos(pitch);
+  const double height = a * std::sin(alpha) + b * std::sin(beta) - c * std::sin(pitch);
+  if (!std::isfinite(reach) || !std::isfinite(height)) return std::nullopt;
+  return Vector3{reach * std::cos(q1) - 0.080, reach * std::sin(q1), height + 0.1775 + footprint_z};
+}
+
 bool Recycler::pick_item(const Detection& target, const Look& view, const Vector3& where, std::string& error) {
   set_phase("pick", "집기 " + xyz(where) + " " + map_text(where));
   (void)view;
@@ -2237,6 +2324,20 @@ bool Recycler::pick_item(const Detection& target, const Look& view, const Vector
                     xyz(*pi).c_str(), map_text(*pi).c_str(), 100.0 * std::hypot(pi->x - where.x, pi->y - where.y));
       grasp.x = std::min(kGraspMaxX, pi->x);
       grasp.y = pi->y;
+    }
+  }
+  // VLA 제안: 노드가 계산한 자리와 3 cm 안이면 VLA 제안을 쓰고, 아니면 버린다 (VLA 는 옛 시뮬레이터로 배워 정밀하지 않다 — 제안값일 뿐)
+  if (const auto vla = vla_suggest(target, grasp)) {
+    const double gap = std::hypot(vla->x - grasp.x, vla->y - grasp.y);
+    const bool adopt = gap < kVlaAgree;
+    logger().info("Recycler: [vla] 제안 손끝 %s · 계산 %s · 차이 %.1f cm → %s", xyz(*vla).c_str(), xyz(grasp).c_str(), gap * 100.0, adopt ? "쓴다" : "버린다");
+    {
+      std::lock_guard<std::mutex> lock(status_mutex_);
+      vla_note_ = std::string(adopt ? "씀" : "버림") + " (차이 " + fixed(gap * 100.0, 1) + " cm)";
+    }
+    if (adopt) {
+      grasp.x = std::min(kGraspMaxX, vla->x);
+      grasp.y = vla->y;
     }
   }
   set_phase("pick", std::string(standing ? "서 있다" : "누웠다") + " (윗면 " + fixed(top * 100, 0) + " cm) → " + fixed(height * 100, 0) +
@@ -2658,6 +2759,7 @@ void Recycler::publish_status(const std::string& state) {
   }
   out["category"] = category_;
   out["kind"] = kind_;
+  if (!vla_note_.empty()) out["vla"] = vla_note_;  // 마지막 집기의 VLA 제안: 씀·버림 (차이)
   out["memory"] = static_cast<std::int64_t>(memory_.size());  // 기억한 물체 수  // 지금 다루는 물체의 종류 (all 미션에서 바뀐다)
   out["goal_id"] = goal_id_;
   out["placed"] = static_cast<std::int64_t>(placed_);

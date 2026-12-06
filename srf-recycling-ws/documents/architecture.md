@@ -13,6 +13,7 @@
 | `simulator/` | 시뮬레이터 앱: 경기장 (`world/`), 로봇 물리 (`robot/`), 가짜 하드웨어 (`hardwares/` — 실기 드라이버와 같은 인터페이스), 창·패널, 시험·데이터 도구 (`tools/`) |
 | `viz/web/` | 웹 viz (브라우저 :8080): 카메라·지도·분리수거 탭, RPC (`recycle/start`·`stop`) |
 | `tools/detector.py` · `ml/detector/` | 검출기 서버 (HTTP :8768) 와 학습 (CenterNet 식 ONNX) |
+| `tools/vla_server.py` · `ml/vla/` | VLA 서버 (HTTP :8765 `/act`) — 집기 직전 그리퍼 자리 제안 (노드가 검증해 쓰거나 버린다) |
 | `data-maker/` | 실제 데이터 모으기·라벨링 (SAM, 방향 라벨) |
 | `tests/` | 단위 시험 (`srf_recycling_ws_tests`) |
 | `documents/` | 플랜 · 구조 |
@@ -34,10 +35,12 @@ flowchart LR
     RH --> E2
   end
   DET["검출기 서버<br/>tools/detector.py :8768<br/>(ONNX · AprilTag)"]
+  VLA["VLA 서버<br/>tools/vla_server.py :8765<br/>(집기 자리 제안)"]
   VIZ["viz web 게이트웨이 :8080<br/>(브라우저)"]
   TRIAL["시험 도구<br/>recycle_trial.py · trial_report.py"]
   E1 -- "HTTP POST 영상 → 검출 JSON" --> DET
   E2 -- HTTP --> DET
+  E1 -- "HTTP POST 관측 → 행동 8 스텝" --> VLA
   VIZ <-- "srf.net :9000<br/>토픽·RPC" --> E1
   TRIAL -- "srf CLI (service·topic) · viz RPC" --> E1
 ```
@@ -170,7 +173,8 @@ classDiagram
     -approach() lock on 접근 (safe_twist 몸 예측)
     -approach_item() 막히면 박스 밀기·비켜 가기
     -align_item() 정렬 (nudge_item → reposition_along_axis)
-    -pick_item() 집기 (서 있으면 refine_with_pi)
+    -pick_item() 집기 (서 있으면 refine_with_pi, vla_suggest 제안 검증)
+    -vla_suggest() VLA 서버 → 팔 관절 → 정기구학 손끝
     -pick_from_deck() 상판에 떨어진 것
     -verify_pick() 확인 (그리퍼 폭·전류 → 다시 보기)
     -deliver() 회수통 (staging_pose · find_bin · approach_bin · 넣기)

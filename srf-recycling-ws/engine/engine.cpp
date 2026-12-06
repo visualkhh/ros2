@@ -129,6 +129,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     Recycler::Options recycler;
     recycler.detect_url = options_.detect_url;
     recycler.detect_timeout = options_.detect_timeout;
+    recycler.vla_url = options_.vla_url;
     recycler.color_topic = options_.camera_color_topic;
     recycler.depth_topic = options_.camera_depth_topic;
     recycler.camera_frame = options_.camera_color_frame;

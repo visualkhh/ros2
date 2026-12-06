@@ -82,6 +82,7 @@ struct EngineOptions {
   bool enable_recycler = true;
   std::string detect_url = "http://127.0.0.1:8768/detect";
   double detect_timeout = 5.0;
+  std::string vla_url = "http://127.0.0.1:8765/act";  // VLA 서버 (tools/vla_server.py) — 집기 자리 제안 (없으면 안 쓴다)
   double wheel_radius = 0.033;
   double wheel_separation = 0.287;
 

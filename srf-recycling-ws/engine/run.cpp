@@ -419,6 +419,7 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   engine_options.camera_depth_period = 1.0 / camera_depth_rate;
   // 검출기 서버는 Pi 밖(PC)에서 돌릴 수 있다.
   engine_options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", engine_options.detect_url);
+  engine_options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", engine_options.vla_url);
   if (data_maker) {
     // data-maker/engine: 엔진 라이브러리의 노드 조합만 바꾼다.
     engine_options.enable_moveit = false;

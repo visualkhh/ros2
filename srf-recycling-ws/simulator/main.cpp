@@ -281,6 +281,7 @@ int main(int argc, char** argv) {
   options.camera_depth_vfov_deg = 2.0 * std::atan(std::tan(43.5 * 3.141592653589793 / 180.0) * 240.0 / 424.0) * 180.0 / 3.141592653589793;
   // 검출기 서버 (tools/detect_server.py): 실기 엔진과 같은 환경 변수
   options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", options.detect_url);
+  options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", options.vla_url);
   options.enable_robot_state_publisher = true;
   options.enable_camera = true;
   options.wheel_radius = srf_recycling_ws::sim::WafflePiArm::kWheelRadius;

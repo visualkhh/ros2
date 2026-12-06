@@ -38,6 +38,7 @@ class Recycler final : public srf::Node {
   struct Options {
     std::string detect_url = "http://127.0.0.1:8768/detect";
     double detect_timeout = 5.0;
+    std::string vla_url = "http://127.0.0.1:8765/act";  // VLA 서버: 집기 직전 그리퍼 자리 제안 (노드가 검증해 쓰거나 버린다)
     std::string color_topic = "camera/color/image_raw";
     std::string depth_topic = "camera/depth/image_rect_raw";
     std::string camera_frame = "camera_color_optical_frame";
@@ -90,6 +91,8 @@ class Recycler final : public srf::Node {
   bool deliver(std::string& error);  // 회수통 찾기 → 접근 → 태그 → 넣기
   bool creep_to(double stop_x, double& front);
   bool still_holding(std::string& error);
+  // VLA (tools/vla_server.py /act): 지금 관측 → 첫 행동의 팔 관절 → 정기구학 손끝 (base_link). 서버가 없거나 답이 이상하면 nullopt
+  std::optional<srf::msgs::Vector3> vla_suggest(const recycler::Detection& target, const srf::msgs::Vector3& where);
   std::optional<srf::msgs::Vector3> refine_with_pi(const recycler::Detection& target, const srf::msgs::Vector3& where);  // Pi 로 바닥 물체 가운데
   bool pick_from_deck(const recycler::Detection& target, const srf::msgs::Vector3& where, std::string& error);  // 상판에 떨어진 것
   void guard_turn(srf::msgs::Twist& twist) const;
@@ -181,6 +184,7 @@ class Recycler final : public srf::Node {
   // 미션 상태 (run 스레드만 쓴다; status 는 status_mutex_)
   std::string category_;  // 명령 (can · pet · paper · all)
   std::string kind_;      // 지금 다루는 물체의 종류
+  std::string vla_note_;  // 마지막 VLA 제안 결과 (상태·viz)
   std::string goal_id_;
   int placed_ = 0;
   int attempt_ = 1;  // 지금 물체를 몇 번째 해 보나 — 2 부터는 같은 방법을 그대로 되풀이하지 않고 조건을 조금씩 바꾼다
