@@ -713,7 +713,7 @@ bool Recycler::in_bin(const Detection& item, const Look& view) const {
     // 회수통 앞은 낮은 턱이라 안에 든 물체 아래 끝이 회수통 아래 끝과 거의 같다 → 확실히 더 아래 (앞에 선 것) 가 아니면 안이다
     if (!(b.category == "bin" && item.cx() > b.bbox[0] && item.cx() < b.bbox[2] && item.cy() > b.bbox[1] && item.bbox[3] < b.bbox[3] + 15.0)) return false;
     // 3D 로 회수통 앞면보다 확실히 (3 cm) 가까우면 통 앞에 떨어진 것이다 (넣다 놓친 페트를 통 안으로 보고 다시 안 집었다)
-    if (item.base && b.base && std::hypot(item.base->x, item.base->y) < std::hypot(b.base->x, b.base->y) - 0.03) return false;
+    if (item.base && b.base && std::hypot(item.base->x, item.base->y) < std::hypot(b.base->x, b.base->y)) return false;  // 앞면보다 조금이라도 가까우면 통 밖
     return true;
   });
 }
@@ -1273,8 +1273,27 @@ bool Recycler::deliver(std::string& error) {
     if (!move_pose({0.12, front.y, kBinHeight + 0.12}, {20.0, 30.0, 10.0, 40.0, 0.0}, -1.0, error, kCarrySpeed)) return false;
     const Vector3 over{std::min(front.x + kBinOuterDepth / 2.0, 0.25), front.y, kBinHeight + 0.085};  // 통 가운데 (팔이 닿는 데까지)
     if (!move_pose(over, {15.0, 10.0, 5.0, 0.0, -10.0}, -1.0, error, kCarrySpeed)) return false;
+    // 통 안으로 4 cm 더 내려 놓는다 (턱 위 높이에서 놓으면 긴 종이팩이 턱 밖으로 넘어갔다). 안 닿으면 그 높이 그대로
+    {
+      std::string ignore;
+      (void)move_pose({over.x, over.y, kBinHeight + 0.045}, {15.0, 10.0, 5.0, 0.0, -10.0, 20.0, 30.0}, -1.0, ignore, kCarrySpeed);
+    }
     if (!grip(kGripOpen, error) || !wait(0.5)) return false;
     if (!move_joints(kSearchPose, kGripOpen, error)) return false;
+    // 넣은 뒤 Pi 로 본다: 같은 종류가 통 앞면보다 가까운 바닥에 있으면 통 밖으로 떨어진 것 — 넣은 것으로 세지 않고 다시 집으러 간다
+    {
+      std::string ignore;
+      if (const auto pi = look_pi(ignore)) {
+        for (const auto& d : pi->seen.objects) {
+          if (d.category != kind_ || !d.base || d.base->x >= front.x || std::abs(d.base->y - front.y) > 0.20) continue;
+          logger().info("Recycler: [place] 넣었는데 통 앞 바닥에 %s %s → 다시 집는다", d.label.c_str(), xyz(*d.base).c_str());
+          publish_seen(*pi, d);
+          dropped_ = true;
+          error = "넣다 통 앞에 떨어졌다";
+          return false;
+        }
+      }
+    }
     if (const auto odom = to_odom({front.x + kBinDepth, front.y, 0.0}); odom && !near_known(bins_, *odom, kBinRadius)) bins_.push_back(*odom);
     std::string ignore;
     (void)move_base(-0.3, 0.0, true, ignore);
