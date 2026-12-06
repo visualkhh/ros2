@@ -27,8 +27,8 @@ constexpr double kDeg = kPi / 180.0;
 // ---- 팔 (OpenMANIPULATOR-X, rad) ----
 // 찾기·운반 자세: 팔을 높이 들고 손목 카메라로 앞 바닥을 본다. joint1 = 좌우 (+왼쪽), joint4 = 숙임 (+아래)
 constexpr std::array<double, 4> kSearchPose{0.0, -1.0, 0.3, 0.7};
-constexpr double kNearTilt = 0.5;
-constexpr double kViewOverlap = 10.0;  // 찾을 때 이웃 화면끼리 겹치는 각도 (deg)  // 발밑을 볼 때 고개를 더 숙이는 만큼 (rad)
+constexpr double kNearTilt = 0.5;      // 발밑을 볼 때 고개를 더 숙이는 만큼 (rad)
+constexpr double kViewOverlap = 10.0;  // 찾을 때 이웃 화면끼리 겹치는 각도 (deg)
 constexpr double kPanLimit = 1.4;
 constexpr double kTiltMin = -1.0, kTiltMax = 2.0;  // joint4 (공식 범위 -1.79~2.04 안쪽)
 constexpr double kGripOpen = 0.019;   // 그리퍼 최대 열림 (m)
@@ -44,9 +44,9 @@ constexpr double kPickX = 0.20;       // 물체 중심이 이 거리면 팔이 �
 constexpr double kGraspMaxX = 0.23;   // 바닥 물체를 잡을 수 있는 가장 먼 손끝 거리
 constexpr double kPickMinX = 0.12;    // 너무 가까우면 팔이 몸에 걸린다 → 물러난다
 constexpr double kPickMaxY = 0.10;    // 옆으로 이보다 벗어나면 몸을 돌려 맞춘다
-constexpr double kBinStop = 0.17;
+constexpr double kBinStop = 0.17;       // 회수통 앞면이 이 거리면 멈춰 넣는다
 constexpr double kStageDistance = 0.45;  // 회수통 앞면에서 대기 자리까지 (Nav2 로 간다)
-constexpr double kStageClearance = 0.18; // 대기 자리 둘레가 지도에서 비어 있어야 하는 반경 (몸 반폭 0.14 + 여유)     // 회수통 앞면이 이 거리면 멈춰 넣는다
+constexpr double kStageClearance = 0.18; // 대기 자리 둘레가 지도에서 비어 있어야 하는 반경 (몸 반폭 0.14 + 여유)
 constexpr double kItemRadius = 0.033; // 물품: 깊이 보이는 면 → 중심
 constexpr double kAngleConfidence = 0.5;  // 검출기 긴 축 각도를 믿는 확신 (cos 2θ·sin 2θ 크기)
 constexpr double kLyingAxisZ = 0.025;     // 누운 물품 긴 축 높이 (반지름쯤, m)
@@ -55,16 +55,17 @@ constexpr double kSkipRadius = 0.20;  // 넘긴 물체와 같은 자리로 보�
 constexpr int kMaxSkips = 2;           // 한 물체를 이만큼 넘기면 이 미션에서는 그만
 constexpr double kRetryMove = 0.30;    // 넘긴 자리에서 이만큼 떠나면 (다른 방향에서) 다시 해 본다
 constexpr double kBinRadius = 0.30;   // 같은 회수통으로 보는 거리
-constexpr double kBinInside = 0.13;
-constexpr double kMemoryGate = 0.15;
-constexpr double kBoxGate = 0.25;      // 박스 기억: 같은 박스로 보는 거리 (박스 20×30 cm — 앞면 자리는 보는 방향마다 다르다)   // 기억: 같은 물체로 보는 바닥 거리 (odom)   // 회수통 안쪽 가운데에서 이 안이면 회수통 안 물체 (24.5×16 cm — 바로 옆에 선 물체는 대상)
-constexpr double kBinDepth = 0.08;    // 앞면 → 안쪽 가운데 (깊이 16 cm 의 반)
+constexpr double kBinInside = 0.13;     // 회수통 안쪽 가운데에서 이 안이면 회수통 안 물체 (24.5×16 cm — 바로 옆에 선 물체는 대상)
+constexpr double kMemoryGate = 0.15;    // 기억: 같은 물체로 보는 바닥 거리 (odom)
+constexpr double kBoxGate = 0.25;       // 박스 기억: 같은 박스로 보는 거리 (박스 20×30 cm — 앞면 자리는 보는 방향마다 다르다)
+constexpr double kBinDepth = 0.08;      // 앞면 → 안쪽 가운데 (깊이 16 cm 의 반)
+constexpr double kBinOuterDepth = 0.195; // 회수통 바깥 깊이 (앞 턱 ~ 뒷벽)
 constexpr double kFrontStop = 0.24;   // 바로 앞 접근: 로봇이 지나갈 폭 안 라이다 점이 이보다 가까우면 전진하지 않는다 (몸 앞 끝 ~0.14 + 10 cm)
 constexpr double kCorridor = 0.16;    // 로봇이 지나갈 폭의 절반 (몸 반폭 0.14 + 2 cm)
 constexpr double kArmMargin = 0.06;   // 라이다 점이 팔 링크 선분에서 이 안이면 자기 팔이다
 constexpr double kItemMaxSize = 0.25;   // 물품 실제 크기 위 끝 (m) — 넘으면 박스를 잘못 본 것
-constexpr double kBodyFront = 0.069;
-constexpr double kDeckMinZ = 0.08;       // 이보다 높으면 로봇 상판 위 (몸 상자 윗면 0.094)    // 몸 앞 끝 (base_link x)
+constexpr double kBodyFront = 0.069;    // 몸 앞 끝 (base_link x)
+constexpr double kDeckMinZ = 0.08;      // 이보다 높으면 로봇 상판 위 (몸 상자 윗면 0.094)
 constexpr double kBodyHalfWidth = 0.133;
 constexpr double kBodyRear = -0.197;    // 몸 뒤 끝 (base_link x) — 바퀴 축 뒤로 길다
 constexpr double kRearStop = 0.05;      // 뒤로 갈 때 몸 뒤 끝과 뒤 라이다 점 사이가 이보다 좁으면 멈춘다
@@ -79,10 +80,10 @@ constexpr double kServoStep = 0.4;     // 추종 한 걸음 (s, 로봇 시간) �
 constexpr int kMaxFailures = 6;        // 연달아 이만큼 못 집으면 미션을 멈춘다
 constexpr int kServoLost = 3;          // 이만큼 연달아 못 보면 놓쳤다 (서서 다시 찍으면 같은 영상이다 — 더 기다려도 소용없다)
 constexpr double kServoGateMeters = 0.12;  // 같은 물체로 보는 바닥 거리 (m)
-constexpr double kBinGateMeters = 0.30;
-constexpr int kBinBlindSteps = 40;
+constexpr double kBinGateMeters = 0.30;    // 회수통은 크고 앞면 자리가 흔들린다
+constexpr int kBinBlindSteps = 40;         // 회수통이 안 보여도 기억한 자리로 가는 걸음 (연달아)
 constexpr double kPiMountX = 0.073;        // Pi 카메라가 base_link 에서 앞으로 (URDF pi_mount_xyz)
-constexpr double kBinHeight = 0.195;       // 회수통 높이 (실측 19.5 cm)         // 회수통이 안 보여도 기억한 자리로 가는 걸음 (연달아)    // 회수통은 크고 앞면 자리가 흔들린다
+constexpr double kBinHeight = 0.195;       // 회수통 높이 (실측 19.5 cm)
 constexpr double kBinMargin = 0.25;        // 회수통에 다가갈 때 라이다에서 빼는 앞면 둘레 (m)
 constexpr double kNearGripper = 0.15;      // 그리퍼 끝에서 이 안의 검출은 무시한다 (쥔 물체·손목에 비친 그리퍼 — 바닥 대상이 아니다)
 constexpr double kImageGate = 120.0;   // 같은 물체로 보는 화면 거리 (기억한 자리를 비춘 점에서, 0~1000)
@@ -93,17 +94,17 @@ constexpr int kMaxPushes = 2;          // 길을 막은 박스를 그리퍼로 �
 constexpr int kMaxDetours = 2;         // 옆으로 비켜 가 보는 횟수
 constexpr double kDetourStep = 0.30;   // 비켜 갈 때 가는 거리 (m)
 constexpr double kBoxHeight = 0.205;   // 박스 높이 (m, 실측 20.5 cm)
-constexpr int kMaxRepositions = 2;
+constexpr int kMaxRepositions = 2;      // 정렬: 물체 축 위로 돌아가 서 보는 횟수
 constexpr int kMaxNudges = 2;           // 정렬: 팔로 끝을 밀어 돌려 보는 횟수 (그 뒤 돌아가 선다)
-constexpr double kAxisStandoff = 0.40;  // 축 위로 돌아가 설 때 물체 가운데에서 (m) — 몸이 돌아도 물체에 닿지 않게   // 정렬: 물체 축 위로 돌아가 서 보는 횟수 (그다음은 쳐서 돌린다)            // 정렬: 쳐서 돌리기 최대 횟수
+constexpr double kAxisStandoff = 0.40;  // 축 위로 돌아가 설 때 물체 가운데에서 (m) — 몸이 돌아도 물체에 닿지 않게
 constexpr double kElongated = 1.6;     // 발자국 긴 축/짧은 축 이 이상이면 누운 것 (방향이 맞아야 집힌다)
 constexpr double kJawOpening = 0.065;  // 그리퍼 손가락이 벌어지는 폭 (최대 70 mm, 여유를 뺐다)
-constexpr int kMaxAttempts = 3;
+constexpr int kMaxAttempts = 3;         // 한 물체를 다시 집어 보는 횟수
 constexpr double kStandingTop = 0.08;     // 윗면이 이보다 높으면 서 있는 물체 (누운 것은 지름·두께 ~5 cm)
-constexpr double kGraspBelowTop = 0.04;
+constexpr double kGraspBelowTop = 0.04; // 서 있는 물체는 윗면에서 이만큼 아래를 쥔다
 constexpr double kVlaAgree = 0.03;      // VLA 제안 손끝이 계산한 집기 자리와 이 안이면 쓴다
 constexpr double kVlaTimeout = 5.0;     // VLA 서버 답 기다림 (s) — VLM 특징을 뽑느라 느리다
-constexpr double kStandingGraspMax = 0.12;  // 서 있는 것을 쥐는 높이 위 끝   // 서 있는 물체는 윗면에서 이만큼 아래를 쥔다        // 한 물체를 다시 집어 보는 횟수
+constexpr double kStandingGraspMax = 0.12;  // 서 있는 것을 쥐는 높이 위 끝
 
 // ---- 둘러볼 자리 ----
 constexpr double kSpotSpacing = 0.6;   // 지도 격자 (m)
@@ -677,7 +678,10 @@ bool Recycler::skipped_here(const Vector3& odom) const {
 bool Recycler::in_bin(const Detection& item, const Look& view) const {
   return std::any_of(view.seen.objects.begin(), view.seen.objects.end(), [&](const Detection& b) {
     // 회수통 앞은 낮은 턱이라 안에 든 물체 아래 끝이 회수통 아래 끝과 거의 같다 → 확실히 더 아래 (앞에 선 것) 가 아니면 안이다
-    return b.category == "bin" && item.cx() > b.bbox[0] && item.cx() < b.bbox[2] && item.cy() > b.bbox[1] && item.bbox[3] < b.bbox[3] + 15.0;
+    if (!(b.category == "bin" && item.cx() > b.bbox[0] && item.cx() < b.bbox[2] && item.cy() > b.bbox[1] && item.bbox[3] < b.bbox[3] + 15.0)) return false;
+    // 3D 로 회수통 앞면보다 확실히 (3 cm) 가까우면 통 앞에 떨어진 것이다 (넣다 놓친 페트를 통 안으로 보고 다시 안 집었다)
+    if (item.base && b.base && std::hypot(item.base->x, item.base->y) < std::hypot(b.base->x, b.base->y) - 0.03) return false;
+    return true;
   });
 }
 
@@ -1144,7 +1148,15 @@ bool Recycler::deliver(std::string& error) {
     if (kind != kind_) {
       set_phase("wrong_bin", tag ? "태그 " + std::to_string(*tag) + " = " + (kind.empty() ? "모름" : kind) + " → 다른 회수통"
                                  : "이름표 " + kind + " → 다른 회수통");
-      if (const auto odom = to_odom({front.x + kBinDepth, front.y, 0.0})) wrong_bins_.push_back(*odom);
+      if (const auto odom = to_odom({front.x + kBinDepth, front.y, 0.0})) {
+        wrong_bins_.push_back(*odom);
+        // 멀리서 잘못 배운 "이 종류 회수통" 자리가 이 틀린 통이면 잊는다 (그 자리로 3번 되돌아갔다)
+        if (const auto known = known_bins_.find(kind_); known != known_bins_.end() && !confirmed_bins_.count(kind_) &&
+            std::hypot(known->second.x - odom->x, known->second.y - odom->y) < kBinRadius) {
+          logger().info("Recycler: [bin] 배운 %s 회수통 자리가 틀린 통이었다 → 잊는다", kind_.c_str());
+          known_bins_.erase(known);
+        }
+      }
       std::string ignore;
       (void)move_base(-0.3, 0.0, true, ignore);
       continue;
@@ -1159,13 +1171,17 @@ bool Recycler::deliver(std::string& error) {
         if (!creep_to(kBinStop, front.x)) return false;
         if (const auto again = front_wall()) front.x = *again;
       }
+    } else if (wall && *wall > front.x + 0.12 && *wall < front.x + 0.35) {
+      // 입구가 낮은 턱이라 정면 라이다는 뒷벽을 본다 → 앞면 = 뒷벽 − 바깥 깊이 (긴 페트를 앞쪽에 놓으면 턱 밖으로 넘어갔다)
+      logger().info("Recycler: [place] 앞면 추정 %s · 라이다 정면 %.3f = 뒷벽 → 앞면 %.3f", xyz(front).c_str(), *wall, *wall - kBinOuterDepth);
+      front.x = *wall - kBinOuterDepth;
     } else {
       logger().info("Recycler: [place] 앞면 추정 %s (라이다 정면 %s)", xyz(front).c_str(), wall ? fixed(*wall, 3).c_str() : "없음");
     }
     if (!still_holding(error)) return false;
     set_phase("place", (tag ? "태그 " + std::to_string(*tag) : "이름표 " + kind) + " 확인 → 넣기 (앞면 " + fixed(front.x) + " m)");
     if (!move_pose({0.12, front.y, kBinHeight + 0.12}, {20.0, 30.0, 10.0, 40.0, 0.0}, -1.0, error, kCarrySpeed)) return false;
-    const Vector3 over{std::min(front.x + 0.07, 0.25), front.y, kBinHeight + 0.085};
+    const Vector3 over{std::min(front.x + kBinOuterDepth / 2.0, 0.25), front.y, kBinHeight + 0.085};  // 통 가운데 (팔이 닿는 데까지)
     if (!move_pose(over, {15.0, 10.0, 5.0, 0.0, -10.0}, -1.0, error, kCarrySpeed)) return false;
     if (!grip(kGripOpen, error) || !wait(0.5)) return false;
     if (!move_joints(kSearchPose, kGripOpen, error)) return false;
@@ -1254,6 +1270,8 @@ std::optional<Detection> Recycler::find_bin(Look& view, std::string& error) {
       if (!seen) return std::nullopt;
       view = std::move(*seen);
       for (const auto& d : view.seen.objects) {
+        const auto odom = d.base ? to_odom({d.base->x + kBinDepth, d.base->y, 0.0}) : std::nullopt;
+        if (odom && near_known(wrong_bins_, *odom, kBinRadius)) continue;  // 틀린 통은 다시 고르지 않는다
         if (d.category == "bin" && d.base && std::abs(std::atan2(d.base->y, d.base->x)) < 0.6) {
           set_focus("bin", "회수통 " + d.label + " (태그로 확인)", d.base);
           set_phase("bin_found", "이름표 맞는 통이 없다 → bin/" + d.label + " " + xyz(*d.base) + " 를 태그로 확인");
