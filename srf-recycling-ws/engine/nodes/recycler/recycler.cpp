@@ -494,9 +494,13 @@ bool Recycler::on_body(const Vector3& p) const { return p.x > kBodyRear - 0.02 &
 // 이 검출이 아는 (태그로 확인한) 지금 종류 회수통 자리 둘레인가
 bool Recycler::near_known_bin(const Detection& bin) const {
   const auto known = known_bins_.find(kind_);
-  if (known == known_bins_.end() || !bin.base || !confirmed_bins_.count(kind_)) return false;  // 멀리서 본 대략 자리로는 맞는 통이라 하지 않는다
-  const auto odom = to_odom(*bin.base);
-  return odom && std::hypot(odom->x - known->second.x, odom->y - known->second.y) < 0.35;
+  // 기억한 자리 (앞에서 확인했든 멀리서 태그로 배웠든) 둘레의 통은 맞는 통으로 바로 간다 — 넣기 전 앞에서 태그·이름표 다수·속 빈 통인지로
+  //   다시 확인하니 기억이 틀려도 거기서 걸러진다 (매번 통을 하나씩 다시 찾아 확인하지 않게)
+  if (known == known_bins_.end() || !bin.base) return false;
+  const auto odom = to_odom({bin.base->x + kBinDepth, bin.base->y, 0.0});  // 기억은 통 안쪽 가운데 — 앞면 + 깊이 반으로 맞춰 견준다
+  const bool near = odom && std::hypot(odom->x - known->second.x, odom->y - known->second.y) < 0.35;
+  if (near) const_cast<Recycler*>(this)->logger().info("Recycler: [bin] 기억한 %s 회수통 자리의 통 → 바로 그리로", kind_.c_str());
+  return near;
 }
 
 // 회수통 상자 안 태그 번호: AprilTag 해독 (가까우면 된다) 먼저, 없으면 검출기가 본 태그 상자 (tag/30 등 — 멀리서도 보인다)
