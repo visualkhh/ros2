@@ -332,7 +332,7 @@ srf::msgs::String Recycler::run(srf::ServerGoalHandle<srf::msgs::String, srf::ms
           !pick_item(*target, view, where, error)) {
         logger().info("Recycler: %d번째 시도 실패: %s", attempt, error.c_str());
         set_phase("retry", error);
-        if (blocked_) break;  // 길이 막혀 못 갔다: 이 물체는 넘긴다
+        if (blocked_ || in_bin_) break;  // 길이 막혀 못 갔다 · 회수통에 든 것이었다: 이 물체는 넘긴다
         continue;
       }
       picked = verify_pick(where, error);
@@ -820,6 +820,7 @@ std::optional<Detection> Recycler::choose(const std::string& what, const Look& v
 bool Recycler::approach(const std::string& what, Detection& target, Look& view, double stop_x, double max_y, Vector3& where,
                         std::string& error) {
   blocked_ = false;
+  in_bin_ = false;
   if (!manual_arm(true)) {
     error = "팔: arm_command_controller 로 바꾸지 못했다";
     return false;
@@ -865,7 +866,7 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
           const double half_w = std::max(60.0, target.width() / 2), half_h = std::max(60.0, target.height() / 2);
           const std::array<double, 4> around{(*at)[0] - half_w, (*at)[1] - half_h, (*at)[0] + half_w, (*at)[1] + half_h};
           if (const auto shape = recycler::locate_shape(view.frame, around, kItemRadius);
-              shape && std::hypot(shape->center.x - here->x, shape->center.y - here->y) < 0.06) {
+              shape && shape->pixels > 0 && std::hypot(shape->center.x - here->x, shape->center.y - here->y) < 0.06) {  // 짐작 (pixels 0) 은 빈 바닥에도 나온다
             next = target;
             next->bbox = around;
             next->base = shape->center;
@@ -898,6 +899,14 @@ bool Recycler::approach(const std::string& what, Detection& target, Look& view, 
         }
         logger().info("Recycler: [lost] %d/%d 기억한 자리 %s 문턱 %.0f 검출%s", lost + 1, kServoLost, expected ? xyz(*expected).c_str() : "(없음)", kServoGate,
                       list.empty() ? " 없음" : list.c_str());
+      }
+      // 기억한 자리가 이 영상의 회수통 상자 안이면 회수통에 든 물체다 (가까이 오면 앞 벽에 가려 안 보인다 — 4번 다시 쫓았다): 바로 넘긴다
+      if (what != "bin" && at && std::any_of(view.seen.objects.begin(), view.seen.objects.end(), [&](const Detection& b) {
+            return b.category == "bin" && (*at)[0] > b.bbox[0] && (*at)[0] < b.bbox[2] && (*at)[1] > b.bbox[1] && (*at)[1] < b.bbox[3];
+          })) {
+        in_bin_ = true;
+        error = "lock on: 기억한 자리가 회수통 상자 안 — 회수통에 든 " + what;
+        return finish(false);
       }
       if (++lost >= kServoLost) {
         error = "lock on: " + what + " 을(를) 놓쳤다";
@@ -2815,7 +2824,8 @@ bool Recycler::verify_pick(const Vector3& where, std::string& error) {
   if (const auto at = recycler::project(seen->frame, where)) {
     const std::array<double, 4> around{(*at)[0] - 80.0, (*at)[1] - 80.0, (*at)[0] + 80.0, (*at)[1] + 80.0};
     if (const auto shape = recycler::locate_shape(seen->frame, around, kItemRadius);
-        shape && std::hypot(shape->center.x - where.x, shape->center.y - where.y) < 0.06) {
+        shape && shape->pixels > 0 && std::hypot(shape->center.x - where.x, shape->center.y - where.y) < 0.06) {
+      // pixels 0 = 덩어리를 못 찾아 "상자 안 가장 가까운 면" 으로 짐작한 자리 — 빈 바닥이면 바로 그 자리가 나온다 (쥔 종이팩을 못 집었다고 놓아 상판에 떨궜다)
       error = "확인: 그 자리 바닥에 아직 무언가 있다 (깊이) — 못 집었다";
       return false;
     }

@@ -203,6 +203,7 @@ class Recycler final : public srf::Node {
   int attempt_ = 1;  // 지금 물체를 몇 번째 해 보나 — 2 부터는 같은 방법을 그대로 되풀이하지 않고 조건을 조금씩 바꾼다
   std::mt19937 rng_;
   bool blocked_ = false;                        // 마지막 추종 접근이 앞이 막혀 멈췄나
+  bool in_bin_ = false;                         // 마지막 추종 접근에서 놓친 자리가 회수통 상자 안이었나 (회수통에 든 물체)
   struct Skipped {
     srf::msgs::Vector3 at;    // 넘긴 물체 자리 (odom)
     srf::msgs::Vector3 from;  // 그때 로봇 자리 (odom) — 여기서 떠나 다른 방향에서 보면 다시 해 본다
