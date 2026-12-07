@@ -191,11 +191,12 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
     }
     return result;
   });
-  rpc.add("recycle/stop", [&context](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
+  for (const char* service : {"recycle/stop", "recycle/watch"}) {  // watch: 검출 보기 토글
+  rpc.add(service, [&context, service](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
     srf::Json result = srf::Json::object();
     try {
       const auto response = context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
-          "recycle/stop", srf::msgs::TriggerRequest{});
+          service, srf::msgs::TriggerRequest{});
       result["success"] = response.success;
       result["message"] = response.message;
     } catch (const std::exception& error) {
@@ -204,6 +205,7 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
     }
     return result;
   });
+  }
 }
 
 }  // namespace

@@ -267,6 +267,22 @@ Recycler::Recycler(srf::Context& context, Options options)
     emergency_stop();
     return srf::msgs::TriggerResponse{true, "중지"};
   });
+  create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("recycle/watch", [this](const srf::msgs::TriggerRequest&) {
+    const bool on = !watching_.exchange(!watching_.load());  // 토글
+    if (on) {
+      if (watcher_.joinable()) watcher_.join();
+      watcher_ = std::thread([this] { watch_loop(); });
+    } else if (watcher_.joinable()) {
+      watcher_.join();
+    }
+    std::string state;
+    {
+      std::lock_guard<std::mutex> lock(status_mutex_);
+      state = state_;
+    }
+    publish_status(state);
+    return srf::msgs::TriggerResponse{true, on ? "검출 보기 켬" : "검출 보기 끔"};
+  });
   publish_status("idle");
   {
     // 두 카메라의 방향·화각 (viz 가 TF·URDF 로 구한 카메라 자리에서 지도엔 부채꼴, 3D 엔 사각뿔로 그린다). 세로 화각 = 영상 비율 (RealSense 16:9, Pi 4:3)
@@ -294,6 +310,8 @@ Recycler::Recycler(srf::Context& context, Options options)
 Recycler::~Recycler() {
   emergency_stop();
   stop_observer();
+  watching_.store(false);
+  if (watcher_.joinable()) watcher_.join();
   server_.reset();
   shutdown();
 }
@@ -1876,6 +1894,26 @@ void Recycler::observe_loop() {
     std::lock_guard<std::mutex> lock(observed_mutex_);
     observed_.push_back(std::move(*view));
     while (observed_.size() > kObservedMax) observed_.pop_front();  // 미션 스레드가 오래 안 비우면 옛것부터 버린다
+  }
+}
+
+void Recycler::watch_loop() {
+  double after_rs = 0.0, after_pi = 0.0;
+  bool pi_turn = false;
+  while (watching_.load()) {
+    if (running_.load()) {  // 미션 중엔 관측 스레드가 같은 일을 한다
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      continue;
+    }
+    std::string error;
+    auto view = pi_turn ? capture_pi(after_pi, false, error) : capture_rs(after_rs, false, error);
+    pi_turn = !pi_turn;
+    if (!view) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      continue;
+    }
+    (view->pi ? after_pi : after_rs) = view->frame.color.header.stamp + 1e-6;
+    publish_seen(*view, std::nullopt);  // viz: 카메라마다 검출 박스 (기억·이동은 하지 않는다)
   }
 }
 
@@ -3653,6 +3691,7 @@ void Recycler::publish_status(const std::string& state) {
   if (!vla_note_.empty()) out["vla"] = vla_note_;  // 마지막 집기의 VLA 제안: 씀·버림 (차이)
   out["detect_url"] = options_.detect_url;  // viz 분리수거 탭이 이 서버의 /health 를 직접 읽는다
   out["vla_url"] = options_.vla_url;        // 비면 VLA 끔
+  out["watch"] = watching_.load();          // 검출 보기 (미션 없이 박스만)
   out["memory"] = static_cast<std::int64_t>(memory_.size());  // 기억한 물체 수  // 지금 다루는 물체의 종류 (all 미션에서 바뀐다)
   out["goal_id"] = goal_id_;
   out["placed"] = static_cast<std::int64_t>(placed_);

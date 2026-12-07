@@ -215,6 +215,9 @@ class Recycler final : public srf::Node {
   std::mutex observed_mutex_;
   std::deque<Look> observed_;
   std::thread::id mission_thread_;
+  // 검출 보기 (viz 토글 recycle/watch): 미션 없이도 영상을 검출기에 보내 recycle/seen 으로 박스만 보여 준다. 미션 중엔 쉰다 (관측 스레드가 한다)
+  std::thread watcher_;
+  std::atomic<bool> watching_{false};
   std::atomic<bool> stop_{false};
   srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>* handle_ = nullptr;  // 도는 goal (run 안에서만)
   std::shared_ptr<srf::ClientGoalHandle<srf::msgs::moveit::MoveGroupGoal, srf::msgs::moveit::MoveGroupFeedback,
@@ -261,6 +264,7 @@ class Recycler final : public srf::Node {
   void start_observer();
   void stop_observer();
   void observe_loop();
+  void watch_loop();
   void absorb_observations();  // 관측 큐 → 자세 보정 → 기억 (미션 스레드에서만)
   bool pause(double seconds, bool observer);  // 벽시계로 잠깐 (관측을 끄면 관측 스레드는 바로 나온다)
   std::optional<srf::msgs::Transform> odom_from_base_at(double stamp) const;  // 영상 찍은 때의 odom ← base_link

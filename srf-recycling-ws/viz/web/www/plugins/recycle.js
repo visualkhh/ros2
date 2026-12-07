@@ -36,6 +36,15 @@ export function init(host) {
     }
   }, 'danger');
   stopButton.title = '하던 미션 중지 (바퀴 정지·팔 취소)';
+  const watchButton = button(controls, '검출 보기 켜기', async () => {
+    try {
+      const result = await host.rpc('recycle/watch', {});
+      setLevel(reply, result.message, result.success ? 'ok' : 'bad');
+    } catch (error) {
+      setLevel(reply, `RPC 실패: ${error.message}`, 'bad');
+    }
+  });
+  watchButton.title = '미션 없이 카메라 영상을 검출기에 보내 박스만 그린다 (로봇은 움직이지 않는다)';
 
   const reply = row(body, '응답');
   const stateRow = row(body, '상태');
@@ -122,6 +131,7 @@ export function init(host) {
     if (typeof s.detect_url === 'string') {
       try { const base = new URL(s.detect_url).origin; if (base !== detectBase) { detectBase = base; refreshDetect(); } } catch { detectBase = ''; }
     }
+    if (typeof s.watch === 'boolean') watchButton.textContent = s.watch ? '검출 보기 끄기' : '검출 보기 켜기';
     if (typeof s.vla_url === 'string') {
       setLevel(vlaRow, s.vla_url ? `켬 · ${s.vla_url.replace(/^https?:\/\//, '')}${s.vla ? ` · 마지막 제안 ${s.vla}` : ''}` : '꺼짐 (--vla 로 켠다)', s.vla_url ? 'ok' : '');
     }
