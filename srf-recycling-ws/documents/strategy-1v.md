@@ -1,5 +1,7 @@
 # 전략 1v — 최소 목표: 분리수거를 해라
 
+> **폐기 (2026-12-07)** → [strategy-2v.md](strategy-2v.md). 코드는 아직 1v 대로 돈다 (2v 로 바꾸는 중).
+
 코드 구조·클래스·시퀀스 다이어그램: [architecture.md](architecture.md)
 
 ## 명령
