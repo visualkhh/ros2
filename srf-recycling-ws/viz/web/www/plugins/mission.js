@@ -50,11 +50,13 @@ export function init(host) {
 
   // 위쪽: 회수통마다 [이름 · 자리 · 지정 · 지우기], 그 아래 [취소 · 지도 맞춤 · 지도에 저장 · 상태]
   const binRow = bar(top);
+  binRow.style.flexDirection = 'column';
+  binRow.style.alignItems = 'stretch';
   const valueOf = new Map();
   for (const bin of BINS) {
     const group = element('div');
     group.style.cssText = 'display:flex;gap:4px;align-items:center;padding:2px 6px;border:1px solid #253042;border-radius:6px;';
-    btn(group, `회수통(태그 ${bin.tag}): ${bin.label}`, () => startPick(bin)).title = '누르고 지도에서 두 모서리 클릭';
+    btn(group, `${nameOf(bin)} (${bin.label})`, () => startPick(bin)).title = '누르고 지도에서 두 모서리 클릭';
     const value = element('span', 'muted', '미지정');
     value.style.minWidth = '9em';
     group.append(value);
@@ -64,7 +66,7 @@ export function init(host) {
   }
   const startGroup = element('div');
   startGroup.style.cssText = 'display:flex;gap:4px;align-items:center;padding:2px 6px;border:1px solid #253042;border-radius:6px;';
-  btn(startGroup, '로봇 출발점', () => startPick(null)).title = '누르고 지도에서 자리 클릭 → 바라볼 쪽 클릭 (지도를 불러올 때 이 자리를 initialpose 로)';
+  btn(startGroup, `${START.name} (출발점)`, () => startPick(null)).title = '누르고 지도에서 자리 클릭 → 바라볼 쪽 클릭 (지도를 불러올 때 이 자리를 initialpose 로)';
   const startValue = element('span', 'muted', '미지정');
   startValue.style.minWidth = '9em';
   startGroup.append(startValue);
@@ -153,10 +155,11 @@ export function init(host) {
       ctx.fillStyle = '#e8edf5';
       ctx.font = '13px sans-serif';
       const bin = BINS.find((b) => nameOf(b) === zone.name);
-      ctx.fillText(bin ? `${bin.label} ${bin.tag}` : zone.name, a.x + 4, a.y + 16);
+      ctx.fillText(zone.name, a.x + 4, a.y + 16);
+      ctx.fillText(`tag=${zone.properties?.tag} ${zone.properties?.category}${bin ? ` (${bin.label})` : ''}`, a.x + 4, a.y + 32);
     }
     const start = startOf(markers);
-    if (start) arrow(start.pose.position, yawOf(start.pose.orientation), '#5cc8ff', '출발점');
+    if (start) arrow(start.pose.position, yawOf(start.pose.orientation), '#5cc8ff', `${start.name} (role=${start.properties?.role})`);
     if (picking && !picking.bin && picking.first && hover) {
       arrow(picking.first, Math.atan2(hover.y - picking.first.y, hover.x - picking.first.x), '#ffb02e', '');
     } else if (picking?.first) {
@@ -286,16 +289,16 @@ export function init(host) {
     const start = startOf(markers);
     if (start) {
       const p = start.pose.position;
-      setLevel(startValue, `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${((yawOf(start.pose.orientation) * 180) / Math.PI).toFixed(0)}°`, 'ok');
+      setLevel(startValue, `${start.name} · kind=${start.kind} · role=${start.properties?.role} · (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${((yawOf(start.pose.orientation) * 180) / Math.PI).toFixed(0)}°`, 'ok');
     } else {
-      setLevel(startValue, '미지정', 'warn');
+      setLevel(startValue, `미지정 (저장하면 ${START.name} · role=${START.role})`, 'warn');
     }
     for (const bin of BINS) {
       const zone = zones.find((z) => z.name === nameOf(bin));
       const value = valueOf.get(bin.tag);
-      if (!zone) { setLevel(value, '미지정', 'warn'); continue; }
+      if (!zone) { setLevel(value, `미지정 (저장하면 ${nameOf(bin)} · tag=${bin.tag} · category=${bin.category})`, 'warn'); continue; }
       const p = zone.pose.position;
-      setLevel(value, `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${zone.size.x.toFixed(2)}×${zone.size.y.toFixed(2)} m`, 'ok');
+      setLevel(value, `${zone.name} · kind=${zone.kind} · tag=${zone.properties?.tag} · category=${zone.properties?.category} · (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${zone.size.x.toFixed(2)}×${zone.size.y.toFixed(2)} m`, 'ok');
     }
     draw();
   });
