@@ -18,12 +18,6 @@ const startOf = (markers) => markers.find((m) => m.properties?.role === START.ro
 
 const yawOf = (q) => Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
 
-function bar(parent) {
-  const node = element('div');
-  node.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 8px;';
-  parent.append(node);
-  return node;
-}
 function btn(parent, label, onClick, className = '') {
   const node = element('button', className, label);
   node.type = 'button';
@@ -39,48 +33,55 @@ export function init(host) {
   const view = host.addView({ id: 'mission_marker', title: '미션-마커' });
   // 탭 패널 자체에 display 를 주면 (인라인) 다른 탭에서도 보인다 → 안에 감싸는 상자를 둔다
   const root = element('div');
-  root.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;';
+  root.style.cssText = 'position:relative;width:100%;height:100%;overflow:hidden;';
   view.panel.append(root);
-  const top = element('div');
-  top.style.cssText = 'flex:none;border-bottom:1px solid #253042;background:#10151d;padding-top:44px;';  // 위 44px: 가운데 뷰 탭 줄이 떠 있다
-  root.append(top);
   const canvas = document.createElement('canvas');
-  canvas.style.cssText = 'flex:1;min-height:0;width:100%;display:block;cursor:grab;touch-action:none;';
+  canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none;';
   root.append(canvas);
 
-  // 위쪽: 회수통마다 [이름 · 자리 · 지정 · 지우기], 그 아래 [취소 · 지도 맞춤 · 지도에 저장 · 상태]
-  const binRow = bar(top);
-  binRow.style.flexDirection = 'column';
-  binRow.style.alignItems = 'stretch';
-  const valueOf = new Map();
-  for (const bin of BINS) {
-    const group = element('div');
-    group.style.cssText = 'display:flex;gap:4px;align-items:center;padding:2px 6px;border:1px solid #253042;border-radius:6px;';
-    btn(group, `${nameOf(bin)} (${bin.label})`, () => startPick(bin)).title = '누르고 지도에서 두 모서리 클릭';
-    const value = element('span', 'muted', '미지정');
-    value.style.minWidth = '9em';
-    group.append(value);
-    btn(group, '지우기', () => remove(bin), 'danger');
-    valueOf.set(bin.tag, value);
-    binRow.append(group);
+  // 지도 위 왼쪽 위에 뜨는 카드: 표 (저장되는 값 그대로) + 아래 버튼줄. 지도는 탭 전체를 쓴다
+  const card = element('div');
+  card.style.cssText = 'position:absolute;top:52px;left:10px;padding:10px 12px;background:rgba(16,21,29,0.94);border:1px solid #253042;border-radius:8px;font-size:12px;box-shadow:0 4px 16px rgba(0,0,0,0.4);';
+  root.append(card);
+  const table = element('div');
+  table.style.cssText = 'display:grid;grid-template-columns:auto auto auto auto auto auto auto;column-gap:14px;row-gap:6px;align-items:center;';
+  card.append(table);
+  for (const head of ['', 'name', 'kind', 'tag / role', 'category', '자리 (x, y)', '']) {
+    const h = element('div', 'muted', head);
+    h.style.cssText = 'font-size:11px;letter-spacing:0.03em;border-bottom:1px solid #253042;padding-bottom:4px;';
+    table.append(h);
   }
-  const startGroup = element('div');
-  startGroup.style.cssText = 'display:flex;gap:4px;align-items:center;padding:2px 6px;border:1px solid #253042;border-radius:6px;';
-  btn(startGroup, `${START.name} (출발점)`, () => startPick(null)).title = '누르고 지도에서 자리 클릭 → 바라볼 쪽 클릭 (지도를 불러올 때 이 자리를 initialpose 로)';
-  const startValue = element('span', 'muted', '미지정');
-  startValue.style.minWidth = '9em';
-  startGroup.append(startValue);
-  btn(startGroup, '지우기', () => removeStart(), 'danger');
-  binRow.append(startGroup);
-  const actionRow = bar(top);
-  btn(actionRow, '취소', () => stopPick('취소'));
-  btn(actionRow, '지도 맞춤', () => { fit(); draw(); });
+  const cellsOf = new Map();
+  const addRow = (key, label, title, onPick, onRemove) => {
+    const pick = btn(table, label, onPick);
+    pick.title = title;
+    pick.style.cssText += ';width:100%;text-align:left;';
+    const cells = ['name', 'kind', 'key', 'category', 'where'].map(() => {
+      const c = element('div', 'muted', '-');
+      c.style.cssText = 'font-family:ui-monospace,monospace;white-space:nowrap;';
+      table.append(c);
+      return c;
+    });
+    const del = btn(table, '지우기', onRemove, 'danger');
+    del.style.cssText += ';padding:2px 8px;';
+    cellsOf.set(key, cells);
+  };
+  for (const bin of BINS) addRow(bin.tag, `회수통 · ${bin.label}`, '누르고 지도에서 두 모서리 클릭', () => startPick(bin), () => remove(bin));
+  addRow('start', '로봇 출발점', '누르고 지도에서 자리 클릭 → 바라볼 쪽 클릭 (지도를 불러올 때 이 자리를 initialpose 로)', () => startPick(null), () => removeStart());
+
+  const actionRow = element('div');
+  actionRow.style.cssText = 'display:flex;gap:6px;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid #253042;';
+  card.append(actionRow);
   btn(actionRow, '지도에 저장', async () => {
     const result = await host.rpc('markers/save', {}).catch((error) => ({ ok: false, error }));
     setLevel(status, result.ok ? '저장됨 (지금 지도의 markers.yaml)' : '저장 실패 — 지도를 먼저 불러오세요', result.ok ? 'ok' : 'bad');
   }, 'primary');
-  const status = element('span', 'muted', '[회수통] 두 모서리 클릭 · [로봇 출발점] 자리 → 바라볼 쪽 클릭 → [지도에 저장]');
+  btn(actionRow, '취소', () => stopPick('취소'));
+  btn(actionRow, '지도 맞춤', () => { fit(); draw(); });
+  const status = element('span', 'muted', '항목 버튼 → 지도 클릭 (회수통: 두 모서리 · 출발점: 자리 → 바라볼 쪽) → 지도에 저장');
+  status.style.marginLeft = '6px';
   actionRow.append(status);
+  const fill = (key, values, level) => cellsOf.get(key).forEach((c, i) => setLevel(c, values[i], level));
 
   // 지도: 끌기 = 이동 · 휠 = 확대
   const ctx = canvas.getContext('2d');
@@ -282,24 +283,24 @@ export function init(host) {
     setLevel(status, result.ok ? `${bin.label} 회수통 지움 — [지도에 저장]을 눌러야 남는다` : '지우기 실패', result.ok ? 'ok' : 'bad');
   }
 
-  host.onTopic('map_markers', (message) => {
-    if (!message) return;
+  const refresh = (message) => {
     zones = message.zones || [];
     markers = message.markers || [];
     const start = startOf(markers);
     if (start) {
       const p = start.pose.position;
-      setLevel(startValue, `${start.name} · kind=${start.kind} · role=${start.properties?.role} · (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${((yawOf(start.pose.orientation) * 180) / Math.PI).toFixed(0)}°`, 'ok');
+      fill('start', [start.name, start.kind, `role=${start.properties?.role}`, '-', `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${((yawOf(start.pose.orientation) * 180) / Math.PI).toFixed(0)}°`], 'ok');
     } else {
-      setLevel(startValue, `미지정 (저장하면 ${START.name} · role=${START.role})`, 'warn');
+      fill('start', [START.name, START.kind, `role=${START.role}`, '-', '미지정'], 'warn');
     }
     for (const bin of BINS) {
       const zone = zones.find((z) => z.name === nameOf(bin));
-      const value = valueOf.get(bin.tag);
-      if (!zone) { setLevel(value, `미지정 (저장하면 ${nameOf(bin)} · tag=${bin.tag} · category=${bin.category})`, 'warn'); continue; }
+      if (!zone) { fill(bin.tag, [nameOf(bin), 'bin', `tag=${bin.tag}`, bin.category, '미지정'], 'warn'); continue; }
       const p = zone.pose.position;
-      setLevel(value, `${zone.name} · kind=${zone.kind} · tag=${zone.properties?.tag} · category=${zone.properties?.category} · (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${zone.size.x.toFixed(2)}×${zone.size.y.toFixed(2)} m`, 'ok');
+      fill(bin.tag, [zone.name, zone.kind, `tag=${zone.properties?.tag}`, zone.properties?.category, `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${zone.size.x.toFixed(2)}×${zone.size.y.toFixed(2)} m`], 'ok');
     }
     draw();
-  });
+  };
+  refresh({ zones: [], markers: [] });  // 토픽 전에 빈 칸 — 등록 뒤에 부르면 바로 받은 (latched) 값을 지운다
+  host.onTopic('map_markers', (message) => { if (message) refresh(message); });
 }
