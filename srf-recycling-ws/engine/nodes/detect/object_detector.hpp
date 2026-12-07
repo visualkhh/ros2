@@ -21,7 +21,7 @@
 //              "angle" (화면 속 긴 축, 도 — 기울기), "angle_confidence", "locked"?,
 //              "base": [x,y,z] (base_link m, RealSense 깊이로), "axis_yaw" (바닥 위 긴 축, 도), "elongation", "size": [w,h] m}],
 //              "tags": [{"id","bbox"}], "gripper": [u,v] (그리퍼 끝이 비친 자리, RealSense)}
-//           object_detector/status (String JSON, 래치): {"watching", "error", "rate": {"realsense","pi"} 장/s, "round_ms": {…} 검출기 왕복}
+//           object_detector/status (String JSON, 래치): {"watching", "error", "detect_url", "rate": {"realsense","pi"} 장/s, "round_ms": {…} 검출기 왕복}
 //           camera/fov (String JSON, 래치): 두 카메라 화각 (viz 가 부채꼴·사각뿔로 그린다)
 //   지도 마커: 물품 (item_<종류>_<번호>) · 박스 (box_<번호>) 를 map_marker 에 바로 올린다 (휘발성, kind=dynamic, owner=object_detector).
 //           다시 보이면 자리 평균, 보일 자리인데 연달아 3번 안 보이면 지운다 (object_marks.hpp). 회수통 구역 안 · 몸 위 · 그리퍼 둘레는 뺀다

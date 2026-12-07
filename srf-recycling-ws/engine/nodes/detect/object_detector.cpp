@@ -105,6 +105,7 @@ void ObjectDetector::publish_status(const std::string& error) {
   srf::Json out = srf::Json::object();
   out["watching"] = watching_.load();
   out["error"] = error;
+  out["detect_url"] = options_.detect_url;  // viz 분리수거 탭이 그 서버의 /health · 모델 바꾸기를 직접 부른다
   {
     std::lock_guard<std::mutex> lock(mutex_);
     srf::Json rate = srf::Json::object(), round = srf::Json::object();
