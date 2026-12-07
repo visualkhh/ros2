@@ -550,23 +550,25 @@ MissionManager::Drive MissionManager::look_around(Handle& handle, int generation
     found_ = std::move(t);
     return found_.has_value();
   };
-  // 몸은 한 바퀴만 (사용자 지시 2026-12-07: 높이마다 한 바퀴씩 세 바퀴 돌았다): 90° 씩 네 번 서고, 설 때마다
-  //   고개를 멀리 높이로 왼쪽 → 오른쪽, 가까운 높이로 오른쪽 → 왼쪽 한 번씩 훑는다. 고개 돌리는 동안에도 검출기는 계속 본다
+  // 몸은 되도록 안 돌린다 (사용자 지시 2026-12-07: 실기에서 너무 많이 돌았다 — 탐색은 매니퓰레이터로, 몸은 느리게):
+  //   joint1 을 ±kLookPan (150°) 까지 돌려 세 높이로 거의 한 바퀴를 팔로 본다. 못 간 자세가 있으면 그때만 몸을 천천히 반 바퀴 돌려 한 번 더
   const auto t0 = std::chrono::steady_clock::now();
-  for (int quarter = 0; quarter < 4; ++quarter) {
+  static constexpr double kLookPan = 2.6;  // joint1 한계 2.83 안
+  bool missed = false;
+  for (int quarter = 0; quarter < 2; ++quarter) {
     {
       // 팔 높이 세 단 (사용자 지시 2026-12-07: 손목만 까딱이지 말고 joint2·3 으로): high 왼→오, middle 오→왼, low 왼→오
       // 셋 다 팔꿈치를 들고 어깨를 세워 카메라를 높인다 (사용자 지시 2026-12-07: 낮게 숙이면 차체에 걸렸다). 아래로 보는 각 = joint2+3+4
       static constexpr std::array<std::array<double, 3>, 3> kHeights{{{-0.8, -0.3, 1.1},   // high: 수평 (멀리)
                                                                      {-0.5, -0.3, 1.3},   // middle: 0.5 rad 아래
                                                                      {-0.2, -0.3, 1.5}}};  // low: 1.0 rad 아래 (몸 가까운 바닥)
-      static constexpr std::array<double, 6> kPans{kPanLimit, -kPanLimit, -kPanLimit, kPanLimit, kPanLimit, -kPanLimit};
+      static constexpr std::array<double, 6> kPans{kLookPan, -kLookPan, -kLookPan, kLookPan, kLookPan, -kLookPan};
       for (std::size_t step = 0; step < kPans.size(); ++step) {
         const auto& h = kHeights[step / 2];
         // 같은 끝에서 높이만 바꾸는 걸음은 한 번에, 끝에서 끝으로 훑는 걸음은 다섯으로 나눠 걸음마다 확인한다
         //   (한 번에 끝까지 훑으면 그동안 본 것을 다 훑고 나서야 확인했다)
         const double from = step == 0 ? kPans[0] : kPans[step - 1], to = kPans[step];
-        const int parts = from == to ? 1 : 5;
+        const int parts = from == to ? 1 : 10;  // 0.52 rad 씩 — 손목 카메라 화각 안에서 겹치게
         for (int k = 1; k <= parts; ++k) {
           srf::msgs::moveit::MoveGroupGoal goal;
           goal.joint_goal = {from + (to - from) * k / parts, h[0], h[1], h[2]};
@@ -577,14 +579,16 @@ MissionManager::Drive MissionManager::look_around(Handle& handle, int generation
             if (!alive(handle, generation)) return Drive::Stopped;
             logger().info("MissionManager: [둘러보기] 자세 (%.2f, %.2f, %.2f, %.2f) 는 못 간다 (%s) — 건너뛴다", goal.joint_goal[0], h[0], h[1], h[2], error.c_str());
             error.clear();
+            missed = true;
             continue;
           }
           std::this_thread::sleep_for(std::chrono::milliseconds(150));  // 검출 왕복 ~0.2 s (벽시계 — 검출기는 배속을 모른다)
           if (seen()) return Drive::Found;
         }
       }
-      if (quarter == 3) break;  // 네 번째 방향까지 봤으면 한 바퀴다
-      if (!turn(handle, generation, kPi / 2.0)) {
+      if (quarter == 1 || !missed) break;  // 팔로 다 봤으면 몸은 안 돈다
+      logger().info("MissionManager: [둘러보기] 팔로 못 본 쪽이 있다 → 몸을 천천히 반 바퀴");
+      if (!turn(handle, generation, kPi, 0.5)) {
         if (!alive(handle, generation)) return Drive::Stopped;
         logger().info("MissionManager: 여기서는 몸을 돌릴 수 없다 — 고개로만 본다");
       }
@@ -601,7 +605,7 @@ MissionManager::Drive MissionManager::look_around(Handle& handle, int generation
   return Drive::Arrived;
 }
 
-bool MissionManager::turn(Handle& handle, int generation, double radians) {
+bool MissionManager::turn(Handle& handle, int generation, double radians, double speed) {
   double last = 0.0, turned = 0.0;
   try {
     last = srf::tfmath::yaw_of(tf_buffer_.lookup_transform("map", "base_link").transform.rotation);
@@ -623,7 +627,7 @@ bool MissionManager::turn(Handle& handle, int generation, double radians) {
       break;
     }
     srf::msgs::Twist twist;
-    twist.angular.z = radians > 0.0 ? 1.6 : -1.6;  // 빠르게 (사용자 지시 2026-12-07) — 로봇 최대 1.82
+    twist.angular.z = radians > 0.0 ? speed : -speed;  // 기본 1.6 빠르게 (사용자 지시 2026-12-07) — 로봇 최대 1.82
     publish<srf::msgs::Twist>("cmd_vel_nav", twist, srf::QOS_COMMAND);
     sim_sleep(0.05);
   }

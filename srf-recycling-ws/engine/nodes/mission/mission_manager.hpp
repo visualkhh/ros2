@@ -141,7 +141,7 @@ class MissionManager final : public srf::Node {
   bool deliver(Handle& handle, int generation, const std::string& category, std::string& error);
   bool release(Handle& handle, int generation, std::string& error);  // 그리퍼를 연다 (쥔 것을 놓는다)
   Drive look_around(Handle& handle, int generation, std::string& error);  // 선 자리에서 고개·몸을 돌려 본다 (Found · Arrived = 다 봤다)
-  bool turn(Handle& handle, int generation, double radians);  // 제자리 회전 (cmd_vel_nav — 충돌 감시를 받는다). 못 돌면 false
+  bool turn(Handle& handle, int generation, double radians, double speed = 1.6);  // 제자리 회전 (cmd_vel_nav — 충돌 감시를 받는다). 못 돌면 false
   std::optional<srf::msgs::Point> front();                 // 원본 scan 으로 몸 앞 통로의 가장 가까운 점 (base_link)
   std::optional<Blocker> blocker(double stop_x);           // 그 점이 stop_x 보다 가깝고 검출한 물체면
   bool clear_aside(Handle& handle, int generation, const Blocker& b, std::string& error);  // 붙어서 팔로 옆으로 쓴다
