@@ -353,7 +353,9 @@ void ObjectDetector::update_marks(const detector::Frame& frame, bool pi, std::ve
     marker.pose.position = srf::msgs::Point{m.at.x, m.at.y, m.at.z};
     marker.pose.orientation = srf::tfmath::from_yaw(m.yaw);
     marker.scale = m.scale;
-    marker.properties = {{"category", m.category}, {"label", m.label}, {"seen", std::to_string(m.seen)}, {"misses", std::to_string(m.misses)},
+    // 지도 색 (viz markers.js properties.color): 캔 빨강 · 페트 하늘 · 종이 주황 · 박스 갈색 — 사람이 그은 셀·게이트와 구별
+    const char* color = m.category == "can" ? "#ff5a5a" : m.category == "pet" ? "#50dce6" : m.category == "paper" ? "#e6a05a" : "#aa825f";
+    marker.properties = {{"color", color}, {"category", m.category}, {"label", m.label}, {"seen", std::to_string(m.seen)}, {"misses", std::to_string(m.misses)},
                          {"radius", m.category == "obstacle" ? "0.25" : "0.10"}};  // scan_object_filter 가 이 반경의 라이다 점을 지운다
     out.markers.push_back(std::move(marker));
   }
