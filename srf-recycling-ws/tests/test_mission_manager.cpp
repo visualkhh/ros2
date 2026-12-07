@@ -1,5 +1,5 @@
 // mission: 분리수거 탭 명령 문장 → 명령 (분리수거해 · 중지하고 처음위치로)
-#include "nodes/mission/mission.hpp"
+#include "nodes/mission/mission_manager.hpp"
 #include "test_framework.hpp"
 
 SRF_TEST(mission_parse_command) {

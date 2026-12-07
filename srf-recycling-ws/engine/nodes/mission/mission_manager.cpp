@@ -1,9 +1,11 @@
-#include "mission.hpp"
+#include "mission_manager.hpp"
 
 #include <algorithm>
 #include <cctype>
 
 #include "srf/qos.hpp"
+#include <thread>
+
 #include "srf/tf/math.hpp"
 #include "srf/util/json.hpp"
 
@@ -49,7 +51,7 @@ std::optional<std::string> seen_wanted(const srf::Json& seen, const std::set<std
   return best;
 }
 
-MissionNode::MissionNode(srf::Context& context) : Node(context, "mission") {
+MissionManager::MissionManager(srf::Context& context) : Node(context, "mission_manager") {
   register_recycle_action_codec();
   publish_status("idle", "", "");
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
@@ -78,10 +80,10 @@ MissionNode::MissionNode(srf::Context& context) : Node(context, "mission") {
     ++generation_;
     return srf::msgs::TriggerResponse{true, "중지"};
   });
-  logger().info("MissionNode: ready (action=recycle, service=recycle/stop, topic=recycle/status)");
+  logger().info("MissionManager: ready (action=recycle, service=recycle/stop, topic=recycle/status)");
 }
 
-srf::msgs::String MissionNode::run(Handle& handle) {
+srf::msgs::String MissionManager::run(Handle& handle) {
   const std::string text = handle.goal().data;
   const auto command = parse_command(text);
   srf::Json result = srf::Json::object();
@@ -99,7 +101,7 @@ srf::msgs::String MissionNode::run(Handle& handle) {
     std::atomic<int>& n;
     ~Leave() { --n; }
   } leave{active_};
-  logger().info("MissionNode: 명령 %s (\"%s\")", command->c_str(), text.c_str());
+  logger().info("MissionManager: 명령 %s (\"%s\")", command->c_str(), text.c_str());
   srf::msgs::MapMarkers markers;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -130,12 +132,12 @@ srf::msgs::String MissionNode::run(Handle& handle) {
     std::lock_guard<std::mutex> lock(mutex_);
     wanted_ = {"can", "pet", "paper"};  // shortcut: 넣은 것을 아직 안 센다 — 넣기 단계에서 빼 간다
   }
-  set_watch(false);  // 1번 셀까지는 보지 않는다
+  set_watch(true);  // 처음부터 켠다 — 가는 길의 물체도 마커가 돼야 scan_object_filter 가 로컬 costmap 에서 지운다 (1번까지는 찾아도 안 멈춘다: look=false)
+  std::this_thread::sleep_for(std::chrono::seconds(2));  // shortcut: 첫 검출 (왕복 ~0.6 s) 이 마커를 올릴 시간 — 고정 대기, 검출 첫 결과를 기다리게 바꿀 수 있다
   publish_status("running", *command, "탐색 경로 1번으로");
   auto d = drive(handle, generation, {route.front()}, false, error);
   if (d != Drive::Arrived) return ended(d, "탐색 경로 1번으로");
   const std::vector<srf::msgs::Pose2D> rest(route.begin() + 1, route.end());
-  set_watch(true);
   if (!rest.empty()) {
     publish_status("running", *command, "탐색 중: 1 → " + std::to_string(route.size()) + "번");
     d = drive(handle, generation, rest, true, error);
@@ -153,7 +155,7 @@ srf::msgs::String MissionNode::run(Handle& handle) {
   return d == Drive::Arrived ? finish("done", "탐색 경로 끝 — 대상을 못 찾았다") : ended(d, "탐색");
 }
 
-MissionNode::Drive MissionNode::drive(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look,
+MissionManager::Drive MissionManager::drive(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look,
                                       std::string& error) {
   srf::msgs::Pose2D start;
   try {
@@ -199,15 +201,15 @@ MissionNode::Drive MissionNode::drive(Handle& handle, int generation, const std:
   }
 }
 
-void MissionNode::set_watch(bool on) {
+void MissionManager::set_watch(bool on) {
   try {
     (void)call_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_watch", srf::msgs::SetBoolRequest{on});
   } catch (const std::exception& e) {
-    logger().warn("MissionNode: 검출 %s 실패: %s", on ? "켜기" : "끄기", e.what());  // 카메라 없는 실행 (enable_camera=false)
+    logger().warn("MissionManager: 검출 %s 실패: %s", on ? "켜기" : "끄기", e.what());  // 카메라 없는 실행 (enable_camera=false)
   }
 }
 
-void MissionNode::publish_status(const std::string& state, const std::string& command, const std::string& detail) {
+void MissionManager::publish_status(const std::string& state, const std::string& command, const std::string& detail) {
   srf::Json out = srf::Json::object();
   out["state"] = state;
   out["command"] = command;

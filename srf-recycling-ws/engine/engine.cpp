@@ -45,8 +45,9 @@
 #include "hardwares/lds03/lds_device.hpp"
 #include "hardwares/opencr/opencr_device.hpp"
 #include "nodes/status/robot_status.hpp"
-#include "nodes/mission/mission.hpp"
+#include "nodes/mission/mission_manager.hpp"
 #include "nodes/detect/object_detector.hpp"
+#include "nodes/detect/scan_object_filter.hpp"
 #include "nodes/nav/nav_cell_planner.hpp"
 #include "srf/nodes/resource_monitor.hpp"
 #include "sensors/lds03/lds03_sensor.hpp"
@@ -137,8 +138,10 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     detector.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
     detector.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
     object_detector_ = std::make_unique<ObjectDetector>(context_, std::move(detector));
+    // 원본 scan → (object_detector 가 올린 물품·박스 마커 둘레 점을 지움) → scan_localcostmap: Nav2 로컬 costmap 만 쓴다 (충돌 감시는 원본 — 물체를 몸으로 박지 않게, 앞에 서면 mission_manager 가 팔로 치운다)
+    scan_object_filter_ = std::make_unique<ScanObjectFilter>(context_);
   }
-  mission_ = std::make_unique<MissionNode>(context_);  // 분리수거 미션 (documents/strategy-2v.md)
+  mission_manager_ = std::make_unique<MissionManager>(context_);  // 분리수거 미션 (documents/strategy-2v.md)
 
   std::vector<std::string> controller_plugins{"joint_state_broadcaster", "diff_drive_controller"};
   if (options_.enable_arm) {
@@ -292,17 +295,13 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       std::map<std::string, srf::ParamValue>{
           {"global_frame", std::string("odom")},
           {"robot_base_frame", std::string("base_footprint")},
-          // 로컬 costmap 은 라이다 장애물만 본다 (벽·상자·사람). 지도 마커의 keepout/speed 구역은 전역 costmap (계획) 에만 적용한다.
-          {"plugins", std::vector<std::string>{"obstacle_layer", "inflation_layer"}},
+          // 장애물 층 끔 (사용자 지시 2026-12-07): 늘 빈 costmap — 앞을 막은 것은 충돌 감시 (원본 scan) 가 세우고 mission_manager 가 치운다
+          {"plugins", std::vector<std::string>{"inflation_layer"}},
           {"rolling_window", true},
           {"width", 1.0},  // 최소값으로 (사용자 지시 2026-12-06): 몸 둘레 1 x 1 m 만 본다
           {"height", 1.0},
           {"resolution", 0.05},
           {"update_frequency", 10.0},
-          {"observation_sources", std::vector<std::string>{"scan"}},
-          {"scan.topic", std::string("scan")},
-          {"obstacle_max_range", 2.5},
-          {"raytrace_max_range", 3.0},
           // 라이다로 본 박스·사람은 controller 가 몸 다각형(footprint)으로 피한다 — 원 반경을 키우지 않아도 된다
           {"robot_radius", 0.11},  // footprint 가 있으면 안 쓴다 (Nav2 와 같이)
           {"footprint", footprint},

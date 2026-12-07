@@ -67,12 +67,12 @@ std::vector<srf::msgs::Pose2D> search_route(const srf::msgs::MapMarkers& markers
 // object_detector/seen 한 장에서 찾는 종류 (wanted) 중 보인 것 — 가장 큰 상자. 없으면 nullopt
 std::optional<std::string> seen_wanted(const srf::Json& seen, const std::set<std::string>& wanted);
 
-class MissionNode final : public srf::Node {
+class MissionManager final : public srf::Node {
  public:
-  explicit MissionNode(srf::Context& context);
+  explicit MissionManager(srf::Context& context);
 
-  MissionNode(const MissionNode&) = delete;
-  MissionNode& operator=(const MissionNode&) = delete;
+  MissionManager(const MissionManager&) = delete;
+  MissionManager& operator=(const MissionManager&) = delete;
 
  private:
   using Server = srf::ActionServer<srf::msgs::String, srf::msgs::String, srf::msgs::String>;

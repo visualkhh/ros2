@@ -1,6 +1,6 @@
 import { button, buttonRow, row, select, setLevel } from './util.js';
 
-// 분리수거 탭: mission 노드 (engine/nodes/mission/mission.hpp, documents/strategy-2v.md)
+// 분리수거 탭: mission_manager 노드 (engine/nodes/mission/mission_manager.hpp, documents/strategy-2v.md)
 //   명령 셋: 분리수거 · 중지 · 중지하고 처음 위치로 (+ 검출 보기, object_detector). 브라우저는 srf action 을 직접 못 부르므로 viz-web RPC (recycle/start|stop) 를 거친다.
 
 const STATE = { idle: ['대기', ''], running: ['진행 중', 'warn'], done: ['끝', 'ok'], failed: ['실패', 'bad'], stopped: ['중지됨', 'warn'] };

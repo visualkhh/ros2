@@ -7,7 +7,7 @@
 #include <thread>
 #include <utility>
 
-#include "nodes/mission/mission.hpp"
+#include "nodes/mission/mission_manager.hpp"
 #include "srf/action.hpp"
 #include "srf/app.hpp"
 #include "srf/tf/math.hpp"
@@ -170,7 +170,7 @@ void register_arm_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
           });
 }
 
-// 분리수거 탭: mission 노드 (engine/nodes/mission/mission.hpp).
+// 분리수거 탭: mission_manager 노드 (engine/nodes/mission/mission_manager.hpp).
 //   recycle/start {text}  명령 문장 → action recycle 에 goal (진행·결과는 recycle/status 토픽)
 //   recycle/stop          하던 미션 중지
 using RecycleClient = srf::ActionClient<srf::msgs::String, srf::msgs::String, srf::msgs::String>;

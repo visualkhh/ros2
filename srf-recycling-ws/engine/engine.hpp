@@ -54,8 +54,9 @@ class Lds03Sensor;
 class RealSenseSensor;
 class PiCameraSensor;
 class RobotStatus;
-class MissionNode;
+class MissionManager;
 class ObjectDetector;
+class ScanObjectFilter;
 class NavCellPlanner;
 
 struct EngineOptions {
@@ -159,9 +160,10 @@ class Engine {
   std::unique_ptr<RealSenseSensor> camera_sensor_;
   std::unique_ptr<PiCameraSensor> pi_camera_sensor_;
   std::unique_ptr<RobotStatus> status_;
-  std::unique_ptr<ObjectDetector> object_detector_;  // 카메라 영상 → 검출기 서버 → object_detector/seen
+  std::unique_ptr<ObjectDetector> object_detector_;
+  std::unique_ptr<ScanObjectFilter> scan_object_filter_;  // 검출한 물체 둘레 점을 지운 scan_localcostmap (로컬 costmap 용)  // 카메라 영상 → 검출기 서버 → object_detector/seen
   std::unique_ptr<NavCellPlanner> nav_cell_planner_;  // 셀·게이트 → 웨이포인트 → navigate_through_poses
-  std::unique_ptr<MissionNode> mission_;  // 분리수거 미션 (viz 분리수거 탭 명령)
+  std::unique_ptr<MissionManager> mission_manager_;  // 분리수거 미션 (viz 분리수거 탭 명령)
   std::unique_ptr<srf::nodes::ResourceMonitor> resource_monitor_;
   std::unique_ptr<srf::sensor::SensorManager> sensors_;
   std::unique_ptr<srf::control::ControlManager> controls_;

@@ -19,7 +19,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/run.cpp
   engine/engine.cpp
   engine/nodes/status/robot_status.cpp
-  engine/nodes/mission/mission.cpp
+  engine/nodes/mission/mission_manager.cpp
   engine/nodes/detect/object_detector.cpp
     engine/nodes/detect/object_marks.cpp
   engine/nodes/detect/perception.cpp
@@ -277,7 +277,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     simulator/view/gpu_recycling_view.cpp
     engine/engine.cpp
     engine/nodes/status/robot_status.cpp
-    engine/nodes/mission/mission.cpp
+    engine/nodes/mission/mission_manager.cpp
     engine/nodes/detect/object_detector.cpp
     engine/nodes/detect/object_marks.cpp
     engine/nodes/detect/perception.cpp
@@ -352,10 +352,10 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
   add_executable(srf_recycling_ws_tests
     tests/test_nav_cell_planner.cpp
     engine/nodes/nav/nav_cell_planner.cpp
-    tests/test_mission.cpp
+    tests/test_mission_manager.cpp
     tests/test_object_marks.cpp
     engine/nodes/detect/object_marks.cpp
-    engine/nodes/mission/mission.cpp
+    engine/nodes/mission/mission_manager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests/test_main.cpp
   )
   target_include_directories(srf_recycling_ws_tests PRIVATE
