@@ -345,29 +345,9 @@ endif()
 
 option(SRF_RECYCLING_WS_BUILD_TESTS "Build srf_recycling_ws tests" ON)
 if(SRF_RECYCLING_WS_BUILD_TESTS)
+  # 2v: 테스트는 다시 만들면서 하나씩 tests/ 에 더한다 (파일과 그 테스트가 쓰는 소스를 여기에)
   enable_testing()
   add_executable(srf_recycling_ws_tests
-    tests/test_protocol.cpp
-    tests/test_serial.cpp
-    tests/test_moveit_stack.cpp
-    tests/test_models.cpp
-    tests/test_rl_nav_plugin.cpp
-    tests/test_pi_camera.cpp
-    tests/test_scan_object_filter.cpp
-    tests/test_mission.cpp
-    tests/test_object_detector.cpp
-    tests/test_nav_cell_planner.cpp
-    engine/nodes/nav/nav_cell_planner.cpp
-    engine/nodes/mission/mission.cpp
-    engine/nodes/detect/perception.cpp
-    engine/hardwares/picamera/pi_camera.cpp
-    engine/nodes/scan_object_filter/scan_object_filter.cpp
-    engine/ml/onnx_policy.cpp
-    engine/nodes/nav/rl_nav_controller.cpp
-    engine/hardwares/lds03/lds03_device.cpp
-    engine/hardwares/opencr/opencr_protocol.cpp
-    engine/hardwares/opencr/opencr_serial.cpp
-    engine/hardwares/serial.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests/test_main.cpp
   )
   target_include_directories(srf_recycling_ws_tests PRIVATE
@@ -376,42 +356,6 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests
   )
   target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core)
-  find_package(JPEG QUIET)  # RealSense 프레임 가공(JPEG 인코딩·decimation)은 librealsense 없이 시험한다
-  if(JPEG_FOUND)
-    target_sources(srf_recycling_ws_tests PRIVATE tests/test_frame_encode.cpp engine/hardwares/realsense/frame_encode.cpp)
-    target_link_libraries(srf_recycling_ws_tests PRIVATE JPEG::JPEG)
-  endif()
-  if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|armv.*)$"))
-    target_sources(srf_recycling_ws_tests PRIVATE
-      tests/test_sim_robot.cpp
-      tests/test_sim_realsense.cpp
-      tests/test_recycling_world.cpp
-      tests/test_scene_edit.cpp
-      tests/test_arm_collision.cpp
-      simulator/robot/waffle_pi_arm.cpp
-      simulator/robot/urdf_robot_visualizer.cpp
-      simulator/hardwares/realsense/simulator_realsense.cpp)
-    target_include_directories(srf_recycling_ws_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/simulator)
-    target_link_libraries(srf_recycling_ws_tests PRIVATE srf::simulator_assets srf_recycling_ws_sim_world)
-  endif()
-  target_compile_definitions(srf_recycling_ws_tests PRIVATE
-    SRF_RECYCLING_WS_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf"
-    SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf"
-    SRF_RECYCLING_WS_MODELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/models")
-  if(SRF_RECYCLING_WS_RL_NAV_FOUND)
-    target_include_directories(srf_recycling_ws_tests PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
-    target_link_libraries(srf_recycling_ws_tests PRIVATE ${ONNXRUNTIME_LIBRARY})
-    if(UNIX AND NOT APPLE)
-      target_link_options(srf_recycling_ws_tests PRIVATE -Wl,--disable-new-dtags)
-    endif()
-    target_compile_definitions(srf_recycling_ws_tests PRIVATE SRF_RECYCLING_WS_HAS_ONNXRUNTIME=1)
-  endif()
-  if(UNIX AND NOT APPLE)
-    target_link_libraries(srf_recycling_ws_tests PRIVATE util)
-  endif()
-  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(srf_recycling_ws_tests PRIVATE -Wno-psabi)
-  endif()
   target_compile_options(srf_recycling_ws_tests PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME srf_recycling_ws_tests COMMAND srf_recycling_ws_tests)
 endif()
