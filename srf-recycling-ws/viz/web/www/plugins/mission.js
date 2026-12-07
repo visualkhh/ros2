@@ -565,5 +565,16 @@ export function init(host) {
     draw();
   };
   refresh({ zones: [], markers: [] });  // 토픽 전에 빈 칸 — 등록 뒤에 부르면 바로 받은 (latched) 값을 지운다
-  host.onTopic('map_markers', (message) => { if (message) refresh(message); });
+  // 탐색 경로는 늘 bt_navigator 예상 경로로: 탐색 점·셀·게이트가 바뀌면 다시 뽑는다
+  let routeKey = '';
+  let routeTimer = 0;
+  host.onTopic('map_markers', (message) => {
+    if (!message) return;
+    refresh(message);
+    const key = JSON.stringify([searchPoints().map((m) => m.pose), zones.filter((z) => AREAS[z.kind]).map((z) => [z.name, z.pose, z.size, z.polygon])]);
+    if (key === routeKey || !searchPoints().length || picking?.preview) return;
+    routeKey = key;
+    clearTimeout(routeTimer);
+    routeTimer = setTimeout(() => void goOrder(true), 400);  // 점을 이어 찍는 동안 몰아서 한 번
+  });
 }
