@@ -100,7 +100,7 @@ export function init(host) {
   btn(cellMove, '멈춤', () => { host.cancelNavigation(); void host.rpc('nav_cell/cancel', {}).catch(() => {}); setLevel(status, 'Nav2 멈춤'); }, 'danger');
   btn(cellMove, '목표 찍기', () => startPick({ pose: TARGET })).title = '지도에서 갈 자리 클릭 → 바라볼 쪽 클릭 → nav_cell_planner 가 셀·게이트로 길을 계산 (점선)';
   btn(cellMove, '셀 경로로 가기', () => goCells(), 'primary').title = '찍은 목표로: 게이트 가운데들 + 목표를 navigate_through_poses 로';
-  btn(cellMove, '게이트 통과 예상 경로', () => startPick({ preview: true })).title = '지도에서 시작 클릭 → 끝 클릭: 셀·게이트를 지나는 nav_cell_planner 가 셀·게이트 길 (분홍 점선) 과 Nav2 예상 경로 (초록) 를 낸다 (로봇은 안 움직인다)';
+  btn(cellMove, '게이트 통과 예상 경로', () => startPick({ preview: true })).title = '시작 자리 → 바라볼 쪽 → 끝 자리 → 바라볼 쪽 클릭: 셀·게이트를 지나는 nav_cell_planner 가 셀·게이트 길 (분홍 점선) 과 Nav2 예상 경로 (초록) 를 낸다 (로봇은 안 움직인다)';
   btn(cellMove, '지우기', () => { previewResult = null; cellPlan = null; hiddenPlan = host.latest('plan'); draw(); }).title = '예상 경로·셀 경로·Nav2 경로 (흰 선) 그림 지우기';
   const status = css(element('div', 'muted', '항목 → 지도 클릭 (영역·셀·게이트: 두 모서리 · 자리: 자리 → 바라볼 쪽 · 셀 순서: 셀들 → 완료) → 지도에 저장'), 'margin-top:10px;line-height:1.4;');
   tools.append(status);
@@ -374,6 +374,7 @@ export function init(host) {
       const m = pose.find(markers);
       if (m && on(pose.key === 'start' ? 'start' : 'approach')) arrow(m.pose.position, yawOf(m.pose.orientation), pose.color, `${m.name}`);
     }
+    if (picking?.start) arrow(picking.start, picking.start.yaw, '#ffb02e', '시작');  // 예상 경로: 찍어 둔 시작
     if (picking?.first) {
       const s = toScreen(picking.first.x, picking.first.y);
       if ((picking.pose || picking.preview || picking.search) && hover) {
@@ -421,6 +422,24 @@ export function init(host) {
     drag = null;
     if (!click || !picking) return;
     const world = toWorld(event.offsetX, event.offsetY);
+    if (picking.preview) {  // 시작 자리 → 시작 방향 → 끝 자리 → 끝 방향 (탐색 점 찍듯이)
+      if (!picking.first) {
+        picking.first = world;
+        setLevel(status, `게이트 통과 예상 경로: ${picking.start ? '끝' : '시작'} — 바라볼 쪽 클릭`, 'warn');
+      } else {
+        const pose = { x: picking.first.x, y: picking.first.y, yaw: Math.atan2(world.y - picking.first.y, world.x - picking.first.x) };
+        picking.first = null;
+        if (!picking.start) {
+          picking.start = pose;
+          setLevel(status, '게이트 통과 예상 경로: 끝 자리 클릭', 'warn');
+        } else {
+          void previewCells(picking.start, pose);
+          stopPick();
+        }
+      }
+      draw();
+      return;
+    }
     if (picking.search && picking.first) {  // 탐색 점: 자리 → 바라볼 쪽, 저장하고 다음 점을 이어 찍는다
       void saveSearch(picking.first, Math.atan2(world.y - picking.first.y, world.x - picking.first.x));
       picking.first = null;
@@ -434,7 +453,6 @@ export function init(host) {
     } else {
       if (picking.area) void saveArea(picking.area, picking.first, world);
       else if (picking.bin) void saveZone(picking.bin, picking.first, world);
-      else if (picking.preview) void previewCells(picking.first, world);
       else if (picking.pose === TARGET) void planCells({ x: picking.first.x, y: picking.first.y, yaw: Math.atan2(world.y - picking.first.y, world.x - picking.first.x) });
       else void savePose(picking.pose, picking.first, Math.atan2(world.y - picking.first.y, world.x - picking.first.x));
       stopPick();
@@ -540,12 +558,10 @@ export function init(host) {
     draw();
   }
   // 예상 경로: 시작 → 끝 (시작은 끝을 바라보고, 끝은 들어온 방향 그대로)
-  async function previewCells(a, b) {
-    const yaw = Math.atan2(b.y - a.y, b.x - a.x);
-    const start = { x: a.x, y: a.y, yaw };
+  async function previewCells(start, goal) {
     setLevel(status, '예상 경로 계산 중…', 'warn');
     previewQuietUntil = Date.now() + 60000;
-    const r = await host.rpc('nav_cell/preview', { start, goal: { x: b.x, y: b.y, yaw } }).catch((error) => ({ ok: false, error: error.message }));
+    const r = await host.rpc('nav_cell/preview', { start, goal }).catch((error) => ({ ok: false, error: error.message }));
     previewQuietUntil = Date.now() + 1500;  // 늦게 오는 plan 까지
     previewResult = r.ok ? { ...r, start } : null;
     previewStatus(r, `셀 ${r.cells?.join(' → ')}`);
