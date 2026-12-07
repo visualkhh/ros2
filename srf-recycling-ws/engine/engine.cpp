@@ -44,7 +44,7 @@
 #include "controls/opencr/opencr_control.hpp"
 #include "hardwares/lds03/lds_device.hpp"
 #include "hardwares/opencr/opencr_device.hpp"
-#include "nodes/robot_status/robot_status.hpp"
+#include "nodes/status/robot_status.hpp"
 #include "nodes/mission/mission.hpp"
 #include "nodes/detect/object_detector.hpp"
 #include "nodes/nav/nav_cell_planner.hpp"

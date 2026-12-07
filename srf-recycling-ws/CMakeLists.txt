@@ -18,7 +18,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/main.cpp
   engine/run.cpp
   engine/engine.cpp
-  engine/nodes/robot_status/robot_status.cpp
+  engine/nodes/status/robot_status.cpp
   engine/nodes/mission/mission.cpp
   engine/nodes/detect/object_detector.cpp
   engine/nodes/detect/perception.cpp
@@ -275,7 +275,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     simulator/view/recycling_view.cpp
     simulator/view/gpu_recycling_view.cpp
     engine/engine.cpp
-    engine/nodes/robot_status/robot_status.cpp
+    engine/nodes/status/robot_status.cpp
     engine/nodes/mission/mission.cpp
     engine/nodes/detect/object_detector.cpp
     engine/nodes/detect/perception.cpp
