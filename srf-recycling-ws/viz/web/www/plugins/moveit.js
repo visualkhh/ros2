@@ -926,17 +926,7 @@ export function init(host) {
   const preset = async (mode) => {
     followCurrent = false;
     host.setArmTorque(true);
-    try {
-      await host.rpc('controller/switch', {
-        start: ['joint_trajectory_controller'],
-        stop: ['arm_command_controller'],
-        strictness: 1,
-      });
-    } catch (error) {
-      setLevel(status, `controller 전환 실패: ${error.message}`, 'bad');
-      return;
-    }
-    sendGoal(false, mode);
+    sendGoal(false, mode);  // 컨트롤러 전환 없음 — joint_state_mux 가 MoveIt · 손 조작을 고른다
   };
   button(presetRow, 'HOME', () => preset('home'));
   button(presetRow, 'STOW', () => preset('stow'), 'primary');

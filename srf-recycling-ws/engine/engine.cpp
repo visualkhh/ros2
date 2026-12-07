@@ -35,6 +35,7 @@
 #include "srf/nodes/nav2/planner_server.hpp"
 #include "srf/nodes/robot_state_publisher.hpp"
 #include "srf/nodes/twist_mux.hpp"
+#include "srf/nodes/joint_state_mux.hpp"
 #include "srf/nodes/velocity_smoother.hpp"
 #include "srf/msgs.hpp"
 #include "srf/qos.hpp"
@@ -158,6 +159,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       {"joint_trajectory_controller.joints",
        std::vector<std::string>{"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"}},
       {"joint_trajectory_controller.goal_time_tolerance", 0.5},
+      {"joint_trajectory_controller.command_topic", std::string("arm_joint_command_moveit")},  // → joint_state_mux → arm_command_controller
       {"diff_drive_controller.type", std::string("diff_drive_controller/DiffDriveController")},
       {"diff_drive_controller.wheel_separation", options_.wheel_separation},
       {"diff_drive_controller.wheel_radius", options_.wheel_radius},
@@ -175,16 +177,18 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       {"arm_command_controller.joints",
        std::vector<std::string>{"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"}},
       {"arm_command_controller.command_topic", std::string("arm_joint_command")},
-      {"arm_command_controller.auto_activate", false}};
+      {"arm_command_controller.auto_activate", true}};  // 늘 켠다 — 누가 팔을 움직일지는 joint_state_mux 우선순위 (MoveIt 10 · 손 조작 100)
   if (!options_.enable_arm) {
     controller_params.erase("joint_trajectory_controller.type");
     controller_params.erase("joint_trajectory_controller.joints");
     controller_params.erase("joint_trajectory_controller.goal_time_tolerance");
+    controller_params.erase("joint_trajectory_controller.command_topic");
     controller_params.erase("arm_command_controller.type");
     controller_params.erase("arm_command_controller.joints");
     controller_params.erase("arm_command_controller.command_topic");
     controller_params.erase("arm_command_controller.auto_activate");
   }
+  if (options_.enable_arm) joint_mux_ = std::make_unique<srf::nodes::JointStateMux>(context_, "joint_state_mux");  // 기본: moveit 10 · teleop 100 → arm_joint_command
   controller_manager_ = std::make_unique<srf::control::ControllerManager>(
       context_, "controller_manager", controller_params, *control_);
 
@@ -213,7 +217,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
         {"joint_names", std::vector<std::string>{"joint1", "joint2", "joint3", "joint4"}},
         {"lower_limits", std::vector<double>{-2.827433388230814, -1.790707812546182, -0.9424777960769379, -1.790707812546182}},
         {"upper_limits", std::vector<double>{2.827433388230814, 1.5707963267948966, 1.382300767579509, 2.0420352248333655}},
-        {"gripper_limits", std::vector<double>{-0.010, 0.019}},  // URDF gripper_left_joint 범위 (-0.010 = 끝까지 닫기)
+        {"gripper_limits", std::vector<double>{-0.010, 0.019}},
+        {"min_tcp_z", -0.005},  // base_link 기준 — base_link 가 바닥 위 1 cm 라 기본 0.02 는 바닥 위 3 cm 아래 (바닥 물체 쓸기·집기) 를 거부했다. 바닥 위 5 mm 까지  // URDF gripper_left_joint 범위 (-0.010 = 끝까지 닫기)
         {"max_joint_speed", 0.35},
         {"max_joint_accel", 1.0},
         {"cartesian_speed", 0.08},
@@ -223,7 +228,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
         {"planner.plugin", std::string("srf_moveit/CartesianPlanner")},
         {"controller_manager.plugin", std::string("srf_moveit/SimpleControllerManager")},
         {"controller_manager.action",
-         std::string("joint_trajectory_controller/follow_joint_trajectory")}};
+         std::string("joint_trajectory_controller/follow_joint_trajectory")},
+        {"controller_manager.manual_controller", std::string("")}};  // 손 조작 컨트롤러를 끄지 않는다 (joint_state_mux 가 고른다)
     // nav2처럼 planning(planner)과 실행(executor)을 별도 노드로 나눈다.
     moveit_planner_ = std::make_unique<srf::moveit::MoveItPlanner>(
         context_, "moveit_planner", moveit_parameters);
@@ -287,9 +293,10 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           // 미로(2.4 x 2.0 m)가 작아 예전 값(반경 0.22 · 팽창 0.55)이면 통로가 다 막혔다. footprint 가 있으면 막힌 띠는 inscribed(0.069 m)뿐이다
           {"robot_radius", 0.11},  // footprint 가 있으면 안 쓴다 (Nav2 와 같이)
           {"footprint", footprint},
-          // 최소값으로 (사용자 지시 2026-12-06): 팽창 0.1 m · 감쇠 1 — 막힌 띠는 footprint inscribed(0.069) 뿐, 그 밖 0.1 m 만 비용
-          {"inflation_radius", 0.1},
-          {"cost_scaling_factor", 1.0}});
+          // 막힌 띠는 footprint inscribed(0.069) 뿐 (좁은 통로도 지난다). 비용 띠는 0.25 m 까지 (2026-12-07): 0.1 m 면 경로가 벽에 붙어 나서
+          // 제자리 회전 때 몸 뒤 모서리 (반경 0.24 m) 가 벽 끝 기둥에 닿았다 — 가운데로 가게
+          {"inflation_radius", 0.25},
+          {"cost_scaling_factor", 4.0}});
   local_costmap_ = std::make_unique<srf::nodes::nav2::Costmap2DROS>(
       context_, "local_costmap",
       std::map<std::string, srf::ParamValue>{
@@ -339,8 +346,15 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"FollowPath.lookahead_dist", 0.35},
           {"FollowPath.use_collision_detection", true},
           {"FollowPath.rotate_to_heading_min_angle", 0.35},
+          // 덜 느려지게 (사용자 지시 2026-12-07 "빠르게 다니고"): 굽은 길 감속은 반경 0.3 m 아래만 · 목표 앞 감속은 0.3 m 부터
+          {"FollowPath.regulated_linear_scaling_min_radius", 0.3},
+          {"FollowPath.regulated_linear_scaling_min_speed", 0.10},
+          {"FollowPath.approach_velocity_scaling_dist", 0.3},
+          {"FollowPath.min_approach_linear_velocity", 0.08},
           {"cmd_vel_topic", std::string("cmd_vel_nav")},
           {"controller_frequency", 50.0},
+          // 가는 길의 물체를 mission_manager 가 팔로 치우는 동안 (~10 s) 경로를 끊지 않게 (취소 없이 mux 로 바닥만 잠깐 가져간다)
+          {"progress_checker.movement_time_allowance", 60.0},  // 30 s 는 두 번 치우면 넘었다
           {"general_goal_checker.xy_goal_tolerance", 0.20},
           {"general_goal_checker.yaw_goal_tolerance", 0.35},
           {"max_linear_accel", 0.0},
@@ -362,6 +376,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
 
   std::vector<std::string> mux_topics{"teleop"};
   if (options_.enable_nav2) mux_topics.push_back("navigation");
+  if (mission_manager_) mux_topics.push_back("recycle");  // mission_manager 가 막은 물체에 붙는 걸음
   mux_ = std::make_unique<srf::nodes::TwistMux>(
       context_, "twist_mux",
       std::map<std::string, srf::ParamValue>{
@@ -370,6 +385,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"navigation.topic", std::string("cmd_vel_nav")},
           {"navigation.priority", std::int64_t{10}},
           {"navigation.timeout", 0.3},
+          {"recycle.topic", std::string("cmd_vel_recycle")},
+          {"recycle.priority", std::int64_t{50}},
+          {"recycle.timeout", 0.5},
           {"teleop.topic", std::string("cmd_vel_teleop")},
           {"teleop.priority", std::int64_t{100}},
           {"teleop.timeout", 0.5}});
@@ -393,7 +411,16 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"cmd_vel_out_topic", std::string("cmd_vel")},
           {"scan.topic", std::string("scan")},
           {"PolygonSlow.slowdown_ratio", 0.6},
-          {"ignore_collision_during_teleop", true}});
+          // 미로 (칸 0.75 m) 에서 기본 정지 다각형 (몸 중심 앞 0.30 m = 몸 앞 23 cm) 은 모퉁이마다 벽을 잡아 RPP 가 0.13 m/s 로 밀어도 0 이 되어
+          //   60 초 갇혔다 (2026-12-07, bag 으로 확인) → 몸 (앞 0.069, 폭 ±0.133) 앞 6 cm 만 세우고, 감속은 몸 앞 20 cm
+          {"PolygonStop.points", std::vector<double>{0.13, 0.14, 0.13, -0.14, 0.0, -0.14, 0.0, 0.14}},
+          {"PolygonSlow.points", std::vector<double>{0.27, 0.17, 0.27, -0.17, 0.0, -0.17, 0.0, 0.17}},
+          // 회전이 답답하다 (사용자 지시 2026-12-07): 미로는 늘 벽이 가까워 감속 다각형이 제자리 회전을 1.6 → 0.96 rad/s 로 줄였다
+          {"slowdown_rotation", false},
+          {"rotation_escape_ratio", 1.0},  // 정지 다각형 안이라도 몸 둘레가 rotation_clearance 만큼 비면 제 속도로 돈다
+          {"ignore_collision_during_teleop", true},
+          // mission_manager 가 길을 막은 물체에 붙는 걸음 (3 cm/s, 라이다로 0.19 m 에서 선다): 충돌 감시는 대상을 장애물로 보고 세운다 → 이 토픽 동안은 끈다
+          {"ignore_topics", std::vector<std::string>{"cmd_vel_recycle"}}});
   }
 
   sensors_ = std::make_unique<srf::sensor::SensorManager>();

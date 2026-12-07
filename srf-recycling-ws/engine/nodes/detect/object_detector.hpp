@@ -88,6 +88,9 @@ class ObjectDetector final : public srf::Node {
   Rate rate_rs_, rate_pi_;  // mutex_ 로 지킨다
   std::mutex watch_mutex_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
+  srf::Subscription<srf::msgs::OccupancyGrid> map_subscription_;
+  srf::Subscription<srf::msgs::String> lock_subscription_;  // object_detector/lock (String: 종류, 빈 문자열 = 끔) — 미션이 lock on 할 때
+  std::optional<srf::msgs::OccupancyGrid> map_;  // 지도 밖 · 벽 속 검출은 버린다 (mutex_)
   srf::msgs::MapMarkers markers_;  // 회수통 구역 (mutex_)
   std::mutex marks_mutex_;
   std::vector<detector::Mark> marks_;  // map_marker 에 올린 것과 같다 (두 카메라 스레드가 함께 고친다)

@@ -13,21 +13,43 @@ SRF_TEST(object_marks_average_and_forget) {
   CHECK_EQ(2u, c.changed.size());
   CHECK_EQ(std::string("item_can_0"), mark_name(marks[0]));
   CHECK_EQ(std::string("box_1"), mark_name(marks[1]));
-  // 10 cm 옆에 다시 → 평균 (같은 마커), 페트는 종류가 달라 새 마커
+  // 10 cm 옆에 다시 → 평균 (같은 마커). 페트도 그 자리면 같은 물체 (물품끼리 종류 헛갈림) — 본 횟수가 많은 캔으로 둔다
   c = merge_marks(marks, next, {{"can", "cola", {1.1, 1.0, 0.03}, 0.0, {}}, {"pet", "water", {1.05, 1.0, 0.03}, 0.0, {}}}, never);
-  CHECK_EQ(3u, marks.size());
-  CHECK_NEAR(1.05, marks[0].at.x, 1e-9);
-  CHECK_EQ(2, marks[0].seen);
+  CHECK_EQ(2u, marks.size());
+  CHECK_NEAR(1.05, marks[0].at.x, 1e-9);  // (1.0+1.1)/2 → 페트 1.05 와 평균
+  CHECK_EQ(3, marks[0].seen);
+  CHECK_EQ(std::string("can"), marks[0].category);
   CHECK_NEAR(0.2, marks[1].scale.x, 1e-9);  // 크기 모르는 것은 있던 크기를 둔다
-  // 보일 자리인데 3번 안 보이면 지운다. 안 보일 자리 (never) 면 세지 않는다
-  for (int i = 0; i < 2; ++i) c = merge_marks(marks, next, {}, always);
-  CHECK_EQ(3u, marks.size());
-  c = merge_marks(marks, next, {}, never);
-  CHECK_EQ(3u, marks.size());
-  c = merge_marks(marks, next, {{"pet", "water", {1.05, 1.0, 0.03}, 0.0, {}}}, always);
-  CHECK_EQ(1u, marks.size());
+  // 페트로 두 번 더 보이면 페트가 많다 → 이름이 바뀐다 (옛 이름 item_can_0 은 지운다)
+  c = merge_marks(marks, next, {{"pet", "water", {1.07, 1.0, 0.03}, 0.0, {}}}, never);
+  c = merge_marks(marks, next, {{"pet", "water", {1.07, 1.0, 0.03}, 0.0, {}}}, never);
   CHECK_EQ(std::string("pet"), marks[0].category);
+  CHECK_EQ(1u, c.removed.size());
+  CHECK_EQ(std::string("item_can_0"), c.removed[0]);
+  // 따로 생긴 두 마커가 12 cm 안으로 다가오면 하나로 (많이 본 쪽에)
+  c = merge_marks(marks, next, {{"paper", "milk", {1.30, 1.0, 0.03}, 0.0, {}}}, never);
+  CHECK_EQ(3u, marks.size());
+  marks[2].at.x = 1.15;
+  c = merge_marks(marks, next, {}, never);
+  CHECK_EQ(2u, marks.size());
+  CHECK_EQ(std::string("pet"), marks[0].category);
+  CHECK_EQ(6, marks[0].seen);
+  // 보일 자리인데 3번 안 보이면 지운다. 안 보일 자리 (never) 면 세지 않는다
+  for (int i = 0; i < 3; ++i) c = merge_marks(marks, next, {}, always);
+  CHECK_EQ(0u, marks.size());
   CHECK_EQ(2u, c.removed.size());
-  CHECK_EQ(1u, c.changed.size());
-  CHECK_EQ(0u, c.changed[0]);
+}
+
+SRF_TEST(object_marks_on_floor) {
+  using namespace srf_recycling_ws::detector;
+  srf::msgs::OccupancyGrid map;  // 4 x 3 칸 (0.1 m), 가운데 줄만 빈 칸 · 오른쪽 끝은 벽
+  map.info.resolution = 0.1;
+  map.info.width = 4;
+  map.info.height = 3;
+  map.data = {-1, -1, -1, -1,  0, 0, 0, 100,  -1, -1, -1, -1};
+  CHECK(on_floor(map, 0.15, 0.15));   // 빈 칸
+  CHECK(on_floor(map, 0.35, 0.15));   // 벽 칸이지만 바로 옆이 빈 칸 (벽에 붙은 물체)
+  CHECK(!on_floor(map, 0.15, -0.5));  // 지도 밖
+  CHECK(!on_floor(map, 0.9, 0.15));   // 지도 밖 (오른쪽)
+  CHECK(on_floor(srf::msgs::OccupancyGrid{}, 5.0, 5.0));  // 지도가 없으면 거르지 않는다
 }

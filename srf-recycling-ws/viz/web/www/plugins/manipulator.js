@@ -24,26 +24,8 @@ export function init(host) {
   }
   renderTorque();
 
-  let manualMode = false;
-  const setManualMode = async (manual) => {
-    if (manualMode === manual) return true;
-    try {
-      const response = await host.rpc('controller/switch', {
-        start: manual ? ['arm_command_controller'] : ['joint_trajectory_controller'],
-        stop: manual ? ['joint_trajectory_controller'] : ['arm_command_controller'],
-        strictness: 0,
-      });
-      if (!response.ok) {
-        setLevel(status, `controller 전환 실패: ${response.message}`, 'bad');
-        return false;
-      }
-      manualMode = manual;
-      return true;
-    } catch (error) {
-      setLevel(status, `controller 전환 실패: ${error.message}`, 'bad');
-      return false;
-    }
-  };
+  // 컨트롤러는 바꿔 끼우지 않는다: 손 조작은 arm_joint_command_teleop (joint_state_mux 우선순위 100) 으로 보내 MoveIt (10) 을 잠깐 이긴다
+  const setManualMode = async () => true;
   const preset = async (mode) => {
     torqueOn = true;
     host.setArmTorque(true);
@@ -243,6 +225,6 @@ export function init(host) {
       moving = false;
       return;
     }
-    host.sendJointState('arm_joint_command', NAMES, output);
+    host.sendJointState('arm_joint_command_teleop', NAMES, output);
   }, 50);
 }

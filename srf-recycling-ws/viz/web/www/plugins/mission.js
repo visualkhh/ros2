@@ -101,7 +101,7 @@ export function init(host) {
   btn(cellMove, '목표 찍기', () => startPick({ pose: TARGET })).title = '지도에서 갈 자리 클릭 → 바라볼 쪽 클릭 → nav_cell_planner 가 셀·게이트로 길을 계산 (점선)';
   btn(cellMove, '셀 경로로 가기', () => goCells(), 'primary').title = '찍은 목표로: 게이트 가운데들 + 목표를 navigate_through_poses 로';
   btn(cellMove, '목표 예상 경로', () => startPick({ preview: true })).title = '시작 자리 → 바라볼 쪽 → 끝 자리 → 바라볼 쪽 클릭: 셀·게이트를 지나는 nav_cell_planner 가 셀·게이트 길 (분홍 점선) 과 Nav2 예상 경로 (초록) 를 낸다 (로봇은 안 움직인다)';
-  btn(cellMove, '지우기', () => { goalPreview = null; cellPlan = null; hiddenPlan = host.latest('plan'); draw(); }).title = '목표 예상 경로·셀 경로·Nav2 경로 (흰 선) 그림 지우기 (탐색 예상 경로는 남는다)';
+  btn(cellMove, '지우기', () => { goalPreview = null; cellPlan = null; hiddenPlan = host.latest('plan'); draw(); }).title = '목표 예상 경로·셀 경로·Nav2 경로 (주황빨강 선) 그림 지우기 (탐색 예상 경로는 남는다)';
   const status = css(element('div', 'muted', '항목 → 지도 클릭 (영역·셀·게이트: 두 모서리 · 자리: 자리 → 바라볼 쪽 · 셀 순서: 셀들 → 완료) → 지도에 저장'), 'margin-top:10px;line-height:1.4;');
   tools.append(status);
   // 범례: 지도 위 색이 무엇인지 — 누르면 그 층을 켜고 끈다 (브라우저에 기억)
@@ -119,7 +119,7 @@ export function init(host) {
     ['approach', '#ff8c42', '회수통 앞', 'arrow'], ['start', '#5cc8ff', '로봇 출발점', 'arrow'], ['search', '#c38bff', '탐색 점', 'arrow'],
     ['search_path', 'rgba(80, 220, 140, 0.95)', '탐색 예상 경로 (탐색 점을 도는 길)', 'line'], ['search_wp', '#ff7ab6', '탐색 웨이포인트 (탐색 점 + 게이트 양 끝)', 'arrow'],
     ['goal_path', 'rgba(34, 211, 238, 0.95)', '목표 예상 경로 (찍은 시작 → 끝)', 'line'], ['goal_wp', '#a5f3fc', '목표 웨이포인트 (게이트 양 끝)', 'arrow'],
-    ['blocked', '#ff4d4d', '막힌 구간', 'dash'], ['plan', 'rgba(255, 255, 255, 0.85)', 'Nav2 마지막 경로', 'line'], [null, '#ffb02e', '찍는 중', 'dash'],
+    ['blocked', '#ff4d4d', '막힌 구간', 'dash'], ['plan', '#ff3d00', 'Nav2 마지막 경로', 'line'], [null, '#ffb02e', '찍는 중', 'dash'],
   ]) {
     const item = css(element('span', 'muted'), 'display:inline-flex;align-items:center;gap:5px;white-space:nowrap;');
     if (layer) {
@@ -371,14 +371,14 @@ export function init(host) {
       ctx.setLineDash([]);
       cellPlan.waypoints.forEach((p, i) => arrow(p, p.yaw, '#ff7ab6', i + 1 === cellPlan.waypoints.length ? '목표' : String(i + 1)));
     }
-    const plan = host.latest('plan');  // Nav2 planner 가 마지막으로 낸 경로 (흰색) — [지우기] 뒤 새로 올 때까지 숨김
+    const plan = host.latest('plan');  // Nav2 planner 가 마지막으로 낸 경로 (주황빨강 — 지도 화면 Plan 과 같은 색) — [지우기] 뒤 새로 올 때까지 숨김
     if (plan?.poses?.length && plan !== hiddenPlan && on('plan')) {
       ctx.beginPath();
       plan.poses.forEach((pose, i) => {
         const s = toScreen(pose.pose.position.x, pose.pose.position.y);
         if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y);
       });
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.strokeStyle = '#ff3d00';
       ctx.lineWidth = 2;
       ctx.stroke();
     }

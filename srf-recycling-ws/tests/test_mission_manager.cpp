@@ -2,6 +2,8 @@
 #include "nodes/mission/mission_manager.hpp"
 #include "test_framework.hpp"
 
+#include <limits>
+
 SRF_TEST(mission_parse_command) {
   using srf_recycling_ws::parse_command;
   CHECK_EQ(std::string("recycle"), parse_command("분리수거해").value_or(""));
@@ -28,11 +30,93 @@ SRF_TEST(mission_search_route_and_seen) {
   CHECK_NEAR(2.0, route[1].x, 1e-9);
   CHECK_NEAR(10.0, route[2].x, 1e-9);
   CHECK(search_route(srf::msgs::MapMarkers{}).empty());
-  // 찾는 종류 중 가장 큰 상자. 박스·회수통·이미 넣은 종류는 뺀다
-  const auto seen = srf::Json::parse(R"({"objects":[{"category":"box","bbox":[0,0,900,900]},{"category":"can","bbox":[0,0,100,100]},)"
-                                     R"({"category":"pet","bbox":[0,0,200,200]}]})");
-  CHECK(seen.has_value());
-  CHECK_EQ(std::string("pet"), seen_wanted(*seen, {"can", "pet", "paper"}).value_or(""));
-  CHECK_EQ(std::string("can"), seen_wanted(*seen, {"can", "paper"}).value_or(""));
-  CHECK(!seen_wanted(*seen, {"paper"}).has_value());
+  // 찾을 물체: object_detector 마커 · 찾는 종류 · 두 번 넘게 본 것 · 넘긴 것 아님 · 거리 안에서 가장 가까운 것
+  srf::msgs::MapMarkers seen;
+  const auto add = [&](const char* name, const char* category, double x, const char* times) {
+    srf::msgs::MapMarker k;
+    k.name = name;
+    k.owner = "object_detector";
+    k.pose.position.x = x;
+    k.properties = {{"category", category}, {"seen", times}};
+    seen.markers.push_back(k);
+  };
+  add("item_can_1", "can", 0.5, "3");
+  add("item_pet_2", "pet", 0.3, "1");    // 한 번 본 것 — 헛것일 수 있다
+  add("box_3", "obstacle", 0.2, "5");    // 박스는 찾는 종류가 아니다
+  add("item_paper_4", "paper", 0.9, "4");
+  const std::set<std::string> all{"can", "pet", "paper"};
+  CHECK_EQ(std::string("item_can_1"), std::string(pick_target(seen, all, {}, 0.0, 0.0, 1.2)->name));
+  CHECK_EQ(std::string("item_paper_4"), std::string(pick_target(seen, all, {{"item_can_1", 1}}, 0.0, 0.0, 1.2)->name));  // 넘긴 것은 빼고 (넘길 때 1번 → 지금 3번: 5번 더 안 봤다)
+  CHECK_EQ(std::string("item_can_1"), std::string(pick_target(seen, all, {{"item_can_1", -2}}, 0.0, 0.0, 1.2)->name));  // 넘긴 뒤 5번 더 보였다 → 다시
+  CHECK(pick_target(seen, all, {}, 0.0, 0.0, 0.4) == nullptr);  // 거리 밖
+  CHECK(pick_target(seen, {"pet"}, {}, 0.0, 0.0, 1.2) == nullptr);
+}
+
+SRF_TEST(mission_front_point_and_object_at) {
+  using namespace srf_recycling_ws;
+  // 라이다 (base_link 와 같은 자리): 정면 0.25 m · 옆 (90°) 0.10 m · 비스듬히 통로 밖
+  srf::msgs::LaserScan scan;
+  scan.angle_min = 0.0;
+  scan.angle_increment = 3.14159265358979323846 / 4.0;  // 0° · 45° · 90°
+  scan.range_min = 0.05;
+  scan.ranges = {0.25f, 0.40f, 0.10f};
+  const auto f = front_point(scan, srf::msgs::Transform{}, 0.15);
+  CHECK(f.has_value());
+  CHECK_NEAR(0.25, f->x, 1e-6);  // 45° 점 (y 0.28) · 90° 점 (x 0) 은 통로 밖
+  scan.ranges = {std::numeric_limits<float>::infinity(), 0.40f, 0.10f};
+  CHECK(!front_point(scan, srf::msgs::Transform{}, 0.15).has_value());
+  // 검출 마커 (owner=object_detector) 만, 회수통은 빼고, 반경 (radius) + 여유 안
+  srf::msgs::MapMarkers m;
+  const auto add = [&](const char* name, const char* owner, const char* category, double x, const char* radius) {
+    srf::msgs::MapMarker k;
+    k.name = name;
+    k.owner = owner;
+    k.pose.position.x = x;
+    k.properties = {{"category", category}, {"radius", radius}};
+    m.markers.push_back(k);
+  };
+  add("item_pet_3", "object_detector", "pet", 1.0, "0.10");
+  add("box_0", "object_detector", "obstacle", 2.0, "0.25");
+  add("bin_30", "object_detector", "bin", 3.0, "0.25");
+  add("cell_1", "", "", 1.0, "0.50");
+  const auto* pet = object_at(m, 1.12, 0.0, 0.05);
+  CHECK(pet != nullptr && pet->name == "item_pet_3");
+  CHECK(object_at(m, 1.2, 0.0, 0.05) == nullptr);
+  CHECK(object_at(m, 2.25, 0.0, 0.05) != nullptr);
+  CHECK(object_at(m, 3.0, 0.0, 0.05) == nullptr);  // 회수통은 치우지 않는다
+}
+
+SRF_TEST(mission_front_extent) {
+  using namespace srf_recycling_ws;
+  // 0.25 m 앞에 y -0.05 ~ 0.20 박스 (1 cm 간격 점) · 그 옆 y 0.30 에 다른 것 (4 cm 넘게 떨어짐)
+  srf::msgs::LaserScan scan;
+  scan.range_min = 0.05;
+  scan.angle_increment = 0.0;
+  std::vector<double> angles;
+  for (double y = -0.05; y <= 0.2001; y += 0.01) angles.push_back(std::atan2(y, 0.25));
+  angles.push_back(std::atan2(0.30, 0.25));
+  // 각마다 따로 넣으려고 점 하나짜리 스캔을 이어 붙이지 않고, 고르게 나눈 각에 가장 가까운 거리만 채운다
+  scan.angle_min = -1.0;
+  scan.angle_increment = 0.001;
+  scan.ranges.assign(2001, std::numeric_limits<float>::infinity());
+  for (const double a : angles) {
+    const double y = 0.25 * std::tan(a);
+    scan.ranges[static_cast<std::size_t>(std::lround((a + 1.0) / 0.001))] = static_cast<float>(std::hypot(0.25, y));
+  }
+  const auto e = front_extent(scan, srf::msgs::Transform{}, srf::msgs::Point{0.25, 0.0, 0.0});
+  CHECK(e.has_value());
+  CHECK_NEAR(-0.05, e->first, 0.002);
+  CHECK_NEAR(0.20, e->second, 0.002);  // y 0.30 은 다른 물체
+  CHECK(!front_extent(scan, srf::msgs::Transform{}, srf::msgs::Point{0.25, -0.3, 0.0}).has_value());
+}
+
+SRF_TEST(mission_parse_seen) {
+  using namespace srf_recycling_ws;
+  const auto json = srf::Json::parse(R"({"camera":"realsense","objects":[{"category":"can","bbox":[100,200,300,400],"base":[0.3,0.05,0.03]},{"category":"obstacle","bbox":[0,0,10,10]}]})");
+  CHECK(json.has_value());
+  const auto seen = parse_seen(*json);
+  CHECK_EQ(1u, seen.size());  // 3D 없는 박스는 뺀다
+  CHECK_EQ(std::string("can"), seen[0].category);
+  CHECK_NEAR(0.05, seen[0].base.y, 1e-9);
+  CHECK_NEAR(300.0, seen[0].cy, 1e-9);
 }

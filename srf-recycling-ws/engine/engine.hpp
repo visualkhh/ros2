@@ -26,6 +26,7 @@ class MapSaver;
 class MapServer;
 class RobotStatePublisher;
 class TwistMux;
+class JointStateMux;
 class VelocitySmoother;
 class CollisionMonitor;
 }
@@ -188,6 +189,7 @@ class Engine {
   std::unique_ptr<srf::nodes::nav2::BtNavigator> bt_navigator_;
   std::unique_ptr<srf::nodes::FrontierExplorer> explorer_;
   std::unique_ptr<srf::nodes::TwistMux> mux_;
+  std::unique_ptr<srf::nodes::JointStateMux> joint_mux_;  // 팔 관절 명령: MoveIt (JTC 토픽) · 손 조작 → arm_joint_command
   std::unique_ptr<srf::nodes::VelocitySmoother> smoother_;
   std::unique_ptr<srf::nodes::CollisionMonitor> collision_;
 

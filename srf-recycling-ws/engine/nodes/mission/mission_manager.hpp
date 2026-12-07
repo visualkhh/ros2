@@ -1,12 +1,16 @@
 #pragma once
 
 #include <any>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <map>
+#include <random>
 #include <set>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -16,18 +20,21 @@
 #include "srf/net/rpc.hpp"
 #include "srf/net/rpc_codec.hpp"
 #include "srf/node.hpp"
+#include "srf/nodes/moveit/move_group.hpp"
 #include "srf/tf/tf.hpp"
 #include "srf/tf/tf_ros.hpp"
 #include "srf/util/json.hpp"
 
-// 분리수거 미션 노드 (documents/strategy-2v.md). 단계마다 채운다 — 지금은 1단계:
-//   분리수거해: 탐색 경로 (마커 search_N) 1번 자리까지 셀 이동 (검출 끔) → 검출 켜고 나머지 자리를 돈다
-//               → 대상 (캔·페트·종이) 이 보이면 이동을 멈추고 끝 (집기는 다음 단계)
+// 분리수거 미션 노드 (documents/strategy-2v.md):
+//   분리수거해: 탐색 경로 (마커 search_N) 1번 자리까지 셀 이동 → 탐색 점마다 가서 둘러본다 (높게 · 숙여 · 발밑, 고개 좌우 + 몸 한 바퀴)
+//               → 대상 (캔·페트·종이 마커) 이 보이면: 집고 → 그 종류 회수통 approach 로 가서 넣고 → 마지막 탐색 점으로 돌아와 이어 탐색
 //   중지하고 처음위치로: 하던 것을 멈추고 robot_home 으로 셀 이동
 //   action  recycle (goal·feedback·result = String): viz 분리수거 탭의 명령 문장 "분리수거해" · "중지하고 처음위치로"
 //   service recycle/stop (Trigger): 하던 미션 중지 (그 자리에 선다)
 //   topic   recycle/status (String JSON, 래치): {"state": idle|running|done|failed|stopped, "command", "detail"}
 //   부르는 것: object_detector/set_watch (SetBool) · object_detector/seen (구독) · bt_navigator navigate_through_poses
+//   가는 길에 검출한 물체 (map_markers owner=object_detector) 가 원본 scan 으로 바로 앞을 막으면: 주행 취소 → 붙어서 팔 (move_action) 로 옆으로 쓸고 → 다시 간다
+//   (cmd_vel_recycle: 붙는 걸음, 충돌 감시가 보지 않는다 — 라이다로 직접 선다)
 namespace srf_recycling_ws {
 
 // action "recycle" (goal·feedback·result 모두 String) 을 네트워크로 주고받는 코덱.
@@ -64,12 +71,28 @@ inline void register_recycle_action_codec() {
 std::optional<std::string> parse_command(const std::string& text);
 // 탐색 경로: 마커 kind=search (search_1, search_2, … 번호 순) 의 자리·방향. 없으면 빈 목록
 std::vector<srf::msgs::Pose2D> search_route(const srf::msgs::MapMarkers& markers);
-// object_detector/seen 한 장에서 찾는 종류 (wanted) 중 보인 것 — 가장 큰 상자. 없으면 nullopt
-std::optional<std::string> seen_wanted(const srf::Json& seen, const std::set<std::string>& wanted);
+// 찾을 물체: object_detector 마커 중 찾는 종류 (wanted) · 두 번 넘게 본 것 · 넘긴 것 (skipped: 이름 → 그때 본 횟수, 5번 더 보이면 다시) 아님 · (x, y) 에서 range 안 — 가장 가까운 것
+const srf::msgs::MapMarker* pick_target(const srf::msgs::MapMarkers& markers, const std::set<std::string>& wanted,
+                                        const std::map<std::string, int>& skipped, double x, double y, double range);
+// object_detector/seen 한 장 (RealSense) 의 물체들: 종류 · 3D 자리 (base_link, 찍은 때) · 화면 세로 가운데 (0~1000). 3D 없는 것은 뺀다
+struct SeenObject {
+  std::string category;
+  srf::msgs::Point base;
+  double cy = 500.0;
+};
+std::vector<SeenObject> parse_seen(const srf::Json& seen);
+// 몸 앞 통로 (base_link, x > 몸 앞 끝 0.07 · |y| < half_width) 안 가장 가까운 라이다 점 (base_link). 없으면 nullopt
+std::optional<srf::msgs::Point> front_point(const srf::msgs::LaserScan& scan, const srf::msgs::Transform& base_from_scan, double half_width);
+// 지도 점 (x, y) 이 object_detector 가 올린 물체 (회수통 빼고) 둘레 (반경 radius + margin) 안이면 그 마커
+// 앞 점 (base_link) 에 붙은 물체의 옆 끝 (y 최소·최대): 앞 점 깊이 둘레의 라이다 점을 옆으로 이어 가다 깊이가 멀리 튀는 곳. 앞 점이 스캔에 없으면 nullopt
+std::optional<std::pair<double, double>> front_extent(const srf::msgs::LaserScan& scan, const srf::msgs::Transform& base_from_scan,
+                                                     const srf::msgs::Point& front);
+const srf::msgs::MapMarker* object_at(const srf::msgs::MapMarkers& markers, double x, double y, double margin);
 
 class MissionManager final : public srf::Node {
  public:
   explicit MissionManager(srf::Context& context);
+  ~MissionManager() override;
 
   MissionManager(const MissionManager&) = delete;
   MissionManager& operator=(const MissionManager&) = delete;
@@ -77,30 +100,91 @@ class MissionManager final : public srf::Node {
  private:
   using Server = srf::ActionServer<srf::msgs::String, srf::msgs::String, srf::msgs::String>;
   using Handle = srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>;
+  using MoveClient = srf::ActionClient<srf::msgs::moveit::MoveGroupGoal, srf::msgs::moveit::MoveGroupFeedback,
+                                       srf::msgs::moveit::MoveGroupResult>;
+  struct Blocker {
+    std::string name, category;
+    srf::msgs::Point front;   // 막은 라이다 점 (base_link)
+    srf::msgs::Point center;  // 물체 마커 가운데 (base_link)
+    srf::msgs::Point map;     // 물체 마커 가운데 (map)
+    double yaw = 0.0;         // 마커 방향 (map) — depth 로 잰 긴 축
+    srf::msgs::Vector3 size;  // 마커 크기 (depth 로 잰 길이·폭·높이)
+  };
   using ThroughClient = srf::ActionClient<srf::msgs::nav2::NavigateThroughPosesGoal, srf::msgs::nav2::NavigateThroughPosesFeedback,
                                           srf::msgs::nav2::NavigateThroughPosesResult>;
   enum class Drive { Arrived, Found, Stopped, Failed };
+  struct Target {  // 찾은 물체 (object_detector 마커 — depth 로 잰 자리·긴 축·크기)
+    std::string name, category;
+    srf::msgs::Point map;
+    double yaw = 0.0;
+    srf::msgs::Vector3 size;
+  };
 
   srf::msgs::String run(Handle& handle);
   // 셀 이동: 지금 자리 → 자리들 (goals) 을 차례로. look 이면 가는 동안 wanted 가 보이면 멈춘다 (Found, found_ 에 종류)
-  Drive drive(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look, std::string& error);
+  Drive drive(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look, std::string& error);  // 갇히면 뒤로 빼고 다시 (2번)
+  void back_out(Handle& handle, int generation, double meters);  // 똑바로 뒤로 (뒤 라이다를 보며)
+  void clear_deck(Handle& handle, int generation);  // 차체 위에 떨어진 것을 팔로 쳐내 바닥에 떨군다
+  bool square_in(Handle& handle, int generation, const srf::msgs::Pose2D& goal, std::string& error);  // 회수통 칸 앞에서 직각으로 맞춰 똑바로 들어간다
+  Drive drive_once(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look, std::string& error);
   bool alive(Handle& handle, int generation) const { return generation_.load() == generation && !handle.is_cancel_requested(); }
   void set_watch(bool on);
+  std::optional<Target> visible_target();                  // 로봇 둘레 (kSeeRange) 에 찾는 물체가 있으면
+  std::optional<Target> refresh(const Target& t, double radius = 0.15);
+  std::optional<bool> holding(std::string& why);  // 쥐고 있나: 전류 (있으면) · 그리퍼 위치. 모르면 nullopt (끝까지 닫혔는데 전류가 없다)
+  bool still_on_floor(const std::string& category, const srf::msgs::Point& spot);  // 새 영상 두 장에 그 종류가 그 자리 (map, 6 cm) 에 아직 보이나          // 같은 이름 마커의 새 자리 (없으면 nullopt)
+  bool collect(Handle& handle, int generation, const Target& t, std::string& error);  // 집기 → 회수통 넣기
+  bool pick(Handle& handle, int generation, const Target& t, std::string& error);
+  // tcp (base_link) 가 heights 높이마다 팔이 닿게: 안 닿으면 몸을 앞뒤로 (15 cm 까지) 옮기고 tcp 를 다시 잰다
+  bool fit_reach(Handle& handle, int generation, srf::msgs::Point& tcp, const std::vector<double>& heights, std::string& error);
+  bool lock_on(Handle& handle, int generation, const Target& t, srf::msgs::Point& where, std::string& error);  // 눈 lock on 접근 → where = 몸 앞 물체 (base_link)
+  bool deliver(Handle& handle, int generation, const std::string& category, std::string& error);
+  bool release(Handle& handle, int generation, std::string& error);  // 그리퍼를 연다 (쥔 것을 놓는다)
+  Drive look_around(Handle& handle, int generation, std::string& error);  // 선 자리에서 고개·몸을 돌려 본다 (Found · Arrived = 다 봤다)
+  bool turn(Handle& handle, int generation, double radians);  // 제자리 회전 (cmd_vel_nav — 충돌 감시를 받는다). 못 돌면 false
+  std::optional<srf::msgs::Point> front();                 // 원본 scan 으로 몸 앞 통로의 가장 가까운 점 (base_link)
+  std::optional<Blocker> blocker(double stop_x);           // 그 점이 stop_x 보다 가깝고 검출한 물체면
+  bool clear_aside(Handle& handle, int generation, const Blocker& b, std::string& error);  // 붙어서 팔로 옆으로 쓴다
+  bool arm(Handle& handle, int generation, srf::msgs::moveit::MoveGroupGoal goal, std::string& error);
+  bool arm_pose(Handle& handle, int generation, const std::array<double, 4>& q, const std::string& preset, std::string& error);  // 관절 자세 또는 preset (stow · home)
+  // prefer: 먼저 해 볼 손목 각 (도, 아래로 +) — 서 있는 것 집기는 88 (위에서), 그 밖 60
+  bool arm_to(Handle& handle, int generation, const srf::msgs::Point& tcp, double grip, double speed, std::string& error, double prefer = 60.0);
+  void base(double vx, double wz = 0.0);  // cmd_vel_recycle (0 = 선다)
+  double side_room(bool left);
+  double turn_room();  // 앞 (±40°) 밖 라이다 최소 거리 — 제자리로 돌아도 몸이 안 닿나 (shortcut: 라이다 중심 기준 원, 몸 다각형은 안 본다)  // 옆 (60~120°) 라이다 최소 거리 — 쓸 쪽을 고른다
+  void sim_sleep(double seconds);  // 로봇 시간으로 기다린다 (배속과 같은 뜻)
   void publish_status(const std::string& state, const std::string& command, const std::string& detail);
 
   std::unique_ptr<Server> server_;
   std::unique_ptr<ThroughClient> through_;
+  std::unique_ptr<MoveClient> move_;
+  srf::Subscription<srf::msgs::LaserScan> scan_subscription_;
+  std::optional<srf::msgs::LaserScan> scan_;
+  srf::Subscription<srf::msgs::JointState> joint_subscription_;
+  std::optional<std::array<double, 5>> joints_;
+  double grip_current_ = 0.0 / 0.0;  // 그리퍼 모터 전류 (A, joint_states effort) — 없으면 NaN
+  std::atomic<bool> carrying_{false};     // 쥔 채 회수통으로 가는 중 — drive 가 걸음마다 쥐고 있나 본다  // joint1~4 · gripper_left_joint (쓸기 끝나면 이 자세로 돌아간다)
+  std::atomic<bool> holding_base_{false};  // 치우는 중: 팔이 움직이는 동안도 cmd_vel_recycle 로 세워 둔다
+  std::vector<std::pair<srf::msgs::Point, int>> pushed_at_;  // 쓸어 본 자리 (map) · 횟수 — 같은 자리가 또 막히면 그만
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
   srf::Subscription<srf::msgs::String> seen_subscription_;
+  std::vector<SeenObject> seen_;  // 마지막 RealSense 검출 (mutex_)
+  int seen_seq_ = 0;
   std::mutex mutex_;
   srf::msgs::MapMarkers markers_;
   std::set<std::string> wanted_;           // 아직 안 넣은 종류 (찾는 것)
-  std::optional<std::string> found_;       // 보인 것 (두 장 잇달아 보여야)
-  std::string candidate_;                  // 바로 전 장에 보인 종류
+  std::optional<Target> found_;            // 찾은 물체 (drive · look_around 가 채운다)
+  std::map<std::string, int> skipped_;     // 집기·넣기를 못 해 넘긴 마커 → 그때 본 횟수 (5번 더 보이면 다시 고른다)
+  std::map<std::string, int> tries_;  // 종류 → 잇달아 못 집은 횟수 (다가가는 쪽 · 높이를 바꾼다)
+  std::mt19937 rng_{20261207};  // 다시 집을 때 다가가는 방향을 흔든다 (씨앗 고정 — 재현)
+  std::set<std::string> paused_;      // 이 탐색 점에서는 쉬는 종류 (kMaxTries 번 못 집었다)
+  std::string last_candidates_;            // 진단 로그: 후보가 바뀔 때만
   std::atomic<int> generation_{0};         // 새 명령·중지마다 +1 → 하던 run 은 멈춘다
   std::atomic<int> active_{0};             // 돌고 있는 run 수
+  std::atomic<bool> closing_{false};
+  std::thread boot_;                       // 켜질 때 팔 stow
 };
 
 }  // namespace srf_recycling_ws

@@ -141,7 +141,7 @@ struct RecyclingLayout {
 struct SceneConfig {
   Scene scene = Scene::Normal;
   std::optional<Category> target;  // 지시 대상 종류 (없으면 "전부 분리수거")
-  int items = 4;                   // 미션 물품 수 (비대상 제외)
+  int items = 3;                   // 미션 물품 수 (비대상 제외) — 기본은 캔·페트·종이팩 하나씩 (4 면 넷째가 무작위라 같은 종류가 둘 나왔다)
   std::uint32_t seed = 42;
   double lying_ratio = 0.5;        // 원기둥 물품이 누워 있을 확률
   int distractors = 0;             // (쓰지 않는다) 비대상 물품은 없앴다

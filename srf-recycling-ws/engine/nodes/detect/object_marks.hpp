@@ -1,13 +1,15 @@
 #pragma once
 
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "srf/msgs.hpp"
 
 // 검출한 물품·박스를 지도 마커로 (object_detector 가 map_marker 에 바로 올린다 — 휘발성, owner=object_detector).
-//   같은 종류가 가까이 (물품 15 cm · 박스 25 cm) 다시 보이면 자리를 평균으로 고친다.
+//   가까이 (물품 15 cm · 박스 25 cm) 다시 보이면 같은 물체 — 자리를 평균으로 고친다. 물품끼리는 종류가 달라도 (캔·페트 헛갈림) 같은 물체로 보고
+//   본 횟수가 많은 종류를 쓴다. 겹친 마커 둘 (물품끼리 · 박스끼리) 은 하나로 합친다.
 //   보여야 할 자리 (화면 안 · 카메라 거리 안) 인데 연달아 3번 안 보이면 지운다.
 namespace srf_recycling_ws::detector {
 
@@ -20,6 +22,7 @@ struct Mark {
   srf::msgs::Vector3 scale;
   int seen = 1;
   int misses = 0;
+  std::map<std::string, int> votes;  // 종류별로 본 횟수 — 가장 많은 것이 category
 };
 
 struct Sighting {
@@ -30,6 +33,9 @@ struct Sighting {
 };
 
 constexpr int kMissesToForget = 3;
+
+// 지도 (map) 점이 바닥 위인가: 지도 안이고 그 칸이나 바로 옆 칸이 빈 칸 (0~49). 지도 밖 · 모르는 칸 · 벽 속은 아니다 (깊이 헛것 · 벽 너머)
+bool on_floor(const srf::msgs::OccupancyGrid& map, double x, double y);
 
 // 마커 이름: item_<종류>_<번호> · box_<번호>
 std::string mark_name(const Mark& mark);

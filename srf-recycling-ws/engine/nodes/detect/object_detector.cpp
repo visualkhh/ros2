@@ -39,6 +39,13 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
     };
   };
   pi_subscription_ = subscribe<srf::msgs::Image>(options_.pi_topic, keep(pi_, pi_seen_), srf::QOS_SENSOR_DATA);
+  lock_subscription_ = subscribe<srf::msgs::String>("object_detector/lock", [this](const srf::msgs::String& m) {
+    set_lock(m.data.empty() ? std::nullopt : std::optional<std::string>(m.data));
+  });
+  map_subscription_ = subscribe<srf::msgs::OccupancyGrid>("map", [this](const srf::msgs::OccupancyGrid& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    map_ = m;
+  }, srf::QOS_LATCHED);
   markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
     std::lock_guard<std::mutex> lock(mutex_);
     markers_ = m;
@@ -299,11 +306,14 @@ void ObjectDetector::update_marks(const detector::Frame& frame, bool pi, std::ve
   }
   const double base_yaw = srf::tfmath::yaw_of(map_from_base.rotation);
   std::vector<srf::msgs::MapZone> bins;
+  std::optional<srf::msgs::OccupancyGrid> map;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& z : markers_.zones)
       if (z.kind == "bin") bins.push_back(z);
+    map = map_;
   }
+  const auto off_floor = [&](double x, double y) { return map && !detector::on_floor(*map, x, y); };
   const auto to_map = [&](Sighting& s) {
     const auto p = srf::tfmath::apply(map_from_base, srf::msgs::Point{s.at.x, s.at.y, s.at.z});
     s.at = {p.x, p.y, s.at.z};
@@ -322,17 +332,24 @@ void ObjectDetector::update_marks(const detector::Frame& frame, bool pi, std::ve
     if (b.x > -0.217 && b.x < 0.09 && std::abs(b.y) < 0.16) continue;  // 로봇 몸 위 (상판에 떨어진 것 · 자기 몸)
     if (item && std::hypot(b.x - tcp.x, b.y - tcp.y) < 0.10) continue;  // 그리퍼에 쥔 것 · 쥐려는 것
     to_map(s);
+    if (off_floor(s.at.x, s.at.y)) continue;  // 지도 밖 · 벽 속 (깊이 헛것 · 벽 너머)
     if (item && in_bin(s, 0.0)) continue;  // 회수통 안 (이미 넣은 것)
     keep.push_back(s);
   }
   for (auto s : far_pi) {
     to_map(s);
-    if (!in_bin(s, 0.40)) keep.push_back(s);
+    if (!off_floor(s.at.x, s.at.y) && !in_bin(s, 0.40)) keep.push_back(s);
   }
   const auto base_from_map = srf::tfmath::inverse(map_from_base);
   const auto camera = frame.base_from_camera.translation;
   std::lock_guard<std::mutex> guard(marks_mutex_);
-  const auto changes = detector::merge_marks(marks_, next_mark_id_, keep, [&](const detector::Mark& m) {
+  std::vector<std::string> off;  // 이미 올린 것 중 지도 밖 · 벽 속 (지도를 바꿨다 · 밀려 나갔다) → 지운다
+  for (std::size_t k = marks_.size(); k-- > 0;) {
+    if (!off_floor(marks_[k].at.x, marks_[k].at.y)) continue;
+    off.push_back(detector::mark_name(marks_[k]));
+    marks_.erase(marks_.begin() + static_cast<std::ptrdiff_t>(k));
+  }
+  auto changes = detector::merge_marks(marks_, next_mark_id_, keep, [&](const detector::Mark& m) {
     // 보여야 할 자리: 화면 안 (가장자리 6 % 빼고) · 카메라에서 0.3 ~ 1.2 m (박스는 커서 2.0 m, 멀리 Pi 로 안 보인 물품은 놓친 게 아니다 0.8 m)
     const auto p = srf::tfmath::apply(base_from_map, srf::msgs::Point{m.at.x, m.at.y, m.at.z});
     const double distance = std::hypot(p.x - camera.x, p.y - camera.y);
@@ -340,6 +357,7 @@ void ObjectDetector::update_marks(const detector::Frame& frame, bool pi, std::ve
     const auto at = detector::project(frame, srf::msgs::Vector3{p.x, p.y, p.z});
     return at && (*at)[0] >= 60.0 && (*at)[0] <= 940.0 && (*at)[1] >= 60.0 && (*at)[1] <= 940.0 && distance >= 0.3 && distance <= far;
   });
+  changes.removed.insert(changes.removed.end(), off.begin(), off.end());
   if (changes.changed.empty() && changes.removed.empty()) return;
   srf::msgs::MapMarkers out;
   out.header = srf::msgs::Header{now(), "map"};

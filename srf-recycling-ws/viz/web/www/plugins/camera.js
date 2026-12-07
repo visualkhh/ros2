@@ -436,6 +436,7 @@ export function init(host) {
     host.addOverlay({
       key: `camera_fov_${name.toLowerCase()}`,
       label: `Camera FOV · ${name}`,
+      color: `rgba(${rgb},0.85)`,
       tool: `${name} FOV`,
       draw2d(ctx, { worldToScreen }) {
         const camera = fovCameras.get(name);

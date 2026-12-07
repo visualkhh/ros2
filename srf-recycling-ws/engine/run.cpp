@@ -406,7 +406,7 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   engine_options.slam = slam;
   engine_options.enable_moveit = true;
   engine_options.enable_map = true;
-  engine_options.enable_rl = true;
+  engine_options.enable_rl = false;  // 기본 RPP (사용자 지시 2026-12-07) — RL 은 --enable rl
   engine_options.enable_arm = true;
   engine_options.enable_status = true;
   engine_options.scan_topic = scan_topic;

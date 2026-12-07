@@ -14,7 +14,9 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <exception>
+#include <map>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -66,7 +68,20 @@ struct TruthCache {
   srf::msgs::Path items;
   double next_time = 0.0;
   double next_log = 0.0;  // 다음 [truth] 로그 시각 (SIM_DEBUG_GRASP)
+  std::map<long long, std::string> states;  // 물품 id → 마지막 상태 ([sim] 로그는 바뀔 때만)
 };
+
+// 벽시계 HH:MM:SS.mmm — 엔진 로그 (SRF_LOG_TIME) 와 같은 시계로 맞춰 본다
+std::string wall_stamp() {
+  const auto now = std::chrono::system_clock::now();
+  const std::time_t t = std::chrono::system_clock::to_time_t(now);
+  std::tm tm{};
+  localtime_r(&t, &tm);
+  char stamp[24];
+  std::snprintf(stamp, sizeof stamp, "%02d:%02d:%02d.%03d", tm.tm_hour, tm.tm_min, tm.tm_sec,
+                static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000));
+  return stamp;
+}
 
 // 상판 빈 자리. 시뮬레이션 스레드(listener)가 갱신하고 서비스는 이 값만 읽는다.
 struct DeckFreeSpot {
@@ -272,7 +287,7 @@ int main(int argc, char** argv) {
   // 맵 목록/로드/저장은 SLAM 여부와 무관하게 항상 쓸 수 있어야 한다.
   options.enable_map = true;
   options.slam = slam;
-  options.enable_rl = true;
+  options.enable_rl = false;  // 기본 RPP (사용자 지시 2026-12-07)
   options.enable_arm = true;
   options.enable_status = true;
   // 시뮬 카메라: color 69° (RGB 센서), depth 87° (왼쪽 IR 센서, 15 mm 옆) — 실기 D435 와 같다
@@ -330,6 +345,22 @@ int main(int argc, char** argv) {
       items.poses.push_back(pose);
     }
     std::string json = recycling.truth_json(current.time());
+    // [sim] 물품 상태가 바뀔 때마다 (바닥 → 그리퍼 → 통/바닥/차체 위) 벽시계 시각과 함께 — 미션 로그와 나란히 본다
+    if (const auto parsed = srf::Json::parse(json)) {
+      const srf::Json& t = *parsed;
+      for (const srf::Json& i : t["items"].as_array()) {
+        const long long id = static_cast<long long>(i["id"].as_int());
+        const std::string state = i["state"].as_string() + (i["bin"].is_string() ? "(" + i["bin"].as_string() + ")" : std::string()) +
+                                  (i["dropped"].as_bool(false) ? " 떨어짐" : "");
+        auto& last = truth.states[id];
+        if (last == state) continue;
+        std::fprintf(stderr, "%s [sim] t=%.1f %s#%lld %s → %s (%.3f,%.3f,%.3f) %s 놓은 횟수 %lld | 로봇 (%.2f,%.2f) %.0f°\n", wall_stamp().c_str(), current.time(),
+                     i["category"].as_string().c_str(), id, last.empty() ? "처음" : last.c_str(), state.c_str(), i["x"].as_double(), i["y"].as_double(),
+                     i["z"].as_double(), i["lying"].as_bool(false) ? "누움" : "섬", static_cast<long long>(i["releases"].as_int()), t["robot"]["x"].as_double(),
+                     t["robot"]["y"].as_double(), t["robot"]["yaw"].as_double() * 57.2958);
+        last = state;
+      }
+    }
     // 진단 (SIM_DEBUG_GRASP): 1 s 마다 진실값을 로그에 — recycler 로그 (로봇이 믿은 것) 와 시간 순서로 섞여 실제와 비교할 수 있다 (월드 = map 좌표)
     if (std::getenv("SIM_DEBUG_GRASP") != nullptr && current.time() >= truth.next_log) {
       truth.next_log = current.time() + 1.0;
