@@ -18,7 +18,7 @@ const BIN_HEIGHT = 0.25;  // 상자 높이 (m) — 표시·3D 용
 const zoneName = (bin) => `bin_${bin.tag}`;
 const POSES = [
   ...BINS.map((bin) => ({
-    key: `a${bin.tag}`, label: `회수통 앞 · ${bin.label}`, name: `bin_${bin.tag}_approach`, kind: 'approach', color: '#ffd166', nav: true,
+    key: `a${bin.tag}`, label: `회수통 앞 · ${bin.label}`, name: `bin_${bin.tag}_approach`, kind: 'approach', color: '#ff8c42', nav: true,
     properties: { role: 'bin_approach', tag: String(bin.tag), category: bin.category },
     find: (markers) => markers.find((m) => m.name === `bin_${bin.tag}_approach`),
   })),
@@ -86,11 +86,11 @@ export function init(host) {
   btn(top, '취소', () => stopPick('취소'));
   section(tools, '셀 · 게이트');
   const draw1 = group(tools);
-  btn(draw1, '+ 셀', () => startPick({ area: AREAS.cell })).title = '네모 칸: 두 모서리 클릭';
-  btn(draw1, '+ 게이트', () => startPick({ area: AREAS.gate })).title = '선: 한 셀 안 한 점 → 옆 셀 안 한 점 클릭 — 셀 사이를 지날 때 이 두 점을 지난다 (방향은 상관없다)';
+  css(btn(draw1, '+ 셀', () => startPick({ area: AREAS.cell })), `border-left:4px solid ${AREAS.cell.stroke};`).title = '네모 칸: 두 모서리 클릭';
+  css(btn(draw1, '+ 게이트', () => startPick({ area: AREAS.gate })), `border-left:4px solid ${AREAS.gate.stroke};`).title = '선: 한 셀 안 한 점 → 옆 셀 안 한 점 클릭 — 셀 사이를 지날 때 이 두 점을 지난다 (방향은 상관없다)';
   section(tools, '탐색 경로 (분리수거 대상을 찾으며 도는 자리)');
   const searchBar = group(tools);
-  btn(searchBar, '+ 탐색 점', () => startPick({ search: true })).title = '자리 클릭 → 바라볼 쪽 클릭. 이어서 계속 찍는다 ([취소]로 끝). 번호 순서대로 돈다';
+  css(btn(searchBar, '+ 탐색 점', () => startPick({ search: true })), 'border-left:4px solid #c38bff;').title = '자리 클릭 → 바라볼 쪽 클릭. 이어서 계속 찍는다 ([취소]로 끝). 번호 순서대로 돈다';
   btn(searchBar, '마지막 빼기', () => { const last = searchPoints().at(-1); if (last) void removeNames([last.name], last.name); });
   btn(searchBar, '모두 지우기', () => { const all = searchPoints().map((m) => m.name); if (all.length) void removeNames(all, '탐색 경로'); });
   btn(searchBar, '탐색 경로 보기', () => goOrder(true)).title = '탐색 점을 차례로: 셀·게이트 웨이포인트와 bt_navigator 예상 경로 (1번에서 시작, 로봇은 안 움직인다)';
@@ -104,13 +104,31 @@ export function init(host) {
   btn(cellMove, '지우기', () => { previewResult = null; cellPlan = null; hiddenPlan = host.latest('plan'); draw(); }).title = '예상 경로·셀 경로·Nav2 경로 (흰 선) 그림 지우기';
   const status = css(element('div', 'muted', '항목 → 지도 클릭 (영역·셀·게이트: 두 모서리 · 자리: 자리 → 바라볼 쪽 · 셀 순서: 셀들 → 완료) → 지도에 저장'), 'margin-top:10px;line-height:1.4;');
   tools.append(status);
+  // 범례: 지도 위 색이 무엇인지
+  const legend = css(element('div'), 'display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:8px;font-size:11px;');
+  for (const [color, label, look] of [
+    [AREAS.cell.stroke, '셀', 'box'], [AREAS.gate.stroke, '게이트', 'line'], ['rgba(92, 200, 120, 0.95)', '회수통', 'box'],
+    ['#ff8c42', '회수통 앞', 'arrow'], ['#5cc8ff', '로봇 출발점', 'arrow'], ['#c38bff', '탐색 점', 'arrow'],
+    ['rgba(80, 220, 140, 0.95)', '예상 경로 (bt_navigator)', 'line'], ['#ff7ab6', '웨이포인트', 'arrow'],
+    ['#ff5a5a', '막힌 구간', 'dash'], ['rgba(255, 255, 255, 0.85)', 'Nav2 마지막 경로', 'line'], ['#ffb02e', '찍는 중', 'dash'],
+  ]) {
+    const item = css(element('span', 'muted'), 'display:inline-flex;align-items:center;gap:5px;white-space:nowrap;');
+    const sw = css(element('span'), look === 'box' ? `width:12px;height:9px;border:2px solid ${color};`
+      : look === 'dash' ? `width:16px;border-top:2px dashed ${color};`
+      : look === 'arrow' ? `width:9px;height:9px;border-radius:50%;background:${color};box-shadow:7px 0 0 -3px ${color};margin-right:6px;`
+      : `width:16px;height:3px;background:${color};`);
+    item.append(sw, document.createTextNode(label));
+    legend.append(item);
+  }
+  tools.append(legend);
 
   // 아래: 목록 (스크롤)
   const list = css(element('div'), 'flex:1;min-height:0;overflow-y:auto;padding:0 12px 12px;');
   side.append(list);
   // 한 줄 = [항목 버튼] 이름 (저장되는 name) · 자리 / 둘째 줄 kind·tag·category — [×]
-  const row = (parent, label, title, onPick, onRemove) => {
+  const row = (parent, label, title, onPick, onRemove, color) => {  // color: 지도 위 색 (왼쪽 띠)
     const r = css(element('div'), 'display:grid;grid-template-columns:110px 1fr auto;column-gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid #1a2230;');
+    if (color) css(r, `border-left:4px solid ${color};padding-left:6px;`);
     parent.append(r);
     let pick = null;
     if (label) {
@@ -136,12 +154,12 @@ export function init(host) {
   const rowsOf = new Map();
   section(list, '회수통 · 자리');
   for (const bin of BINS) {
-    rowsOf.set(bin.tag, row(list, `회수통 · ${bin.label}`, '누르고 지도에서 두 모서리 클릭', () => startPick({ bin }), () => removeNames([zoneName(bin)], `${bin.label} 회수통`)));
+    rowsOf.set(bin.tag, row(list, `회수통 · ${bin.label}`, '누르고 지도에서 두 모서리 클릭', () => startPick({ bin }), () => removeNames([zoneName(bin)], `${bin.label} 회수통`), 'rgba(92, 200, 120, 0.95)'));
     const pose = POSES.find((p) => p.key === `a${bin.tag}`);
-    rowsOf.set(pose.key, row(list, `회수통 앞 · ${bin.label}`, 'Nav2 로 갈 자리: 누르고 지도에서 자리 클릭 → 바라볼 쪽 (회수통) 클릭', () => startPick({ pose }), () => removePose(pose)));
+    rowsOf.set(pose.key, row(list, `회수통 앞 · ${bin.label}`, 'Nav2 로 갈 자리: 누르고 지도에서 자리 클릭 → 바라볼 쪽 (회수통) 클릭', () => startPick({ pose }), () => removePose(pose), pose.color));
   }
   const startPose = POSES.find((p) => p.key === 'start');
-  rowsOf.set('start', row(list, startPose.label, '누르고 지도에서 자리 클릭 → 바라볼 쪽 클릭 (지도를 불러올 때 이 자리를 initialpose 로)', () => startPick({ pose: startPose }), () => removePose(startPose)));
+  rowsOf.set('start', row(list, startPose.label, '누르고 지도에서 자리 클릭 → 바라볼 쪽 클릭 (지도를 불러올 때 이 자리를 initialpose 로)', () => startPick({ pose: startPose }), () => removePose(startPose), startPose.color));
   const areaTitle = section(list, '셀 · 게이트');
   const areaBox = element('div');
   list.append(areaBox);
@@ -550,14 +568,14 @@ export function init(host) {
     areaTitle.textContent = `셀 · 게이트 (${areas.filter((z) => z.kind === 'cell').length} · ${areas.filter((z) => z.kind === 'gate').length})`;
     for (const zone of areas) {
       const p = zone.pose.position;
-      const r = row(areaBox, null, '', null, () => removeNames([zone.name], zone.name));
+      const r = row(areaBox, null, '', null, () => removeNames([zone.name], zone.name), AREAS[zone.kind].stroke);
       setLevel(r.name, zone.name, 'ok');
       setLevel(r.where, `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${zone.size.x.toFixed(2)}×${zone.size.y.toFixed(2)} m`, 'ok');
       r.line2.textContent = `kind=${zone.kind}`;
     }
     if (!areas.length) areaBox.append(element('div', 'muted', '없다 — [+ 셀] · [+ 게이트]'));
     for (const m of searchPoints()) {  // 탐색 점
-      const r = row(areaBox, null, '', null, () => removeNames([m.name], m.name));
+      const r = row(areaBox, null, '', null, () => removeNames([m.name], m.name), '#c38bff');
       setLevel(r.name, `탐색 ${searchNo(m)}`, 'ok');
       setLevel(r.where, `(${m.pose.position.x.toFixed(2)}, ${m.pose.position.y.toFixed(2)}) · ${(yawOf(m.pose.orientation) * 180 / Math.PI).toFixed(0)}°`, 'ok');
       r.line2.textContent = `${m.name} · kind=search`;
