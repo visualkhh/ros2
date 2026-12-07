@@ -1,0 +1,179 @@
+#include "nav_cell_planner.hpp"
+
+#include <cmath>
+#include <limits>
+#include <utility>
+
+#include "srf/nodes/map/map_marker.hpp"
+#include "srf/qos.hpp"
+#include "srf/tf/math.hpp"
+#include "srf/util/json.hpp"
+
+namespace srf_recycling_ws {
+
+std::optional<CellPlan> plan_cells(const srf::msgs::MapMarkers& markers, const srf::msgs::Pose2D& start, const srf::msgs::Pose2D& goal,
+                                   std::string& error) {
+  std::vector<const srf::msgs::MapZone*> cells, gates;
+  for (const auto& z : markers.zones) {
+    if (z.kind == "cell") cells.push_back(&z);
+    if (z.kind == "gate") gates.push_back(&z);
+  }
+  const auto cell_at = [&](double x, double y) -> int {
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+      if (srf::nodes::zone_contains(*cells[i], x, y)) return static_cast<int>(i);
+    }
+    return -1;
+  };
+  const int from = cell_at(start.x, start.y), to = cell_at(goal.x, goal.y);
+  if (cells.empty()) error = "셀이 없다 (미션-마커에서 셀을 긋는다)";
+  else if (from < 0) error = "로봇이 셀 밖에 있다";
+  else if (to < 0) error = "목표가 셀 밖이다";
+  if (!error.empty()) return std::nullopt;
+
+  // 점: 0 = 출발, 1 = 목표, 2.. = 게이트 가운데. 셀마다 그 셀에 닿는 점들
+  struct Node {
+    double x, y;
+    std::vector<int> cells;
+    std::string name;  // 게이트 이름 (출발·목표는 비움)
+  };
+  std::vector<Node> nodes{{start.x, start.y, {from}, ""}, {goal.x, goal.y, {to}, ""}};
+  for (const auto* gate : gates) {
+    auto points = srf::nodes::zone_footprint(*gate);
+    double cx = 0, cy = 0;
+    for (const auto& p : points) cx += p.x / static_cast<double>(points.size()), cy += p.y / static_cast<double>(points.size());
+    points.push_back({cx, cy, 0.0});
+    Node n{cx, cy, {}, gate->name};
+    for (std::size_t c = 0; c < cells.size(); ++c) {
+      for (const auto& p : points) {
+        if (srf::nodes::zone_contains(*cells[c], p.x, p.y)) {
+          n.cells.push_back(static_cast<int>(c));
+          break;
+        }
+      }
+    }
+    if (n.cells.size() >= 2) nodes.push_back(std::move(n));  // 두 셀을 잇는 게이트만
+  }
+  const auto share = [&](const Node& a, const Node& b) -> int {
+    for (const int c : a.cells)
+      for (const int d : b.cells)
+        if (c == d) return c;
+    return -1;
+  };
+  // Dijkstra (점이 몇 개뿐이다)
+  const std::size_t n = nodes.size();
+  std::vector<double> cost(n, std::numeric_limits<double>::infinity());
+  std::vector<int> prev(n, -1);
+  std::vector<bool> done(n, false);
+  cost[0] = 0.0;
+  for (std::size_t step = 0; step < n; ++step) {
+    int u = -1;
+    for (std::size_t i = 0; i < n; ++i)
+      if (!done[i] && (u < 0 || cost[i] < cost[static_cast<std::size_t>(u)])) u = static_cast<int>(i);
+    if (u < 0 || std::isinf(cost[static_cast<std::size_t>(u)])) break;
+    done[static_cast<std::size_t>(u)] = true;
+    if (u == 1) break;
+    for (std::size_t v = 0; v < n; ++v) {
+      if (done[v] || share(nodes[static_cast<std::size_t>(u)], nodes[v]) < 0) continue;
+      const double c = cost[static_cast<std::size_t>(u)] + std::hypot(nodes[v].x - nodes[static_cast<std::size_t>(u)].x, nodes[v].y - nodes[static_cast<std::size_t>(u)].y);
+      if (c < cost[v]) cost[v] = c, prev[v] = u;
+    }
+  }
+  if (std::isinf(cost[1])) {
+    error = "게이트로 이어진 길이 없다 (" + cells[static_cast<std::size_t>(from)]->name + " → " + cells[static_cast<std::size_t>(to)]->name + ")";
+    return std::nullopt;
+  }
+  std::vector<int> path;
+  for (int v = 1; v >= 0; v = prev[static_cast<std::size_t>(v)]) path.insert(path.begin(), v);
+  CellPlan plan;
+  plan.cells.push_back(cells[static_cast<std::size_t>(from)]->name);
+  for (std::size_t i = 1; i < path.size(); ++i) {
+    const auto& a = nodes[static_cast<std::size_t>(path[i - 1])];
+    const auto& b = nodes[static_cast<std::size_t>(path[i])];
+    if (path[i] >= 2) plan.gates.push_back(b.name);
+    const int c = share(a, b);
+    if (plan.cells.back() != cells[static_cast<std::size_t>(c)]->name) plan.cells.push_back(cells[static_cast<std::size_t>(c)]->name);
+    if (path[i] == 1) {
+      plan.waypoints.push_back(goal);
+    } else {
+      const auto& next = nodes[static_cast<std::size_t>(path[i + 1])];
+      plan.waypoints.push_back({b.x, b.y, std::atan2(next.y - b.y, next.x - b.x)});  // 게이트에서는 다음 점을 본다
+    }
+  }
+  if (plan.cells.back() != cells[static_cast<std::size_t>(to)]->name) plan.cells.push_back(cells[static_cast<std::size_t>(to)]->name);
+  return plan;
+}
+
+NavCellPlanner::NavCellPlanner(srf::Context& context) : Node(context, "nav_cell_planner") {
+  tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
+  through_ = std::make_unique<ThroughClient>(context, srf::msgs::nav2::NAVIGATE_THROUGH_POSES_ACTION);
+  markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    markers_ = m;
+  }, srf::QOS_LATCHED);
+  create_service<srf::msgs::String, srf::msgs::String>("nav_cell/plan", [this](const srf::msgs::String& r) { return handle(r, false); });
+  create_service<srf::msgs::String, srf::msgs::String>("nav_cell/goto", [this](const srf::msgs::String& r) { return handle(r, true); });
+  create_service<srf::msgs::String, srf::msgs::String>("nav_cell/cancel", [this](const srf::msgs::String&) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool had = goal_ != nullptr;
+    if (goal_) (void)goal_->cancel();
+    goal_.reset();
+    return srf::msgs::String{had ? R"({"ok":true})" : R"({"ok":false,"error":"보낸 것이 없다"})"};
+  });
+  logger().info("NavCellPlanner: ready (service=nav_cell/plan|goto|cancel)");
+}
+
+srf::msgs::String NavCellPlanner::handle(const srf::msgs::String& request, bool go) {
+  srf::Json out = srf::Json::object();
+  const auto fail = [&](const std::string& error) {
+    out["ok"] = false;
+    out["error"] = error;
+    return srf::msgs::String{out.dump()};
+  };
+  const auto params = srf::Json::parse(request.data);
+  if (!params || !(*params)["x"].is_number() || !(*params)["y"].is_number()) return fail("{x, y, yaw?} 가 필요하다");
+  srf::msgs::Pose2D start, goal{(*params)["x"].as_double(), (*params)["y"].as_double(), (*params)["yaw"].as_double(0.0)};
+  try {
+    const auto t = tf_buffer_.lookup_transform("map", "base_link").transform;
+    start = {t.translation.x, t.translation.y, srf::tfmath::yaw_of(t.rotation)};
+  } catch (const std::exception& e) {
+    return fail(std::string("로봇 위치 (map←base_link) 가 없다: ") + e.what());
+  }
+  srf::msgs::MapMarkers markers;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    markers = markers_;
+  }
+  std::string error;
+  const auto plan = plan_cells(markers, start, goal, error);
+  if (!plan) return fail(error);
+  out["ok"] = true;
+  out["cells"] = srf::Json::array();
+  for (const auto& c : plan->cells) out["cells"].push(c);
+  out["gates"] = srf::Json::array();
+  for (const auto& g : plan->gates) out["gates"].push(g);
+  out["waypoints"] = srf::Json::array();
+  srf::msgs::nav2::NavigateThroughPosesGoal nav;
+  for (const auto& w : plan->waypoints) {
+    srf::Json p = srf::Json::object();
+    p["x"] = w.x;
+    p["y"] = w.y;
+    p["yaw"] = w.theta;
+    out["waypoints"].push(std::move(p));
+    srf::msgs::PoseStamped pose;
+    pose.header = srf::msgs::Header{now(), "map"};
+    pose.pose.position = {w.x, w.y, 0.0};
+    pose.pose.orientation = srf::tfmath::from_yaw(w.theta);
+    nav.poses.push_back(pose);
+  }
+  if (go) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (goal_) (void)goal_->cancel();
+    goal_ = through_->send_goal(nav);
+    out["accepted"] = goal_->accepted();
+    logger().info("NavCellPlanner: 셀 %zu 개 · 웨이포인트 %zu 개 → navigate_through_poses (%s)", plan->cells.size(), plan->waypoints.size(),
+                  goal_->accepted() ? "받음" : "거부");
+  }
+  return srf::msgs::String{out.dump()};
+}
+
+}  // namespace srf_recycling_ws

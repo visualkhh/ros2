@@ -33,6 +33,7 @@ const AREAS = {
   cell: { kind: 'cell', label: '셀', stroke: 'rgba(120, 170, 255, 0.95)', fill: 'rgba(120, 170, 255, 0.06)' },
   gate: { kind: 'gate', label: '게이트', stroke: 'rgba(255, 209, 102, 0.95)', fill: 'rgba(255, 209, 102, 0.35)' },
 };
+const TARGET = { label: '셀 이동 목표' };  // 목표 찍기 (저장하지 않는다)
 const yawOf = (q) => Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
 const deg = (rad) => ((rad * 180) / Math.PI).toFixed(0);
 
@@ -92,7 +93,11 @@ export function init(host) {
   const move = group(tools);
   btn(move, '순서 경로', () => goOrder(true)).title = '셀 순서대로 Nav2 가 낼 길을 미리 본다 (로봇은 안 움직인다)';
   btn(move, '순서대로 가기', () => goOrder(false), 'primary');
-  btn(move, '멈춤', () => { host.cancelNavigation(); setLevel(status, 'Nav2 멈춤'); }, 'danger');
+  btn(move, '멈춤', () => { host.cancelNavigation(); void host.rpc('nav_cell/cancel', {}).catch(() => {}); setLevel(status, 'Nav2 멈춤'); }, 'danger');
+  const cellMove = group(tools);
+  cellMove.style.marginTop = '6px';
+  btn(cellMove, '목표 찍기', () => startPick({ pose: TARGET })).title = '지도에서 갈 자리 클릭 → 바라볼 쪽 클릭 → nav_cell_planner 가 셀·게이트로 길을 계산 (점선)';
+  btn(cellMove, '셀 경로로 가기', () => goCells(), 'primary').title = '찍은 목표로: 게이트 가운데들 + 목표를 navigate_through_poses 로';
   const status = css(element('div', 'muted', '항목 → 지도 클릭 (영역·셀·게이트: 두 모서리 · 자리: 자리 → 바라볼 쪽 · 셀 순서: 셀들 → 완료) → 지도에 저장'), 'margin-top:10px;line-height:1.4;');
   tools.append(status);
 
@@ -148,7 +153,9 @@ export function init(host) {
   const cam = { x: 0, y: 0, scale: 80, fitted: false };  // 화면 가운데의 지도 좌표 · px/m
   let zones = [];
   let markers = [];
-  let picking = null;  // { bin | pose, first }
+  let picking = null;
+  let cellTarget = null;  // 찍은 셀 이동 목표 {x, y, yaw}
+  let cellPlan = null;    // nav_cell/plan 답 {cells, gates, waypoints}  // { bin | pose, first }
   let hover = null;
   let image = null;
   let imageOf = null;
@@ -250,6 +257,18 @@ export function init(host) {
       ctx.fillText(`tag=${zone.properties?.tag} ${zone.properties?.category}${bin ? ` (${bin.label})` : ''}`, a.x + 4, a.y + 32);
     }
     // Nav2 경로 ([경로]·[가기] 뒤 plan 토픽)
+    if (cellPlan) {  // nav_cell_planner 웨이포인트 (게이트 가운데들 → 목표): 로봇 자리부터 점선
+      const robot = host.robotPose?.();
+      const pts = [...(robot ? [{ x: robot.x, y: robot.y }] : []), ...cellPlan.waypoints];
+      ctx.setLineDash([8, 5]);
+      ctx.strokeStyle = '#ff7ab6';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      pts.forEach((p, i) => { const s = toScreen(p.x, p.y); if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y); });
+      ctx.stroke();
+      ctx.setLineDash([]);
+      cellPlan.waypoints.forEach((p, i) => arrow(p, p.yaw, '#ff7ab6', i + 1 === cellPlan.waypoints.length ? '목표' : String(i + 1)));
+    }
     const plan = host.latest('plan');
     if (plan?.poses?.length) {
       ctx.beginPath();
@@ -321,6 +340,7 @@ export function init(host) {
     } else {
       if (picking.area) void saveArea(picking.area, picking.first, world);
       else if (picking.bin) void saveZone(picking.bin, picking.first, world);
+      else if (picking.pose === TARGET) void planCells({ x: picking.first.x, y: picking.first.y, yaw: Math.atan2(world.y - picking.first.y, world.x - picking.first.x) });
       else void savePose(picking.pose, picking.first, Math.atan2(world.y - picking.first.y, world.x - picking.first.x));
       stopPick();
     }
@@ -409,6 +429,21 @@ export function init(host) {
     const result = await host.rpc(preview ? 'nav/compute_path_through_poses' : 'nav/navigate_through_poses', { poses }).catch((error) => ({ accepted: false, error: error.message }));
     const names = list.map((z) => z.name).join(' → ');
     setLevel(status, result.accepted ? `${names}: ${preview ? '경로 계산 (노란 선)' : 'Nav2 로 가는 중'}` : `${names}: ${result.error || '거부'}`, result.accepted ? 'ok' : 'bad');
+  }
+  // 셀 이동 (nav_cell_planner): 목표 → 지나는 셀·게이트 · 웨이포인트. 가기는 노드가 navigate_through_poses 로 보낸다
+  async function planCells(target) {
+    cellTarget = target;
+    const r = await host.rpc('nav_cell/plan', target).catch((error) => ({ ok: false, error: error.message }));
+    cellPlan = r.ok ? r : null;
+    setLevel(status, r.ok ? `셀 경로: ${r.cells.join(' → ')}${r.gates.length ? ` (게이트 ${r.gates.join(', ')})` : ''} — [셀 경로로 가기]` : `셀 경로 실패: ${r.error}`, r.ok ? 'ok' : 'bad');
+    draw();
+  }
+  async function goCells() {
+    if (!cellTarget) { setLevel(status, '[목표 찍기]로 먼저 목표를 찍는다', 'warn'); return; }
+    const r = await host.rpc('nav_cell/goto', cellTarget).catch((error) => ({ ok: false, error: error.message }));
+    if (r.ok) cellPlan = r;
+    setLevel(status, r.ok ? (r.accepted ? `셀 경로로 가는 중: ${r.cells.join(' → ')}` : 'Nav2 가 거부했다') : `셀 경로 실패: ${r.error}`, r.ok && r.accepted ? 'ok' : 'bad');
+    draw();
   }
   async function removeNames(names, label) {
     reply(await host.rpc('markers/remove', { names }).catch(() => ({ ok: false })), `${label} 지움 — [지도에 저장]을 눌러야 남는다`);

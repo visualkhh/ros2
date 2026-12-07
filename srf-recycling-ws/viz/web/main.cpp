@@ -191,6 +191,20 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
     }
     return result;
   });
+  // 셀 이동 (nav_cell_planner): {x, y, yaw?} → {ok, cells, gates, waypoints, accepted?}
+  for (const char* service : {"nav_cell/plan", "nav_cell/goto", "nav_cell/cancel"}) {
+    rpc.add(service, [&context, service](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
+      try {
+        const auto response = context.services().call<srf::msgs::String, srf::msgs::String>(service, srf::msgs::String{params.dump()});
+        return srf::Json::parse(response.data).value_or(srf::Json(response.data));
+      } catch (const std::exception& error) {
+        srf::Json result = srf::Json::object();
+        result["ok"] = false;
+        result["error"] = std::string("nav_cell_planner 없음: ") + error.what();
+        return result;
+      }
+    });
+  }
   for (const char* service : {"recycle/stop", "object_detector/watch"}) {  // watch: 검출 보기 켜기/끄기 (object_detector)
   rpc.add(service, [&context, service](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
     srf::Json result = srf::Json::object();

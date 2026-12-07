@@ -47,6 +47,7 @@
 #include "nodes/robot_status/robot_status.hpp"
 #include "nodes/recycler/mission.hpp"
 #include "nodes/object_detector/object_detector.hpp"
+#include "nodes/nav_cell_planner/nav_cell_planner.hpp"
 #include "srf/nodes/resource_monitor.hpp"
 #include "sensors/lds03/lds03_sensor.hpp"
 #include "sensors/opencr/opencr_imu.hpp"
@@ -357,6 +358,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   // 탐사: SLAM 지도의 프론티어를 따라 돈다 (viz 등에서 부른다)
   explorer_ = std::make_unique<srf::nodes::FrontierExplorer>(
       context_, "explore", std::map<std::string, srf::ParamValue>{{"robot_base_frame", std::string("base_footprint")}});
+  nav_cell_planner_ = std::make_unique<NavCellPlanner>(context_);  // 셀 사이 이동 (bt_navigator 의 navigate_through_poses)
   }  // enable_nav2
 
   std::vector<std::string> mux_topics{"teleop"};
