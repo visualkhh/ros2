@@ -88,7 +88,9 @@ export function init(host) {
   const draw1 = group(tools);
   btn(draw1, '+ 셀', () => startPick({ area: AREAS.cell })).title = '네모 칸: 두 모서리 클릭. 테두리는 벽 (게이트로만 드나든다)';
   btn(draw1, '+ 게이트', () => startPick({ area: AREAS.gate })).title = '셀 테두리를 걸치게 두 모서리 클릭 — 겹친 곳이 열린다';
-  btn(draw1, '탐색 경로', () => startPick({ order: [] })).title = '분리수거 대상을 찾으며 돌 셀을 지도에서 차례로 클릭 (되풀이 가능: 1,2,3,2,1) → [완료]';
+  btn(draw1, '탐색 경로', () => startPick({ order: routeCells() })).title = '분리수거 대상을 찾으며 돌 셀을 지도에서 차례로 클릭 (되풀이 가능: 1,2,3,2,1) → [완료]. 있던 경로에 이어 찍는다';
+  btn(draw1, '하나 빼기', () => undoOrder()).title = '탐색 경로를 찍는 중: 마지막 셀 하나를 뺀다 (지도에서 오른쪽 클릭도 같다)';
+  btn(draw1, '처음부터', () => { if (picking?.order) { picking.order = []; setLevel(status, '탐색 경로: 비움 — 처음 셀부터 클릭', 'warn'); draw(); } else startPick({ order: [] }); }).title = '탐색 경로를 비우고 처음부터 찍는다';
   btn(draw1, '완료', () => finishOrder());
   section(tools, '이동 시험 (Nav2)');
   const move = group(tools);
@@ -351,6 +353,7 @@ export function init(host) {
   let drag = null;
   let moved = false;  // 사용자가 끌거나 확대했으면 크기가 바뀌어도 맞추지 않는다
   canvas.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;  // 왼쪽만 (오른쪽 클릭 = 탐색 경로 하나 빼기)
     canvas.setPointerCapture(event.pointerId);
     drag = { x: event.offsetX, y: event.offsetY, moved: false };
   });
@@ -393,6 +396,11 @@ export function init(host) {
     }
     draw();
   });
+  canvas.addEventListener('contextmenu', (event) => {  // 오른쪽 클릭: 탐색 경로 찍는 중이면 마지막 하나 빼기
+    if (!picking?.order) return;
+    event.preventDefault();
+    undoOrder();
+  });
   canvas.addEventListener('wheel', (event) => {
     event.preventDefault();
     moved = true;
@@ -409,7 +417,7 @@ export function init(host) {
   function startPick(what) {
     picking = { ...what, first: null };
     canvas.style.cursor = 'crosshair';
-    setLevel(status, what.order ? '탐색 경로: 돌 셀을 차례로 클릭 (되풀이 가능) → [완료]' : what.preview ? '예상 경로: 시작 자리 클릭' : what.area ? `${what.area.label}: 첫 모서리를 지도에서 클릭` : what.bin ? `${what.bin.label} 회수통: 첫 모서리를 지도에서 클릭` : `${what.pose.label}: 자리를 지도에서 클릭`, 'warn');
+    setLevel(status, what.order ? `탐색 경로: ${what.order.length ? `${what.order.join(' → ')} 에 이어 ` : ''}셀을 차례로 클릭 (되풀이 가능, 오른쪽 클릭 = 하나 빼기) → [완료]` : what.preview ? '예상 경로: 시작 자리 클릭' : what.area ? `${what.area.label}: 첫 모서리를 지도에서 클릭` : what.bin ? `${what.bin.label} 회수통: 첫 모서리를 지도에서 클릭` : `${what.pose.label}: 자리를 지도에서 클릭`, 'warn');
     draw();
   }
   function stopPick(message) {
@@ -453,6 +461,12 @@ export function init(host) {
   // 탐색 경로 = 구역 search_route (kind route · shape path): properties.cells = "cell_1,cell_2,…" (되풀이 가능), polygon = 그 셀 가운데들 (표시용)
   const routeZone = () => zones.find((z) => z.name === SEARCH_ROUTE);
   const routeCells = () => (picking?.order ? picking.order : (routeZone()?.properties?.cells || '').split(',').filter(Boolean));
+  function undoOrder() {
+    if (!picking?.order) { setLevel(status, '[탐색 경로]를 먼저 누른다 (있던 경로에 이어 찍기)', 'warn'); return; }
+    picking.order.pop();
+    setLevel(status, `탐색 경로: ${picking.order.join(' → ') || '(비었다)'} — 더 찍거나 [완료]`, 'warn');
+    draw();
+  }
   async function finishOrder() {
     if (!picking?.order) { setLevel(status, '[탐색 경로]를 먼저 누른다', 'warn'); return; }
     const order = picking.order;
