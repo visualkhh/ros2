@@ -355,7 +355,12 @@ void ObjectDetector::update_marks(const detector::Frame& frame, bool pi, std::ve
     off.push_back(detector::mark_name(marks_[k]));
     marks_.erase(marks_.begin() + static_cast<std::ptrdiff_t>(k));
   }
+  // 실기 검출은 영상마다 깜빡인다 (0.2~0.3 s 간격) — 영상 두 장 연달아 놓쳤다고 지우면 마커가 지워졌다 생겼다를 되풀이했다 (9 분에 450 번)
+  const double stamp = frame.color.header.stamp;
+  const bool count_miss = stamp - miss_counted_at_ >= 0.7;
+  if (count_miss) miss_counted_at_ = stamp;
   auto changes = detector::merge_marks(marks_, next_mark_id_, keep, [&](const detector::Mark& m) {
+    if (!count_miss) return false;
     // 보여야 할 자리: 화면 안 (가장자리 6 % 빼고) · 카메라에서 0.3 ~ 1.2 m (박스는 커서 2.0 m, 멀리 Pi 로 안 보인 물품은 놓친 게 아니다 0.8 m)
     const auto p = srf::tfmath::apply(base_from_map, srf::msgs::Point{m.at.x, m.at.y, m.at.z});
     const double distance = std::hypot(p.x - camera.x, p.y - camera.y);

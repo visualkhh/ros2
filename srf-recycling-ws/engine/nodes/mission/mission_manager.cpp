@@ -1490,7 +1490,8 @@ bool MissionManager::lock_on(Handle& handle, int generation, const Target& t, sr
       if (o.category != t.category) continue;
       if (!best || std::hypot(o.base.x - expected.x, o.base.y - expected.y) < std::hypot(best->base.x - expected.x, best->base.y - expected.y)) best = &o;
     }
-    const bool eye = best && std::hypot(best->base.x - expected.x, best->base.y - expected.y) <= 0.10;
+    // 0.15 m: Pi 손목 카메라는 깊이가 없어 바닥 투영 자리가 10 cm 넘게 틀린다 (0.10 이면 눈앞에 보여도 놓침이 됐다)
+    const bool eye = best && std::hypot(best->base.x - expected.x, best->base.y - expected.y) <= 0.15;
     if (!eye) {
       std::string list;  // 진단: 이번 영상에 보인 것과 기억한 자리 차이
       for (const auto& o : objects)
@@ -1524,7 +1525,8 @@ bool MissionManager::lock_on(Handle& handle, int generation, const Target& t, sr
       tilt_seen = q[3];
     } else {  // 손목 카메라에 안 잡힌다 (Pi · 마커로 대략 자리만 안다): 그쪽을 위아래로 훑어 면밀히 본다
       static constexpr std::array<double, 5> sweep{0.0, -0.3, 0.3, -0.5, 0.5};
-      q[3] = std::clamp(tilt_seen + sweep[static_cast<std::size_t>(lost) % sweep.size()], 0.5, 1.7);
+      // 한두 장 깜빡 놓친 것은 고개를 그대로 둔다 (실기 검출은 깜빡인다 — 바로 훑으면 물체가 화면 밖으로 나갔다)
+      q[3] = std::clamp(tilt_seen + (lost < 3 ? 0.0 : sweep[static_cast<std::size_t>(lost) % sweep.size()]), 0.5, 1.7);
     }
     command_head();
     const double bearing = std::atan2(where.y, where.x), gap = where.x - kPickX;
@@ -1533,15 +1535,17 @@ bool MissionManager::lock_on(Handle& handle, int generation, const Target& t, sr
       sim_sleep(0.6);  // mission 입력이 mux 에서 풀리게 (timeout 0.5) — 다음 팔 동작은 MoveIt
       return true;
     }
-    double wz = std::abs(where.y) >= 0.015 ? std::clamp(2.0 * bearing, -1.2, 1.2) : 0.0;
+    double wz = std::abs(where.y) >= 0.015 ? std::clamp(2.0 * bearing, -0.6, 0.6) : 0.0;
     if (std::abs(bearing) > 0.45) {  // 옆·뒤: 고개만으로는 손목 카메라가 못 본다 (v1) — 몸을 먼저 그쪽으로 크게 돌린다 (서지 않고 이어서)
-      run_vx = 0.0, run_wz = std::clamp(2.0 * bearing, -1.6, 1.6);
+      // 0.6 rad/s: 실기 검출은 0.2~0.3 s 에 한 번 — 1.6 으로 돌면 영상 사이에 40° 넘게 돌아 물체를 지나쳐 맴돌았다
+      run_vx = 0.0, run_wz = std::clamp(2.0 * bearing, -0.6, 0.6);
       if (turn_room() < 0.25) run_wz = 0.0, run_vx = -0.03;
       base(run_vx, run_wz);
       continue;
     }
     logger().info("MissionManager: [lock] %s %s (%.3f, %.3f) 고개 %.2f,%.2f", t.name.c_str(), eye ? "눈" : "마커", where.x, where.y, q[0], q[3]);
     double vx = std::abs(bearing) < 0.25 && std::abs(gap) >= 0.015 ? std::clamp(0.5 * gap, -0.04, 0.10) : 0.0;
+    if (!eye && gap < 0.12) vx = std::min(vx, 0.0);  // 마커만으로는 더 붙지 않는다 — 눈으로 보고 붙는다 (마커가 틀려 물체 앞을 지나쳐 섰다)
     if (vx != 0.0 && std::abs(vx) < 0.015) vx = vx > 0.0 ? 0.015 : -0.015;
     if (wz != 0.0 && turn_room() < 0.25) wz = 0.0, vx = -0.03;  // 옆·뒤가 붙었다 — 돌면 몸 모서리가 닿는다: 먼저 물러난다
     if (eye && gap > 0.08 && std::abs(where.y) < 0.05) {  // 멀다: 서지 않고 이어 간다 (다음 영상까지 이 속도)

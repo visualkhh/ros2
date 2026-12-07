@@ -94,7 +94,8 @@ class ObjectDetector final : public srf::Node {
   srf::msgs::MapMarkers markers_;  // 회수통 구역 (mutex_)
   std::mutex marks_mutex_;
   std::vector<detector::Mark> marks_;  // map_marker 에 올린 것과 같다 (두 카메라 스레드가 함께 고친다)
-  int next_mark_id_ = 0;  // set_watch 를 viz·mission 이 함께 부를 수 있다
+  int next_mark_id_ = 0;
+  double miss_counted_at_ = -1e9;  // 놓침을 마지막으로 센 영상 시각 — 놓침은 0.7 s 에 한 번만 센다 (영상 두 장이 아니라 두 번 봐서)  // set_watch 를 viz·mission 이 함께 부를 수 있다
 };
 
 }  // namespace srf_recycling_ws
