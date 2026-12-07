@@ -41,7 +41,7 @@ class Recycler final : public srf::Node {
   struct Options {
     std::string detect_url = "http://127.0.0.1:8768/detect";
     double detect_timeout = 5.0;
-    std::string vla_url = "http://127.0.0.1:8765/act";  // VLA 서버: 집기 직전 그리퍼 자리 제안 (노드가 검증해 쓰거나 버린다)
+    std::string vla_url;  // VLA 서버: 집기 직전 그리퍼 자리 제안 (노드가 검증해 쓰거나 버린다). 비면 끔 (기본)
     std::string color_topic = "camera/color/image_raw";
     std::string depth_topic = "camera/depth/image_rect_raw";
     std::string camera_frame = "camera_color_optical_frame";
