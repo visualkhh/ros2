@@ -23,7 +23,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/detect/object_detector.cpp
   engine/nodes/detect/perception.cpp
   engine/nodes/nav/nav_cell_planner.cpp
-  engine/nodes/scan_object_filter/scan_object_filter.cpp
+  engine/nodes/detect/scan_object_filter.cpp
   engine/controls/opencr/opencr_control.cpp
   engine/hardwares/lds03/lds03_device.cpp
   engine/sensors/lds03/lds03_sensor.cpp
@@ -280,7 +280,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/detect/object_detector.cpp
     engine/nodes/detect/perception.cpp
     engine/nodes/nav/nav_cell_planner.cpp
-    engine/nodes/scan_object_filter/scan_object_filter.cpp
+    engine/nodes/detect/scan_object_filter.cpp
     engine/controls/opencr/opencr_control.cpp
     engine/sensors/lds03/lds03_sensor.cpp
     engine/sensors/opencr/opencr_imu.cpp
