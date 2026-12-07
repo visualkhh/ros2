@@ -34,7 +34,7 @@ const AREAS = {
   gate: { kind: 'gate', label: '게이트', stroke: 'rgba(255, 209, 102, 0.95)', fill: 'rgba(255, 209, 102, 0.35)' },
 };
 const TARGET = { label: '셀 이동 목표' };
-const SEARCH_ROUTE = 'search_route';  // 탐색 경로 구역 이름  // 목표 찍기 (저장하지 않는다)
+// 목표 찍기 (저장하지 않는다)
 const yawOf = (q) => Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
 const deg = (rad) => ((rad * 180) / Math.PI).toFixed(0);
 
@@ -88,17 +88,16 @@ export function init(host) {
   const draw1 = group(tools);
   btn(draw1, '+ 셀', () => startPick({ area: AREAS.cell })).title = '네모 칸: 두 모서리 클릭';
   btn(draw1, '+ 게이트', () => startPick({ area: AREAS.gate })).title = '선: 한 셀 안 한 점 → 옆 셀 안 한 점 클릭 — 셀 사이를 지날 때 이 두 점을 지난다 (방향은 상관없다)';
-  btn(draw1, '탐색 경로', () => startPick({ order: routeCells() })).title = '분리수거 대상을 찾으며 돌 셀을 지도에서 차례로 클릭 (되풀이 가능: 1,2,3,2,1) → [완료]. 있던 경로에 이어 찍는다';
-  btn(draw1, '하나 빼기', () => undoOrder()).title = '탐색 경로를 찍는 중: 마지막 셀 하나를 뺀다 (지도에서 오른쪽 클릭도 같다)';
-  btn(draw1, '처음부터', () => { if (picking?.order) { picking.order = []; setLevel(status, '탐색 경로: 비움 — 처음 셀부터 클릭', 'warn'); draw(); } else startPick({ order: [] }); }).title = '탐색 경로를 비우고 처음부터 찍는다';
-  btn(draw1, '완료', () => finishOrder());
+  section(tools, '탐색 경로 (분리수거 대상을 찾으며 도는 자리)');
+  const searchBar = group(tools);
+  btn(searchBar, '+ 탐색 점', () => startPick({ search: true })).title = '자리 클릭 → 바라볼 쪽 클릭. 이어서 계속 찍는다 ([취소]로 끝). 번호 순서대로 돈다';
+  btn(searchBar, '마지막 빼기', () => { const last = searchPoints().at(-1); if (last) void removeNames([last.name], last.name); });
+  btn(searchBar, '모두 지우기', () => { const all = searchPoints().map((m) => m.name); if (all.length) void removeNames(all, '탐색 경로'); });
+  btn(searchBar, '탐색 경로 보기', () => goOrder(true)).title = '탐색 점을 차례로: 셀·게이트 웨이포인트와 bt_navigator 예상 경로 (1번에서 시작, 로봇은 안 움직인다)';
+  btn(searchBar, '탐색 경로로 가기', () => goOrder(false), 'primary').title = '지금 로봇 자리에서 탐색 점을 차례로 (검출은 안 켠다 — 미션은 분리수거 탭)';
   section(tools, '이동 시험 (Nav2)');
-  const move = group(tools);
-  btn(move, '탐색 경로 보기', () => goOrder(true)).title = '탐색 경로대로 셀·게이트 길과 Nav2 예상 경로를 본다 (첫 셀에서 시작, 로봇은 안 움직인다)';
-  btn(move, '탐색 경로로 가기', () => goOrder(false), 'primary');
-  btn(move, '멈춤', () => { host.cancelNavigation(); void host.rpc('nav_cell/cancel', {}).catch(() => {}); setLevel(status, 'Nav2 멈춤'); }, 'danger');
   const cellMove = group(tools);
-  cellMove.style.marginTop = '6px';
+  btn(cellMove, '멈춤', () => { host.cancelNavigation(); void host.rpc('nav_cell/cancel', {}).catch(() => {}); setLevel(status, 'Nav2 멈춤'); }, 'danger');
   btn(cellMove, '목표 찍기', () => startPick({ pose: TARGET })).title = '지도에서 갈 자리 클릭 → 바라볼 쪽 클릭 → nav_cell_planner 가 셀·게이트로 길을 계산 (점선)';
   btn(cellMove, '셀 경로로 가기', () => goCells(), 'primary').title = '찍은 목표로: 게이트 가운데들 + 목표를 navigate_through_poses 로';
   btn(cellMove, '예상 경로', () => startPick({ preview: true })).title = '지도에서 시작 클릭 → 끝 클릭: nav_cell_planner 가 셀·게이트 길 (분홍 점선) 과 Nav2 예상 경로 (초록) 를 낸다 (로봇은 안 움직인다)';
@@ -273,29 +272,18 @@ export function init(host) {
       ctx.fillText(`tag=${zone.properties?.tag} ${zone.properties?.category}${bin ? ` (${bin.label})` : ''}`, a.x + 4, a.y + 32);
     }
     // Nav2 경로 ([경로]·[가기] 뒤 plan 토픽)
-    {  // 탐색 경로 (찍는 중이면 그 목록): 셀 가운데를 잇고 방문 번호
-      const centers = routeCells().map((name) => cells().find((z) => z.name === name)?.pose.position).filter(Boolean);
-      if (centers.length) {
-        ctx.strokeStyle = 'rgba(195, 139, 255, 0.9)';
+    {  // 탐색 경로: 탐색 점을 번호 순으로 잇고, 점마다 번호 · 바라볼 쪽
+      const points = searchPoints();
+      if (points.length > 1) {
+        ctx.strokeStyle = 'rgba(195, 139, 255, 0.7)';
         ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
         ctx.beginPath();
-        centers.forEach((p, i) => { const s = toScreen(p.x, p.y); if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y); });
+        points.forEach((m, i) => { const s = toScreen(m.pose.position.x, m.pose.position.y); if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y); });
         ctx.stroke();
-        const seen = new Map();
-        centers.forEach((p, i) => {
-          const s = toScreen(p.x, p.y);
-          const k = `${p.x},${p.y}`;
-          const n = seen.get(k) || 0;  // 같은 셀을 여러 번: 번호를 옆으로 늘어놓는다
-          seen.set(k, n + 1);
-          ctx.fillStyle = '#c38bff';
-          ctx.beginPath(); ctx.arc(s.x + n * 18, s.y, 8, 0, Math.PI * 2); ctx.fill();
-          ctx.fillStyle = '#10151d';
-          ctx.font = 'bold 11px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(String(i + 1), s.x + n * 18, s.y + 4);
-          ctx.textAlign = 'start';
-        });
+        ctx.setLineDash([]);
       }
+      points.forEach((m, i) => arrow(m.pose.position, yawOf(m.pose.orientation), '#c38bff', String(i + 1)));
     }
     if (previewResult) {  // 예상 경로: bt_navigator 가 낸 진짜 경로 (초록) + 보낸 웨이포인트 (분홍 화살표) + 막힌 구간 (빨강 점선)
       const r = previewResult;
@@ -392,16 +380,16 @@ export function init(host) {
     drag = null;
     if (!click || !picking) return;
     const world = toWorld(event.offsetX, event.offsetY);
-    if (picking.order) {
-      const cell = cellAt(world);
-      if (cell && picking.order[picking.order.length - 1] !== cell.name) picking.order.push(cell.name);  // 같은 셀 연달아는 한 번
-      setLevel(status, cell ? `탐색 경로: ${picking.order.join(' → ')} — 더 찍거나 [완료]` : '셀 안을 클릭', 'warn');
+    if (picking.search && picking.first) {  // 탐색 점: 자리 → 바라볼 쪽, 저장하고 다음 점을 이어 찍는다
+      void saveSearch(picking.first, Math.atan2(world.y - picking.first.y, world.x - picking.first.x));
+      picking.first = null;
+      setLevel(status, '탐색 점: 다음 자리 클릭 (끝내려면 [취소])', 'warn');
       draw();
       return;
     }
     if (!picking.first) {
       picking.first = world;
-      setLevel(status, picking.preview ? '예상 경로: 끝 자리 클릭' : picking.area ? (picking.area === AREAS.gate ? '게이트: 옆 셀 안 끝 점 클릭' : `${picking.area.label}: 반대쪽 모서리 클릭`) : picking.bin ? `${picking.bin.label} 회수통: 반대쪽 모서리 클릭` : `${picking.pose.label}: 바라볼 쪽 클릭`, 'warn');
+      setLevel(status, picking.search ? '탐색 점: 바라볼 쪽 클릭' : picking.preview ? '예상 경로: 끝 자리 클릭' : picking.area ? (picking.area === AREAS.gate ? '게이트: 옆 셀 안 끝 점 클릭' : `${picking.area.label}: 반대쪽 모서리 클릭`) : picking.bin ? `${picking.bin.label} 회수통: 반대쪽 모서리 클릭` : `${picking.pose.label}: 바라볼 쪽 클릭`, 'warn');
     } else {
       if (picking.area) void saveArea(picking.area, picking.first, world);
       else if (picking.bin) void saveZone(picking.bin, picking.first, world);
@@ -411,11 +399,6 @@ export function init(host) {
       stopPick();
     }
     draw();
-  });
-  canvas.addEventListener('contextmenu', (event) => {  // 오른쪽 클릭: 탐색 경로 찍는 중이면 마지막 하나 빼기
-    if (!picking?.order) return;
-    event.preventDefault();
-    undoOrder();
   });
   canvas.addEventListener('wheel', (event) => {
     event.preventDefault();
@@ -433,7 +416,7 @@ export function init(host) {
   function startPick(what) {
     picking = { ...what, first: null };
     canvas.style.cursor = 'crosshair';
-    setLevel(status, what.order ? `탐색 경로: ${what.order.length ? `${what.order.join(' → ')} 에 이어 ` : ''}셀을 차례로 클릭 (되풀이 가능, 오른쪽 클릭 = 하나 빼기) → [완료]` : what.preview ? '예상 경로: 시작 자리 클릭' : what.area ? (what.area === AREAS.gate ? '게이트: 한 셀 안 첫 점 클릭' : `${what.area.label}: 첫 모서리를 지도에서 클릭`) : what.bin ? `${what.bin.label} 회수통: 첫 모서리를 지도에서 클릭` : `${what.pose.label}: 자리를 지도에서 클릭`, 'warn');
+    setLevel(status, what.search ? `탐색 점 ${searchPoints().length + 1}번: 자리 클릭` : what.preview ? '예상 경로: 시작 자리 클릭' : what.area ? (what.area === AREAS.gate ? '게이트: 한 셀 안 첫 점 클릭' : `${what.area.label}: 첫 모서리를 지도에서 클릭`) : what.bin ? `${what.bin.label} 회수통: 첫 모서리를 지도에서 클릭` : `${what.pose.label}: 자리를 지도에서 클릭`, 'warn');
     draw();
   }
   function stopPick(message) {
@@ -477,38 +460,30 @@ export function init(host) {
     reply(await host.rpc('markers/upsert', { zones: [zone] }).catch((error) => ({ ok: false, error })), `${zone.name} 지정 — [지도에 저장]을 눌러야 남는다`);
   }
   const cells = () => zones.filter((z) => z.kind === 'cell' && z.shape === 'box');
-  const cellAt = (p) => cells().find((z) => Math.abs(p.x - z.pose.position.x) <= z.size.x / 2 && Math.abs(p.y - z.pose.position.y) <= z.size.y / 2);
-  // 탐색 경로 = 구역 search_route (kind route · shape path): properties.cells = "cell_1,cell_2,…" (되풀이 가능), polygon = 그 셀 가운데들 (표시용)
-  const routeZone = () => zones.find((z) => z.name === SEARCH_ROUTE);
-  const routeCells = () => (picking?.order ? picking.order : (routeZone()?.properties?.cells || '').split(',').filter(Boolean));
-  function undoOrder() {
-    if (!picking?.order) { setLevel(status, '[탐색 경로]를 먼저 누른다 (있던 경로에 이어 찍기)', 'warn'); return; }
-    picking.order.pop();
-    setLevel(status, `탐색 경로: ${picking.order.join(' → ') || '(비었다)'} — 더 찍거나 [완료]`, 'warn');
-    draw();
+  // 탐색 경로 = 마커 search_1, search_2, … (kind search, 자리 + 바라볼 쪽) 번호 순 — mission 이 이 순서로 돈다
+  const searchNo = (m) => Number(m.name.slice(7));
+  const searchPoints = () => markers.filter((m) => m.kind === 'search' && /^search_\d+$/.test(m.name)).sort((a, b) => searchNo(a) - searchNo(b));
+  async function saveSearch(p, yaw) {
+    const n = Math.max(0, ...searchPoints().map(searchNo)) + 1;
+    const marker = {
+      name: `search_${n}`, kind: 'search',
+      pose: { position: { x: p.x, y: p.y, z: 0 }, orientation: { x: 0, y: 0, z: Math.sin(yaw / 2), w: Math.cos(yaw / 2) } },
+      scale: { x: 0, y: 0, z: 0 }, properties: { role: 'search' },
+    };
+    reply(await host.rpc('markers/upsert', { markers: [marker] }).catch((error) => ({ ok: false, error })), `탐색 점 ${n}번 — 다음 자리 클릭, [지도에 저장]을 눌러야 남는다`);
   }
-  async function finishOrder() {
-    if (!picking?.order) { setLevel(status, '[탐색 경로]를 먼저 누른다', 'warn'); return; }
-    const order = picking.order;
-    stopPick();
-    if (!order.length) { reply(await host.rpc('markers/remove', { names: [SEARCH_ROUTE] }).catch(() => ({ ok: false })), '탐색 경로 지움 — [지도에 저장]을 눌러야 남는다'); return; }
-    const centers = order.map((name) => cells().find((z) => z.name === name)?.pose.position).filter(Boolean);
-    const zone = { name: SEARCH_ROUTE, kind: 'route', shape: 'path', polygon: centers.map((p) => ({ x: p.x, y: p.y })), properties: { role: 'search', cells: order.join(',') } };
-    reply(await host.rpc('markers/upsert', { zones: [zone] }).catch((error) => ({ ok: false, error })), `탐색 경로 ${order.join(' → ')} — [지도에 저장]을 눌러야 남는다`);
-  }
-  // 탐색 경로: nav_cell_planner 가 셀 사이를 게이트로 이어 웨이포인트로 (보기 = 첫 셀에서 시작한 예상 경로, 가기 = 지금 로봇에서)
+  // 보기 = 1번에서 시작한 예상 경로 (nav_cell/preview), 가기 = 지금 로봇에서 (nav_cell/goto)
   async function goOrder(preview) {
-    const list = routeCells();
-    if (!list.length) { setLevel(status, '탐색 경로가 없다 — [탐색 경로]로 셀을 찍는다', 'warn'); return; }
-    const r = await host.rpc(preview ? 'nav_cell/preview' : 'nav_cell/goto', { cells: list }).catch((error) => ({ ok: false, error: error.message }));
-    if (preview && r.ok) {
-      const first = cells().find((z) => z.name === list[0]).pose.position;
-      previewResult = { ...r, start: { x: first.x, y: first.y, yaw: r.waypoints[0] ? Math.atan2(r.waypoints[0].y - first.y, r.waypoints[0].x - first.x) : 0 } };
+    const poses = searchPoints().map((m) => ({ x: m.pose.position.x, y: m.pose.position.y, yaw: yawOf(m.pose.orientation) }));
+    if (!poses.length) { setLevel(status, '탐색 점이 없다 — [+ 탐색 점]', 'warn'); return; }
+    const r = await host.rpc(preview ? 'nav_cell/preview' : 'nav_cell/goto', { poses }).catch((error) => ({ ok: false, error: error.message }));
+    if (preview) {
+      previewResult = r.ok ? { ...r, start: poses[0] } : null;
+      previewStatus(r, `탐색 경로 ${poses.length}곳`);
       draw();
+      return;
     }
-    const names = list.join(' → ');
-    if (preview) { previewStatus(r, `탐색 경로 ${names}`); return; }
-    setLevel(status, !r.ok ? `탐색 경로 실패: ${r.error}` : r.accepted ? `탐색 경로로 가는 중: ${names}` : 'bt_navigator 가 거부했다', r.ok && r.accepted ? 'ok' : 'bad');
+    setLevel(status, !r.ok ? `탐색 경로 실패: ${r.error}` : r.accepted ? `탐색 경로로 가는 중 (${poses.length}곳)` : 'bt_navigator 가 거부했다', r.ok && r.accepted ? 'ok' : 'bad');
   }
   // 셀 이동 (nav_cell_planner): 목표 → 지나는 셀·게이트 · 웨이포인트. 가기는 노드가 navigate_through_poses 로 보낸다
   async function planCells(target) {
@@ -577,14 +552,11 @@ export function init(host) {
       r.line2.textContent = `kind=${zone.kind}`;
     }
     if (!areas.length) areaBox.append(element('div', 'muted', '없다 — [+ 셀] · [+ 게이트]'));
-    const route = zones.find((z) => z.name === SEARCH_ROUTE);
-    if (route) {  // 탐색 경로 (셀 목록, 되풀이 가능)
-      const list = (route.properties?.cells || '').split(',').filter(Boolean);
-      const r = row(areaBox, null, '', null, () => removeNames([SEARCH_ROUTE], '탐색 경로'));
-      setLevel(r.name, SEARCH_ROUTE, 'ok');
-      setLevel(r.where, `셀 ${list.length}곳`, 'ok');
-      r.line2.textContent = `kind=route · role=search · ${list.join(' → ')}`;
-      r.line2.title = list.join(' → ');
+    for (const m of searchPoints()) {  // 탐색 점
+      const r = row(areaBox, null, '', null, () => removeNames([m.name], m.name));
+      setLevel(r.name, `탐색 ${searchNo(m)}`, 'ok');
+      setLevel(r.where, `(${m.pose.position.x.toFixed(2)}, ${m.pose.position.y.toFixed(2)}) · ${(yawOf(m.pose.orientation) * 180 / Math.PI).toFixed(0)}°`, 'ok');
+      r.line2.textContent = `${m.name} · kind=search`;
     }
     draw();
   };

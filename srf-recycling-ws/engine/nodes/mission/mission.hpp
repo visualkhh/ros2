@@ -21,7 +21,7 @@
 #include "srf/util/json.hpp"
 
 // 분리수거 미션 노드 (documents/strategy-2v.md). 단계마다 채운다 — 지금은 1단계:
-//   분리수거해: 탐색 경로 (구역 search_route) 1번 셀까지 셀 이동 (검출 끔) → 검출 켜고 나머지 셀을 돈다
+//   분리수거해: 탐색 경로 (마커 search_N) 1번 자리까지 셀 이동 (검출 끔) → 검출 켜고 나머지 자리를 돈다
 //               → 대상 (캔·페트·종이) 이 보이면 이동을 멈추고 끝 (집기는 다음 단계)
 //   중지하고 처음위치로: 하던 것을 멈추고 robot_home 으로 셀 이동
 //   action  recycle (goal·feedback·result = String): viz 분리수거 탭의 명령 문장 "분리수거해" · "중지하고 처음위치로"
@@ -62,8 +62,8 @@ inline void register_recycle_action_codec() {
 
 // 명령 문장 → "recycle" | "home" (중지하고 처음위치로). 모르는 문장이면 nullopt
 std::optional<std::string> parse_command(const std::string& text);
-// 탐색 경로: 구역 search_route 의 properties.cells ("cell_1,cell_2,…"). 없으면 빈 목록
-std::vector<std::string> search_route(const srf::msgs::MapMarkers& markers);
+// 탐색 경로: 마커 kind=search (search_1, search_2, … 번호 순) 의 자리·방향. 없으면 빈 목록
+std::vector<srf::msgs::Pose2D> search_route(const srf::msgs::MapMarkers& markers);
 // object_detector/seen 한 장에서 찾는 종류 (wanted) 중 보인 것 — 가장 큰 상자. 없으면 nullopt
 std::optional<std::string> seen_wanted(const srf::Json& seen, const std::set<std::string>& wanted);
 
@@ -82,9 +82,8 @@ class MissionNode final : public srf::Node {
   enum class Drive { Arrived, Found, Stopped, Failed };
 
   srf::msgs::String run(Handle& handle);
-  // 셀 이동: 지금 자리 → 셀 목록 (cells) 또는 자리 (goal). look 이면 가는 동안 wanted 가 보이면 멈춘다 (Found, found_ 에 종류)
-  Drive drive(Handle& handle, int generation, const std::vector<std::string>& cells, const std::optional<srf::msgs::Pose2D>& goal,
-              bool look, std::string& error);
+  // 셀 이동: 지금 자리 → 자리들 (goals) 을 차례로. look 이면 가는 동안 wanted 가 보이면 멈춘다 (Found, found_ 에 종류)
+  Drive drive(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look, std::string& error);
   bool alive(Handle& handle, int generation) const { return generation_.load() == generation && !handle.is_cancel_requested(); }
   void set_watch(bool on);
   void publish_status(const std::string& state, const std::string& command, const std::string& detail);

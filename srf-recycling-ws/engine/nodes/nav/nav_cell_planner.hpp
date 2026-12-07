@@ -17,7 +17,7 @@
 //   게이트는 로봇이 들어갈 문이 아니라 "여기를 지나라" 는 표시다: 목표까지 어느 셀·게이트를 지날지 정하고 (Dijkstra)
 //   게이트마다 상자의 두 끝 (들어오는 셀 쪽 → 나가는 셀 쪽) 을 웨이포인트로 찍어 bt_navigator navigate_through_poses 로 보낸다.
 //   service (String JSON → String JSON):
-//     목표 대신 "cells": ["cell_1","cell_2",...] 를 주면 그 셀들의 가운데를 차례로 (탐색 경로, 되풀이 가능)
+//     목표 대신 "poses": [{"x","y","yaw"}...] 를 주면 그 자리들을 차례로 (탐색 경로). preview 는 start 가 없으면 첫 자리에서
 //     nav_cell/plan  {"x","y","yaw"?}  → {"ok","cells":[이름...],"gates":[이름...],"waypoints":[{"x","y","yaw"}...]} | {"ok":false,"error"}
 //     nav_cell/goto  {"x","y","yaw"?}  → plan 과 같고 + bt_navigator 에 보낸다 ("accepted")
 //     nav_cell/preview {"start":{"x","y","yaw"?}, "goal":{"x","y","yaw"?}}
@@ -39,10 +39,9 @@ std::pair<srf::msgs::Point, srf::msgs::Point> gate_ends(const srf::msgs::MapZone
 //   게이트가 셀에 닿는다 = 게이트 바닥 꼭짓점이나 가운데가 그 셀 안. 못 찾으면 nullopt + error
 std::optional<CellPlan> plan_cells(const srf::msgs::MapMarkers& markers, const srf::msgs::Pose2D& start, const srf::msgs::Pose2D& goal,
                                    std::string& error);
-// 셀 이름 목록 (되풀이 가능: 1,2,3,2,1) 을 차례로: 셀 가운데마다 plan_cells 를 이어 붙인다 (탐색 경로).
-//   셀 가운데에서는 다음 셀 가운데를 본다. 없는 셀 이름이면 nullopt + error
-std::optional<CellPlan> plan_cell_route(const srf::msgs::MapMarkers& markers, const srf::msgs::Pose2D& start,
-                                        const std::vector<std::string>& cells, std::string& error);
+// 자리 목록 (탐색 경로 웨이포인트, 방향 포함) 을 차례로: 자리마다 plan_cells 를 이어 붙인다. 웨이포인트 이름은 1, 2, …
+std::optional<CellPlan> plan_route(const srf::msgs::MapMarkers& markers, const srf::msgs::Pose2D& start,
+                                   const std::vector<srf::msgs::Pose2D>& goals, std::string& error);
 
 // 플랜 웨이포인트 → bt_navigator navigate_through_poses 목표 (map 좌표)
 srf::msgs::nav2::NavigateThroughPosesGoal through_poses_goal(const CellPlan& plan, const srf::msgs::Header& header);

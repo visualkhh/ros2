@@ -4,6 +4,7 @@
 #include <cctype>
 
 #include "srf/qos.hpp"
+#include "srf/tf/math.hpp"
 #include "srf/util/json.hpp"
 
 namespace srf_recycling_ws {
@@ -19,20 +20,19 @@ std::optional<std::string> parse_command(const std::string& text) {
   return std::nullopt;
 }
 
-std::vector<std::string> search_route(const srf::msgs::MapMarkers& markers) {
-  std::vector<std::string> cells;
-  for (const auto& z : markers.zones) {
-    if (z.name != "search_route") continue;
-    const auto it = std::find_if(z.properties.begin(), z.properties.end(), [](const auto& kv) { return kv.key == "cells"; });
-    if (it == z.properties.end()) break;
-    std::string cell;
-    for (const char c : it->value + ",") {
-      if (c != ',') { cell += c; continue; }
-      if (!cell.empty()) cells.push_back(cell);
-      cell.clear();
+std::vector<srf::msgs::Pose2D> search_route(const srf::msgs::MapMarkers& markers) {
+  std::vector<std::pair<int, srf::msgs::Pose2D>> found;
+  for (const auto& m : markers.markers) {
+    if (m.kind != "search" || m.name.rfind("search_", 0) != 0) continue;
+    try {
+      found.push_back({std::stoi(m.name.substr(7)), {m.pose.position.x, m.pose.position.y, srf::tfmath::yaw_of(m.pose.orientation)}});
+    } catch (const std::exception&) {  // search_ 뒤가 번호가 아니다
     }
   }
-  return cells;
+  std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<srf::msgs::Pose2D> route;
+  for (const auto& [n, pose] : found) route.push_back(pose);
+  return route;
 }
 
 std::optional<std::string> seen_wanted(const srf::Json& seen, const std::set<std::string>& wanted) {
@@ -119,26 +119,26 @@ srf::msgs::String MissionNode::run(Handle& handle) {
     if (home == markers.markers.end()) return finish("failed", "처음 위치 (robot_home) 마커가 없다");
     publish_status("running", *command, "처음 위치로");
     const srf::msgs::Pose2D goal{home->pose.position.x, home->pose.position.y, srf::tfmath::yaw_of(home->pose.orientation)};
-    const auto d = drive(handle, generation, {}, goal, false, error);
+    const auto d = drive(handle, generation, {goal}, false, error);
     return d == Drive::Arrived ? finish("done", "처음 위치에 왔다") : ended(d, "처음 위치로");
   }
 
   // 분리수거해
   const auto route = search_route(markers);
-  if (route.empty()) return finish("failed", "탐색 경로 (search_route) 가 없다 — 미션-마커 [탐색 경로]");
+  if (route.empty()) return finish("failed", "탐색 경로가 없다 — 미션-마커 [+ 탐색 점]");
   {
     std::lock_guard<std::mutex> lock(mutex_);
     wanted_ = {"can", "pet", "paper"};  // shortcut: 넣은 것을 아직 안 센다 — 넣기 단계에서 빼 간다
   }
   set_watch(false);  // 1번 셀까지는 보지 않는다
-  publish_status("running", *command, "탐색 경로 1번 " + route.front() + " 로");
-  auto d = drive(handle, generation, {route.front()}, std::nullopt, false, error);
-  if (d != Drive::Arrived) return ended(d, route.front() + " 로");
-  const std::vector<std::string> rest(route.begin() + 1, route.end());
+  publish_status("running", *command, "탐색 경로 1번으로");
+  auto d = drive(handle, generation, {route.front()}, false, error);
+  if (d != Drive::Arrived) return ended(d, "탐색 경로 1번으로");
+  const std::vector<srf::msgs::Pose2D> rest(route.begin() + 1, route.end());
   set_watch(true);
   if (!rest.empty()) {
-    publish_status("running", *command, "탐색 중: " + route.front() + " → … → " + route.back());
-    d = drive(handle, generation, rest, std::nullopt, true, error);
+    publish_status("running", *command, "탐색 중: 1 → " + std::to_string(route.size()) + "번");
+    d = drive(handle, generation, rest, true, error);
   }
   if (d == Drive::Found) {
     std::string category;
@@ -153,8 +153,8 @@ srf::msgs::String MissionNode::run(Handle& handle) {
   return d == Drive::Arrived ? finish("done", "탐색 경로 끝 — 대상을 못 찾았다") : ended(d, "탐색");
 }
 
-MissionNode::Drive MissionNode::drive(Handle& handle, int generation, const std::vector<std::string>& cells,
-                                      const std::optional<srf::msgs::Pose2D>& goal, bool look, std::string& error) {
+MissionNode::Drive MissionNode::drive(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look,
+                                      std::string& error) {
   srf::msgs::Pose2D start;
   try {
     const auto t = tf_buffer_.lookup_transform("map", "base_link").transform;
@@ -170,7 +170,7 @@ MissionNode::Drive MissionNode::drive(Handle& handle, int generation, const std:
     found_.reset();
     candidate_.clear();
   }
-  const auto plan = goal ? plan_cells(markers, start, *goal, error) : plan_cell_route(markers, start, cells, error);
+  const auto plan = plan_route(markers, start, goals, error);
   if (!plan) return Drive::Failed;
   const auto nav = through_->send_goal(through_poses_goal(*plan, srf::msgs::Header{now(), "map"}));
   if (!nav->accepted()) {

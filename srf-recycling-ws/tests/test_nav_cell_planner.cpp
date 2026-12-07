@@ -35,7 +35,7 @@ SRF_TEST(nav_cell_route_goes_and_comes_back_through_gates) {
   const auto m = row_of_three();
   std::string error;
   // A → B → C → B → A (되풀이): 가운데마다 + 사이 게이트마다 웨이포인트
-  const auto route = plan_cell_route(m, {0.5, 0.5, 0.0}, {"A", "B", "C", "B", "A"}, error);
+  const auto route = plan_route(m, {0.5, 0.5, 0.0}, {{0.5, 0.5, 0.0}, {1.5, 0.5, 0.0}, {2.5, 0.5, 0.0}, {1.5, 0.5, 0.0}, {0.5, 0.5, 0.0}}, error);
   CHECK(route.has_value());
   CHECK_EQ(5u, route->cells.size());  // A B C B A
   CHECK_EQ(std::string("C"), route->cells[2]);
@@ -50,15 +50,15 @@ SRF_TEST(nav_cell_route_goes_and_comes_back_through_gates) {
   CHECK_NEAR(1.9, route->waypoints[4].x, 1e-9);
   CHECK_NEAR(2.1, route->waypoints[5].x, 1e-9);
   CHECK_NEAR(2.5, route->waypoints[6].x, 1e-9);
-  CHECK_EQ(std::string("C"), route->names[6]);
+  CHECK_EQ(std::string("3"), route->names[6]);  // 탐색 자리 번호
   // 돌아올 때는 반대 순서: C → g_bc(2.1, 1.9) → B → g_ab(1.1, 0.9) → A
   CHECK_NEAR(2.1, route->waypoints[7].x, 1e-9);
   CHECK_NEAR(1.9, route->waypoints[8].x, 1e-9);
   CHECK_NEAR(1.1, route->waypoints[10].x, 1e-9);
   CHECK_NEAR(0.9, route->waypoints[11].x, 1e-9);
   // 없는 셀 · 이어지지 않은 셀
-  CHECK(!plan_cell_route(m, {0.5, 0.5, 0.0}, {"A", "Z"}, error).has_value());
+  CHECK(!plan_route(m, {0.5, 0.5, 0.0}, {{5.0, 5.0, 0.0}}, error).has_value());  // 셀 밖
   auto cut = m;
   cut.zones.pop_back();  // g_bc 없앰
-  CHECK(!plan_cell_route(cut, {0.5, 0.5, 0.0}, {"A", "C"}, error).has_value());
+  CHECK(!plan_route(cut, {0.5, 0.5, 0.0}, {{2.5, 0.5, 0.0}}, error).has_value());
 }

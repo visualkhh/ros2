@@ -14,13 +14,19 @@ SRF_TEST(mission_parse_command) {
 SRF_TEST(mission_search_route_and_seen) {
   using namespace srf_recycling_ws;
   srf::msgs::MapMarkers m;
-  srf::msgs::MapZone z;
-  z.name = "search_route";
-  z.properties = {{"cells", "cell_1,cell_2,,cell_1"}};
-  m.zones.push_back(z);
-  const auto route = search_route(m);
+  for (const char* name : {"search_10", "search_2", "search_1", "robot_home"}) {
+    srf::msgs::MapMarker k;
+    k.name = name;
+    k.kind = std::string(name) == "robot_home" ? "home" : "search";
+    k.pose.position.x = std::string(name) == "search_10" ? 10.0 : std::string(name) == "search_2" ? 2.0 : 1.0;
+    k.pose.orientation.w = 1.0;
+    m.markers.push_back(k);
+  }
+  const auto route = search_route(m);  // 번호 순 (10 은 2 뒤), 다른 마커는 뺀다
   CHECK_EQ(3u, route.size());
-  CHECK_EQ(std::string("cell_1"), route[2]);
+  CHECK_NEAR(1.0, route[0].x, 1e-9);
+  CHECK_NEAR(2.0, route[1].x, 1e-9);
+  CHECK_NEAR(10.0, route[2].x, 1e-9);
   CHECK(search_route(srf::msgs::MapMarkers{}).empty());
   // 찾는 종류 중 가장 큰 상자. 박스·회수통·이미 넣은 종류는 뺀다
   const auto seen = srf::Json::parse(R"({"objects":[{"category":"box","bbox":[0,0,900,900]},{"category":"can","bbox":[0,0,100,100]},)"
