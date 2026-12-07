@@ -104,15 +104,30 @@ export function init(host) {
   btn(cellMove, '지우기', () => { previewResult = null; cellPlan = null; hiddenPlan = host.latest('plan'); draw(); }).title = '예상 경로·셀 경로·Nav2 경로 (흰 선) 그림 지우기';
   const status = css(element('div', 'muted', '항목 → 지도 클릭 (영역·셀·게이트: 두 모서리 · 자리: 자리 → 바라볼 쪽 · 셀 순서: 셀들 → 완료) → 지도에 저장'), 'margin-top:10px;line-height:1.4;');
   tools.append(status);
-  // 범례: 지도 위 색이 무엇인지
+  // 범례: 지도 위 색이 무엇인지 — 누르면 그 층을 켜고 끈다 (브라우저에 기억)
+  const LAYERS_KEY = 'mission_marker.hidden_layers';
+  const hiddenLayers = new Set(JSON.parse(localStorage.getItem(LAYERS_KEY) || '[]'));
+  const on = (layer) => !hiddenLayers.has(layer);
   const legend = css(element('div'), 'display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:8px;font-size:11px;');
-  for (const [color, label, look] of [
-    [AREAS.cell.stroke, '셀', 'box'], [AREAS.gate.stroke, '게이트', 'line'], ['rgba(92, 200, 120, 0.95)', '회수통', 'box'],
-    ['#ff8c42', '회수통 앞', 'arrow'], ['#5cc8ff', '로봇 출발점', 'arrow'], ['#c38bff', '탐색 점', 'arrow'],
-    ['rgba(80, 220, 140, 0.95)', '예상 경로 (bt_navigator)', 'line'], ['#ff7ab6', '웨이포인트', 'arrow'],
-    ['#ff5a5a', '막힌 구간', 'dash'], ['rgba(255, 255, 255, 0.85)', 'Nav2 마지막 경로', 'line'], ['#ffb02e', '찍는 중', 'dash'],
+  for (const [layer, color, label, look] of [
+    ['cell', AREAS.cell.stroke, '셀', 'box'], ['gate', AREAS.gate.stroke, '게이트', 'line'], ['bin', 'rgba(92, 200, 120, 0.95)', '회수통', 'box'],
+    ['approach', '#ff8c42', '회수통 앞', 'arrow'], ['start', '#5cc8ff', '로봇 출발점', 'arrow'], ['search', '#c38bff', '탐색 점', 'arrow'],
+    ['path', 'rgba(80, 220, 140, 0.95)', '예상 경로 (bt_navigator)', 'line'], ['waypoint', '#ff7ab6', '웨이포인트', 'arrow'],
+    ['blocked', '#ff4d4d', '막힌 구간', 'dash'], ['plan', 'rgba(255, 255, 255, 0.85)', 'Nav2 마지막 경로', 'line'], [null, '#ffb02e', '찍는 중', 'dash'],
   ]) {
     const item = css(element('span', 'muted'), 'display:inline-flex;align-items:center;gap:5px;white-space:nowrap;');
+    if (layer) {
+      css(item, 'cursor:pointer;user-select:none;');
+      item.title = '누르면 지도에서 켜기/끄기';
+      const paint = () => { item.style.opacity = on(layer) ? '1' : '0.35'; item.style.textDecoration = on(layer) ? '' : 'line-through'; };
+      item.addEventListener('click', () => {
+        if (on(layer)) hiddenLayers.add(layer); else hiddenLayers.delete(layer);
+        localStorage.setItem(LAYERS_KEY, JSON.stringify([...hiddenLayers]));
+        paint();
+        draw();
+      });
+      paint();
+    }
     const sw = css(element('span'), look === 'box' ? `width:12px;height:9px;border:2px solid ${color};`
       : look === 'dash' ? `width:16px;border-top:2px dashed ${color};`
       : look === 'arrow' ? `width:9px;height:9px;border-radius:50%;background:${color};box-shadow:7px 0 0 -3px ${color};margin-right:6px;`
@@ -249,6 +264,7 @@ export function init(host) {
       ctx.fillText('지도가 없다 — SLAM / Map 탭에서 지도를 불러온다', 16, 24);
     }
     for (const zone of zones) {
+      if (!on(zone.kind)) continue;
       if (zone.kind === 'gate' && zone.shape === 'path' && zone.polygon?.length >= 2) {  // 게이트 선: 두 점 + 선
         const [a, b] = [zone.polygon[0], zone.polygon[zone.polygon.length - 1]].map((p) => toScreen(p.x, p.y));
         ctx.strokeStyle = AREAS.gate.stroke;
@@ -274,7 +290,7 @@ export function init(host) {
       ctx.fillText(zone.name, a.x + 4, a.y + (zone.kind === 'cell' ? 14 : -4));
     }
     for (const zone of zones) {
-      if (zone.kind !== 'bin') continue;
+      if (zone.kind !== 'bin' || !on('bin')) continue;
       const p = zone.pose.position;
       const a = toScreen(p.x - zone.size.x / 2, p.y + zone.size.y / 2);
       const w = zone.size.x * cam.scale;
@@ -292,7 +308,7 @@ export function init(host) {
     }
     // Nav2 경로 ([경로]·[가기] 뒤 plan 토픽)
     {  // 탐색 경로: 탐색 점을 번호 순으로 잇고, 점마다 번호 · 바라볼 쪽
-      const points = searchPoints();
+      const points = on('search') ? searchPoints() : [];
       if (points.length > 1) {
         ctx.strokeStyle = 'rgba(195, 139, 255, 0.7)';
         ctx.lineWidth = 2;
@@ -307,14 +323,14 @@ export function init(host) {
     if (previewResult) {  // 예상 경로: bt_navigator 가 낸 진짜 경로 (초록) + 보낸 웨이포인트 (분홍 화살표) + 막힌 구간 (빨강 점선)
       const r = previewResult;
       const pts = [r.start, ...r.waypoints];
-      if (r.path?.length) {
+      if (r.path?.length && on('path')) {
         ctx.strokeStyle = 'rgba(80, 220, 140, 0.95)';
         ctx.lineWidth = 3;
         ctx.beginPath();
         r.path.forEach(([x, y], i) => { const s = toScreen(x, y); if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y); });
         ctx.stroke();
       }
-      if (r.blocked) {
+      if (r.blocked && on('blocked')) {
         const a = toScreen(pts[r.blocked.from + 1].x, pts[r.blocked.from + 1].y), b = toScreen(pts[r.blocked.to + 1].x, pts[r.blocked.to + 1].y);
         ctx.setLineDash([6, 5]);
         ctx.strokeStyle = '#ff4d4d';
@@ -325,10 +341,12 @@ export function init(host) {
         ctx.font = 'bold 12px sans-serif';
         ctx.fillText('막힘', (a.x + b.x) / 2 + 6, (a.y + b.y) / 2 - 6);
       }
-      arrow(r.start, r.start.yaw, '#50dc8c', '시작');
-      r.waypoints.forEach((p, i) => arrow(p, p.yaw, '#ff7ab6', `${i + 1} ${p.name || ''}`));
+      if (on('waypoint')) {
+        arrow(r.start, r.start.yaw, '#50dc8c', '시작');
+        r.waypoints.forEach((p, i) => arrow(p, p.yaw, '#ff7ab6', `${i + 1} ${p.name || ''}`));
+      }
     }
-    if (cellPlan) {  // nav_cell_planner 웨이포인트 (게이트 가운데들 → 목표): 로봇 자리부터 점선
+    if (cellPlan && on('waypoint')) {  // nav_cell_planner 웨이포인트 (게이트 가운데들 → 목표): 로봇 자리부터 점선
       const robot = host.robotPose?.();
       const pts = [...(robot ? [{ x: robot.x, y: robot.y }] : []), ...cellPlan.waypoints];
       ctx.setLineDash([8, 5]);
@@ -341,7 +359,7 @@ export function init(host) {
       cellPlan.waypoints.forEach((p, i) => arrow(p, p.yaw, '#ff7ab6', i + 1 === cellPlan.waypoints.length ? '목표' : String(i + 1)));
     }
     const plan = host.latest('plan');  // Nav2 planner 가 마지막으로 낸 경로 (흰색) — [지우기] 뒤 새로 올 때까지 숨김
-    if (plan?.poses?.length && plan !== hiddenPlan) {
+    if (plan?.poses?.length && plan !== hiddenPlan && on('plan')) {
       ctx.beginPath();
       plan.poses.forEach((pose, i) => {
         const s = toScreen(pose.pose.position.x, pose.pose.position.y);
@@ -353,7 +371,7 @@ export function init(host) {
     }
     for (const pose of POSES) {
       const m = pose.find(markers);
-      if (m) arrow(m.pose.position, yawOf(m.pose.orientation), pose.color, `${m.name}`);
+      if (m && on(pose.key === 'start' ? 'start' : 'approach')) arrow(m.pose.position, yawOf(m.pose.orientation), pose.color, `${m.name}`);
     }
     if (picking?.first) {
       const s = toScreen(picking.first.x, picking.first.y);
