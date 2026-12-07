@@ -46,7 +46,7 @@
 #include "hardwares/opencr/opencr_device.hpp"
 #include "nodes/robot_status/robot_status.hpp"
 #include "nodes/mission/mission.hpp"
-#include "nodes/object_detector/object_detector.hpp"
+#include "nodes/detect/object_detector.hpp"
 #include "nodes/nav/nav_cell_planner.hpp"
 #include "srf/nodes/resource_monitor.hpp"
 #include "sensors/lds03/lds03_sensor.hpp"

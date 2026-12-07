@@ -20,8 +20,8 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/engine.cpp
   engine/nodes/robot_status/robot_status.cpp
   engine/nodes/mission/mission.cpp
-  engine/nodes/object_detector/object_detector.cpp
-  engine/nodes/object_detector/perception.cpp
+  engine/nodes/detect/object_detector.cpp
+  engine/nodes/detect/perception.cpp
   engine/nodes/nav/nav_cell_planner.cpp
   engine/nodes/scan_object_filter/scan_object_filter.cpp
   engine/controls/opencr/opencr_control.cpp
@@ -277,8 +277,8 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/engine.cpp
     engine/nodes/robot_status/robot_status.cpp
     engine/nodes/mission/mission.cpp
-    engine/nodes/object_detector/object_detector.cpp
-    engine/nodes/object_detector/perception.cpp
+    engine/nodes/detect/object_detector.cpp
+    engine/nodes/detect/perception.cpp
     engine/nodes/nav/nav_cell_planner.cpp
     engine/nodes/scan_object_filter/scan_object_filter.cpp
     engine/controls/opencr/opencr_control.cpp
@@ -359,7 +359,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_nav_cell_planner.cpp
     engine/nodes/nav/nav_cell_planner.cpp
     engine/nodes/mission/mission.cpp
-    engine/nodes/object_detector/perception.cpp
+    engine/nodes/detect/perception.cpp
     engine/hardwares/picamera/pi_camera.cpp
     engine/nodes/scan_object_filter/scan_object_filter.cpp
     engine/ml/onnx_policy.cpp

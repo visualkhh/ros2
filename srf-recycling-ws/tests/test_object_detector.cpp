@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "nodes/object_detector/perception.hpp"
+#include "nodes/detect/perception.hpp"
 #include "srf/tf/math.hpp"
 #include "test_framework.hpp"
 
