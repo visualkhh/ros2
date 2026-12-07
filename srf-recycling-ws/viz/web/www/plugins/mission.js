@@ -98,6 +98,8 @@ export function init(host) {
   cellMove.style.marginTop = '6px';
   btn(cellMove, '목표 찍기', () => startPick({ pose: TARGET })).title = '지도에서 갈 자리 클릭 → 바라볼 쪽 클릭 → nav_cell_planner 가 셀·게이트로 길을 계산 (점선)';
   btn(cellMove, '셀 경로로 가기', () => goCells(), 'primary').title = '찍은 목표로: 게이트 가운데들 + 목표를 navigate_through_poses 로';
+  btn(cellMove, '예상 경로', () => startPick({ preview: true })).title = '지도에서 시작 클릭 → 끝 클릭: nav_cell_planner 가 셀·게이트 길 (분홍 점선) 과 Nav2 예상 경로 (초록) 를 낸다 (로봇은 안 움직인다)';
+  btn(cellMove, '지우기', () => { previewResult = null; cellPlan = null; draw(); }).title = '예상 경로·셀 경로 그림 지우기';
   const status = css(element('div', 'muted', '항목 → 지도 클릭 (영역·셀·게이트: 두 모서리 · 자리: 자리 → 바라볼 쪽 · 셀 순서: 셀들 → 완료) → 지도에 저장'), 'margin-top:10px;line-height:1.4;');
   tools.append(status);
 
@@ -155,7 +157,8 @@ export function init(host) {
   let markers = [];
   let picking = null;
   let cellTarget = null;  // 찍은 셀 이동 목표 {x, y, yaw}
-  let cellPlan = null;    // nav_cell/plan 답 {cells, gates, waypoints}  // { bin | pose, first }
+  let cellPlan = null;    // nav_cell/plan 답 {cells, gates, waypoints}
+  let previewResult = null;  // nav_cell/preview 답 {start, cells, gates, waypoints, path}  // { bin | pose, first }
   let hover = null;
   let image = null;
   let imageOf = null;
@@ -257,6 +260,25 @@ export function init(host) {
       ctx.fillText(`tag=${zone.properties?.tag} ${zone.properties?.category}${bin ? ` (${bin.label})` : ''}`, a.x + 4, a.y + 32);
     }
     // Nav2 경로 ([경로]·[가기] 뒤 plan 토픽)
+    if (previewResult) {  // 예상 경로: Nav2 경로 (초록) + 셀 웨이포인트 (분홍 점선) + 시작
+      const r = previewResult;
+      if (r.path?.length) {
+        ctx.strokeStyle = 'rgba(80, 220, 140, 0.95)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        r.path.forEach(([x, y], i) => { const s = toScreen(x, y); if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y); });
+        ctx.stroke();
+      }
+      ctx.setLineDash([8, 5]);
+      ctx.strokeStyle = '#ff7ab6';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      [r.start, ...r.waypoints].forEach((p, i) => { const s = toScreen(p.x, p.y); if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y); });
+      ctx.stroke();
+      ctx.setLineDash([]);
+      arrow(r.start, r.start.yaw, '#50dc8c', '시작');
+      r.waypoints.forEach((p, i) => arrow(p, p.yaw, '#ff7ab6', i + 1 === r.waypoints.length ? '끝' : r.gates[i] || String(i + 1)));
+    }
     if (cellPlan) {  // nav_cell_planner 웨이포인트 (게이트 가운데들 → 목표): 로봇 자리부터 점선
       const robot = host.robotPose?.();
       const pts = [...(robot ? [{ x: robot.x, y: robot.y }] : []), ...cellPlan.waypoints];
@@ -286,7 +308,7 @@ export function init(host) {
     }
     if (picking?.first) {
       const s = toScreen(picking.first.x, picking.first.y);
-      if (picking.pose && hover) {
+      if ((picking.pose || picking.preview) && hover) {
         arrow(picking.first, Math.atan2(hover.y - picking.first.y, hover.x - picking.first.x), '#ffb02e', '');
       } else {
         ctx.fillStyle = '#ffb02e';
@@ -336,10 +358,11 @@ export function init(host) {
     }
     if (!picking.first) {
       picking.first = world;
-      setLevel(status, picking.area ? `${picking.area.label}: 반대쪽 모서리 클릭` : picking.bin ? `${picking.bin.label} 회수통: 반대쪽 모서리 클릭` : `${picking.pose.label}: 바라볼 쪽 클릭`, 'warn');
+      setLevel(status, picking.preview ? '예상 경로: 끝 자리 클릭' : picking.area ? `${picking.area.label}: 반대쪽 모서리 클릭` : picking.bin ? `${picking.bin.label} 회수통: 반대쪽 모서리 클릭` : `${picking.pose.label}: 바라볼 쪽 클릭`, 'warn');
     } else {
       if (picking.area) void saveArea(picking.area, picking.first, world);
       else if (picking.bin) void saveZone(picking.bin, picking.first, world);
+      else if (picking.preview) void previewCells(picking.first, world);
       else if (picking.pose === TARGET) void planCells({ x: picking.first.x, y: picking.first.y, yaw: Math.atan2(world.y - picking.first.y, world.x - picking.first.x) });
       else void savePose(picking.pose, picking.first, Math.atan2(world.y - picking.first.y, world.x - picking.first.x));
       stopPick();
@@ -362,7 +385,7 @@ export function init(host) {
   function startPick(what) {
     picking = { ...what, first: null };
     canvas.style.cursor = 'crosshair';
-    setLevel(status, what.order ? '셀 순서: 돌 셀을 차례로 클릭 → [완료]' : what.area ? `${what.area.label}: 첫 모서리를 지도에서 클릭` : what.bin ? `${what.bin.label} 회수통: 첫 모서리를 지도에서 클릭` : `${what.pose.label}: 자리를 지도에서 클릭`, 'warn');
+    setLevel(status, what.order ? '셀 순서: 돌 셀을 차례로 클릭 → [완료]' : what.preview ? '예상 경로: 시작 자리 클릭' : what.area ? `${what.area.label}: 첫 모서리를 지도에서 클릭` : what.bin ? `${what.bin.label} 회수통: 첫 모서리를 지도에서 클릭` : `${what.pose.label}: 자리를 지도에서 클릭`, 'warn');
     draw();
   }
   function stopPick(message) {
@@ -436,6 +459,19 @@ export function init(host) {
     const r = await host.rpc('nav_cell/plan', target).catch((error) => ({ ok: false, error: error.message }));
     cellPlan = r.ok ? r : null;
     setLevel(status, r.ok ? `셀 경로: ${r.cells.join(' → ')}${r.gates.length ? ` (게이트 ${r.gates.join(', ')})` : ''} — [셀 경로로 가기]` : `셀 경로 실패: ${r.error}`, r.ok ? 'ok' : 'bad');
+    draw();
+  }
+  // 예상 경로: 시작 → 끝 (시작은 끝을 바라보고, 끝은 들어온 방향 그대로)
+  async function previewCells(a, b) {
+    const yaw = Math.atan2(b.y - a.y, b.x - a.x);
+    const start = { x: a.x, y: a.y, yaw };
+    setLevel(status, '예상 경로 계산 중…', 'warn');
+    const r = await host.rpc('nav_cell/preview', { start, goal: { x: b.x, y: b.y, yaw } }).catch((error) => ({ ok: false, error: error.message }));
+    previewResult = r.ok ? { ...r, start } : null;
+    const length = (r.path || []).reduce((sum, p, i, all) => (i ? sum + Math.hypot(p[0] - all[i - 1][0], p[1] - all[i - 1][1]) : 0), 0);
+    setLevel(status, !r.ok ? `예상 경로 실패: ${r.error}`
+      : `셀 ${r.cells.join(' → ')}${r.gates.length ? ` · 게이트 ${r.gates.join(', ')}` : ''} · ${r.path ? `Nav2 ${length.toFixed(2)} m` : `Nav2 경로 없음: ${r.path_error}`}`,
+    !r.ok ? 'bad' : r.path ? 'ok' : 'warn');
     draw();
   }
   async function goCells() {

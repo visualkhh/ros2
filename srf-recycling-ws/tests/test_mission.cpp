@@ -1,5 +1,5 @@
 // 미션 명령 문장 → 명령 (viz 분리수거 탭 버튼 문장)
-#include "nodes/recycler/mission.hpp"
+#include "nodes/mission/mission.hpp"
 #include "test_framework.hpp"
 
 SRF_TEST(mission_parse_command) {

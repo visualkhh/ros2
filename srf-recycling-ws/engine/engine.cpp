@@ -45,7 +45,7 @@
 #include "hardwares/lds03/lds_device.hpp"
 #include "hardwares/opencr/opencr_device.hpp"
 #include "nodes/robot_status/robot_status.hpp"
-#include "nodes/recycler/mission.hpp"
+#include "nodes/mission/mission.hpp"
 #include "nodes/object_detector/object_detector.hpp"
 #include "nodes/nav_cell_planner/nav_cell_planner.hpp"
 #include "srf/nodes/resource_monitor.hpp"
@@ -138,7 +138,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     detector.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
     object_detector_ = std::make_unique<ObjectDetector>(context_, std::move(detector));
   }
-  mission_ = std::make_unique<Mission>(context_);  // 분리수거 미션 (documents/strategy-2v.md)
+  mission_ = std::make_unique<MissionNode>(context_);  // 분리수거 미션 (documents/strategy-2v.md)
 
   std::vector<std::string> controller_plugins{"joint_state_broadcaster", "diff_drive_controller"};
   if (options_.enable_arm) {

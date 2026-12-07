@@ -7,7 +7,7 @@
 #include <thread>
 #include <utility>
 
-#include "nodes/recycler/recycle_codec.hpp"
+#include "nodes/mission/mission.hpp"
 #include "srf/action.hpp"
 #include "srf/app.hpp"
 #include "srf/tf/math.hpp"
@@ -170,7 +170,7 @@ void register_arm_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
           });
 }
 
-// 분리수거 탭: mission 노드 (engine/nodes/recycler/mission.hpp).
+// 분리수거 탭: mission 노드 (engine/nodes/mission/mission.hpp).
 //   recycle/start {text}  명령 문장 → action recycle 에 goal (진행·결과는 recycle/status 토픽)
 //   recycle/stop          하던 미션 중지
 using RecycleClient = srf::ActionClient<srf::msgs::String, srf::msgs::String, srf::msgs::String>;
@@ -192,7 +192,7 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
     return result;
   });
   // 셀 이동 (nav_cell_planner): {x, y, yaw?} → {ok, cells, gates, waypoints, accepted?}
-  for (const char* service : {"nav_cell/plan", "nav_cell/goto", "nav_cell/cancel"}) {
+  for (const char* service : {"nav_cell/plan", "nav_cell/goto", "nav_cell/preview", "nav_cell/cancel"}) {
     rpc.add(service, [&context, service](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
       try {
         const auto response = context.services().call<srf::msgs::String, srf::msgs::String>(service, srf::msgs::String{params.dump()});

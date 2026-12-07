@@ -106,12 +106,14 @@ std::optional<CellPlan> plan_cells(const srf::msgs::MapMarkers& markers, const s
 NavCellPlanner::NavCellPlanner(srf::Context& context) : Node(context, "nav_cell_planner") {
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   through_ = std::make_unique<ThroughClient>(context, srf::msgs::nav2::NAVIGATE_THROUGH_POSES_ACTION);
+  compute_ = std::make_unique<ComputeClient>(context, srf::msgs::nav2::COMPUTE_PATH_THROUGH_POSES_ACTION);
   markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
     std::lock_guard<std::mutex> lock(mutex_);
     markers_ = m;
   }, srf::QOS_LATCHED);
-  create_service<srf::msgs::String, srf::msgs::String>("nav_cell/plan", [this](const srf::msgs::String& r) { return handle(r, false); });
-  create_service<srf::msgs::String, srf::msgs::String>("nav_cell/goto", [this](const srf::msgs::String& r) { return handle(r, true); });
+  create_service<srf::msgs::String, srf::msgs::String>("nav_cell/plan", [this](const srf::msgs::String& r) { return handle(r, Mode::Plan); });
+  create_service<srf::msgs::String, srf::msgs::String>("nav_cell/goto", [this](const srf::msgs::String& r) { return handle(r, Mode::Go); });
+  create_service<srf::msgs::String, srf::msgs::String>("nav_cell/preview", [this](const srf::msgs::String& r) { return handle(r, Mode::Preview); });
   create_service<srf::msgs::String, srf::msgs::String>("nav_cell/cancel", [this](const srf::msgs::String&) {
     std::lock_guard<std::mutex> lock(mutex_);
     const bool had = goal_ != nullptr;
@@ -119,10 +121,11 @@ NavCellPlanner::NavCellPlanner(srf::Context& context) : Node(context, "nav_cell_
     goal_.reset();
     return srf::msgs::String{had ? R"({"ok":true})" : R"({"ok":false,"error":"보낸 것이 없다"})"};
   });
-  logger().info("NavCellPlanner: ready (service=nav_cell/plan|goto|cancel)");
+  logger().info("NavCellPlanner: ready (service=nav_cell/plan|goto|preview|cancel)");
 }
 
-srf::msgs::String NavCellPlanner::handle(const srf::msgs::String& request, bool go) {
+srf::msgs::String NavCellPlanner::handle(const srf::msgs::String& request, Mode mode) {
+  const bool go = mode == Mode::Go;
   srf::Json out = srf::Json::object();
   const auto fail = [&](const std::string& error) {
     out["ok"] = false;
@@ -130,13 +133,27 @@ srf::msgs::String NavCellPlanner::handle(const srf::msgs::String& request, bool 
     return srf::msgs::String{out.dump()};
   };
   const auto params = srf::Json::parse(request.data);
-  if (!params || !(*params)["x"].is_number() || !(*params)["y"].is_number()) return fail("{x, y, yaw?} 가 필요하다");
-  srf::msgs::Pose2D start, goal{(*params)["x"].as_double(), (*params)["y"].as_double(), (*params)["yaw"].as_double(0.0)};
-  try {
-    const auto t = tf_buffer_.lookup_transform("map", "base_link").transform;
-    start = {t.translation.x, t.translation.y, srf::tfmath::yaw_of(t.rotation)};
-  } catch (const std::exception& e) {
-    return fail(std::string("로봇 위치 (map←base_link) 가 없다: ") + e.what());
+  const auto pose_of = [](const srf::Json& j) -> std::optional<srf::msgs::Pose2D> {
+    if (!j["x"].is_number() || !j["y"].is_number()) return std::nullopt;
+    return srf::msgs::Pose2D{j["x"].as_double(), j["y"].as_double(), j["yaw"].as_double(0.0)};
+  };
+  if (!params) return fail("JSON 이 아니다");
+  // preview 는 {start, goal}, plan·goto 는 {x, y, yaw?} (출발 = 지금 로봇)
+  const auto goal_in = mode == Mode::Preview ? pose_of((*params)["goal"]) : pose_of(*params);
+  if (!goal_in) return fail(mode == Mode::Preview ? "{start:{x,y,yaw?}, goal:{x,y,yaw?}} 가 필요하다" : "{x, y, yaw?} 가 필요하다");
+  const srf::msgs::Pose2D goal = *goal_in;
+  srf::msgs::Pose2D start;
+  if (mode == Mode::Preview) {
+    const auto s = pose_of((*params)["start"]);
+    if (!s) return fail("start {x, y, yaw?} 가 필요하다");
+    start = *s;
+  } else {
+    try {
+      const auto t = tf_buffer_.lookup_transform("map", "base_link").transform;
+      start = {t.translation.x, t.translation.y, srf::tfmath::yaw_of(t.rotation)};
+    } catch (const std::exception& e) {
+      return fail(std::string("로봇 위치 (map←base_link) 가 없다: ") + e.what());
+    }
   }
   srf::msgs::MapMarkers markers;
   {
@@ -164,6 +181,31 @@ srf::msgs::String NavCellPlanner::handle(const srf::msgs::String& request, bool 
     pose.pose.position = {w.x, w.y, 0.0};
     pose.pose.orientation = srf::tfmath::from_yaw(w.theta);
     nav.poses.push_back(pose);
+  }
+  if (mode == Mode::Preview) {  // Nav2 planner 가 셀 벽·게이트를 반영해 낼 예상 경로 (start 에서)
+    srf::msgs::nav2::ComputePathThroughPosesGoal compute;
+    compute.goals = nav.poses;
+    compute.start.header = srf::msgs::Header{now(), "map"};
+    compute.start.pose.position = {start.x, start.y, 0.0};
+    compute.start.pose.orientation = srf::tfmath::from_yaw(start.theta);
+    compute.use_start = true;
+    try {
+      const auto handle = compute_->send_goal(compute);
+      if (!handle->accepted()) throw std::runtime_error("planner 가 거부");
+      const auto done = handle->result(10.0);
+      const auto* r = std::any_cast<srf::msgs::nav2::ComputePathThroughPosesResult>(&done.result);
+      if (r == nullptr) throw std::runtime_error("planner 답이 없다 (10 s)");
+      if (r->error_code != 0) throw std::runtime_error(r->error_msg.empty() ? "경로 없음 (code " + std::to_string(r->error_code) + ")" : r->error_msg);
+      out["path"] = srf::Json::array();
+      for (const auto& p : r->path.poses) {
+        srf::Json xy = srf::Json::array();
+        xy.push(std::round(p.pose.position.x * 1000.0) / 1000.0);
+        xy.push(std::round(p.pose.position.y * 1000.0) / 1000.0);
+        out["path"].push(std::move(xy));
+      }
+    } catch (const std::exception& e) {
+      out["path_error"] = e.what();  // 셀 길은 냈지만 Nav2 경로는 못 냈다
+    }
   }
   if (go) {
     std::lock_guard<std::mutex> lock(mutex_);

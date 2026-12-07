@@ -1,6 +1,6 @@
 import { button, buttonRow, row, setLevel } from './util.js';
 
-// 분리수거 탭: mission 노드 (engine/nodes/recycler/mission.hpp, documents/strategy-2v.md)
+// 분리수거 탭: mission 노드 (engine/nodes/mission/mission.hpp, documents/strategy-2v.md)
 //   명령 5개 (모두 · 캔 · 종이 · 페트 · 처음 위치로) + 중지 + 검출 보기 (object_detector). 브라우저는 srf action 을 직접 못 부르므로 viz-web RPC (recycle/start|stop) 를 거친다.
 
 const COMMANDS = [

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cctype>
 
-#include "recycle_codec.hpp"
 #include "srf/qos.hpp"
 #include "srf/util/json.hpp"
 
@@ -27,7 +26,7 @@ std::optional<std::string> parse_command(const std::string& text) {
   return std::nullopt;
 }
 
-Mission::Mission(srf::Context& context) : Node(context, "mission") {
+MissionNode::MissionNode(srf::Context& context) : Node(context, "mission") {
   register_recycle_action_codec();
   publish_status("idle", "", "");
   server_ = std::make_unique<Server>(
@@ -45,10 +44,10 @@ Mission::Mission(srf::Context& context) : Node(context, "mission") {
     stop_.store(true);
     return srf::msgs::TriggerResponse{true, "중지"};
   });
-  logger().info("Mission: ready (action=recycle, service=recycle/stop, topic=recycle/status)");
+  logger().info("MissionNode: ready (action=recycle, service=recycle/stop, topic=recycle/status)");
 }
 
-srf::msgs::String Mission::run(srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>& handle) {
+srf::msgs::String MissionNode::run(srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>& handle) {
   const std::string text = handle.goal().data;
   const auto command = parse_command(text);
   srf::Json result = srf::Json::object();
@@ -62,7 +61,7 @@ srf::msgs::String Mission::run(srf::ServerGoalHandle<srf::msgs::String, srf::msg
   }
   running_.store(true);
   stop_.store(false);
-  logger().info("Mission: 명령 %s (\"%s\")", command->c_str(), text.c_str());
+  logger().info("MissionNode: 명령 %s (\"%s\")", command->c_str(), text.c_str());
   // shortcut: 아직 명령을 받기만 한다 — 이동·탐색·집기는 strategy-2v 단계마다 여기에 채운다
   const std::string detail = "받음: " + *command + " (동작은 아직 없다)";
   publish_status("done", *command, detail);
@@ -72,7 +71,7 @@ srf::msgs::String Mission::run(srf::ServerGoalHandle<srf::msgs::String, srf::msg
   return srf::msgs::String{result.dump()};
 }
 
-void Mission::publish_status(const std::string& state, const std::string& command, const std::string& detail) {
+void MissionNode::publish_status(const std::string& state, const std::string& command, const std::string& detail) {
   srf::Json out = srf::Json::object();
   out["state"] = state;
   out["command"] = command;

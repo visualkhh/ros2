@@ -19,6 +19,8 @@
 //   service (String JSON → String JSON):
 //     nav_cell/plan  {"x","y","yaw"?}  → {"ok","cells":[이름...],"gates":[이름...],"waypoints":[{"x","y","yaw"}...]} | {"ok":false,"error"}
 //     nav_cell/goto  {"x","y","yaw"?}  → plan 과 같고 + bt_navigator 에 보낸다 ("accepted")
+//     nav_cell/preview {"start":{"x","y","yaw"?}, "goal":{"x","y","yaw"?}}
+//                                      → plan 과 같고 + "path": [[x,y]...] Nav2 planner 가 낼 예상 경로 (로봇은 안 움직인다, 출발은 로봇이 아니라 start)
 //     nav_cell/cancel {}               → 보낸 것 취소
 namespace srf_recycling_ws {
 
@@ -40,7 +42,11 @@ class NavCellPlanner final : public srf::Node {
  private:
   using ThroughClient = srf::ActionClient<srf::msgs::nav2::NavigateThroughPosesGoal, srf::msgs::nav2::NavigateThroughPosesFeedback,
                                           srf::msgs::nav2::NavigateThroughPosesResult>;
-  srf::msgs::String handle(const srf::msgs::String& request, bool go);
+  enum class Mode { Plan, Go, Preview };
+  srf::msgs::String handle(const srf::msgs::String& request, Mode mode);
+  using ComputeClient = srf::ActionClient<srf::msgs::nav2::ComputePathThroughPosesGoal, srf::msgs::nav2::ComputePathThroughPosesFeedback,
+                                          srf::msgs::nav2::ComputePathThroughPosesResult>;
+  std::unique_ptr<ComputeClient> compute_;
 
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
