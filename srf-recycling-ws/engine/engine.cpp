@@ -23,7 +23,6 @@
 #include "srf/nodes/map/map_catalog.hpp"
 #include "srf/nodes/map/map_saver.hpp"
 #include "srf/nodes/explore/frontier_explorer.hpp"
-#include "srf/nodes/scheduler/scheduler.hpp"
 #include "srf/nodes/map/map_marker.hpp"
 #include "srf/nodes/map/map_server.hpp"
 #include "srf/nodes/moveit/move_group.hpp"
@@ -45,9 +44,8 @@
 #include "controls/opencr/opencr_control.hpp"
 #include "hardwares/lds03/lds_device.hpp"
 #include "hardwares/opencr/opencr_device.hpp"
-#include "nodes/recycler/recycler.hpp"
-#include "nodes/scan_object_filter/scan_object_filter.hpp"
 #include "nodes/robot_status/robot_status.hpp"
+#include "nodes/recycler/mission.hpp"
 #include "srf/nodes/resource_monitor.hpp"
 #include "sensors/lds03/lds03_sensor.hpp"
 #include "sensors/opencr/opencr_imu.hpp"
@@ -125,22 +123,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   if (options_.enable_resource_monitor) {
     resource_monitor_ = std::make_unique<srf::nodes::ResourceMonitor>(context_, "diagnostics", options_.resource_period);
   }
-  // 분리수거 미션: 명령 ("캔 분리수거해") → 서치 · lock on · 정렬 · pick · 회수통 · place (documents/strategy-1v.md)
-  if (options_.enable_recycler && options_.enable_moveit && options_.enable_arm) {
-    Recycler::Options recycler;
-    recycler.detect_url = options_.detect_url;
-    recycler.detect_timeout = options_.detect_timeout;
-    recycler.vla_url = options_.enable_vla ? options_.vla_url : std::string();  // 비면 recycler 가 VLA 를 건너뛴다
-    recycler.color_topic = options_.camera_color_topic;
-    recycler.depth_topic = options_.camera_depth_topic;
-    recycler.camera_frame = options_.camera_color_frame;
-    recycler.camera.color_hfov_deg = options_.camera_color_hfov_deg;
-    recycler.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
-    recycler.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
-    recycler_ = std::make_unique<Recycler>(context_, std::move(recycler));
-    // 원본 scan → (recycler 기억 = map_marker 휘발성 마커 owner=recycler 의 물체 둘레를 지움) → scan_localcostmap: Nav2 로컬 costmap 만 쓴다 (충돌 감시·recycler 는 원본)
-    scan_object_filter_ = std::make_unique<ScanObjectFilter>(context_);
-  }
+  mission_ = std::make_unique<Mission>(context_);  // 분리수거 미션 (documents/strategy-2v.md)
 
   std::vector<std::string> controller_plugins{"joint_state_broadcaster", "diff_drive_controller"};
   if (options_.enable_arm) {
@@ -302,8 +285,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"resolution", 0.05},
           {"update_frequency", 10.0},
           {"observation_sources", std::vector<std::string>{"scan"}},
-          // recycler 가 기억한 박스·물품 둘레 점을 지운 스캔 (scan_object_filter) — 물체가 없을 때의 길을 낸다. 박스는 recycler 가 원본 scan 으로 보고 민다
-          {"scan.topic", std::string(recycler_ ? "scan_localcostmap" : "scan")},
+          {"scan.topic", std::string("scan")},
           {"obstacle_max_range", 2.5},
           {"raytrace_max_range", 3.0},
           // 라이다로 본 박스·사람은 controller 가 몸 다각형(footprint)으로 피한다 — 원 반경을 키우지 않아도 된다
@@ -363,16 +345,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       context_, "explore", std::map<std::string, srf::ParamValue>{{"robot_base_frame", std::string("base_footprint")}});
   }  // enable_nav2
 
-  // 스케줄: 정해진 시각에 recycle 로 문장을 보낸다 ("캔 분리수거해" 를 매일 9시에)
-  if (recycler_) {
-    scheduler_ = std::make_unique<srf::nodes::Scheduler>(
-        context_, "scheduler",
-        std::map<std::string, srf::ParamValue>{{"directory", options_.schedule_dir},
-                                               {"default_action", std::string("recycle")}});
-  }
   std::vector<std::string> mux_topics{"teleop"};
   if (options_.enable_nav2) mux_topics.push_back("navigation");
-  if (recycler_) mux_topics.push_back("recycle");
   mux_ = std::make_unique<srf::nodes::TwistMux>(
       context_, "twist_mux",
       std::map<std::string, srf::ParamValue>{
@@ -381,9 +355,6 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"navigation.topic", std::string("cmd_vel_nav")},
           {"navigation.priority", std::int64_t{10}},
           {"navigation.timeout", 0.3},
-          {"recycle.topic", std::string("cmd_vel_recycle")},
-          {"recycle.priority", std::int64_t{50}},
-          {"recycle.timeout", 0.5},
           {"teleop.topic", std::string("cmd_vel_teleop")},
           {"teleop.priority", std::int64_t{100}},
           {"teleop.timeout", 0.5}});
@@ -407,10 +378,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"cmd_vel_out_topic", std::string("cmd_vel")},
           {"scan.topic", std::string("scan")},
           {"PolygonSlow.slowdown_ratio", 0.6},
-          {"ignore_collision_during_teleop", true},
-          // recycler 의 마지막 접근 (집기·넣기): 일부러 물체·회수통 바로 앞까지 간다 (≤0.05 m/s, recycler 가 라이다 10 cm 에서 선다).
-          // 충돌 감시는 라이다 앞쪽 폴리곤이라 목표를 장애물로 보고 세운다 → 이 토픽 명령이 오는 동안은 끈다.
-          {"ignore_topics", std::vector<std::string>{"cmd_vel_recycle"}}});
+          {"ignore_collision_during_teleop", true}});
   }
 
   sensors_ = std::make_unique<srf::sensor::SensorManager>();
@@ -513,9 +481,6 @@ void Engine::disconnect_hardware() {
 void Engine::stop() {
   if (!started_) {
     return;
-  }
-  if (recycler_) {
-    recycler_->emergency_stop();
   }
   controls_->stop();
   sensors_->stop();

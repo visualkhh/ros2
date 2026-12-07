@@ -21,7 +21,6 @@ class Ekf;
 class ResourceMonitor;  // 장비 CPU·RAM·GPU → diagnostics
 class FrontierExplorer;
 class MapCatalog;
-class Scheduler;
 class MapMarker;
 class MapSaver;
 class MapServer;
@@ -55,8 +54,7 @@ class Lds03Sensor;
 class RealSenseSensor;
 class PiCameraSensor;
 class RobotStatus;
-class Recycler;
-class ScanObjectFilter;
+class Mission;
 
 struct EngineOptions {
   std::string urdf_path;
@@ -79,8 +77,7 @@ struct EngineOptions {
   double resource_period = 1.0;
   bool enable_robot_state_publisher = true;
   bool enable_camera = true;
-  // 분리수거 미션 (recycler): 검출기 서버(tools/detect_server.py: 물체·회수통 bbox + AprilTag) + 손목 RealSense
-  bool enable_recycler = true;
+  // 검출기 서버 (tools/detect_server.py: 물체·회수통 bbox + AprilTag) — 미션 (2v) 이 쓴다
   std::string detect_url = "http://127.0.0.1:8768/detect";
   double detect_timeout = 5.0;
   bool enable_vla = false;  // VLA 집기 자리 참고 제안. 기본 끔 — 실기 --vla / --no-vla, 실기·시뮬레이터 SRF_RECYCLING_WS_VLA=1|0
@@ -98,7 +95,7 @@ struct EngineOptions {
   std::string camera_depth_topic = "camera/depth/image_rect_raw";
   std::string camera_color_frame = "camera_color_optical_frame";
   std::string camera_depth_frame = "camera_depth_optical_frame";
-  // 픽셀 → 3D (recycler). 실기 D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
+  // 픽셀 → 3D. 실기 D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
   double camera_color_hfov_deg = 69.0;
   double camera_depth_hfov_deg = 87.0;
   double camera_depth_vfov_deg = 58.0;
@@ -160,9 +157,8 @@ class Engine {
   std::unique_ptr<RealSenseSensor> camera_sensor_;
   std::unique_ptr<PiCameraSensor> pi_camera_sensor_;
   std::unique_ptr<RobotStatus> status_;
+  std::unique_ptr<Mission> mission_;  // 분리수거 미션 (viz 분리수거 탭 명령)
   std::unique_ptr<srf::nodes::ResourceMonitor> resource_monitor_;
-  std::unique_ptr<Recycler> recycler_;
-  std::unique_ptr<ScanObjectFilter> scan_object_filter_;
   std::unique_ptr<srf::sensor::SensorManager> sensors_;
   std::unique_ptr<srf::control::ControlManager> controls_;
   std::unique_ptr<srf::control::ControllerManager> controller_manager_;
@@ -185,7 +181,6 @@ class Engine {
   std::unique_ptr<srf::nodes::nav2::BehaviorServer> behavior_;
   std::unique_ptr<srf::nodes::nav2::BtNavigator> bt_navigator_;
   std::unique_ptr<srf::nodes::FrontierExplorer> explorer_;
-  std::unique_ptr<srf::nodes::Scheduler> scheduler_;
   std::unique_ptr<srf::nodes::TwistMux> mux_;
   std::unique_ptr<srf::nodes::VelocitySmoother> smoother_;
   std::unique_ptr<srf::nodes::CollisionMonitor> collision_;

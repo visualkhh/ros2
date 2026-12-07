@@ -119,7 +119,7 @@ void usage() {
                "                  [--disable NAMES] [--enable NAMES] [--vla|--no-vla] [--ros2] [--ros2-namespace NS]\n"
                "  --profile: full(기본) | data-maker(라이다·지도·Nav2·MoveIt·AI off)\n"
                "  --disable/--enable: 쉼표 목록. lidar, camera, pi_camera, slam, map, nav2,\n"
-               "                      collision, moveit, rl, recycler, arm, status,\n"
+               "                      collision, moveit, rl, arm, status,\n"
                "                      resource_monitor, robot_state_publisher\n"
                "  --vla / --no-vla: VLA 서버의 집기 자리 제안(참고)을 켠다 / 끈다. 기본 끔 (env SRF_RECYCLING_WS_VLA=1|0, 주소 SRF_RECYCLING_WS_VLA_URL)\n"
                "  --no-pi-camera: Pi CSI 카메라를 끈다 (기본은 켬: rpicam-apps 로 토픽 pi_camera/image_raw, 400x300@30 (4:3, IMX219 센서 전체 화각). 카메라·rpicam-vid 가 없으면 한 번 알리고 계속 다시 시도한다)\n"
@@ -428,7 +428,6 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
     engine_options.enable_nav2 = false;
     engine_options.enable_collision_monitor = false;
     engine_options.enable_rl = false;
-    engine_options.enable_recycler = false;
     engine_options.enable_resource_monitor = false;
     engine_options.enable_status = true;
     engine_options.enable_arm = true;
@@ -447,7 +446,6 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   set_option("nav2", engine_options.enable_nav2);
   set_option("collision", engine_options.enable_collision_monitor);
   set_option("rl", engine_options.enable_rl);
-  set_option("recycler", engine_options.enable_recycler);
   set_option("arm", engine_options.enable_arm);
   set_option("camera", engine_options.enable_camera);
   set_option("status", engine_options.enable_status);

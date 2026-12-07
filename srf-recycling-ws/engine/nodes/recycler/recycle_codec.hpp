@@ -13,7 +13,7 @@
 namespace srf_recycling_ws {
 
 // action "recycle" (goal·feedback·result 모두 String) 을 네트워크로 주고받는 코덱.
-//   srf 의 도메인 액션 코덱 등록 방식 (srf/net/rpc.hpp register_action_codec). 로봇(recycler)과 viz-web 양쪽이 부른다.
+//   srf 의 도메인 액션 코덱 등록 방식 (srf/net/rpc.hpp register_action_codec). 로봇(mission)과 viz-web 양쪽이 부른다.
 inline void register_recycle_action_codec() {
   static std::once_flag once;
   std::call_once(once, [] {

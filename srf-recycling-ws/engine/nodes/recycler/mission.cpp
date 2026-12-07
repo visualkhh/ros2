@@ -2,137 +2,82 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cmath>
-#include <utility>
 
-namespace srf_recycling_ws::recycler {
+#include "recycle_codec.hpp"
+#include "srf/qos.hpp"
+#include "srf/util/json.hpp"
 
-namespace {
+namespace srf_recycling_ws {
 
-constexpr double kPi = 3.14159265358979323846;
-
-std::string lower(std::string text) {
-  std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return text;
-}
-
-}  // namespace
-
-std::optional<std::string> category_of_command(const std::string& text) {
-  const std::string t = lower(text);
-  // 종류 낱말 → 종류. 한 문장에 두 종류가 나오면 (예: "캔이랑 종이") 미션 밖이다.
-  static const std::vector<std::pair<std::string, std::vector<std::string>>> kWords = {
-      {"can", {"캔", "can", "깡통"}},
-      {"pet", {"페트", "페티", "pet", "플라스틱"}},
-      {"paper", {"종이", "paper", "우유팩", "종이팩"}},
-  };
+std::optional<std::string> parse_command(const std::string& text) {
+  std::string t = text;
+  std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  const auto has = [&](const char* word) { return t.find(word) != std::string::npos; };
+  if ((has("처음") && (has("위치") || has("자리"))) || has("원위치") || has("복귀") || has("home")) return "home";
+  // 종류 낱말 → 종류. 한 문장에 두 종류가 나오면 모른다
   std::optional<std::string> found;
-  for (const auto& [category, words] : kWords) {
-    for (const auto& word : words) {
-      if (t.find(word) == std::string::npos) continue;
-      if (found && *found != category) return std::nullopt;
-      found = category;
-      break;
-    }
+  const auto check = [&](const char* category, std::initializer_list<const char*> words) {
+    if (std::any_of(words.begin(), words.end(), has)) found = found ? std::string("?") : std::string(category);
+  };
+  check("can", {"캔", "can", "깡통"});
+  check("pet", {"페트", "pet", "플라스틱"});
+  check("paper", {"종이", "paper", "우유팩"});
+  if (found) return *found == "?" ? std::nullopt : found;
+  if (has("분리수거") || has("모두") || has("전부") || has("all")) return "all";
+  return std::nullopt;
+}
+
+Mission::Mission(srf::Context& context) : Node(context, "mission") {
+  register_recycle_action_codec();
+  publish_status("idle", "", "");
+  server_ = std::make_unique<Server>(
+      context, "recycle", [this](srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>& handle) { return run(handle); },
+      [this](const srf::msgs::String& goal) {
+        // 한 번에 하나. 단 "처음위치로" 는 하던 미션을 멈추게 하고 받는다
+        if (parse_command(goal.data) == "home") {
+          stop_.store(true);
+          return true;
+        }
+        return !running_.load();
+      });
+  create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("recycle/stop", [this](const srf::msgs::TriggerRequest&) {
+    if (!running_.load()) return srf::msgs::TriggerResponse{false, "하던 미션이 없다"};
+    stop_.store(true);
+    return srf::msgs::TriggerResponse{true, "중지"};
+  });
+  logger().info("Mission: ready (action=recycle, service=recycle/stop, topic=recycle/status)");
+}
+
+srf::msgs::String Mission::run(srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>& handle) {
+  const std::string text = handle.goal().data;
+  const auto command = parse_command(text);
+  srf::Json result = srf::Json::object();
+  result["command"] = command.value_or("");
+  if (!command) {
+    const std::string detail = "모르는 명령: \"" + text + "\" (모두 · 캔 · 종이 · 페트 · 처음위치로)";
+    publish_status("failed", "", detail);
+    result["ok"] = false;
+    result["error"] = detail;
+    return srf::msgs::String{result.dump()};
   }
-  // 종류 없이 "분리수거해" · "모두/전부/다 분리수거해" → 세 종류 모두 (집은 물체의 종류대로 회수통에 넣는다)
-  if (!found && (t.find("분리수거") != std::string::npos || t.find("모두") != std::string::npos || t.find("전부") != std::string::npos ||
-                 t.find("all") != std::string::npos)) {
-    return std::string("all");
-  }
-  return found;
+  running_.store(true);
+  stop_.store(false);
+  logger().info("Mission: 명령 %s (\"%s\")", command->c_str(), text.c_str());
+  // shortcut: 아직 명령을 받기만 한다 — 이동·탐색·집기는 strategy-2v 단계마다 여기에 채운다
+  const std::string detail = "받음: " + *command + " (동작은 아직 없다)";
+  publish_status("done", *command, detail);
+  running_.store(false);
+  result["ok"] = true;
+  result["detail"] = detail;
+  return srf::msgs::String{result.dump()};
 }
 
-bool is_home_command(const std::string& text) {
-  const std::string t = lower(text);
-  // "처음위치로" · "처음 위치로 가" · "원위치" · "출발 자리로" · "복귀" · "home"
-  const bool first = t.find("처음") != std::string::npos && (t.find("위치") != std::string::npos || t.find("자리") != std::string::npos);
-  return first || t.find("원위치") != std::string::npos || t.find("출발 자리") != std::string::npos || t.find("출발자리") != std::string::npos ||
-         t.find("복귀") != std::string::npos || t.find("home") != std::string::npos;
+void Mission::publish_status(const std::string& state, const std::string& command, const std::string& detail) {
+  srf::Json out = srf::Json::object();
+  out["state"] = state;
+  out["command"] = command;
+  out["detail"] = detail;
+  publish<srf::msgs::String>("recycle/status", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);
 }
 
-std::string category_of_tag(int id) {
-  switch (id) {
-    case 30: return "can";
-    case 31: return "pet";
-    case 32: return "paper";
-    default: return {};
-  }
-}
-
-int tag_of_category(const std::string& category) {
-  for (int id = 30; id <= 32; ++id) {
-    if (category_of_tag(id) == category) return id;
-  }
-  return -1;
-}
-
-std::optional<Detection> largest(const std::vector<Detection>& seen, const std::string& category,
-                                 const std::function<bool(const Detection&)>& skip) {
-  std::optional<Detection> best;
-  for (const auto& d : seen) {
-    if (d.category != category || (skip && skip(d))) continue;
-    if (!best || d.area() > best->area()) best = d;
-  }
-  return best;
-}
-
-std::optional<Detection> nearest(const std::vector<Detection>& seen, const std::string& category, double cx, double cy) {
-  std::optional<Detection> best;
-  double best_distance = 1e18;
-  for (const auto& d : seen) {
-    if (d.category != category) continue;
-    const double distance = std::hypot(d.cx() - cx, d.cy() - cy);
-    if (distance < best_distance) {
-      best_distance = distance;
-      best = d;
-    }
-  }
-  return best;
-}
-
-std::optional<Detection> pick_bin(const std::vector<Detection>& seen, const std::string& category,
-                                  const std::function<bool(const Detection&)>& skip) {
-  std::optional<Detection> wanted, any;
-  for (const auto& d : seen) {
-    if (d.category != "bin" || (skip && skip(d))) continue;
-    if (d.label == category && (!wanted || d.area() > wanted->area())) wanted = d;
-    if (!any || d.area() > any->area()) any = d;
-  }
-  return wanted ? wanted : any;
-}
-
-Aim aim_correction(const Detection& target, double hfov_deg, double vfov_deg, double gain) {
-  // 0~1000 → -1~1 (화면 반 폭 기준). 오른쪽(+x) → 로봇 오른쪽 = joint1 음수, 아래(+y) → 더 숙인다 = joint4 양수
-  const double ex = (target.cx() - 500.0) / 500.0;
-  const double ey = (target.cy() - 500.0) / 500.0;
-  Aim aim;
-  aim.pan = -std::atan(ex * std::tan(hfov_deg * kPi / 360.0)) * gain;
-  aim.tilt = std::atan(ey * std::tan(vfov_deg * kPi / 360.0)) * gain;
-  return aim;
-}
-
-bool centered(const Detection& target, double tolerance) {
-  return std::abs(target.cx() - 500.0) <= tolerance * 500.0 && std::abs(target.cy() - 500.0) <= tolerance * 500.0;
-}
-
-bool upright_in_view(const Detection& target, double ratio) { return target.width() <= target.height() * ratio; }
-
-std::optional<int> tag_in(const std::vector<Tag>& tags, const std::array<double, 4>& bbox) {
-  const double pad_x = (bbox[2] - bbox[0]) * 0.15, pad_y = (bbox[3] - bbox[1]) * 0.15;
-  const double cx = (bbox[0] + bbox[2]) / 2.0, cy = (bbox[1] + bbox[3]) / 2.0;
-  std::optional<int> best;
-  double best_distance = 1e18;
-  for (const auto& tag : tags) {
-    const double x = tag.center[0], y = tag.center[1];
-    if (x < bbox[0] - pad_x || x > bbox[2] + pad_x || y < bbox[1] - pad_y || y > bbox[3] + pad_y) continue;
-    const double distance = std::hypot(x - cx, y - cy);
-    if (distance < best_distance) {
-      best_distance = distance;
-      best = tag.id;
-    }
-  }
-  return best;
-}
-
-}  // namespace srf_recycling_ws::recycler
+}  // namespace srf_recycling_ws

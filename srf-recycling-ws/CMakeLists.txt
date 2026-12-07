@@ -19,8 +19,6 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/run.cpp
   engine/engine.cpp
   engine/nodes/robot_status/robot_status.cpp
-  engine/nodes/recycler/recycler.cpp
-  engine/nodes/recycler/perception.cpp
   engine/nodes/recycler/mission.cpp
   engine/nodes/scan_object_filter/scan_object_filter.cpp
   engine/controls/opencr/opencr_control.cpp
@@ -275,8 +273,6 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     simulator/view/gpu_recycling_view.cpp
     engine/engine.cpp
     engine/nodes/robot_status/robot_status.cpp
-    engine/nodes/recycler/recycler.cpp
-      engine/nodes/recycler/perception.cpp
     engine/nodes/recycler/mission.cpp
     engine/nodes/scan_object_filter/scan_object_filter.cpp
     engine/controls/opencr/opencr_control.cpp
@@ -351,11 +347,10 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_models.cpp
     tests/test_rl_nav_plugin.cpp
     tests/test_pi_camera.cpp
-    tests/test_recycler.cpp
     tests/test_scan_object_filter.cpp
-    engine/hardwares/picamera/pi_camera.cpp
-    engine/nodes/recycler/perception.cpp
+    tests/test_mission.cpp
     engine/nodes/recycler/mission.cpp
+    engine/hardwares/picamera/pi_camera.cpp
     engine/nodes/scan_object_filter/scan_object_filter.cpp
     engine/ml/onnx_policy.cpp
     engine/nodes/rl_nav/rl_nav_controller.cpp

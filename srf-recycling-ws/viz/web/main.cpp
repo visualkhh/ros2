@@ -170,9 +170,9 @@ void register_arm_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
           });
 }
 
-// 분리수거 패널: recycler 노드.
-//   recycle/start {text}  명령 ("캔 분리수거해") → action recycle 에 goal (진행·결과는 recycle/status 토픽)
-//   recycle/stop          하던 미션 중지 (바퀴 정지·MoveIt 취소)
+// 분리수거 탭: mission 노드 (engine/nodes/recycler/mission.hpp).
+//   recycle/start {text}  명령 문장 → action recycle 에 goal (진행·결과는 recycle/status 토픽)
+//   recycle/stop          하던 미션 중지
 using RecycleClient = srf::ActionClient<srf::msgs::String, srf::msgs::String, srf::msgs::String>;
 
 void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
@@ -187,16 +187,15 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
       if (!result["accepted"].as_bool()) result["error"] = "이미 미션을 하고 있다";
     } catch (const std::exception& error) {
       result["accepted"] = false;
-      result["error"] = std::string("recycler 없음: ") + error.what();
+      result["error"] = std::string("mission 없음: ") + error.what();
     }
     return result;
   });
-  for (const char* service : {"recycle/stop", "recycle/watch"}) {  // watch: 검출 보기 토글
-  rpc.add(service, [&context, service](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
+  rpc.add("recycle/stop", [&context](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
     srf::Json result = srf::Json::object();
     try {
       const auto response = context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
-          service, srf::msgs::TriggerRequest{});
+          "recycle/stop", srf::msgs::TriggerRequest{});
       result["success"] = response.success;
       result["message"] = response.message;
     } catch (const std::exception& error) {
@@ -205,7 +204,6 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
     }
     return result;
   });
-  }
 }
 
 }  // namespace
@@ -226,7 +224,6 @@ int main(int argc, char** argv) {
 
   // 코어 플러그인 + srf_recycling_ws 프로젝트 플러그인.
   srf::viz_web::VizWebPluginRegistry registry;
-  // 마커·구역 탭: recycler 가 기억한 물체·회수통·박스 (map_marker 휘발성 마커) 도 여기서 본다
   srf::viz_web::register_core_web_plugins(registry,
                                             {"slam", "navigation", "teleop", "diagnostics", "markers", "scheduler", "resources", "mapeditor"});
   registry.add("opencr", "OpenCR", "/plugins/opencr.js");
@@ -248,8 +245,7 @@ int main(int argc, char** argv) {
       {"moveit_path", srf::net::Kind::Path, srf::QOS_DEFAULT},
       {"rl_nav_status", srf::net::Kind::String, srf::QOS_LATCHED},
       {"rl_nav_model_list", srf::net::Kind::String, srf::QOS_LATCHED},
-      {"recycle/status", srf::net::Kind::String, srf::QOS_LATCHED},  // recycler: 미션 단계·진행
-      {"recycle/seen", srf::net::Kind::String, srf::QOS_DEFAULT},     // recycler: 영상마다 검출 상자 · lock on · 그리퍼 끝 (카메라)
+      {"recycle/status", srf::net::Kind::String, srf::QOS_LATCHED},  // mission: 상태
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
       {"camera/color/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
       {"camera/depth/image_rect_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
