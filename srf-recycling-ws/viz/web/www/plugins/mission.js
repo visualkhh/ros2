@@ -112,7 +112,7 @@ export function init(host) {
   for (const [layer, color, label, look] of [
     ['cell', AREAS.cell.stroke, '셀', 'box'], ['gate', AREAS.gate.stroke, '게이트', 'line'], ['bin', 'rgba(92, 200, 120, 0.95)', '회수통', 'box'],
     ['approach', '#ff8c42', '회수통 앞', 'arrow'], ['start', '#5cc8ff', '로봇 출발점', 'arrow'], ['search', '#c38bff', '탐색 점', 'arrow'],
-    ['path', 'rgba(80, 220, 140, 0.95)', '게이트 통과 예상 경로 (bt_navigator)', 'line'], ['waypoint', '#ff7ab6', '웨이포인트', 'arrow'],
+    ['path', 'rgba(80, 220, 140, 0.95)', '게이트 통과 예상 경로 (bt_navigator)', 'line'], ['waypoint', '#ff7ab6', '탐색 예상 경로 (웨이포인트: 탐색 점 + 게이트 양 끝)', 'arrow'],
     ['blocked', '#ff4d4d', '막힌 구간', 'dash'], ['plan', 'rgba(255, 255, 255, 0.85)', 'Nav2 마지막 경로', 'line'], [null, '#ffb02e', '찍는 중', 'dash'],
   ]) {
     const item = css(element('span', 'muted'), 'display:inline-flex;align-items:center;gap:5px;white-space:nowrap;');
