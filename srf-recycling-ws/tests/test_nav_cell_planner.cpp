@@ -37,6 +37,9 @@ SRF_TEST(nav_cell_route_goes_and_comes_back_through_gates) {
   CHECK_EQ(std::string("g_bc"), route->gates[2]);
   CHECK_EQ(9u, route->waypoints.size());  // 가운데 5 (A 는 이미 거기라 같은 셀 1개) + 게이트 4
   CHECK_NEAR(2.5, route->waypoints[4].x, 1e-9);  // A, g_ab, B, g_bc, C
+  CHECK_EQ(route->waypoints.size(), route->names.size());
+  CHECK_EQ(std::string("g_ab"), route->names[1]);
+  CHECK_EQ(std::string("C"), route->names[4]);
   // 없는 셀 · 이어지지 않은 셀
   CHECK(!plan_cell_route(m, {0.5, 0.5, 0.0}, {"A", "Z"}, error).has_value());
   auto cut = m;

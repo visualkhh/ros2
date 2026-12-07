@@ -29,6 +29,7 @@ struct CellPlan {
   std::vector<std::string> cells;  // 지나는 셀 (출발 셀 … 목표 셀)
   std::vector<std::string> gates;  // 지나는 게이트
   std::vector<srf::msgs::Pose2D> waypoints;  // 게이트 가운데들 (다음 점을 본다) + 목표
+  std::vector<std::string> names;  // 웨이포인트마다: 게이트 이름 · 셀 이름 (탐색 경로) · "목표"
 };
 
 // 출발 → 목표: 출발·목표가 든 셀을 찾고, 같은 셀을 공유하는 점끼리 (출발 · 게이트 가운데 · 목표) 이어 가장 짧은 길 (Dijkstra).

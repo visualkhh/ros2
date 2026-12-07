@@ -93,6 +93,7 @@ std::optional<CellPlan> plan_cells(const srf::msgs::MapMarkers& markers, const s
     if (path[i] >= 2) plan.gates.push_back(b.name);
     const int c = share(a, b);
     if (plan.cells.back() != cells[static_cast<std::size_t>(c)]->name) plan.cells.push_back(cells[static_cast<std::size_t>(c)]->name);
+    plan.names.push_back(path[i] == 1 ? std::string("목표") : b.name);
     if (path[i] == 1) {
       plan.waypoints.push_back(goal);
     } else {
@@ -133,6 +134,8 @@ std::optional<CellPlan> plan_cell_route(const srf::msgs::MapMarkers& markers, co
       if (route.cells.empty() || route.cells.back() != c) route.cells.push_back(c);
     route.gates.insert(route.gates.end(), leg->gates.begin(), leg->gates.end());
     route.waypoints.insert(route.waypoints.end(), leg->waypoints.begin(), leg->waypoints.end());
+    route.names.insert(route.names.end(), leg->names.begin(), leg->names.end());
+    route.names.back() = cells[static_cast<std::size_t>(&goal - centers.data())];  // 그 셀 가운데
     at = goal;
   }
   return route;
@@ -219,6 +222,7 @@ srf::msgs::String NavCellPlanner::handle(const srf::msgs::String& request, Mode 
     p["x"] = w.x;
     p["y"] = w.y;
     p["yaw"] = w.theta;
+    p["name"] = plan->names[out["waypoints"].as_array().size()];
     out["waypoints"].push(std::move(p));
     srf::msgs::PoseStamped pose;
     pose.header = srf::msgs::Header{now(), "map"};
@@ -226,29 +230,44 @@ srf::msgs::String NavCellPlanner::handle(const srf::msgs::String& request, Mode 
     pose.pose.orientation = srf::tfmath::from_yaw(w.theta);
     nav.poses.push_back(pose);
   }
-  if (mode == Mode::Preview) {  // Nav2 planner 가 셀 벽·게이트를 반영해 낼 예상 경로 (start 에서)
-    srf::msgs::nav2::ComputePathThroughPosesGoal compute;
-    compute.goals = nav.poses;
-    compute.start.header = srf::msgs::Header{now(), "map"};
-    compute.start.pose.position = {start.x, start.y, 0.0};
-    compute.start.pose.orientation = srf::tfmath::from_yaw(start.theta);
-    compute.use_start = true;
-    try {
-      const auto handle = compute_->send_goal(compute);
-      if (!handle->accepted()) throw std::runtime_error("planner 가 거부");
-      const auto done = handle->result(10.0);
-      const auto* r = std::any_cast<srf::msgs::nav2::ComputePathThroughPosesResult>(&done.result);
-      if (r == nullptr) throw std::runtime_error("planner 답이 없다 (10 s)");
-      if (r->error_code != 0) throw std::runtime_error(r->error_msg.empty() ? "경로 없음 (code " + std::to_string(r->error_code) + ")" : r->error_msg);
-      out["path"] = srf::Json::array();
-      for (const auto& p : r->path.poses) {
-        srf::Json xy = srf::Json::array();
-        xy.push(std::round(p.pose.position.x * 1000.0) / 1000.0);
-        xy.push(std::round(p.pose.position.y * 1000.0) / 1000.0);
-        out["path"].push(std::move(xy));
+  if (mode == Mode::Preview) {  // bt_navigator compute_path_through_poses 가 낸 진짜 경로. 구간 (웨이포인트 사이) 마다 물어 막힌 곳을 안다
+    out["path"] = srf::Json::array();
+    srf::msgs::PoseStamped from;
+    from.header = srf::msgs::Header{now(), "map"};
+    from.pose.position = {start.x, start.y, 0.0};
+    from.pose.orientation = srf::tfmath::from_yaw(start.theta);
+    for (std::size_t i = 0; i < nav.poses.size(); ++i) {
+      srf::msgs::nav2::ComputePathThroughPosesGoal compute;
+      compute.goals = {nav.poses[i]};
+      compute.start = from;
+      compute.use_start = true;
+      std::string leg_error;
+      try {
+        const auto handle = compute_->send_goal(compute);
+        if (!handle->accepted()) throw std::runtime_error("bt_navigator 가 거부");
+        const auto done = handle->result(10.0);
+        const auto* r = std::any_cast<srf::msgs::nav2::ComputePathThroughPosesResult>(&done.result);
+        if (r == nullptr) throw std::runtime_error("bt_navigator 답이 없다 (10 s)");
+        if (r->error_code != 0) throw std::runtime_error(r->error_msg.empty() ? "경로 없음 (code " + std::to_string(r->error_code) + ")" : r->error_msg);
+        for (const auto& p : r->path.poses) {
+          srf::Json xy = srf::Json::array();
+          xy.push(std::round(p.pose.position.x * 1000.0) / 1000.0);
+          xy.push(std::round(p.pose.position.y * 1000.0) / 1000.0);
+          out["path"].push(std::move(xy));
+        }
+      } catch (const std::exception& e) {
+        leg_error = e.what();
       }
-    } catch (const std::exception& e) {
-      out["path_error"] = e.what();  // 셀 길은 냈지만 Nav2 경로는 못 냈다
+      if (!leg_error.empty()) {  // 이 구간이 막혔다: 앞 웨이포인트 (-1 = 시작) → i
+        srf::Json blocked = srf::Json::object();
+        blocked["from"] = static_cast<double>(i) - 1.0;
+        blocked["to"] = static_cast<double>(i);
+        blocked["error"] = leg_error;
+        out["blocked"] = std::move(blocked);
+        out["path_error"] = (i ? plan->names[i - 1] : std::string("시작")) + " → " + plan->names[i] + ": " + leg_error;
+        break;
+      }
+      from = nav.poses[i];
     }
   }
   if (go) {

@@ -286,8 +286,9 @@ export function init(host) {
         });
       }
     }
-    if (previewResult) {  // 예상 경로: Nav2 경로 (초록) + 셀 웨이포인트 (분홍 점선) + 시작
+    if (previewResult) {  // 예상 경로: bt_navigator 가 낸 진짜 경로 (초록) + 보낸 웨이포인트 (분홍 화살표) + 막힌 구간 (빨강 점선)
       const r = previewResult;
+      const pts = [r.start, ...r.waypoints];
       if (r.path?.length) {
         ctx.strokeStyle = 'rgba(80, 220, 140, 0.95)';
         ctx.lineWidth = 3;
@@ -295,15 +296,19 @@ export function init(host) {
         r.path.forEach(([x, y], i) => { const s = toScreen(x, y); if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y); });
         ctx.stroke();
       }
-      ctx.setLineDash([8, 5]);
-      ctx.strokeStyle = '#ff7ab6';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      [r.start, ...r.waypoints].forEach((p, i) => { const s = toScreen(p.x, p.y); if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y); });
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if (r.blocked) {
+        const a = toScreen(pts[r.blocked.from + 1].x, pts[r.blocked.from + 1].y), b = toScreen(pts[r.blocked.to + 1].x, pts[r.blocked.to + 1].y);
+        ctx.setLineDash([6, 5]);
+        ctx.strokeStyle = '#ff4d4d';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#ff4d4d';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.fillText('막힘', (a.x + b.x) / 2 + 6, (a.y + b.y) / 2 - 6);
+      }
       arrow(r.start, r.start.yaw, '#50dc8c', '시작');
-      r.waypoints.forEach((p, i) => arrow(p, p.yaw, '#ff7ab6', i + 1 === r.waypoints.length ? '끝' : r.gates[i] || String(i + 1)));
+      r.waypoints.forEach((p, i) => arrow(p, p.yaw, '#ff7ab6', `${i + 1} ${p.name || ''}`));
     }
     if (cellPlan) {  // nav_cell_planner 웨이포인트 (게이트 가운데들 → 목표): 로봇 자리부터 점선
       const robot = host.robotPose?.();
@@ -487,8 +492,8 @@ export function init(host) {
       draw();
     }
     const names = list.join(' → ');
-    setLevel(status, !r.ok ? `탐색 경로 실패: ${r.error}` : preview ? `탐색 경로 ${names} · 웨이포인트 ${r.waypoints.length}개${r.path ? '' : ` · Nav2 경로 없음: ${r.path_error}`}` : r.accepted ? `탐색 경로로 가는 중: ${names}` : 'Nav2 가 거부했다',
-      r.ok && (preview || r.accepted) ? 'ok' : 'bad');
+    if (preview) { previewStatus(r, `탐색 경로 ${names}`); return; }
+    setLevel(status, !r.ok ? `탐색 경로 실패: ${r.error}` : r.accepted ? `탐색 경로로 가는 중: ${names}` : 'bt_navigator 가 거부했다', r.ok && r.accepted ? 'ok' : 'bad');
   }
   // 셀 이동 (nav_cell_planner): 목표 → 지나는 셀·게이트 · 웨이포인트. 가기는 노드가 navigate_through_poses 로 보낸다
   async function planCells(target) {
@@ -505,11 +510,14 @@ export function init(host) {
     setLevel(status, '예상 경로 계산 중…', 'warn');
     const r = await host.rpc('nav_cell/preview', { start, goal: { x: b.x, y: b.y, yaw } }).catch((error) => ({ ok: false, error: error.message }));
     previewResult = r.ok ? { ...r, start } : null;
-    const length = (r.path || []).reduce((sum, p, i, all) => (i ? sum + Math.hypot(p[0] - all[i - 1][0], p[1] - all[i - 1][1]) : 0), 0);
-    setLevel(status, !r.ok ? `예상 경로 실패: ${r.error}`
-      : `셀 ${r.cells.join(' → ')}${r.gates.length ? ` · 게이트 ${r.gates.join(', ')}` : ''} · ${r.path ? `Nav2 ${length.toFixed(2)} m` : `Nav2 경로 없음: ${r.path_error}`}`,
-    !r.ok ? 'bad' : r.path ? 'ok' : 'warn');
+    previewStatus(r, `셀 ${r.cells?.join(' → ')}`);
     draw();
+  }
+  // 예상 경로 결과 한 줄: bt_navigator 경로 길이 · 웨이포인트 수, 막혔으면 어느 구간에서 왜
+  function previewStatus(r, what) {
+    if (!r.ok) { setLevel(status, `예상 경로 실패: ${r.error}`, 'bad'); return; }
+    const length = (r.path || []).reduce((sum, p, i, all) => (i ? sum + Math.hypot(p[0] - all[i - 1][0], p[1] - all[i - 1][1]) : 0), 0);
+    setLevel(status, r.blocked ? `${what} · 막힘 ${r.path_error} (빨강 점선 — 게이트를 넓힌다)` : `${what} · 웨이포인트 ${r.waypoints.length}개 · bt_navigator 경로 ${length.toFixed(2)} m`, r.blocked ? 'bad' : 'ok');
   }
   async function goCells() {
     if (!cellTarget) { setLevel(status, '[목표 찍기]로 먼저 목표를 찍는다', 'warn'); return; }
