@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # data-maker용 최소 엔진(srf_recycling_ws_data_engine)을 정지한다.
 #
-#   ./data-maker/engine/stop-engine.sh
+#   ./data-maker/engines/engine-pi/stop-engine.sh
 set -euo pipefail
 pattern='[/]build/srf_recycling_ws_data_engine|[/]build/srf_recycling_ws_real.*--profile[= ]data-maker'
 pids="$(pgrep -f "$pattern" || true)"

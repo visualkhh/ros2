@@ -421,7 +421,7 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   engine_options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", engine_options.detect_url);
   engine_options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", engine_options.vla_url);
   if (data_maker) {
-    // data-maker/engine: 엔진 라이브러리의 노드 조합만 바꾼다.
+    // data-maker/engines/engine-pi: 엔진 라이브러리의 노드 조합만 바꾼다.
     engine_options.enable_moveit = false;
     engine_options.enable_map = false;
     engine_options.enable_nav2 = false;

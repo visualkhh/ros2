@@ -399,7 +399,7 @@ int main(int argc, char** argv) {
       line << (first ? "" : ",") << "{\"id\":" << item->id << ",\"category\":\"" << category_name(item->category)
            << "\",\"variant\":\"" << esc(item->variant) << "\",\"lying\":" << (item->lying ? "true" : "false")
            << ",\"world\":[" << num(item->pose.x) << "," << num(item->pose.y) << "," << num(item->z) << "],\"yaw\":"
-           << num(item->pose.theta) << ",\"camera_xyz\":[" << num(c.x) << "," << num(c.y) << "," << num(c.z)
+           << num(item->pose.theta) << ",\"roll\":" << num(item->lay_roll) << ",\"camera_xyz\":[" << num(c.x) << "," << num(c.y) << "," << num(c.z)
            << "],\"distance\":" << num(std::sqrt(c.x * c.x + c.y * c.y + c.z * c.z)) << ",\"bbox\":" << vis.json()
            << ",\"bbox_full\":" << all.json() << ",\"pixels\":" << vis.pixels << ",\"visible_ratio\":" << num(ratio, 3)
            << ",\"visible\":" << (vis.pixels >= min_pixels ? "true" : "false") << ",\"truncated\":"

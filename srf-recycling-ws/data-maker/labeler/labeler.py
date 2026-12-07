@@ -27,6 +27,7 @@ import math
 import mimetypes
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -99,16 +100,22 @@ def resolve_root(text: str | None) -> Path:
     return root.resolve()
 
 
+WORK_NAME, ENGINES_NAME = "labeling", "engines"  # 엔진 원본(읽기 전용) / 가져와서 고치는 작업 복사본
+
+
 def resolve_session(root: Path, text: str | None) -> Path:
     if not text:
         raise ValueError("세션 경로가 없다")
     path = Path(text).expanduser()
     if not path.is_absolute():
-        candidate = root / path
-        path = candidate if candidate.exists() else (Path.cwd() / path)
+        # root 바로 아래, cwd, 그리고 engines/<name>/ 아래(한 단계 더) 순서로 찾는다.
+        candidates = [root / path, Path.cwd() / path, *root.glob(f"*/{path}"), *root.glob(f"*/*/{path}")]
+        path = next((candidate for candidate in candidates if candidate.exists()), root / path)
     path = path.resolve()
     if not path.is_dir():
         raise ValueError(f"세션 폴더가 아니다: {path}")
+    if path.is_relative_to(root / ENGINES_NAME):  # 원본은 열지도 쓰지도 않는다 — 가져와서 고친다
+        raise ValueError(f"엔진 원본이다: {path} — '가져오기'로 복사해 온 뒤 고친다")
     if not (
         (path / "session.json").exists()
         or (path / "frames.jsonl").exists()
@@ -168,6 +175,104 @@ def write_labels(path: Path, labels: dict) -> None:
     os.replace(tmp, path)
 
 
+def _project(cam: dict, point) -> tuple[float, float] | None:
+    """월드 점 → 원본 이미지 픽셀. cam 은 라벨의 camera (fx·fy·cx·cy·world_from_optical)."""
+    t = cam["world_from_optical"]["t"]
+    r = cam["world_from_optical"]["r"]  # 3x3 행 우선 (world_from_optical)
+    p = (point[0] - t[0], point[1] - t[1], point[2] - t[2])
+    q = [r[0] * p[0] + r[3] * p[1] + r[6] * p[2],
+         r[1] * p[0] + r[4] * p[1] + r[7] * p[2],
+         r[2] * p[0] + r[5] * p[1] + r[8] * p[2]]  # Rᵀp
+    if q[2] <= 0.02:
+        return None
+    return cam["fx"] * q[0] / q[2] + cam["cx"], cam["fy"] * q[1] / q[2] + cam["cy"]
+
+
+def _world_from_camera(cam: dict, q) -> tuple[float, float, float]:
+    """카메라(광학) 좌표 → 월드. world = R q + t."""
+    r = cam["world_from_optical"]["r"]
+    t = cam["world_from_optical"]["t"]
+    return (r[0] * q[0] + r[1] * q[1] + r[2] * q[2] + t[0],
+            r[3] * q[0] + r[4] * q[1] + r[5] * q[2] + t[1],
+            r[6] * q[0] + r[7] * q[1] + r[8] * q[2] + t[2])
+
+
+CYLINDER_PREFIXES = ("can/", "pet/")
+
+
+def _object_frame(obj: dict) -> tuple[tuple, tuple, tuple]:
+    """물체 로컬 (front, left, top) 월드 단위벡터.
+    누운 물체(원통·종이팩): top=긴 축 +(뚜껑/스파우트), bottom=-축, front=인쇄면(로고) 쪽, left/right=그 좌우.
+    선 물체·박스: top=월드 +z, front=+yaw(앞면 법선)."""
+    yaw = float(obj.get("yaw", 0.0))
+    c, s = math.cos(yaw), math.sin(yaw)
+    if obj.get("lying"):
+        roll = float(obj.get("roll") or 0.0)
+        cr, sr = math.cos(roll), math.sin(roll)
+        # 시뮬레이터 몸 자세 = yaw * Ry(90°) * Rz(roll): 로컬 x=front, y=left, z=top
+        top = (c, s, 0.0)
+        front = (-sr * s, sr * c, -cr)
+        left = (-cr * s, cr * c, sr)
+    else:
+        top = (0.0, 0.0, 1.0)
+        front = (c, s, 0.0)
+        left = (-s, c, 0.0)
+    return front, left, top
+
+
+def face_markers(cam: dict, obj: dict) -> dict | None:
+    """물체 로컬 면 front/back/left/right/top/bottom 의 화면 방향과 가시성."""
+    world, yaw = obj.get("world"), obj.get("yaw")
+    if not isinstance(world, (list, tuple)) or len(world) < 2 or not isinstance(yaw, (int, float)):
+        return None
+    camera_xyz = obj.get("camera_xyz")
+    if isinstance(camera_xyz, (list, tuple)) and len(camera_xyz) == 3 and camera_xyz[2] > 0:
+        center = _world_from_camera(cam, camera_xyz)  # 정확한 물체 중심 (데이터 공장이 넣어 둔 광학 좌표)
+    else:
+        z = float(world[2] if len(world) > 2 else 0.0)
+        z += 0.1025 if str(obj.get("variant", "")).startswith("obstacle/") else 0.04
+        center = (float(world[0]), float(world[1]), z)
+    center_screen = _project(cam, center)
+    if center_screen is None:
+        return None
+    f, l, t = _object_frame(obj)
+    dirs = {
+        "front": f, "back": (-f[0], -f[1], -f[2]),
+        "left": l, "right": (-l[0], -l[1], -l[2]),
+        "top": t, "bottom": (-t[0], -t[1], -t[2]),
+    }
+    cam_pos = cam["world_from_optical"]["t"]
+    view = (cam_pos[0] - center[0], cam_pos[1] - center[1], cam_pos[2] - center[2])
+    faces = {}
+    for name, direction in dirs.items():
+        distance = 0.07 if name in ("front", "back", "left", "right") else 0.05
+        tip = (center[0] + direction[0] * distance, center[1] + direction[1] * distance, center[2] + direction[2] * distance)
+        screen = _project(cam, tip)
+        if screen is None:
+            continue
+        visible = direction[0] * view[0] + direction[1] * view[1] + direction[2] * view[2] > 0.0
+        dx, dy = screen[0] - center_screen[0], screen[1] - center_screen[1]
+        length = math.hypot(dx, dy)
+        if length < 1.5:  # 화면에서 이동이 거의 없다 (위/아래 — 시선 방향): UI 가 배지로 그린다
+            faces[name] = {"visible": bool(visible)}
+        else:
+            faces[name] = {"dx": round(dx, 1), "dy": round(dy, 1), "visible": bool(visible)}  # 원본 이미지 px — 길이가 원근
+    return {"center": {"x": round(center_screen[0], 1), "y": round(center_screen[1], 1)}, "faces": faces}
+
+
+def attach_faces(labels: dict) -> None:
+    """세션을 읽을 때 물체마다 faces 를 붙인다 (파일에는 쓰지 않는다)."""
+    for row in labels.values():
+        cam = row.get("camera")
+        if not isinstance(cam, dict):
+            continue
+        for obj in row.get("objects", []):
+            if isinstance(obj, dict):
+                markers = face_markers(cam, obj)
+                if markers:
+                    obj["faces"] = markers
+
+
 def session_info(root: Path, path: Path) -> dict:
     phases: list[dict] = []
     meta = {}
@@ -218,6 +323,7 @@ def session_info(root: Path, path: Path) -> dict:
                     }
                 )
     labels = read_labels(path / "labels.jsonl")
+    attach_faces(labels)
     return {
         "ok": True,
         "root": str(root),
@@ -229,43 +335,76 @@ def session_info(root: Path, path: Path) -> dict:
     }
 
 
-def list_sessions(root: Path) -> dict:
+def _is_session(path: Path) -> bool:
+    return path.is_dir() and ((path / "session.json").exists() or (path / "frames.jsonl").exists())
+
+
+def session_dirs(root: Path, depth: int = 3):
+    """root 아래 세션 폴더. artifacts/data-maker/engines/<engine>/<session> 처럼 한두 단계 더 들어간 것도 찾는다."""
+    def walk(path: Path, level: int):
+        if not path.is_dir():
+            return
+        for child in sorted(path.iterdir()):
+            if not child.is_dir():
+                continue
+            if _is_session(child):
+                yield child
+            elif level < depth:
+                yield from walk(child, level + 1)
+
+    yield from walk(root, 0)
+
+
+def list_sessions(root: Path, base: Path | None = None) -> dict:
+    """기본은 작업 복사본(root/labeling)만. base 를 주면 거기(예: root/engines 원본)."""
+    base = base or root / WORK_NAME
     sessions = []
-    if root.is_dir():
-        for path in root.iterdir():
-            if not path.is_dir():
-                continue
-            if not ((path / "session.json").exists() or (path / "frames.jsonl").exists()):
-                continue
-            images = sum(
-                1
-                for phase in path.iterdir()
-                if phase.is_dir()
-                for camera in ("rs_color", "pi_color")
-                for item in (phase / camera).glob("*")
-                if item.suffix.lower() in IMAGE_SUFFIXES
-            ) if path.is_dir() else 0
-            labels = 0
-            labels_path = path / "labels.jsonl"
-            if labels_path.exists():
-                try:
-                    labels = sum(1 for line in labels_path.open(encoding="utf-8") if line.strip())
-                except Exception:
-                    labels = 0
-            sessions.append(
-                {
-                    "path": str(path),
-                    "name": path.name,
-                    "images": images,
-                    "labels": labels,
-                    "mtime": path.stat().st_mtime,
-                }
-            )
+    for path in session_dirs(base):
+        images = sum(
+            1
+            for phase in path.iterdir()
+            if phase.is_dir()
+            for camera in ("rs_color", "pi_color")
+            for item in (phase / camera).glob("*")
+            if item.suffix.lower() in IMAGE_SUFFIXES
+        )
+        labels = 0
+        labels_path = path / "labels.jsonl"
+        if labels_path.exists():
+            try:
+                labels = sum(1 for line in labels_path.open(encoding="utf-8") if line.strip())
+            except Exception:
+                labels = 0
+        sessions.append(
+            {
+                "path": str(path),
+                "name": path.name,
+                "images": images,
+                "labels": labels,
+                "mtime": path.stat().st_mtime,
+            }
+        )
     sessions.sort(key=lambda item: item["mtime"], reverse=True)
     return {"ok": True, "root": str(root), "sessions": sessions}
 
 
 DATASETS_DIR = WS / "artifacts" / "datasets" / "data-maker"
+
+
+def import_session(root: Path, source: str, name: str) -> dict:
+    """엔진 원본 세션 폴더를 통째로 root/labeling/<name> 으로 복사한다 (이미 있으면 거부 — 덮어쓰지 않는다)."""
+    src = Path(source).expanduser().resolve()
+    if not (_is_session(src) and src.is_relative_to((root / ENGINES_NAME).resolve())):
+        raise ValueError(f"{ENGINES_NAME} 아래 세션이 아니다: {src}")
+    name = (name or src.name).strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", name) or name.startswith("."):
+        raise ValueError("이름은 영문·숫자·._- 만")
+    dest = root / WORK_NAME / name
+    if dest.exists():
+        raise ValueError(f"이미 있다: {dest} — 다른 이름을 쓴다 (덮어쓰지 않는다)")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, dest)
+    return {"ok": True, "path": str(dest), "name": name}
 
 
 def export_info(root: Path) -> dict:
@@ -360,10 +499,30 @@ def normalize_objects(objects, classes: list[str], width: int, height: int) -> l
         bbox = clamp_box(item.get("bbox"), width, height)
         if bbox is None:
             continue
-        # 옛 라벨(필드 없음)은 서 있음·모름. 서 있으면 방향은 뜻이 없어 null.
+        # 옛 라벨(필드 없음)은 서 있음·모름. 누운 물체와 박스(장애물)는 긴 축이 뜻이 있다.
         lying = bool(item.get("lying", False))
+        allow_axis = lying or variant.startswith("obstacle/")
         axis = item.get("axis_deg")
-        axis = norm_axis(axis) if lying and isinstance(axis, (int, float)) and math.isfinite(axis) else None
+        axis = norm_axis(axis) if allow_axis and isinstance(axis, (int, float)) and math.isfinite(axis) else None
+        direction = item.get("direction")
+        if direction not in ("U", "D", "L", "R"):
+            direction = None
+        manual = {}
+        for field in ("face_front_deg", "face_top_deg", "axis_len_px"):
+            value = item.get(field)
+            if isinstance(value, (int, float)) and math.isfinite(value):
+                manual[field] = float(value)
+        # 수동 면 틀: {front, left, top: [dx, dy]} 원본 px (back/right/bottom 은 반대 벡터)
+        hidden = item.get("face_hidden")
+        if isinstance(hidden, list):  # 사람이 "안 보이는 면" 으로 지정한 것
+            manual["face_hidden"] = [n for n in dict.fromkeys(hidden) if n in ("front", "back", "left", "right", "top", "bottom")]
+        face_vec = item.get("face_vec")
+        if isinstance(face_vec, dict) and all(
+            isinstance(face_vec.get(axis), (list, tuple)) and len(face_vec[axis]) == 2
+            and all(isinstance(v, (int, float)) and math.isfinite(v) for v in face_vec[axis])
+            for axis in ("front", "left", "top")
+        ):
+            manual["face_vec"] = {axis: [float(face_vec[axis][0]), float(face_vec[axis][1])] for axis in ("front", "left", "top")}
         out.append(
             {
                 "category": variant.split("/", 1)[0],
@@ -374,6 +533,8 @@ def normalize_objects(objects, classes: list[str], width: int, height: int) -> l
                 **({"score": round(float(item["score"]), 4)} if isinstance(item.get("score"), (int, float)) else {}),
                 "lying": lying,
                 "axis_deg": axis,
+                **({"direction": direction} if direction else {}),
+                **manual,
             }
         )
     return out
@@ -946,6 +1107,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/sessions":
                 root = resolve_root(self._query("root") or str(self.server.root))
                 self._send_json(list_sessions(root))
+            elif path == "/api/importable":
+                root = resolve_root(self._query("root") or str(self.server.root))
+                self._send_json(list_sessions(root, root / ENGINES_NAME))
             elif path == "/api/export-info":
                 root = resolve_root(self._query("root") or str(self.server.root))
                 self._send_json(export_info(root))
@@ -991,18 +1155,50 @@ class Handler(BaseHTTPRequestHandler):
                 labels_path = session / "labels.jsonl"
                 with self.server.labels_lock:
                     labels = read_labels(labels_path)
-                    labels[Path(image_key).as_posix()] = {
-                        "image": Path(image_key).as_posix(),
+                    key = Path(image_key).as_posix()
+                    # UI 가 모르는 시뮬 필드(direction)는 저장 전 라벨에서 같은 박스(IoU≥0.5) 것을 붙여 준다.
+                    previous = (labels.get(key) or {}).get("objects", []) if isinstance(labels.get(key), dict) else []
+                    for obj in objects:
+                        best_iou, best = 0.0, None
+                        for prev in previous:
+                            if not isinstance(prev, dict) or not prev.get("bbox"):
+                                continue
+                            value = iou(obj["bbox"], prev["bbox"])
+                            if value > best_iou:
+                                best_iou, best = value, prev
+                        if best is not None and best_iou >= 0.5:
+                            # UI 가 모르는 시뮬 필드(방향·3D 자세)는 저장 전 라벨에서 같은 박스(IoU≥0.5) 것을 붙여 준다.
+                            for field in ("direction", "world", "yaw", "roll", "camera_xyz"):
+                                if field not in obj and field in best:
+                                    obj[field] = best[field]
+                            # 박스(장애물)의 axis_deg 는 standing 이라 UI 가 null 로 보낸다 → 같은 종류이면 되살린다.
+                            if obj.get("axis_deg") is None and best.get("axis_deg") is not None and best.get("variant") == obj.get("variant"):
+                                obj["axis_deg"] = best["axis_deg"]
+                    # 시뮬레이터 세션의 markers·camera·robot 같은 추가 필드는 사람이 저장해도 보존한다.
+                    entry = dict(labels.get(key, {}))
+                    entry.update({
+                        "image": key,
                         "width": width,
                         "height": height,
                         "objects": objects,
                         # labeler = 사람이 검수함, auto = 자동 결과 그대로 (학습은 둘 다 읽는다)
                         "source": "labeler" if body.get("reviewed", True) else "auto",
                         # 사람이 손으로 고쳤다 (Enter 전이라도) — 전체 자동이 덮어쓰지 않는다
-                        **({"edited": True} if body.get("edited") else {}),
-                    }
+                    })
+                    if body.get("edited"):
+                        entry["edited"] = True
+                    labels[key] = entry
                     write_labels(labels_path, labels)
-                self._send_json({"ok": True, "width": width, "height": height, "count": len(objects)})
+                    # 저장한 행을 면(faces)까지 붙여서 돌려준다 — 클라이언트가 상태를 덮어써도 오버레이가 유지된다.
+                    if isinstance(entry.get("camera"), dict):
+                        for obj in entry.get("objects", []):
+                            markers = face_markers(entry["camera"], obj)
+                            if markers:
+                                obj["faces"] = markers
+                self._send_json({"ok": True, "width": width, "height": height, "count": len(objects), "label": entry})
+            elif path == "/api/import":
+                root = resolve_root(body.get("root") or str(self.server.root))
+                self._send_json(import_session(root, str(body.get("source") or ""), str(body.get("name") or "")))
             elif path == "/api/export":
                 root = resolve_root(body.get("root") or str(self.server.root))
                 with self.server.labels_lock:  # 저장 중인 labels.jsonl 을 읽지 않게

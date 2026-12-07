@@ -3,12 +3,12 @@
 # 라이다·지도·SLAM·Nav2·MoveIt·AI(VLM/VLA/LLM)는 끄고,
 # 주행(OpenCR)·매니플레이터·D435·(옵션) Pi 카메라만 켠다.
 #
-#   ./data-maker/engine/run-engine.sh
-#   PI_CAMERA=0 ./data-maker/engine/run-engine.sh   # Pi 카메라 끄기 (D435 만)
-#   CAMERA_FPS=15 CAMERA_WIDTH=640 CAMERA_HEIGHT=480 ./data-maker/engine/run-engine.sh
+#   ./data-maker/engines/engine-pi/run-engine.sh
+#   PI_CAMERA=0 ./data-maker/engines/engine-pi/run-engine.sh   # Pi 카메라 끄기 (D435 만)
+#   CAMERA_FPS=15 CAMERA_WIDTH=640 CAMERA_HEIGHT=480 ./data-maker/engines/engine-pi/run-engine.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-ws="$(cd "$here/../.." && pwd)"
+ws="$(cd "$here/../../.." && pwd)"
 bin="$ws/build/srf_recycling_ws_real"
 if ss -ltn 2>/dev/null | grep -qE '(:9000)[[:space:]]'; then
   echo "[data-engine] 포트 9000이 이미 사용 중이다. 기존 엔진을 먼저 멈춰라 (예: ./stop.sh)" >&2

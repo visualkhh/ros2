@@ -87,7 +87,7 @@ class Net(nn.Module):
 def image_axis(lab, o):
     """누운 물품의 화면 속 긴 축 방향 θ (화면 x 축에서 아래로 +, rad, 학습 입력 W x H 기준). 서 있으면 None (위에서 보면 방향이 없다).
     실제 사진 라벨(labeler): axis_deg (원본 화면 기준) 를 그대로. 시뮬레이터 라벨: 세계 긴 축(yaw) 을 카메라로 투영한다"""
-    if not o.get("lying"):
+    if not o.get("lying") and not str(o.get("variant", "")).startswith("obstacle/"):
         return None
     if o.get("axis_deg") is not None:
         a = math.radians(o["axis_deg"])

@@ -11,13 +11,16 @@ srf_recycling_ws_data_maker --robot 127.0.0.1:9000 --out artifacts/data-maker
 
 ```text
 data-maker/
-  engine/   Pi 최소 엔진 (engine 라이브러리 + data-maker 노드 조합)
-  maker/    PC Qt 앱
-  labeler/  bbox 라벨러 (Grounding DINO · YOLO · SAM)
+  engines/
+    engine-pi/         Pi 최소 엔진 (engine 라이브러리 + data-maker 노드 조합)
+    engine-simulator-detector/   시뮬레이터 → 검출기 학습 데이터 (train/val/test)
+  maker/               PC Qt 앱
+  labeler/             bbox 라벨러 (Grounding DINO · YOLO · SAM)
 ```
 
-- `data-maker/engine`은 `engine/`의 `Engine`/`EngineOptions`를 그대로 쓰고, 노드 조합만
+- `data-maker/engines/engine-pi`는 `engine/`의 `Engine`/`EngineOptions`를 그대로 쓰고, 노드 조합만
   **라이다·지도·SLAM·Nav2·MoveIt·AI(VLM/VLA/LLM) OFF, 주행·매니플레이터·D435·Pi 카메라 ON**으로 바꾼다.
+- `data-maker/engines/engine-simulator-detector`는 시뮬레이터(`simulator/tools/dataset.cpp`)로 검출기 데이터만 만든다.
 - `data-maker/maker`는 카메라를 구독해 세션 폴더로 저장하는 Qt 앱이다.
 
 ## 스텝
@@ -106,14 +109,29 @@ artifacts/data-maker/session_20261204_153000/
   --robot 127.0.0.1:9000 --out /tmp/data-maker
 ```
 
+### 검출기 학습 데이터 (시뮬레이터)
+
+```bash
+VERSION=v13 TRAIN_COUNT=30000 VAL_COUNT=1000 TEST_COUNT=1000 \
+  ./data-maker/engines/engine-simulator-detector/run.sh
+# → artifacts/data-maker/engines/engine-simulator-detector/sim_v13/  (data-maker 세션: session.json · frames.jsonl · labels.jsonl · 01_sim/rs_color/…)
+
+# labeler가 그대로 읽는다. 학습셋은 export로:
+data-maker/labeler/.venv/bin/python data-maker/labeler/export.py \
+  --session artifacts/data-maker/engines/engine-simulator-detector/sim_v13 \
+  --out artifacts/datasets/data-maker/sim_v13 --all
+```
+
+자세한 사용법·환경변수는 [engines/engine-simulator-detector/README.md](engines/engine-simulator-detector/README.md).
+
 ### 실기 (Pi 최소 엔진 + PC 앱)
 
 Pi에서 data-maker용 최소 엔진:
 
 ```bash
 ./build.sh data-engine
-./data-maker/run-engine.sh          # 내부: data-maker/engine/run-engine.sh
-./data-maker/stop-engine.sh         # 내부: data-maker/engine/stop-engine.sh
+./data-maker/run-engine.sh          # 내부: data-maker/engines/engine-pi/run-engine.sh
+./data-maker/stop-engine.sh         # 내부: data-maker/engines/engine-pi/stop-engine.sh
 # 기본: color 2Hz · depth 2Hz · D435 15fps · Pi 2fps (PI_CAMERA=0 이면 Pi 끔)
 ```
 

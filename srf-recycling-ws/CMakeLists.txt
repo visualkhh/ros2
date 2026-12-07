@@ -176,12 +176,12 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 endif()
 target_compile_options(srf_recycling_ws_real PRIVATE -Wall -Wextra -Wpedantic)
 
-# data-maker Pi 엔진: 같은 engine 라이브러리 소스를 쓰고 main 만 data-maker/engine/main.cpp.
+# data-maker Pi 엔진: 같은 engine 라이브러리 소스를 쓰고 main 만 data-maker/engines/engine-pi/main.cpp.
 # run_engine(..., true) 가 EngineOptions 노드 조합을 데이터 수집용으로 바꾼다.
 set(SRF_RECYCLING_WS_ENGINE_SOURCES ${SRF_RECYCLING_WS_REAL_SOURCES})
 list(REMOVE_ITEM SRF_RECYCLING_WS_ENGINE_SOURCES engine/main.cpp)
 add_executable(srf_recycling_ws_data_engine
-  data-maker/engine/main.cpp
+  data-maker/engines/engine-pi/main.cpp
   ${SRF_RECYCLING_WS_ENGINE_SOURCES})
 foreach(_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES LINK_OPTIONS)
   get_target_property(_value srf_recycling_ws_real ${_prop})
