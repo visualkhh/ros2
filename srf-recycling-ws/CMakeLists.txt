@@ -22,7 +22,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/mission/mission.cpp
   engine/nodes/object_detector/object_detector.cpp
   engine/nodes/object_detector/perception.cpp
-  engine/nodes/nav_cell_planner/nav_cell_planner.cpp
+  engine/nodes/nav/nav_cell_planner.cpp
   engine/nodes/scan_object_filter/scan_object_filter.cpp
   engine/controls/opencr/opencr_control.cpp
   engine/hardwares/lds03/lds03_device.cpp
@@ -90,7 +90,7 @@ set(SRF_RECYCLING_WS_RL_NAV_FOUND OFF)
 if(SRF_RECYCLING_WS_BUILD_RL_NAV)
   list(APPEND SRF_RECYCLING_WS_REAL_SOURCES
     engine/ml/onnx_policy.cpp
-    engine/nodes/rl_nav/rl_nav_controller.cpp)
+    engine/nodes/nav/rl_nav_controller.cpp)
   find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h
     HINTS "${SRF_RECYCLING_WS_ONNXRUNTIME_ROOT}" ENV ONNXRUNTIME_ROOT ENV HOMEBREW_PREFIX
     PATH_SUFFIXES include include/onnxruntime)
@@ -279,7 +279,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/mission/mission.cpp
     engine/nodes/object_detector/object_detector.cpp
     engine/nodes/object_detector/perception.cpp
-    engine/nodes/nav_cell_planner/nav_cell_planner.cpp
+    engine/nodes/nav/nav_cell_planner.cpp
     engine/nodes/scan_object_filter/scan_object_filter.cpp
     engine/controls/opencr/opencr_control.cpp
     engine/sensors/lds03/lds03_sensor.cpp
@@ -323,7 +323,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   if(SRF_RECYCLING_WS_BUILD_RL_NAV)
     target_sources(srf_recycling_ws_simulator PRIVATE
       engine/ml/onnx_policy.cpp
-      engine/nodes/rl_nav/rl_nav_controller.cpp)
+      engine/nodes/nav/rl_nav_controller.cpp)
     target_compile_definitions(srf_recycling_ws_simulator PRIVATE SRF_RECYCLING_WS_ENABLE_RL_NAV=1)
     if(SRF_RECYCLING_WS_RL_NAV_FOUND)
       target_include_directories(srf_recycling_ws_simulator PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
@@ -357,13 +357,13 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_mission.cpp
     tests/test_object_detector.cpp
     tests/test_nav_cell_planner.cpp
-    engine/nodes/nav_cell_planner/nav_cell_planner.cpp
+    engine/nodes/nav/nav_cell_planner.cpp
     engine/nodes/mission/mission.cpp
     engine/nodes/object_detector/perception.cpp
     engine/hardwares/picamera/pi_camera.cpp
     engine/nodes/scan_object_filter/scan_object_filter.cpp
     engine/ml/onnx_policy.cpp
-    engine/nodes/rl_nav/rl_nav_controller.cpp
+    engine/nodes/nav/rl_nav_controller.cpp
     engine/hardwares/lds03/lds03_device.cpp
     engine/hardwares/opencr/opencr_protocol.cpp
     engine/hardwares/opencr/opencr_serial.cpp

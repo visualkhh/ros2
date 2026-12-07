@@ -1,5 +1,5 @@
 // nav_cell_planner: 셀·게이트로 길 찾기
-#include "nodes/nav_cell_planner/nav_cell_planner.hpp"
+#include "nodes/nav/nav_cell_planner.hpp"
 #include "test_framework.hpp"
 
 namespace {

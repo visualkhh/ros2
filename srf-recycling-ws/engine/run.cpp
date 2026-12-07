@@ -61,7 +61,7 @@
 #include "hardwares/picamera/pi_camera.hpp"
 
 #ifdef SRF_RECYCLING_WS_ENABLE_RL_NAV
-#include "nodes/rl_nav/rl_nav_controller.hpp"
+#include "nodes/nav/rl_nav_controller.hpp"
 #endif
 
 #ifndef SRF_RECYCLING_WS_URDF_PATH

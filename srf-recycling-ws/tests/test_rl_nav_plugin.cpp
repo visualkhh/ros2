@@ -6,7 +6,7 @@
 #include "srf/nodes/nav2/controllers/controller.hpp"
 #include "srf/nodes/nav2/costmap/costmap_2d_ros.hpp"
 
-#include "nodes/rl_nav/rl_nav_controller.hpp"
+#include "nodes/nav/rl_nav_controller.hpp"
 
 #include "test_framework.hpp"
 

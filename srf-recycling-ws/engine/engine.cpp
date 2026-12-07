@@ -47,7 +47,7 @@
 #include "nodes/robot_status/robot_status.hpp"
 #include "nodes/mission/mission.hpp"
 #include "nodes/object_detector/object_detector.hpp"
-#include "nodes/nav_cell_planner/nav_cell_planner.hpp"
+#include "nodes/nav/nav_cell_planner.hpp"
 #include "srf/nodes/resource_monitor.hpp"
 #include "sensors/lds03/lds03_sensor.hpp"
 #include "sensors/opencr/opencr_imu.hpp"
@@ -58,7 +58,7 @@
 #include "sensors/picamera/pi_camera_sensor.hpp"
 
 #ifdef SRF_RECYCLING_WS_ENABLE_RL_NAV
-#include "nodes/rl_nav/rl_nav_controller.hpp"
+#include "nodes/nav/rl_nav_controller.hpp"
 #endif
 
 namespace srf_recycling_ws {
