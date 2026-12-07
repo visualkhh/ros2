@@ -12,6 +12,11 @@ const BINS = [
 ];
 const BIN_HEIGHT = 0.25;  // 상자 높이 (m) — 표시·3D 용
 const nameOf = (bin) => `bin_${bin.tag}`;
+// 로봇 출발점: srf map_catalog 와 같은 마커 (properties role=start, 없으면 이름 robot_home·kind home) — 지도를 불러올 때 이 자리를 initialpose 로 보낸다
+const START = { name: 'robot_home', kind: 'home', role: 'start' };
+const startOf = (markers) => markers.find((m) => m.properties?.role === START.role);
+
+const yawOf = (q) => Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
 
 function bar(parent) {
   const node = element('div');
@@ -57,6 +62,14 @@ export function init(host) {
     valueOf.set(bin.tag, value);
     binRow.append(group);
   }
+  const startGroup = element('div');
+  startGroup.style.cssText = 'display:flex;gap:4px;align-items:center;padding:2px 6px;border:1px solid #253042;border-radius:6px;';
+  btn(startGroup, '로봇 출발점', () => startPick(null)).title = '누르고 지도에서 자리 클릭 → 바라볼 쪽 클릭 (지도를 불러올 때 이 자리를 initialpose 로)';
+  const startValue = element('span', 'muted', '미지정');
+  startValue.style.minWidth = '9em';
+  startGroup.append(startValue);
+  btn(startGroup, '지우기', () => removeStart(), 'danger');
+  binRow.append(startGroup);
   const actionRow = bar(top);
   btn(actionRow, '취소', () => stopPick('취소'));
   btn(actionRow, '지도 맞춤', () => { fit(); draw(); });
@@ -64,14 +77,15 @@ export function init(host) {
     const result = await host.rpc('markers/save', {}).catch((error) => ({ ok: false, error }));
     setLevel(status, result.ok ? '저장됨 (지금 지도의 markers.yaml)' : '저장 실패 — 지도를 먼저 불러오세요', result.ok ? 'ok' : 'bad');
   }, 'primary');
-  const status = element('span', 'muted', '[회수통] 버튼 → 지도에서 두 모서리 클릭 → [지도에 저장]');
+  const status = element('span', 'muted', '[회수통] 두 모서리 클릭 · [로봇 출발점] 자리 → 바라볼 쪽 클릭 → [지도에 저장]');
   actionRow.append(status);
 
   // 지도: 끌기 = 이동 · 휠 = 확대
   const ctx = canvas.getContext('2d');
   const cam = { x: 0, y: 0, scale: 80, fitted: false };  // 화면 가운데의 지도 좌표 · px/m
   let zones = [];
-  let picking = null;  // { bin, first }
+  let markers = [];
+  let picking = null;  // { bin (null = 출발점), first }
   let hover = null;
   let image = null;
   let imageOf = null;
@@ -141,7 +155,11 @@ export function init(host) {
       const bin = BINS.find((b) => nameOf(b) === zone.name);
       ctx.fillText(bin ? `${bin.label} ${bin.tag}` : zone.name, a.x + 4, a.y + 16);
     }
-    if (picking?.first) {
+    const start = startOf(markers);
+    if (start) arrow(start.pose.position, yawOf(start.pose.orientation), '#5cc8ff', '출발점');
+    if (picking && !picking.bin && picking.first && hover) {
+      arrow(picking.first, Math.atan2(hover.y - picking.first.y, hover.x - picking.first.x), '#ffb02e', '');
+    } else if (picking?.first) {
       const s = toScreen(picking.first.x, picking.first.y);
       ctx.fillStyle = '#ffb02e';
       ctx.beginPath(); ctx.arc(s.x, s.y, 5, 0, Math.PI * 2); ctx.fill();
@@ -153,6 +171,22 @@ export function init(host) {
         ctx.setLineDash([]);
       }
     }
+  }
+
+  function arrow(p, yaw, color, label) {
+    const s = toScreen(p.x, p.y);
+    const len = Math.max(18, 0.3 * cam.scale);
+    const e = { x: s.x + Math.cos(yaw) * len, y: s.y - Math.sin(yaw) * len };
+    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(s.x, s.y, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(e.x, e.y); ctx.stroke();
+    const head = 8;
+    const a = Math.atan2(e.y - s.y, e.x - s.x);
+    ctx.beginPath(); ctx.moveTo(e.x, e.y);
+    ctx.lineTo(e.x - head * Math.cos(a - 0.5), e.y - head * Math.sin(a - 0.5));
+    ctx.lineTo(e.x - head * Math.cos(a + 0.5), e.y - head * Math.sin(a + 0.5));
+    ctx.closePath(); ctx.fill();
+    if (label) { ctx.font = '13px sans-serif'; ctx.fillText(label, s.x + 8, s.y + 18); }
   }
 
   let drag = null;
@@ -182,9 +216,10 @@ export function init(host) {
     const world = toWorld(event.offsetX, event.offsetY);
     if (!picking.first) {
       picking.first = world;
-      setLevel(status, `${picking.bin.label} 회수통: 반대쪽 모서리 클릭`, 'warn');
+      setLevel(status, picking.bin ? `${picking.bin.label} 회수통: 반대쪽 모서리 클릭` : '출발점: 로봇이 바라볼 쪽을 클릭', 'warn');
     } else {
-      void save(picking.bin, picking.first, world);
+      if (picking.bin) void save(picking.bin, picking.first, world);
+      else void saveStart(picking.first, Math.atan2(world.y - picking.first.y, world.x - picking.first.x));
       stopPick();
     }
     draw();
@@ -204,7 +239,7 @@ export function init(host) {
   function startPick(bin) {
     picking = { bin, first: null };
     canvas.style.cursor = 'crosshair';
-    setLevel(status, `${bin.label} 회수통: 첫 모서리를 지도에서 클릭`, 'warn');
+    setLevel(status, bin ? `${bin.label} 회수통: 첫 모서리를 지도에서 클릭` : '출발점: 로봇 자리를 지도에서 클릭', 'warn');
     draw();
   }
   function stopPick(message) {
@@ -223,6 +258,22 @@ export function init(host) {
     const result = await host.rpc('markers/upsert', { zones: [zone] }).catch((error) => ({ ok: false, error }));
     setLevel(status, result.ok ? `${bin.label} 회수통 지정 — [지도에 저장]을 눌러야 남는다` : `실패: ${result.error?.message || ''}`, result.ok ? 'ok' : 'bad');
   }
+  async function saveStart(p, yaw) {
+    const old = startOf(markers);
+    const marker = {
+      name: old?.name || START.name, kind: old?.kind || START.kind,
+      pose: { position: { x: p.x, y: p.y, z: 0 }, orientation: { x: 0, y: 0, z: Math.sin(yaw / 2), w: Math.cos(yaw / 2) } },
+      scale: { x: 0, y: 0, z: 0 }, properties: { ...(old?.properties || {}), role: START.role },
+    };
+    const result = await host.rpc('markers/upsert', { markers: [marker] }).catch((error) => ({ ok: false, error }));
+    setLevel(status, result.ok ? '출발점 지정 — [지도에 저장] 하면 지도를 불러올 때 이 자리로 위치를 잡는다' : `실패: ${result.error?.message || ''}`, result.ok ? 'ok' : 'bad');
+  }
+  async function removeStart() {
+    const start = startOf(markers);
+    if (!start) { setLevel(status, '출발점이 없다', 'warn'); return; }
+    const result = await host.rpc('markers/remove', { names: [start.name] }).catch(() => ({ ok: false }));
+    setLevel(status, result.ok ? "출발점 지움 — [지도에 저장]을 눌러야 남는다" : '지우기 실패', result.ok ? 'ok' : 'bad');
+  }
   async function remove(bin) {
     const result = await host.rpc('markers/remove', { names: [nameOf(bin)] }).catch(() => ({ ok: false }));
     setLevel(status, result.ok ? `${bin.label} 회수통 지움 — [지도에 저장]을 눌러야 남는다` : '지우기 실패', result.ok ? 'ok' : 'bad');
@@ -231,6 +282,14 @@ export function init(host) {
   host.onTopic('map_markers', (message) => {
     if (!message) return;
     zones = message.zones || [];
+    markers = message.markers || [];
+    const start = startOf(markers);
+    if (start) {
+      const p = start.pose.position;
+      setLevel(startValue, `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${((yawOf(start.pose.orientation) * 180) / Math.PI).toFixed(0)}°`, 'ok');
+    } else {
+      setLevel(startValue, '미지정', 'warn');
+    }
     for (const bin of BINS) {
       const zone = zones.find((z) => z.name === nameOf(bin));
       const value = valueOf.get(bin.tag);
