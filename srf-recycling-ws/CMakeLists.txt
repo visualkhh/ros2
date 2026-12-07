@@ -348,6 +348,8 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
   # 2v: 테스트는 다시 만들면서 하나씩 tests/ 에 더한다 (파일과 그 테스트가 쓰는 소스를 여기에)
   enable_testing()
   add_executable(srf_recycling_ws_tests
+    tests/test_nav_cell_planner.cpp
+    engine/nodes/nav/nav_cell_planner.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests/test_main.cpp
   )
   target_include_directories(srf_recycling_ws_tests PRIVATE

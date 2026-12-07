@@ -1,5 +1,6 @@
 #include "nav_cell_planner.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -103,6 +104,40 @@ std::optional<CellPlan> plan_cells(const srf::msgs::MapMarkers& markers, const s
   return plan;
 }
 
+std::optional<CellPlan> plan_cell_route(const srf::msgs::MapMarkers& markers, const srf::msgs::Pose2D& start,
+                                        const std::vector<std::string>& cells, std::string& error) {
+  std::vector<srf::msgs::Pose2D> centers;
+  for (const auto& name : cells) {
+    const auto it = std::find_if(markers.zones.begin(), markers.zones.end(), [&](const auto& z) { return z.kind == "cell" && z.name == name; });
+    if (it == markers.zones.end()) {
+      error = "없는 셀: " + name;
+      return std::nullopt;
+    }
+    centers.push_back({it->pose.position.x, it->pose.position.y, 0.0});
+  }
+  if (centers.empty()) {
+    error = "셀 목록이 비었다";
+    return std::nullopt;
+  }
+  for (std::size_t i = 0; i < centers.size(); ++i) {  // 가운데에서는 다음 셀을 본다 (마지막은 들어온 방향)
+    const auto& a = i + 1 < centers.size() ? centers[i] : (i ? centers[i - 1] : start);
+    const auto& b = i + 1 < centers.size() ? centers[i + 1] : centers[i];
+    centers[i].theta = std::atan2(b.y - a.y, b.x - a.x);
+  }
+  CellPlan route;
+  srf::msgs::Pose2D at = start;
+  for (const auto& goal : centers) {
+    const auto leg = plan_cells(markers, at, goal, error);
+    if (!leg) return std::nullopt;
+    for (const auto& c : leg->cells)
+      if (route.cells.empty() || route.cells.back() != c) route.cells.push_back(c);
+    route.gates.insert(route.gates.end(), leg->gates.begin(), leg->gates.end());
+    route.waypoints.insert(route.waypoints.end(), leg->waypoints.begin(), leg->waypoints.end());
+    at = goal;
+  }
+  return route;
+}
+
 NavCellPlanner::NavCellPlanner(srf::Context& context) : Node(context, "nav_cell_planner") {
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   through_ = std::make_unique<ThroughClient>(context, srf::msgs::nav2::NAVIGATE_THROUGH_POSES_ACTION);
@@ -138,13 +173,27 @@ srf::msgs::String NavCellPlanner::handle(const srf::msgs::String& request, Mode 
     return srf::msgs::Pose2D{j["x"].as_double(), j["y"].as_double(), j["yaw"].as_double(0.0)};
   };
   if (!params) return fail("JSON 이 아니다");
-  // preview 는 {start, goal}, plan·goto 는 {x, y, yaw?} (출발 = 지금 로봇)
-  const auto goal_in = mode == Mode::Preview ? pose_of((*params)["goal"]) : pose_of(*params);
-  if (!goal_in) return fail(mode == Mode::Preview ? "{start:{x,y,yaw?}, goal:{x,y,yaw?}} 가 필요하다" : "{x, y, yaw?} 가 필요하다");
+  // preview 는 {start, goal}, plan·goto 는 {x, y, yaw?} (출발 = 지금 로봇). 목표 대신 cells (셀 목록) 도 된다
+  std::vector<std::string> route_cells;
+  if ((*params)["cells"].is_array()) {
+    for (const auto& c : (*params)["cells"].as_array()) route_cells.push_back(c.as_string());
+  }
+  srf::msgs::MapMarkers markers;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    markers = markers_;
+  }
+  const auto goal_in = route_cells.empty() ? (mode == Mode::Preview ? pose_of((*params)["goal"]) : pose_of(*params))
+                                           : std::optional<srf::msgs::Pose2D>(srf::msgs::Pose2D{});
+  if (!goal_in) return fail(mode == Mode::Preview ? "{start:{x,y,yaw?}, goal:{x,y,yaw?}} 또는 {cells:[...]} 가 필요하다" : "{x, y, yaw?} 또는 {cells:[...]} 가 필요하다");
   const srf::msgs::Pose2D goal = *goal_in;
   srf::msgs::Pose2D start;
   if (mode == Mode::Preview) {
-    const auto s = pose_of((*params)["start"]);
+    auto s = pose_of((*params)["start"]);
+    if (!s && !route_cells.empty()) {  // 셀 목록 미리보기: 시작을 안 주면 첫 셀 가운데에서
+      for (const auto& z : markers.zones)
+        if (z.kind == "cell" && z.name == route_cells.front()) s = srf::msgs::Pose2D{z.pose.position.x, z.pose.position.y, 0.0};
+    }
     if (!s) return fail("start {x, y, yaw?} 가 필요하다");
     start = *s;
   } else {
@@ -155,13 +204,8 @@ srf::msgs::String NavCellPlanner::handle(const srf::msgs::String& request, Mode 
       return fail(std::string("로봇 위치 (map←base_link) 가 없다: ") + e.what());
     }
   }
-  srf::msgs::MapMarkers markers;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    markers = markers_;
-  }
   std::string error;
-  const auto plan = plan_cells(markers, start, goal, error);
+  const auto plan = route_cells.empty() ? plan_cells(markers, start, goal, error) : plan_cell_route(markers, start, route_cells, error);
   if (!plan) return fail(error);
   out["ok"] = true;
   out["cells"] = srf::Json::array();

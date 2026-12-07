@@ -17,6 +17,7 @@
 //   costmap 은 셀 테두리를 벽으로 막고 게이트와 겹친 곳만 연다 (srf keepout_filter). 이 노드는 목표 좌표까지
 //   어느 셀을 지나 어느 게이트로 갈지 정해 웨이포인트 (게이트 가운데들 + 목표) 를 Nav2 navigate_through_poses 로 보낸다.
 //   service (String JSON → String JSON):
+//     목표 대신 "cells": ["cell_1","cell_2",...] 를 주면 그 셀들의 가운데를 차례로 (탐색 경로, 되풀이 가능)
 //     nav_cell/plan  {"x","y","yaw"?}  → {"ok","cells":[이름...],"gates":[이름...],"waypoints":[{"x","y","yaw"}...]} | {"ok":false,"error"}
 //     nav_cell/goto  {"x","y","yaw"?}  → plan 과 같고 + bt_navigator 에 보낸다 ("accepted")
 //     nav_cell/preview {"start":{"x","y","yaw"?}, "goal":{"x","y","yaw"?}}
@@ -34,6 +35,10 @@ struct CellPlan {
 //   게이트가 셀에 닿는다 = 게이트 바닥 꼭짓점이나 가운데가 그 셀 안. 못 찾으면 nullopt + error
 std::optional<CellPlan> plan_cells(const srf::msgs::MapMarkers& markers, const srf::msgs::Pose2D& start, const srf::msgs::Pose2D& goal,
                                    std::string& error);
+// 셀 이름 목록 (되풀이 가능: 1,2,3,2,1) 을 차례로: 셀 가운데마다 plan_cells 를 이어 붙인다 (탐색 경로).
+//   셀 가운데에서는 다음 셀 가운데를 본다. 없는 셀 이름이면 nullopt + error
+std::optional<CellPlan> plan_cell_route(const srf::msgs::MapMarkers& markers, const srf::msgs::Pose2D& start,
+                                        const std::vector<std::string>& cells, std::string& error);
 
 class NavCellPlanner final : public srf::Node {
  public:
