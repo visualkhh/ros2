@@ -350,6 +350,8 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
   add_executable(srf_recycling_ws_tests
     tests/test_nav_cell_planner.cpp
     engine/nodes/nav/nav_cell_planner.cpp
+    tests/test_mission.cpp
+    engine/nodes/mission/mission.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests/test_main.cpp
   )
   target_include_directories(srf_recycling_ws_tests PRIVATE

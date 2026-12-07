@@ -1,32 +1,26 @@
 import { button, buttonRow, row, setLevel } from './util.js';
 
 // 분리수거 탭: mission 노드 (engine/nodes/mission/mission.hpp, documents/strategy-2v.md)
-//   명령 5개 (모두 · 캔 · 종이 · 페트 · 처음 위치로) + 중지 + 검출 보기 (object_detector). 브라우저는 srf action 을 직접 못 부르므로 viz-web RPC (recycle/start|stop) 를 거친다.
+//   명령 셋: 분리수거 · 중지 · 중지하고 처음 위치로 (+ 검출 보기, object_detector). 브라우저는 srf action 을 직접 못 부르므로 viz-web RPC (recycle/start|stop) 를 거친다.
 
-const COMMANDS = [
-  { text: '분리수거해', label: '모두' },
-  { text: '캔 분리수거해', label: '캔' },
-  { text: '종이 분리수거해', label: '종이' },
-  { text: '페트 분리수거해', label: '페트' },
-  { text: '처음위치로', label: '처음 위치로' },  // 하던 미션을 멈추고 출발 자리로 (미션 중에도 받는다)
-];
 const STATE = { idle: ['대기', ''], running: ['진행 중', 'warn'], done: ['끝', 'ok'], failed: ['실패', 'bad'], stopped: ['중지됨', 'warn'] };
 
 export function init(host) {
   const body = host.addPanel('분리수거');
   const tidy = (node) => { node.style.whiteSpace = 'nowrap'; node.style.flex = '1 0 auto'; return node; };
   const controls = buttonRow(body);
-  for (const command of COMMANDS) tidy(button(controls, command.label, () => start(command.text))).title = command.text;
-  const tools = buttonRow(body);
-  tools.style.marginTop = '6px';
-  tidy(button(tools, '중지', async () => {
+  tidy(button(controls, '분리수거', () => start('분리수거해'), 'primary')).title = '분리수거해: 보이는 것을 다 집어 종류대로 회수통에 넣는다';
+  tidy(button(controls, '중지', async () => {
     try {
       const result = await host.rpc('recycle/stop', {});
       setLevel(reply, result.success ? '중지 요청' : `중지: ${result.message}`, result.success ? 'warn' : 'bad');
     } catch (error) {
       setLevel(reply, `RPC 실패: ${error.message}`, 'bad');
     }
-  }, 'danger')).title = '하던 미션 중지';
+  }, 'danger')).title = '하던 미션 중지 (그 자리에 선다)';
+  tidy(button(controls, '중지하고 처음 위치로', () => start('중지하고 처음위치로'))).title = '하던 미션을 멈추고 출발 자리 (robot_home) 로';
+  const tools = buttonRow(body);
+  tools.style.marginTop = '6px';
   const watchButton = tidy(button(tools, '검출 보기 켜기', async () => {
     try {
       const result = await host.rpc('object_detector/watch', {});

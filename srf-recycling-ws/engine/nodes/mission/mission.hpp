@@ -17,8 +17,8 @@
 
 // 분리수거 미션 노드 (documents/strategy-2v.md). 지금은 명령을 받기만 한다 — 동작은 2v 단계마다 채운다.
 //   action  recycle (goal·feedback·result = String): viz 분리수거 탭의 명령 문장
-//           "분리수거해" (모두) · "캔 분리수거해" · "종이 분리수거해" · "페트 분리수거해" · "처음위치로"
-//   service recycle/stop (Trigger): 하던 미션 중지
+//           "분리수거해" (종류는 나누지 않는다 — 보이는 것을 다 집어 종류대로) · "중지하고 처음위치로"
+//   service recycle/stop (Trigger): 하던 미션 중지 (그 자리에 선다)
 //   topic   recycle/status (String JSON, 래치): {"state": idle|running|done|failed|stopped, "command", "detail"}
 namespace srf_recycling_ws {
 
@@ -52,7 +52,7 @@ inline void register_recycle_action_codec() {
   });
 }
 
-// 명령 문장 → "all" | "can" | "pet" | "paper" | "home". 모르는 문장이면 nullopt
+// 명령 문장 → "recycle" | "home" (중지하고 처음위치로). 모르는 문장이면 nullopt
 std::optional<std::string> parse_command(const std::string& text);
 
 class MissionNode final : public srf::Node {

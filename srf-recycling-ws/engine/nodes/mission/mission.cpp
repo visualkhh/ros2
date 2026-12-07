@@ -12,17 +12,10 @@ std::optional<std::string> parse_command(const std::string& text) {
   std::string t = text;
   std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   const auto has = [&](const char* word) { return t.find(word) != std::string::npos; };
+  // "중지하고 처음위치로" · "처음위치로" · "원위치" · "복귀" → 하던 것을 멈추고 출발 자리로
   if ((has("처음") && (has("위치") || has("자리"))) || has("원위치") || has("복귀") || has("home")) return "home";
-  // 종류 낱말 → 종류. 한 문장에 두 종류가 나오면 모른다
-  std::optional<std::string> found;
-  const auto check = [&](const char* category, std::initializer_list<const char*> words) {
-    if (std::any_of(words.begin(), words.end(), has)) found = found ? std::string("?") : std::string(category);
-  };
-  check("can", {"캔", "can", "깡통"});
-  check("pet", {"페트", "pet", "플라스틱"});
-  check("paper", {"종이", "paper", "우유팩"});
-  if (found) return *found == "?" ? std::nullopt : found;
-  if (has("분리수거") || has("모두") || has("전부") || has("all")) return "all";
+  // 종류는 나누지 않는다: 보이는 것을 다 집어 종류대로 회수통에 넣는다
+  if (has("분리수거") || has("recycle")) return "recycle";
   return std::nullopt;
 }
 
@@ -53,7 +46,7 @@ srf::msgs::String MissionNode::run(srf::ServerGoalHandle<srf::msgs::String, srf:
   srf::Json result = srf::Json::object();
   result["command"] = command.value_or("");
   if (!command) {
-    const std::string detail = "모르는 명령: \"" + text + "\" (모두 · 캔 · 종이 · 페트 · 처음위치로)";
+    const std::string detail = "모르는 명령: \"" + text + "\" (분리수거해 · 중지하고 처음위치로, 중지는 recycle/stop)";
     publish_status("failed", "", detail);
     result["ok"] = false;
     result["error"] = detail;
