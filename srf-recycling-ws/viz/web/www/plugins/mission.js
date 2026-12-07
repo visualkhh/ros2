@@ -101,7 +101,7 @@ export function init(host) {
   btn(cellMove, '목표 찍기', () => startPick({ pose: TARGET })).title = '지도에서 갈 자리 클릭 → 바라볼 쪽 클릭 → nav_cell_planner 가 셀·게이트로 길을 계산 (점선)';
   btn(cellMove, '셀 경로로 가기', () => goCells(), 'primary').title = '찍은 목표로: 게이트 가운데들 + 목표를 navigate_through_poses 로';
   btn(cellMove, '예상 경로', () => startPick({ preview: true })).title = '지도에서 시작 클릭 → 끝 클릭: nav_cell_planner 가 셀·게이트 길 (분홍 점선) 과 Nav2 예상 경로 (초록) 를 낸다 (로봇은 안 움직인다)';
-  btn(cellMove, '지우기', () => { previewResult = null; cellPlan = null; draw(); }).title = '예상 경로·셀 경로 그림 지우기';
+  btn(cellMove, '지우기', () => { previewResult = null; cellPlan = null; hiddenPlan = host.latest('plan'); draw(); }).title = '예상 경로·셀 경로·Nav2 경로 (흰 선) 그림 지우기';
   const status = css(element('div', 'muted', '항목 → 지도 클릭 (영역·셀·게이트: 두 모서리 · 자리: 자리 → 바라볼 쪽 · 셀 순서: 셀들 → 완료) → 지도에 저장'), 'margin-top:10px;line-height:1.4;');
   tools.append(status);
 
@@ -162,6 +162,7 @@ export function init(host) {
   let cellPlan = null;    // nav_cell/plan 답 {cells, gates, waypoints}
   let previewResult = null;  // nav_cell/preview 답 {start, cells, gates, waypoints, path}  // { bin | pose, first }
   let hover = null;
+  let hiddenPlan = null;  // [지우기] 한 Nav2 plan
   let image = null;
   let imageOf = null;
   const toScreen = (x, y) => ({ x: canvas.width / 2 + (x - cam.x) * cam.scale, y: canvas.height / 2 - (y - cam.y) * cam.scale });
@@ -321,14 +322,14 @@ export function init(host) {
       ctx.setLineDash([]);
       cellPlan.waypoints.forEach((p, i) => arrow(p, p.yaw, '#ff7ab6', i + 1 === cellPlan.waypoints.length ? '목표' : String(i + 1)));
     }
-    const plan = host.latest('plan');
-    if (plan?.poses?.length) {
+    const plan = host.latest('plan');  // Nav2 planner 가 마지막으로 낸 경로 (흰색) — [지우기] 뒤 새로 올 때까지 숨김
+    if (plan?.poses?.length && plan !== hiddenPlan) {
       ctx.beginPath();
       plan.poses.forEach((pose, i) => {
         const s = toScreen(pose.pose.position.x, pose.pose.position.y);
         if (i) ctx.lineTo(s.x, s.y); else ctx.moveTo(s.x, s.y);
       });
-      ctx.strokeStyle = 'rgba(255, 209, 102, 0.9)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
       ctx.lineWidth = 2;
       ctx.stroke();
     }
