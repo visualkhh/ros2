@@ -5,6 +5,7 @@ import json
 import math
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import sys
@@ -44,6 +45,8 @@ class Detector:
         self._model_path = str(Path(folder) / "detector.onnx")
         self._options = options
         self._lock = threading.Lock()  # 세션 실행과 CPU 폴백 교체를 한 번에 하나만
+        # 세션 실행은 늘 같은 스레드 하나에서 — HTTP 요청 스레드마다 돌리면 CUDA 가 스레드마다 cuBLAS 핸들을 새로 만들어 요청마다 ~100 ms 늦고, 쌓이면 할당 실패로 CPU 로 내려갔다 (2026-12-07)
+        self._worker = ThreadPoolExecutor(max_workers=1)
         try:
             self.session = self._session(self.device)
         except Exception as error:  # 세션을 못 만들면 (CUDA 라이브러리·메모리 문제) CPU 로 내려간다
@@ -71,8 +74,7 @@ class Detector:
             self.device = "cpu"
             self.provider = self.session.get_providers()[0]
 
-    def answer(self, image):
-        x = np.asarray(image.resize((self.width, self.height), Image.BILINEAR), dtype=np.float32).transpose(2, 0, 1)[None] / 255.0
+    def _run(self, x):
         try:
             with self._lock:
                 outputs = [t[0] for t in self.session.run(None, {"image": x})]
@@ -80,6 +82,11 @@ class Detector:
             self._fallback_cpu(error)
             with self._lock:
                 outputs = [t[0] for t in self.session.run(None, {"image": x})]
+        return outputs
+
+    def answer(self, image):
+        x = np.asarray(image.resize((self.width, self.height), Image.BILINEAR), dtype=np.float32).transpose(2, 0, 1)[None] / 255.0
+        outputs = self._worker.submit(self._run, x).result()
         heat, size, offset = outputs[:3]
         angle = outputs[3] if len(outputs) > 3 else None  # r6~: 화면 속 긴 축 (cos 2θ, sin 2θ) — 누운 물품
         classes, gh, gw = heat.shape
