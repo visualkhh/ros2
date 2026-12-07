@@ -49,11 +49,10 @@ export function init(host) {
   for (const bin of BINS) {
     const group = element('div');
     group.style.cssText = 'display:flex;gap:4px;align-items:center;padding:2px 6px;border:1px solid #253042;border-radius:6px;';
-    group.append(element('span', '', `${bin.label} (태그 ${bin.tag})`));
+    btn(group, `회수통(태그 ${bin.tag}): ${bin.label}`, () => startPick(bin)).title = '누르고 지도에서 두 모서리 클릭';
     const value = element('span', 'muted', '미지정');
     value.style.minWidth = '9em';
     group.append(value);
-    btn(group, '지정', () => startPick(bin));
     btn(group, '지우기', () => remove(bin), 'danger');
     valueOf.set(bin.tag, value);
     binRow.append(group);
@@ -65,7 +64,7 @@ export function init(host) {
     const result = await host.rpc('markers/save', {}).catch((error) => ({ ok: false, error }));
     setLevel(status, result.ok ? '저장됨 (지금 지도의 markers.yaml)' : '저장 실패 — 지도를 먼저 불러오세요', result.ok ? 'ok' : 'bad');
   }, 'primary');
-  const status = element('span', 'muted', '회수통마다 [지정] → 지도에서 두 모서리 클릭 → [지도에 저장]');
+  const status = element('span', 'muted', '[회수통] 버튼 → 지도에서 두 모서리 클릭 → [지도에 저장]');
   actionRow.append(status);
 
   // 지도: 끌기 = 이동 · 휠 = 확대
