@@ -195,7 +195,8 @@ export function init(host) {
   let cellPlan = null;    // nav_cell/plan 답 {cells, gates, waypoints}
   let previewResult = null;  // nav_cell/preview 답 {start, cells, gates, waypoints, path}  // { bin | pose, first }
   let hover = null;
-  let hiddenPlan = null;  // [지우기] 한 Nav2 plan
+  let hiddenPlan = null;  // [지우기] 한 Nav2 plan · 예상 경로 계산이 낸 plan
+  let previewQuietUntil = 0;  // 이때까지 오는 plan 은 예상 경로 계산 것
   let image = null;
   let imageOf = null;
   const toScreen = (x, y) => ({ x: canvas.width / 2 + (x - cam.x) * cam.scale, y: canvas.height / 2 - (y - cam.y) * cam.scale });
@@ -451,7 +452,10 @@ export function init(host) {
   }, { passive: false });
   new ResizeObserver(() => { if (!moved) cam.fitted = false; draw(); }).observe(canvas);  // 처음 보일 때 (크기가 정해질 때) 지도에 맞춘다
   host.onTopic('map', () => draw());
-  host.onTopic('plan', () => draw());
+  host.onTopic('plan', () => {
+    if (Date.now() < previewQuietUntil) hiddenPlan = host.latest('plan');  // 예상 경로 계산이 낸 plan 은 로봇 경로가 아니다
+    draw();
+  });
 
   function startPick(what) {
     picking = { ...what, first: null };
@@ -516,7 +520,9 @@ export function init(host) {
   async function goOrder(preview) {
     const poses = searchPoints().map((m) => ({ x: m.pose.position.x, y: m.pose.position.y, yaw: yawOf(m.pose.orientation) }));
     if (!poses.length) { setLevel(status, '탐색 점이 없다 — [+ 탐색 점]', 'warn'); return; }
+    if (preview) previewQuietUntil = Date.now() + 60000;
     const r = await host.rpc(preview ? 'nav_cell/preview' : 'nav_cell/goto', { poses }).catch((error) => ({ ok: false, error: error.message }));
+    if (preview) previewQuietUntil = Date.now() + 1500;  // 늦게 오는 plan 까지
     if (preview) {
       previewResult = r.ok ? { ...r, start: poses[0] } : null;
       previewStatus(r, `탐색 경로 ${poses.length}곳`);
@@ -538,7 +544,9 @@ export function init(host) {
     const yaw = Math.atan2(b.y - a.y, b.x - a.x);
     const start = { x: a.x, y: a.y, yaw };
     setLevel(status, '예상 경로 계산 중…', 'warn');
+    previewQuietUntil = Date.now() + 60000;
     const r = await host.rpc('nav_cell/preview', { start, goal: { x: b.x, y: b.y, yaw } }).catch((error) => ({ ok: false, error: error.message }));
+    previewQuietUntil = Date.now() + 1500;  // 늦게 오는 plan 까지
     previewResult = r.ok ? { ...r, start } : null;
     previewStatus(r, `셀 ${r.cells?.join(' → ')}`);
     draw();
