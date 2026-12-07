@@ -13,7 +13,8 @@
 #include "srf/tf/tf_ros.hpp"
 
 // 물체 검출 노드: 카메라 영상 (손목 RealSense · 차체 Pi) 을 검출기 서버 (tools/detect_server.py, pa200) 에 보내고 결과를 낸다.
-//   service object_detector/watch (Trigger): 검출 보기 켜기/끄기 (viz 분리수거 탭)
+//   service object_detector/watch (Trigger): 검출 보기 켜기/끄기 토글 (viz 분리수거 탭)
+//           object_detector/set_watch (SetBool): 켜기/끄기를 정해서 (mission)
 //   topic   object_detector/seen (String JSON): 영상마다
 //             {"camera": "realsense"|"pi", "stamp", "objects": [{"category","label","bbox":[x0,y0,x1,y1] (0~1000),
 //              "angle" (화면 속 긴 축, 도 — 기울기), "angle_confidence", "locked"?,
@@ -49,6 +50,7 @@ class ObjectDetector final : public srf::Node {
   void set_lock(std::optional<std::string> category);
 
  private:
+  void set_watch(bool on);
   void watch_loop();
   // 새 영상 하나를 검출기에 보내 낸다. 새 영상이 없으면 false
   bool look(bool pi, double& after, std::string& error);
@@ -66,6 +68,7 @@ class ObjectDetector final : public srf::Node {
   std::optional<std::string> lock_;
   std::atomic<bool> watching_{false};
   std::thread watcher_;
+  std::mutex watch_mutex_;  // set_watch 를 viz·mission 이 함께 부를 수 있다
 };
 
 }  // namespace srf_recycling_ws

@@ -41,6 +41,9 @@ std::optional<CellPlan> plan_cells(const srf::msgs::MapMarkers& markers, const s
 std::optional<CellPlan> plan_cell_route(const srf::msgs::MapMarkers& markers, const srf::msgs::Pose2D& start,
                                         const std::vector<std::string>& cells, std::string& error);
 
+// 플랜 웨이포인트 → bt_navigator navigate_through_poses 목표 (map 좌표)
+srf::msgs::nav2::NavigateThroughPosesGoal through_poses_goal(const CellPlan& plan, const srf::msgs::Header& header);
+
 class NavCellPlanner final : public srf::Node {
  public:
   explicit NavCellPlanner(srf::Context& context);

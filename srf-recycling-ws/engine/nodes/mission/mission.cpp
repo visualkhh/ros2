@@ -19,49 +19,195 @@ std::optional<std::string> parse_command(const std::string& text) {
   return std::nullopt;
 }
 
+std::vector<std::string> search_route(const srf::msgs::MapMarkers& markers) {
+  std::vector<std::string> cells;
+  for (const auto& z : markers.zones) {
+    if (z.name != "search_route") continue;
+    const auto it = std::find_if(z.properties.begin(), z.properties.end(), [](const auto& kv) { return kv.key == "cells"; });
+    if (it == z.properties.end()) break;
+    std::string cell;
+    for (const char c : it->value + ",") {
+      if (c != ',') { cell += c; continue; }
+      if (!cell.empty()) cells.push_back(cell);
+      cell.clear();
+    }
+  }
+  return cells;
+}
+
+std::optional<std::string> seen_wanted(const srf::Json& seen, const std::set<std::string>& wanted) {
+  std::optional<std::string> best;
+  double best_area = 0.0;
+  if (!seen["objects"].is_array()) return best;
+  for (const auto& o : seen["objects"].as_array()) {
+    const std::string category = o["category"].as_string();
+    if (!wanted.count(category) || !o["bbox"].is_array() || o["bbox"].as_array().size() != 4) continue;
+    const auto& b = o["bbox"].as_array();
+    const double area = (b[2].as_double() - b[0].as_double()) * (b[3].as_double() - b[1].as_double());
+    if (area > best_area) best_area = area, best = category;
+  }
+  return best;
+}
+
 MissionNode::MissionNode(srf::Context& context) : Node(context, "mission") {
   register_recycle_action_codec();
   publish_status("idle", "", "");
+  tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
+  through_ = std::make_unique<ThroughClient>(context, srf::msgs::nav2::NAVIGATE_THROUGH_POSES_ACTION);
+  markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    markers_ = m;
+  }, srf::QOS_LATCHED);
+  seen_subscription_ = subscribe<srf::msgs::String>("object_detector/seen", [this](const srf::msgs::String& m) {
+    const auto seen = srf::Json::parse(m.data);
+    if (!seen) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto category = seen_wanted(*seen, wanted_);
+    // 한 장만으로는 멈추지 않는다 (검출기 헛것): 같은 종류가 두 장 잇달아 (RealSense·Pi 번갈아) 보이면
+    if (category && *category == candidate_) found_ = category;
+    candidate_ = category.value_or("");
+  });
   server_ = std::make_unique<Server>(
-      context, "recycle", [this](srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>& handle) { return run(handle); },
+      context, "recycle", [this](Handle& handle) { return run(handle); },
       [this](const srf::msgs::String& goal) {
-        // 한 번에 하나. 단 "처음위치로" 는 하던 미션을 멈추게 하고 받는다
-        if (parse_command(goal.data) == "home") {
-          stop_.store(true);
-          return true;
-        }
-        return !running_.load();
+        // 한 번에 하나. 단 "처음위치로" 는 하던 미션을 멈추게 하고 받는다 (run 이 generation 을 올린다)
+        return parse_command(goal.data) == "home" || active_.load() == 0;
       });
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("recycle/stop", [this](const srf::msgs::TriggerRequest&) {
-    if (!running_.load()) return srf::msgs::TriggerResponse{false, "하던 미션이 없다"};
-    stop_.store(true);
+    if (active_.load() == 0) return srf::msgs::TriggerResponse{false, "하던 미션이 없다"};
+    ++generation_;
     return srf::msgs::TriggerResponse{true, "중지"};
   });
   logger().info("MissionNode: ready (action=recycle, service=recycle/stop, topic=recycle/status)");
 }
 
-srf::msgs::String MissionNode::run(srf::ServerGoalHandle<srf::msgs::String, srf::msgs::String>& handle) {
+srf::msgs::String MissionNode::run(Handle& handle) {
   const std::string text = handle.goal().data;
   const auto command = parse_command(text);
   srf::Json result = srf::Json::object();
   result["command"] = command.value_or("");
-  if (!command) {
-    const std::string detail = "모르는 명령: \"" + text + "\" (분리수거해 · 중지하고 처음위치로, 중지는 recycle/stop)";
-    publish_status("failed", "", detail);
-    result["ok"] = false;
-    result["error"] = detail;
+  const auto finish = [&](const std::string& state, const std::string& detail) {
+    publish_status(state, command.value_or(""), detail);
+    result["ok"] = state == "done";
+    result[state == "done" ? "detail" : "error"] = detail;
     return srf::msgs::String{result.dump()};
-  }
-  running_.store(true);
-  stop_.store(false);
+  };
+  if (!command) return finish("failed", "모르는 명령: \"" + text + "\" (분리수거해 · 중지하고 처음위치로, 중지는 recycle/stop)");
+  const int generation = ++generation_;  // 하던 run 은 이걸 보고 멈춘다
+  ++active_;
+  struct Leave {
+    std::atomic<int>& n;
+    ~Leave() { --n; }
+  } leave{active_};
   logger().info("MissionNode: 명령 %s (\"%s\")", command->c_str(), text.c_str());
-  // shortcut: 아직 명령을 받기만 한다 — 이동·탐색·집기는 strategy-2v 단계마다 여기에 채운다
-  const std::string detail = "받음: " + *command + " (동작은 아직 없다)";
-  publish_status("done", *command, detail);
-  running_.store(false);
-  result["ok"] = true;
-  result["detail"] = detail;
-  return srf::msgs::String{result.dump()};
+  srf::msgs::MapMarkers markers;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    markers = markers_;
+  }
+  std::string error;
+  const auto ended = [&](Drive d, const std::string& what) {
+    return finish(d == Drive::Stopped ? "stopped" : "failed", what + (d == Drive::Stopped ? ": 중지" : ": " + error));
+  };
+
+  if (*command == "home") {
+    set_watch(false);
+    const auto home = std::find_if(markers.markers.begin(), markers.markers.end(), [](const auto& m) {
+      return m.name == "robot_home" ||
+             std::any_of(m.properties.begin(), m.properties.end(), [](const auto& kv) { return kv.key == "role" && kv.value == "start"; });
+    });
+    if (home == markers.markers.end()) return finish("failed", "처음 위치 (robot_home) 마커가 없다");
+    publish_status("running", *command, "처음 위치로");
+    const srf::msgs::Pose2D goal{home->pose.position.x, home->pose.position.y, srf::tfmath::yaw_of(home->pose.orientation)};
+    const auto d = drive(handle, generation, {}, goal, false, error);
+    return d == Drive::Arrived ? finish("done", "처음 위치에 왔다") : ended(d, "처음 위치로");
+  }
+
+  // 분리수거해
+  const auto route = search_route(markers);
+  if (route.empty()) return finish("failed", "탐색 경로 (search_route) 가 없다 — 미션-마커 [탐색 경로]");
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    wanted_ = {"can", "pet", "paper"};  // shortcut: 넣은 것을 아직 안 센다 — 넣기 단계에서 빼 간다
+  }
+  set_watch(false);  // 1번 셀까지는 보지 않는다
+  publish_status("running", *command, "탐색 경로 1번 " + route.front() + " 로");
+  auto d = drive(handle, generation, {route.front()}, std::nullopt, false, error);
+  if (d != Drive::Arrived) return ended(d, route.front() + " 로");
+  const std::vector<std::string> rest(route.begin() + 1, route.end());
+  set_watch(true);
+  if (!rest.empty()) {
+    publish_status("running", *command, "탐색 중: " + route.front() + " → … → " + route.back());
+    d = drive(handle, generation, rest, std::nullopt, true, error);
+  }
+  if (d == Drive::Found) {
+    std::string category;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      category = found_.value_or("");
+    }
+    // shortcut: 1단계는 여기서 끝 — 다가가기·눕히기·정렬·집기 (2단계) 가 이어받는다 (검출은 켠 채로)
+    return finish("done", "찾았다: " + category + " — 멈췄다 (집기는 다음 단계)");
+  }
+  set_watch(false);
+  return d == Drive::Arrived ? finish("done", "탐색 경로 끝 — 대상을 못 찾았다") : ended(d, "탐색");
+}
+
+MissionNode::Drive MissionNode::drive(Handle& handle, int generation, const std::vector<std::string>& cells,
+                                      const std::optional<srf::msgs::Pose2D>& goal, bool look, std::string& error) {
+  srf::msgs::Pose2D start;
+  try {
+    const auto t = tf_buffer_.lookup_transform("map", "base_link").transform;
+    start = {t.translation.x, t.translation.y, srf::tfmath::yaw_of(t.rotation)};
+  } catch (const std::exception& e) {
+    error = std::string("로봇 위치 (map←base_link) 가 없다: ") + e.what();
+    return Drive::Failed;
+  }
+  srf::msgs::MapMarkers markers;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    markers = markers_;
+    found_.reset();
+    candidate_.clear();
+  }
+  const auto plan = goal ? plan_cells(markers, start, *goal, error) : plan_cell_route(markers, start, cells, error);
+  if (!plan) return Drive::Failed;
+  const auto nav = through_->send_goal(through_poses_goal(*plan, srf::msgs::Header{now(), "map"}));
+  if (!nav->accepted()) {
+    error = "bt_navigator 가 거부";
+    return Drive::Failed;
+  }
+  while (true) {
+    if (!alive(handle, generation)) {
+      (void)nav->cancel();
+      return Drive::Stopped;
+    }
+    if (look) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (found_) {
+        (void)nav->cancel();
+        return Drive::Found;
+      }
+    }
+    const auto done = nav->result(0.1);
+    switch (done.status) {
+      case srf::GoalStatus::Succeeded: return Drive::Arrived;
+      case srf::GoalStatus::Accepted: continue;
+      default: {
+        const auto* r = std::any_cast<srf::msgs::nav2::NavigateThroughPosesResult>(&done.result);
+        error = r && !r->error_msg.empty() ? r->error_msg : "bt_navigator 가 멈췄다";
+        return Drive::Failed;
+      }
+    }
+  }
+}
+
+void MissionNode::set_watch(bool on) {
+  try {
+    (void)call_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_watch", srf::msgs::SetBoolRequest{on});
+  } catch (const std::exception& e) {
+    logger().warn("MissionNode: 검출 %s 실패: %s", on ? "켜기" : "끄기", e.what());  // 카메라 없는 실행 (enable_camera=false)
+  }
 }
 
 void MissionNode::publish_status(const std::string& state, const std::string& command, const std::string& detail) {

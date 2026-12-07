@@ -40,11 +40,13 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
   color_subscription_ = subscribe<srf::msgs::Image>(options_.color_topic, keep(color_, color_seen_));
   depth_subscription_ = subscribe<srf::msgs::Image>(options_.depth_topic, keep(depth_, depth_seen_));
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("object_detector/watch", [this](const srf::msgs::TriggerRequest&) {
-    const bool on = !watching_.exchange(!watching_.load());  // 토글
-    if (watcher_.joinable()) watcher_.join();
-    if (on) watcher_ = std::thread([this] { watch_loop(); });
-    publish_status("");
+    const bool on = !watching_.load();  // 토글
+    set_watch(on);
     return srf::msgs::TriggerResponse{true, on ? "검출 보기 켬" : "검출 보기 끔"};
+  });
+  create_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_watch", [this](const srf::msgs::SetBoolRequest& r) {
+    set_watch(r.data);
+    return srf::msgs::SetBoolResponse{true, r.data ? "검출 보기 켬" : "검출 보기 끔"};
   });
   publish_status("");
   {
@@ -72,6 +74,15 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
 ObjectDetector::~ObjectDetector() {
   watching_.store(false);
   if (watcher_.joinable()) watcher_.join();
+}
+
+void ObjectDetector::set_watch(bool on) {
+  std::lock_guard<std::mutex> guard(watch_mutex_);
+  if (watching_.load() == on) return;
+  watching_.store(on);
+  if (watcher_.joinable()) watcher_.join();
+  if (on) watcher_ = std::thread([this] { watch_loop(); });
+  publish_status("");
 }
 
 void ObjectDetector::set_lock(std::optional<std::string> category) {

@@ -141,6 +141,18 @@ std::optional<CellPlan> plan_cell_route(const srf::msgs::MapMarkers& markers, co
   return route;
 }
 
+srf::msgs::nav2::NavigateThroughPosesGoal through_poses_goal(const CellPlan& plan, const srf::msgs::Header& header) {
+  srf::msgs::nav2::NavigateThroughPosesGoal nav;
+  for (const auto& w : plan.waypoints) {
+    srf::msgs::PoseStamped pose;
+    pose.header = header;
+    pose.pose.position = {w.x, w.y, 0.0};
+    pose.pose.orientation = srf::tfmath::from_yaw(w.theta);
+    nav.poses.push_back(pose);
+  }
+  return nav;
+}
+
 NavCellPlanner::NavCellPlanner(srf::Context& context) : Node(context, "nav_cell_planner") {
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   through_ = std::make_unique<ThroughClient>(context, srf::msgs::nav2::NAVIGATE_THROUGH_POSES_ACTION);
@@ -216,20 +228,16 @@ srf::msgs::String NavCellPlanner::handle(const srf::msgs::String& request, Mode 
   out["gates"] = srf::Json::array();
   for (const auto& g : plan->gates) out["gates"].push(g);
   out["waypoints"] = srf::Json::array();
-  srf::msgs::nav2::NavigateThroughPosesGoal nav;
-  for (const auto& w : plan->waypoints) {
+  for (std::size_t i = 0; i < plan->waypoints.size(); ++i) {
+    const auto& w = plan->waypoints[i];
     srf::Json p = srf::Json::object();
     p["x"] = w.x;
     p["y"] = w.y;
     p["yaw"] = w.theta;
-    p["name"] = plan->names[out["waypoints"].as_array().size()];
+    p["name"] = plan->names[i];
     out["waypoints"].push(std::move(p));
-    srf::msgs::PoseStamped pose;
-    pose.header = srf::msgs::Header{now(), "map"};
-    pose.pose.position = {w.x, w.y, 0.0};
-    pose.pose.orientation = srf::tfmath::from_yaw(w.theta);
-    nav.poses.push_back(pose);
   }
+  const auto nav = through_poses_goal(*plan, srf::msgs::Header{now(), "map"});
   if (mode == Mode::Preview) {  // bt_navigator compute_path_through_poses 가 낸 진짜 경로. 구간 (웨이포인트 사이) 마다 물어 막힌 곳을 안다
     out["path"] = srf::Json::array();
     srf::msgs::PoseStamped from;
