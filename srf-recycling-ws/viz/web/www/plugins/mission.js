@@ -32,13 +32,16 @@ export function init(host) {
   host.addPanel('미션');  // 비워 둔다
 
   const view = host.addView({ id: 'mission_marker', title: '미션-마커' });
-  view.panel.style.cssText += ';display:flex;flex-direction:column;';
+  // 탭 패널 자체에 display 를 주면 (인라인) 다른 탭에서도 보인다 → 안에 감싸는 상자를 둔다
+  const root = element('div');
+  root.style.cssText = 'display:flex;flex-direction:column;width:100%;height:100%;';
+  view.panel.append(root);
   const top = element('div');
   top.style.cssText = 'flex:none;border-bottom:1px solid #253042;background:#10151d;padding-top:44px;';  // 위 44px: 가운데 뷰 탭 줄이 떠 있다
-  view.panel.append(top);
+  root.append(top);
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'flex:1;min-height:0;width:100%;display:block;cursor:grab;touch-action:none;';
-  view.panel.append(canvas);
+  root.append(canvas);
 
   // 위쪽: 회수통마다 [이름 · 자리 · 지정 · 지우기], 그 아래 [취소 · 지도 맞춤 · 지도에 저장 · 상태]
   const binRow = bar(top);
