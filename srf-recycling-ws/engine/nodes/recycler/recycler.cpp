@@ -3651,6 +3651,8 @@ void Recycler::publish_status(const std::string& state) {
   out["category"] = category_;
   out["kind"] = kind_;
   if (!vla_note_.empty()) out["vla"] = vla_note_;  // 마지막 집기의 VLA 제안: 씀·버림 (차이)
+  out["detect_url"] = options_.detect_url;  // viz 분리수거 탭이 이 서버의 /health 를 직접 읽는다
+  out["vla_url"] = options_.vla_url;        // 비면 VLA 끔
   out["memory"] = static_cast<std::int64_t>(memory_.size());  // 기억한 물체 수  // 지금 다루는 물체의 종류 (all 미션에서 바뀐다)
   out["goal_id"] = goal_id_;
   out["placed"] = static_cast<std::int64_t>(placed_);

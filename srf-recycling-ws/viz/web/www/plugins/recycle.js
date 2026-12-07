@@ -1,4 +1,4 @@
-import { button, buttonRow, element, row, setLevel } from './util.js';
+import { button, buttonRow, element, row, select, setLevel } from './util.js';
 
 // 분리수거 패널: recycler 노드 (documents/strategy-1v.md).
 //   하는 것: 명령 5개 (모두 · 캔 · 종이 · 페트 분리수거해 · 처음 위치로) · 중지
@@ -47,6 +47,9 @@ export function init(host) {
   const attemptRow = row(body, '시도');
   const gripRow = row(body, '그리퍼');
   const truthRow = row(body, '진실 (시뮬)');
+  const detectRow = row(body, 'Detect 서버');
+  const detectModel = select(row(body, 'Detect 모델'));
+  const vlaRow = row(body, 'VLA');
 
   const historyTitle = element('div', 'muted', '단계 기록 (최신이 위)');
   historyTitle.style.margin = '8px 0 2px';
@@ -69,6 +72,33 @@ export function init(host) {
     }
   }
 
+  // 검출기 서버: recycler 가 알려 준 주소의 /health 를 브라우저가 직접 읽는다 (서버가 CORS * 를 준다)
+  let detectBase = '';
+  const refreshDetect = async () => {
+    if (!detectBase) { setLevel(detectRow, '-'); return; }
+    try {
+      const h = await (await fetch(`${detectBase}/health`, { signal: AbortSignal.timeout(2000) })).json();
+      setLevel(detectRow, `연결됨 · ${h.model || '-'} @ ${detectBase.replace(/^https?:\/\//, '')}`, 'ok');
+      const names = h.models || [];
+      if (detectModel.options.length !== names.length || detectModel.value !== h.name) {
+        detectModel.replaceChildren(...names.map((name) => new Option(name, name)));
+        detectModel.value = h.name;
+      }
+    } catch (error) {
+      setLevel(detectRow, `끊김 · ${detectBase.replace(/^https?:\/\//, '')} (${error.message})`, 'bad');
+    }
+  };
+  detectModel.addEventListener('change', async () => {
+    try {  // text/plain 이라 CORS preflight 없이 간다 (서버는 본문을 JSON 으로 읽는다)
+      const r = await (await fetch(`${detectBase}/model`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ name: detectModel.value }) })).json();
+      host.toast?.(r.ok ? `Detect 모델 → ${r.name}` : `Detect 모델 실패: ${r.error || '?'}`);
+    } catch (error) {
+      host.toast?.(`Detect 모델 실패: ${error.message}`);
+    }
+    refreshDetect();
+  });
+  setInterval(refreshDetect, 3000);
+
   let lastLine = '';
   host.onTopic('recycle/status', (message) => {
     let s;
@@ -89,6 +119,12 @@ export function init(host) {
     setLevel(attemptRow, `${s.attempt ?? 0}번째 · 넘긴 물품 ${s.skipped ?? 0} · 틀렸던 회수통 ${s.wrong_bins ?? 0}`,
              (s.attempt ?? 0) > 1 ? 'warn' : '');
     setLevel(gripRow, typeof s.gripper_mm === 'number' ? `${s.gripper_mm.toFixed(1)} mm (관절)` : '-');
+    if (typeof s.detect_url === 'string') {
+      try { const base = new URL(s.detect_url).origin; if (base !== detectBase) { detectBase = base; refreshDetect(); } } catch { detectBase = ''; }
+    }
+    if (typeof s.vla_url === 'string') {
+      setLevel(vlaRow, s.vla_url ? `켬 · ${s.vla_url.replace(/^https?:\/\//, '')}${s.vla ? ` · 마지막 제안 ${s.vla}` : ''}` : '꺼짐 (--vla 로 켠다)', s.vla_url ? 'ok' : '');
+    }
     const text = `${PHASE[s.phase] || s.phase || s.state} · ${s.detail || ''}`;
     if (s.phase && text !== lastLine) {
       lastLine = text;
