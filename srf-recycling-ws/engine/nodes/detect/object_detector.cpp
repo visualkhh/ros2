@@ -4,6 +4,7 @@
 #include <cmath>
 #include <utility>
 
+#include "srf/nodes/map/map_marker.hpp"
 #include "srf/qos.hpp"
 #include "srf/util/http.hpp"
 #include "srf/util/json.hpp"
@@ -14,6 +15,7 @@ namespace {
 
 constexpr double kDeg = 3.14159265358979323846 / 180.0;
 constexpr double kItemRadius = 0.033;  // 물품: 깊이 보이는 면 → 중심
+constexpr double kItemMaxSize = 0.25;  // 물품 실제 크기 위 끝 (m) — 넘으면 박스를 잘못 본 것
 
 srf::Json numbers(std::initializer_list<double> values, int digits) {
   const double scale = std::pow(10.0, digits);
@@ -37,6 +39,10 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
     };
   };
   pi_subscription_ = subscribe<srf::msgs::Image>(options_.pi_topic, keep(pi_, pi_seen_), srf::QOS_SENSOR_DATA);
+  markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    markers_ = m;
+  }, srf::QOS_LATCHED);
   color_subscription_ = subscribe<srf::msgs::Image>(options_.color_topic, keep(color_, color_seen_));
   depth_subscription_ = subscribe<srf::msgs::Image>(options_.depth_topic, keep(depth_, depth_seen_));
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("object_detector/watch", [this](const srf::msgs::TriggerRequest&) {
@@ -196,6 +202,7 @@ bool ObjectDetector::look(bool pi, double& after, std::string& error) {
       if (d.category == *lock_on && (!locked || d.area() > locked->area())) locked = &d;
     }
   }
+  std::vector<Sighting> sightings, far_pi;  // 이 영상의 물품·박스 (base_link) → 지도 마커
   srf::Json out = srf::Json::object();
   out["camera"] = pi ? "pi" : "realsense";
   out["stamp"] = frame.color.header.stamp;
@@ -210,15 +217,36 @@ bool ObjectDetector::look(bool pi, double& after, std::string& error) {
       o["angle_confidence"] = d.image_angle_confidence;
     }
     if (&d == locked) o["locked"] = true;
+    const bool item = d.category == "can" || d.category == "pet" || d.category == "paper";
     // 깊이로 3D (RealSense 물품): 바닥 위 덩어리의 중심 · 긴 축 · 크기
-    if (!pi && has_tf && d.category != "tag" && d.category != "bin" && d.category != "obstacle") {
+    if (!pi && has_tf && item) {
       if (const auto shape = detector::locate_shape(frame, d.bbox, kItemRadius)) {
         o["base"] = numbers({shape->center.x, shape->center.y, shape->center.z}, 3);
+        Sighting s{d.category, d.label, shape->center, 0.0, {}};
         if (shape->pixels > 0) {
           o["axis_yaw"] = std::round(shape->axis_yaw / kDeg * 10.0) / 10.0;
           o["elongation"] = std::round(shape->elongation * 100.0) / 100.0;
           o["size"] = numbers({shape->footprint[0], shape->footprint[1]}, 3);
+          s.yaw = shape->axis_yaw;
+          const double w = std::clamp(shape->footprint[0], 0.03, 0.25);
+          s.scale = {w, shape->elongation > 1.5 ? std::max(0.03, w / shape->elongation) : w, std::clamp(shape->footprint[1], 0.03, 0.25)};
         }
+        // 물품이 이렇게 클 수 없다 (박스를 잘못 본 것) — 마커로는 올리지 않는다
+        if (std::max(shape->footprint[0], shape->footprint[1]) <= kItemMaxSize) sightings.push_back(s);
+      }
+    } else if (has_tf && (item || d.category == "obstacle")) {
+      // 바닥 투영 (Pi 물품 · 두 카메라의 박스): 상자 아래 끝 가운데가 바닥에 닿는 점 → 시선 방향으로 반 깊이 더 (물품 3.3 cm · 박스 10 cm)
+      if (const auto floor = detector::floor_point(frame, 0.5 * (d.bbox[0] + d.bbox[2]), d.bbox[3])) {
+        const auto camera = frame.base_from_camera.translation;
+        const double range = std::max(1e-6, std::hypot(floor->x - camera.x, floor->y - camera.y));
+        const double half = item ? kItemRadius : 0.10;
+        const double ray = std::atan2(floor->y - camera.y, floor->x - camera.x);
+        Sighting s{d.category, d.label, {floor->x + half * std::cos(ray), floor->y + half * std::sin(ray), item ? kItemRadius : 0.1025}, ray, {}};
+        if (!item) s.scale = {0.20, 0.30, 0.205};  // 박스 20 x 30 x 20.5 cm (실측)
+        o["base"] = numbers({s.at.x, s.at.y, s.at.z}, 3);
+        // Pi 는 깊이가 없어 멀리 (0.8 m 넘게) 본 물품은 회수통 둘레면 버린다 (통 안 물품이 통 앞 바닥으로 보인다)
+        if (!(item && range > 0.8)) sightings.push_back(s);
+        else far_pi.push_back(s);
       }
     }
     out["objects"].push(std::move(o));
@@ -238,7 +266,95 @@ bool ObjectDetector::look(bool pi, double& after, std::string& error) {
     }
   }
   publish<srf::msgs::String>("object_detector/seen", srf::msgs::String{out.dump()});
+  if (has_tf) update_marks(frame, pi, sightings, far_pi);
   return true;
+}
+
+// 이 영상의 검출 (base_link, 영상 시각) → 지도 (영상 시각의 map←base_link) → 마커 합치기 → map_marker 에 바로 (휘발성)
+void ObjectDetector::update_marks(const detector::Frame& frame, bool pi, std::vector<Sighting> sightings, const std::vector<Sighting>& far_pi) {
+  srf::msgs::Transform map_from_base;
+  try {
+    try {
+      map_from_base = tf_buffer_.lookup_transform("map", "base_link", frame.color.header.stamp).transform;
+    } catch (const std::exception&) {
+      map_from_base = tf_buffer_.lookup_transform("map", "base_link").transform;
+    }
+  } catch (const std::exception&) {
+    return;  // 지도 TF 가 아직 없다 (SLAM 시작 직후)
+  }
+  srf::msgs::Vector3 tcp{0.0, 0.0, 10.0};
+  if (!pi) {
+    try {
+      tcp = tf_buffer_.lookup_transform("base_link", "end_effector_link", frame.color.header.stamp).transform.translation;
+    } catch (const std::exception&) {
+    }
+  }
+  const double base_yaw = srf::tfmath::yaw_of(map_from_base.rotation);
+  std::vector<srf::msgs::MapZone> bins;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& z : markers_.zones)
+      if (z.kind == "bin") bins.push_back(z);
+  }
+  const auto to_map = [&](Sighting& s) {
+    const auto p = srf::tfmath::apply(map_from_base, srf::msgs::Point{s.at.x, s.at.y, s.at.z});
+    s.at = {p.x, p.y, s.at.z};
+    s.yaw += base_yaw;
+  };
+  const auto in_bin = [&](const Sighting& s, double margin) {
+    return std::any_of(bins.begin(), bins.end(), [&](const auto& z) {
+      if (margin <= 0.0) return srf::nodes::zone_contains(z, s.at.x, s.at.y);
+      return std::hypot(s.at.x - z.pose.position.x, s.at.y - z.pose.position.y) < margin;
+    });
+  };
+  std::vector<Sighting> keep;
+  for (auto s : sightings) {
+    const bool item = s.category != "obstacle";
+    const auto& b = s.at;  // 아직 base_link
+    if (b.x > -0.217 && b.x < 0.09 && std::abs(b.y) < 0.16) continue;  // 로봇 몸 위 (상판에 떨어진 것 · 자기 몸)
+    if (item && std::hypot(b.x - tcp.x, b.y - tcp.y) < 0.10) continue;  // 그리퍼에 쥔 것 · 쥐려는 것
+    to_map(s);
+    if (item && in_bin(s, 0.0)) continue;  // 회수통 안 (이미 넣은 것)
+    keep.push_back(s);
+  }
+  for (auto s : far_pi) {
+    to_map(s);
+    if (!in_bin(s, 0.40)) keep.push_back(s);
+  }
+  const auto base_from_map = srf::tfmath::inverse(map_from_base);
+  const auto camera = frame.base_from_camera.translation;
+  std::lock_guard<std::mutex> guard(marks_mutex_);
+  const auto changes = detector::merge_marks(marks_, next_mark_id_, keep, [&](const detector::Mark& m) {
+    // 보여야 할 자리: 화면 안 (가장자리 6 % 빼고) · 카메라에서 0.3 ~ 1.2 m (박스는 커서 2.0 m, 멀리 Pi 로 안 보인 물품은 놓친 게 아니다 0.8 m)
+    const auto p = srf::tfmath::apply(base_from_map, srf::msgs::Point{m.at.x, m.at.y, m.at.z});
+    const double distance = std::hypot(p.x - camera.x, p.y - camera.y);
+    const double far = m.category == "obstacle" ? 2.0 : pi ? 0.8 : 1.2;
+    const auto at = detector::project(frame, srf::msgs::Vector3{p.x, p.y, p.z});
+    return at && (*at)[0] >= 60.0 && (*at)[0] <= 940.0 && (*at)[1] >= 60.0 && (*at)[1] <= 940.0 && distance >= 0.3 && distance <= far;
+  });
+  if (changes.changed.empty() && changes.removed.empty()) return;
+  srf::msgs::MapMarkers out;
+  out.header = srf::msgs::Header{now(), "map"};
+  for (const auto k : changes.changed) {
+    const auto& m = marks_[k];
+    srf::msgs::MapMarker marker;
+    marker.name = detector::mark_name(m);
+    marker.kind = "dynamic";
+    marker.owner = "object_detector";
+    marker.persistent = false;  // 지도 파일에는 저장하지 않는다
+    marker.pose.position = srf::msgs::Point{m.at.x, m.at.y, m.at.z};
+    marker.pose.orientation = srf::tfmath::from_yaw(m.yaw);
+    marker.scale = m.scale;
+    marker.properties = {{"category", m.category}, {"label", m.label}, {"seen", std::to_string(m.seen)}, {"misses", std::to_string(m.misses)},
+                         {"radius", m.category == "obstacle" ? "0.25" : "0.10"}};  // scan_object_filter 가 이 반경의 라이다 점을 지운다
+    out.markers.push_back(std::move(marker));
+  }
+  try {
+    if (!out.markers.empty()) (void)call_service<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", out);
+    for (const auto& name : changes.removed) (void)call_service<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name});
+  } catch (const std::exception& e) {
+    logger().warn("ObjectDetector: map_marker 에 못 넣었다: %s", e.what());
+  }
 }
 
 }  // namespace srf_recycling_ws

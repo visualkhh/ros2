@@ -14,7 +14,7 @@ ScanObjectFilter::ScanObjectFilter(srf::Context& context, std::map<std::string, 
       scan_out_(declare_parameter<std::string>("scan_out", "scan_localcostmap")),
       map_frame_(declare_parameter<std::string>("map_frame", "map")),
       clear_radius_(declare_parameter<double>("clear_radius", 0.15, [](double v) { return v > 0.0; })),
-      owner_(declare_parameter<std::string>("owner", "recycler")),
+      owner_(declare_parameter<std::string>("owner", "object_detector")),
       body_frame_(declare_parameter<std::string>("body_frame", "base_link")),
       body_min_x_(declare_parameter<double>("body_min_x", -0.207)),
       body_max_x_(declare_parameter<double>("body_max_x", 0.079)),
@@ -32,7 +32,7 @@ ScanObjectFilter::ScanObjectFilter(srf::Context& context, std::map<std::string, 
 void ScanObjectFilter::on_markers(const srf::msgs::MapMarkers& markers) {
   std::vector<Target> targets;
   for (const auto& marker : markers.markers) {
-    if (marker.kind != "dynamic" || marker.owner != owner_.value()) continue;  // recycler 가 기억한 것만 (사람이 둔 마커는 그대로)
+    if (marker.kind != "dynamic" || marker.owner != owner_.value()) continue;  // object_detector 가 올린 것만 (사람이 둔 마커는 그대로)
     if (srf::nodes::marker_property(marker.properties, "category") == "bin") continue;  // 회수통은 진짜 장애물 (밀지도 치우지도 않는다)
     Target t{marker.pose.position.x, marker.pose.position.y, clear_radius_.value()};
     if (const auto r = srf::nodes::marker_property_number(marker.properties, "radius")) t.radius = *r;

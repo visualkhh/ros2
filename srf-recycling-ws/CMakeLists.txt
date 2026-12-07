@@ -21,6 +21,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/status/robot_status.cpp
   engine/nodes/mission/mission.cpp
   engine/nodes/detect/object_detector.cpp
+    engine/nodes/detect/object_marks.cpp
   engine/nodes/detect/perception.cpp
   engine/nodes/nav/nav_cell_planner.cpp
   engine/nodes/detect/scan_object_filter.cpp
@@ -278,6 +279,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/status/robot_status.cpp
     engine/nodes/mission/mission.cpp
     engine/nodes/detect/object_detector.cpp
+    engine/nodes/detect/object_marks.cpp
     engine/nodes/detect/perception.cpp
     engine/nodes/nav/nav_cell_planner.cpp
     engine/nodes/detect/scan_object_filter.cpp
@@ -351,6 +353,8 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_nav_cell_planner.cpp
     engine/nodes/nav/nav_cell_planner.cpp
     tests/test_mission.cpp
+    tests/test_object_marks.cpp
+    engine/nodes/detect/object_marks.cpp
     engine/nodes/mission/mission.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests/test_main.cpp
   )

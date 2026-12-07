@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 
+#include "object_marks.hpp"
 #include "perception.hpp"
 #include "srf/msgs.hpp"
 #include "srf/node.hpp"
@@ -22,6 +23,8 @@
 //              "tags": [{"id","bbox"}], "gripper": [u,v] (그리퍼 끝이 비친 자리, RealSense)}
 //           object_detector/status (String JSON, 래치): {"watching", "error", "rate": {"realsense","pi"} 장/s, "round_ms": {…} 검출기 왕복}
 //           camera/fov (String JSON, 래치): 두 카메라 화각 (viz 가 부채꼴·사각뿔로 그린다)
+//   지도 마커: 물품 (item_<종류>_<번호>) · 박스 (box_<번호>) 를 map_marker 에 바로 올린다 (휘발성, kind=dynamic, owner=object_detector).
+//           다시 보이면 자리 평균, 보일 자리인데 연달아 3번 안 보이면 지운다 (object_marks.hpp). 회수통 구역 안 · 몸 위 · 그리퍼 둘레는 뺀다
 //   lock on: set_lock(category) — 그 종류 중 가장 큰 것에 "locked" (미션이 정한다)
 namespace srf_recycling_ws {
 
@@ -55,6 +58,8 @@ class ObjectDetector final : public srf::Node {
   // 새 영상 하나를 검출기에 보내 낸다. 새 영상이 없으면 false
   bool look(bool pi, double& after, std::string& error);
   void publish_status(const std::string& error);
+  using Sighting = detector::Sighting;
+  void update_marks(const detector::Frame& frame, bool pi, std::vector<Sighting> sightings, const std::vector<Sighting>& far_pi);
   struct Rate {
     int frames = 0;           // 지난 창에서 낸 장 수
     double round_ms = 0.0;    // 검출기 왕복 합 (ms)
@@ -74,7 +79,12 @@ class ObjectDetector final : public srf::Node {
   std::atomic<bool> watching_{false};
   std::thread watcher_rs_, watcher_pi_;
   Rate rate_rs_, rate_pi_;  // mutex_ 로 지킨다
-  std::mutex watch_mutex_;  // set_watch 를 viz·mission 이 함께 부를 수 있다
+  std::mutex watch_mutex_;
+  srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
+  srf::msgs::MapMarkers markers_;  // 회수통 구역 (mutex_)
+  std::mutex marks_mutex_;
+  std::vector<detector::Mark> marks_;  // map_marker 에 올린 것과 같다 (두 카메라 스레드가 함께 고친다)
+  int next_mark_id_ = 0;  // set_watch 를 viz·mission 이 함께 부를 수 있다
 };
 
 }  // namespace srf_recycling_ws
