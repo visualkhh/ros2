@@ -79,19 +79,20 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
 
 ObjectDetector::~ObjectDetector() {
   watching_.store(false);
-  if (watcher_rs_.joinable()) watcher_rs_.join();
-  if (watcher_pi_.joinable()) watcher_pi_.join();
+  for (auto& t : watchers_) t.join();
 }
 
 void ObjectDetector::set_watch(bool on) {
   std::lock_guard<std::mutex> guard(watch_mutex_);
   if (watching_.load() == on) return;
   watching_.store(on);
-  if (watcher_rs_.joinable()) watcher_rs_.join();
-  if (watcher_pi_.joinable()) watcher_pi_.join();
+  for (auto& t : watchers_) t.join();
+  watchers_.clear();
   if (on) {
-    watcher_rs_ = std::thread([this] { watch_loop(false); });
-    watcher_pi_ = std::thread([this] { watch_loop(true); });
+    for (int i = 0; i < kInFlight; ++i) {
+      watchers_.emplace_back([this] { watch_loop(false); });
+      watchers_.emplace_back([this] { watch_loop(true); });
+    }
   }
   publish_status("");
 }
@@ -120,25 +121,24 @@ void ObjectDetector::publish_status(const std::string& error) {
 }
 
 void ObjectDetector::watch_loop(bool pi) {
-  double after = 0.0;
   std::string last_error;
-  auto window = std::chrono::steady_clock::now();
   while (watching_.load()) {
     std::string error;
     const auto t0 = std::chrono::steady_clock::now();
-    const bool done = look(pi, after, error);
+    const bool done = look(pi, error);
     const auto t1 = std::chrono::steady_clock::now();
     bool show = false;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       auto& r = pi ? rate_pi_ : rate_rs_;
       if (done) ++r.frames, r.round_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
-      const double span = std::chrono::duration<double>(t1 - window).count();
+      const double span = std::chrono::duration<double>(t1 - r.window).count();
       if (span >= 2.0) {  // 2 s 마다 장/s · 평균 왕복을 status 로
         r.shown_rate = std::round(r.frames / span * 10.0) / 10.0;
         r.shown_ms = r.frames ? std::round(r.round_ms / r.frames) : 0.0;
-        r = Rate{0, 0.0, r.shown_rate, r.shown_ms};
-        window = t1;
+        r.frames = 0;
+        r.round_ms = 0.0;
+        r.window = t1;
         show = true;
       }
     }
@@ -152,19 +152,20 @@ void ObjectDetector::watch_loop(bool pi) {
   }
 }
 
-bool ObjectDetector::look(bool pi, double& after, std::string& error) {
+bool ObjectDetector::look(bool pi, std::string& error) {
   detector::Frame frame;
   std::optional<std::string> lock_on;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (pi ? !pi_seen_ : !(color_seen_ && depth_seen_)) return false;
     const auto& color = pi ? pi_ : color_;
-    if (color.header.stamp < after) return false;  // 새 영상이 아직 없다
+    auto& r = pi ? rate_pi_ : rate_rs_;
+    if (color.header.stamp <= r.claimed) return false;  // 새 영상이 아직 없다 (또는 다른 스레드가 맡았다)
+    r.claimed = color.header.stamp;
     frame.color = color;
     if (!pi) frame.depth = depth_;
     lock_on = lock_;
   }
-  after = frame.color.header.stamp + 1e-6;  // 같은 영상을 두 번 보내지 않는다
   frame.model = options_.camera;
   if (pi) frame.model.color_hfov_deg = options_.pi_hfov_deg;
   const std::string& camera_frame = pi ? options_.pi_frame : options_.camera_frame;
@@ -265,6 +266,12 @@ bool ObjectDetector::look(bool pi, double& after, std::string& error) {
       if (const auto at = detector::project(frame, tcp)) out["gripper"] = numbers({(*at)[0], (*at)[1]}, 0);
     } catch (const std::exception&) {
     }
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& r = pi ? rate_pi_ : rate_rs_;
+    if (frame.color.header.stamp <= r.published) return true;  // 뒤에 찍힌 영상의 답이 먼저 나갔다 — 옛 답은 버린다
+    r.published = frame.color.header.stamp;
   }
   publish<srf::msgs::String>("object_detector/seen", srf::msgs::String{out.dump()});
   if (has_tf) update_marks(frame, pi, sightings, far_pi);

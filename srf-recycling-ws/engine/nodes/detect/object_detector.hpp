@@ -1,10 +1,12 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "object_marks.hpp"
 #include "perception.hpp"
@@ -54,9 +56,10 @@ class ObjectDetector final : public srf::Node {
 
  private:
   void set_watch(bool on);
-  void watch_loop(bool pi);  // 카메라마다 따로 (영상 시각의 TF 를 같이 잡으므로 답이 늦어도 3D 는 맞다)
+  // 카메라마다 kInFlight 개가 겹쳐 보낸다 (WiFi 왕복이 길어 하나씩이면 3~5 장/s) — 영상 시각의 TF 를 같이 잡으므로 답이 늦어도 3D 는 맞다
+  void watch_loop(bool pi);
   // 새 영상 하나를 검출기에 보내 낸다. 새 영상이 없으면 false
-  bool look(bool pi, double& after, std::string& error);
+  bool look(bool pi, std::string& error);
   void publish_status(const std::string& error);
   using Sighting = detector::Sighting;
   void update_marks(const detector::Frame& frame, bool pi, std::vector<Sighting> sightings, const std::vector<Sighting>& far_pi);
@@ -64,7 +67,11 @@ class ObjectDetector final : public srf::Node {
     int frames = 0;           // 지난 창에서 낸 장 수
     double round_ms = 0.0;    // 검출기 왕복 합 (ms)
     double shown_rate = 0.0, shown_ms = 0.0;
+    std::chrono::steady_clock::time_point window = std::chrono::steady_clock::now();
+    double claimed = 0.0;    // 이미 보낸 (누가 맡은) 영상 시각 — 같은 영상을 두 번 보내지 않는다
+    double published = 0.0;  // 낸 영상 시각 — 늦게 온 옛 답은 버린다
   };
+  static constexpr int kInFlight = 3;
 
   Options options_;
   srf::Buffer tf_buffer_;
@@ -77,7 +84,7 @@ class ObjectDetector final : public srf::Node {
   bool color_seen_ = false, depth_seen_ = false, pi_seen_ = false;
   std::optional<std::string> lock_;
   std::atomic<bool> watching_{false};
-  std::thread watcher_rs_, watcher_pi_;
+  std::vector<std::thread> watchers_;
   Rate rate_rs_, rate_pi_;  // mutex_ 로 지킨다
   std::mutex watch_mutex_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
