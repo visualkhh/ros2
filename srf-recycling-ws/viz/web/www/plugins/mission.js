@@ -28,7 +28,7 @@ const POSES = [
     find: (markers) => markers.find((m) => m.properties?.role === 'start'),  // map_catalog 는 이름이 아니라 role=start 로 찾는다
   },
 ];
-// 셀·게이트 (구역 box, 두 모서리): 셀 테두리는 costmap 벽, 게이트와 겹친 곳만 열린다 (srf costmap keepout_filter) → 셀 사이는 게이트로만
+// 셀 (구역 box, 두 모서리) · 게이트 (구역 path, 두 점 = 선): 게이트는 "이 선을 따라 지나라" — nav_cell_planner 가 두 점을 웨이포인트로 찍는다
 const AREAS = {
   cell: { kind: 'cell', label: '셀', stroke: 'rgba(120, 170, 255, 0.95)', fill: 'rgba(120, 170, 255, 0.06)' },
   gate: { kind: 'gate', label: '게이트', stroke: 'rgba(255, 209, 102, 0.95)', fill: 'rgba(255, 209, 102, 0.35)' },
@@ -86,8 +86,8 @@ export function init(host) {
   btn(top, '취소', () => stopPick('취소'));
   section(tools, '셀 · 게이트');
   const draw1 = group(tools);
-  btn(draw1, '+ 셀', () => startPick({ area: AREAS.cell })).title = '네모 칸: 두 모서리 클릭. 테두리는 벽 (게이트로만 드나든다)';
-  btn(draw1, '+ 게이트', () => startPick({ area: AREAS.gate })).title = '셀 테두리를 걸치게 두 모서리 클릭 — 겹친 곳이 열린다';
+  btn(draw1, '+ 셀', () => startPick({ area: AREAS.cell })).title = '네모 칸: 두 모서리 클릭';
+  btn(draw1, '+ 게이트', () => startPick({ area: AREAS.gate })).title = '선: 한 셀 안 한 점 → 옆 셀 안 한 점 클릭 — 셀 사이를 지날 때 이 두 점을 지난다 (방향은 상관없다)';
   btn(draw1, '탐색 경로', () => startPick({ order: routeCells() })).title = '분리수거 대상을 찾으며 돌 셀을 지도에서 차례로 클릭 (되풀이 가능: 1,2,3,2,1) → [완료]. 있던 경로에 이어 찍는다';
   btn(draw1, '하나 빼기', () => undoOrder()).title = '탐색 경로를 찍는 중: 마지막 셀 하나를 뺀다 (지도에서 오른쪽 클릭도 같다)';
   btn(draw1, '처음부터', () => { if (picking?.order) { picking.order = []; setLevel(status, '탐색 경로: 비움 — 처음 셀부터 클릭', 'warn'); draw(); } else startPick({ order: [] }); }).title = '탐색 경로를 비우고 처음부터 찍는다';
@@ -231,6 +231,17 @@ export function init(host) {
       ctx.fillText('지도가 없다 — SLAM / Map 탭에서 지도를 불러온다', 16, 24);
     }
     for (const zone of zones) {
+      if (zone.kind === 'gate' && zone.shape === 'path' && zone.polygon?.length >= 2) {  // 게이트 선: 두 점 + 선
+        const [a, b] = [zone.polygon[0], zone.polygon[zone.polygon.length - 1]].map((p) => toScreen(p.x, p.y));
+        ctx.strokeStyle = AREAS.gate.stroke;
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.fillStyle = AREAS.gate.stroke;
+        for (const s of [a, b]) { ctx.beginPath(); ctx.arc(s.x, s.y, 5, 0, Math.PI * 2); ctx.fill(); }
+        ctx.font = '12px sans-serif';
+        ctx.fillText(zone.name, (a.x + b.x) / 2 + 6, (a.y + b.y) / 2 - 6);
+        continue;
+      }
       const area = AREAS[zone.kind];
       if (!area || zone.shape !== 'box') continue;
       const p = zone.pose.position;
@@ -390,7 +401,7 @@ export function init(host) {
     }
     if (!picking.first) {
       picking.first = world;
-      setLevel(status, picking.preview ? '예상 경로: 끝 자리 클릭' : picking.area ? `${picking.area.label}: 반대쪽 모서리 클릭` : picking.bin ? `${picking.bin.label} 회수통: 반대쪽 모서리 클릭` : `${picking.pose.label}: 바라볼 쪽 클릭`, 'warn');
+      setLevel(status, picking.preview ? '예상 경로: 끝 자리 클릭' : picking.area ? (picking.area === AREAS.gate ? '게이트: 옆 셀 안 끝 점 클릭' : `${picking.area.label}: 반대쪽 모서리 클릭`) : picking.bin ? `${picking.bin.label} 회수통: 반대쪽 모서리 클릭` : `${picking.pose.label}: 바라볼 쪽 클릭`, 'warn');
     } else {
       if (picking.area) void saveArea(picking.area, picking.first, world);
       else if (picking.bin) void saveZone(picking.bin, picking.first, world);
@@ -422,7 +433,7 @@ export function init(host) {
   function startPick(what) {
     picking = { ...what, first: null };
     canvas.style.cursor = 'crosshair';
-    setLevel(status, what.order ? `탐색 경로: ${what.order.length ? `${what.order.join(' → ')} 에 이어 ` : ''}셀을 차례로 클릭 (되풀이 가능, 오른쪽 클릭 = 하나 빼기) → [완료]` : what.preview ? '예상 경로: 시작 자리 클릭' : what.area ? `${what.area.label}: 첫 모서리를 지도에서 클릭` : what.bin ? `${what.bin.label} 회수통: 첫 모서리를 지도에서 클릭` : `${what.pose.label}: 자리를 지도에서 클릭`, 'warn');
+    setLevel(status, what.order ? `탐색 경로: ${what.order.length ? `${what.order.join(' → ')} 에 이어 ` : ''}셀을 차례로 클릭 (되풀이 가능, 오른쪽 클릭 = 하나 빼기) → [완료]` : what.preview ? '예상 경로: 시작 자리 클릭' : what.area ? (what.area === AREAS.gate ? '게이트: 한 셀 안 첫 점 클릭' : `${what.area.label}: 첫 모서리를 지도에서 클릭`) : what.bin ? `${what.bin.label} 회수통: 첫 모서리를 지도에서 클릭` : `${what.pose.label}: 자리를 지도에서 클릭`, 'warn');
     draw();
   }
   function stopPick(message) {
@@ -454,7 +465,11 @@ export function init(host) {
     const used = new Set(zones.map((z) => z.name));
     let n = 1;
     while (used.has(`${area.kind}_${n}`)) ++n;
-    const zone = {
+    const zone = area === AREAS.gate ? {  // 게이트 = 선 (두 점)
+      name: `gate_${n}`, kind: 'gate', shape: 'path',
+      pose: { position: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } },
+      size: { x: 0, y: 0, z: 0 }, polygon: [{ x: a.x, y: a.y }, { x: b.x, y: b.y }], properties: {},
+    } : {
       name: `${area.kind}_${n}`, kind: area.kind, shape: 'box',
       pose: { position: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } },
       size: { x: Math.abs(b.x - a.x), y: Math.abs(b.y - a.y), z: 0 }, properties: {},

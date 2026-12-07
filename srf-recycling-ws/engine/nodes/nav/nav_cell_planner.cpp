@@ -12,6 +12,31 @@
 
 namespace srf_recycling_ws {
 
+std::pair<srf::msgs::Point, srf::msgs::Point> gate_ends(const srf::msgs::MapZone& gate, const srf::msgs::MapZone& from,
+                                                        const srf::msgs::MapZone& to) {
+  const double dx = to.pose.position.x - from.pose.position.x, dy = to.pose.position.y - from.pose.position.y;
+  if (gate.shape == "path" && gate.polygon.size() >= 2) {  // 선: 두 점, from 셀 쪽 점 먼저
+    srf::msgs::Point p = gate.polygon.front(), q = gate.polygon.back();
+    const bool p_in_to = srf::nodes::zone_contains(to, p.x, p.y) && !srf::nodes::zone_contains(from, p.x, p.y);
+    if (p_in_to || (!srf::nodes::zone_contains(from, p.x, p.y) && (q.x - p.x) * dx + (q.y - p.y) * dy < 0)) std::swap(p, q);
+    return {p, q};
+  }
+  const srf::msgs::Point c{gate.pose.position.x, gate.pose.position.y, 0.0};
+  const double yaw = srf::tfmath::yaw_of(gate.pose.orientation);
+  const auto in = [](const srf::msgs::MapZone& z, const srf::msgs::Point& p) { return srf::nodes::zone_contains(z, p.x, p.y); };
+  std::pair<srf::msgs::Point, srf::msgs::Point> best{c, c};
+  double best_score = -1.0;
+  for (int axis = 0; axis < 2; ++axis) {  // 상자의 두 축 중 하나: 한 끝은 from 셀에만, 다른 끝은 to 셀에만 들면 그 축 (아니면 셀 가운데를 잇는 방향에 가까운 축)
+    const double a = yaw + axis * M_PI / 2, half = (axis ? gate.size.y : gate.size.x) / 2;
+    srf::msgs::Point p{c.x - half * std::cos(a), c.y - half * std::sin(a), 0.0}, q{c.x + half * std::cos(a), c.y + half * std::sin(a), 0.0};
+    if ((q.x - p.x) * dx + (q.y - p.y) * dy < 0) std::swap(p, q);  // p 가 from 쪽
+    const bool split = in(from, p) && !in(to, p) && in(to, q) && !in(from, q);
+    const double score = (split ? 10.0 : 0.0) + std::abs(std::cos(a) * dx + std::sin(a) * dy) / std::max(1e-9, std::hypot(dx, dy));
+    if (score > best_score) best_score = score, best = {p, q};
+  }
+  return best;
+}
+
 std::optional<CellPlan> plan_cells(const srf::msgs::MapMarkers& markers, const srf::msgs::Pose2D& start, const srf::msgs::Pose2D& goal,
                                    std::string& error) {
   std::vector<const srf::msgs::MapZone*> cells, gates;
@@ -36,14 +61,17 @@ std::optional<CellPlan> plan_cells(const srf::msgs::MapMarkers& markers, const s
     double x, y;
     std::vector<int> cells;
     std::string name;  // 게이트 이름 (출발·목표는 비움)
+    const srf::msgs::MapZone* zone = nullptr;  // 게이트 구역
   };
   std::vector<Node> nodes{{start.x, start.y, {from}, ""}, {goal.x, goal.y, {to}, ""}};
   for (const auto* gate : gates) {
-    auto points = srf::nodes::zone_footprint(*gate);
+    // 선 게이트 (path): 두 점. 상자 게이트: 바닥 네 꼭짓점
+    auto points = gate->shape == "path" ? std::vector<srf::msgs::Point>(gate->polygon.begin(), gate->polygon.end()) : srf::nodes::zone_footprint(*gate);
+    if (points.empty()) continue;
     double cx = 0, cy = 0;
     for (const auto& p : points) cx += p.x / static_cast<double>(points.size()), cy += p.y / static_cast<double>(points.size());
     points.push_back({cx, cy, 0.0});
-    Node n{cx, cy, {}, gate->name};
+    Node n{cx, cy, {}, gate->name, gate};
     for (std::size_t c = 0; c < cells.size(); ++c) {
       for (const auto& p : points) {
         if (srf::nodes::zone_contains(*cells[c], p.x, p.y)) {
@@ -93,12 +121,17 @@ std::optional<CellPlan> plan_cells(const srf::msgs::MapMarkers& markers, const s
     if (path[i] >= 2) plan.gates.push_back(b.name);
     const int c = share(a, b);
     if (plan.cells.back() != cells[static_cast<std::size_t>(c)]->name) plan.cells.push_back(cells[static_cast<std::size_t>(c)]->name);
-    plan.names.push_back(path[i] == 1 ? std::string("목표") : b.name);
     if (path[i] == 1) {
+      plan.names.push_back("목표");
       plan.waypoints.push_back(goal);
     } else {
+      // 게이트 = 경유: 게이트 상자의 두 끝 (들어오는 셀 쪽 → 나가는 셀 쪽) 을 차례로 지난다. 각 점은 다음 점을 본다
       const auto& next = nodes[static_cast<std::size_t>(path[i + 1])];
-      plan.waypoints.push_back({b.x, b.y, std::atan2(next.y - b.y, next.x - b.x)});  // 게이트에서는 다음 점을 본다
+      const auto [p, q] = gate_ends(*b.zone, *cells[static_cast<std::size_t>(c)], *cells[static_cast<std::size_t>(share(b, next))]);
+      plan.names.push_back(b.name);
+      plan.waypoints.push_back({p.x, p.y, std::atan2(q.y - p.y, q.x - p.x)});
+      plan.names.push_back(b.name);
+      plan.waypoints.push_back({q.x, q.y, std::atan2(next.y - q.y, next.x - q.x)});
     }
   }
   if (plan.cells.back() != cells[static_cast<std::size_t>(to)]->name) plan.cells.push_back(cells[static_cast<std::size_t>(to)]->name);

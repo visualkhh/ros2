@@ -13,9 +13,9 @@
 #include "srf/tf/tf.hpp"
 #include "srf/tf/tf_ros.hpp"
 
-// 셀 사이 이동 계획 (documents/strategy-2v.md): 지도 구역 kind=cell (네모 칸) · kind=gate (셀 테두리를 걸친 문).
-//   costmap 은 셀 테두리를 벽으로 막고 게이트와 겹친 곳만 연다 (srf keepout_filter). 이 노드는 목표 좌표까지
-//   어느 셀을 지나 어느 게이트로 갈지 정해 웨이포인트 (게이트 가운데들 + 목표) 를 Nav2 navigate_through_poses 로 보낸다.
+// 셀 사이 이동 계획 (documents/strategy-2v.md): 지도 구역 kind=cell (네모 칸) · kind=gate (셀 테두리를 걸친 경유 구역).
+//   게이트는 로봇이 들어갈 문이 아니라 "여기를 지나라" 는 표시다: 목표까지 어느 셀·게이트를 지날지 정하고 (Dijkstra)
+//   게이트마다 상자의 두 끝 (들어오는 셀 쪽 → 나가는 셀 쪽) 을 웨이포인트로 찍어 bt_navigator navigate_through_poses 로 보낸다.
 //   service (String JSON → String JSON):
 //     목표 대신 "cells": ["cell_1","cell_2",...] 를 주면 그 셀들의 가운데를 차례로 (탐색 경로, 되풀이 가능)
 //     nav_cell/plan  {"x","y","yaw"?}  → {"ok","cells":[이름...],"gates":[이름...],"waypoints":[{"x","y","yaw"}...]} | {"ok":false,"error"}
@@ -28,10 +28,13 @@ namespace srf_recycling_ws {
 struct CellPlan {
   std::vector<std::string> cells;  // 지나는 셀 (출발 셀 … 목표 셀)
   std::vector<std::string> gates;  // 지나는 게이트
-  std::vector<srf::msgs::Pose2D> waypoints;  // 게이트 가운데들 (다음 점을 본다) + 목표
+  std::vector<srf::msgs::Pose2D> waypoints;  // 게이트마다 두 끝 (다음 점을 본다) + 목표
   std::vector<std::string> names;  // 웨이포인트마다: 게이트 이름 · 셀 이름 (탐색 경로) · "목표"
 };
 
+// 게이트 상자의 두 끝: from 셀 쪽 끝 → to 셀 쪽 끝
+std::pair<srf::msgs::Point, srf::msgs::Point> gate_ends(const srf::msgs::MapZone& gate, const srf::msgs::MapZone& from,
+                                                        const srf::msgs::MapZone& to);
 // 출발 → 목표: 출발·목표가 든 셀을 찾고, 같은 셀을 공유하는 점끼리 (출발 · 게이트 가운데 · 목표) 이어 가장 짧은 길 (Dijkstra).
 //   게이트가 셀에 닿는다 = 게이트 바닥 꼭짓점이나 가운데가 그 셀 안. 못 찾으면 nullopt + error
 std::optional<CellPlan> plan_cells(const srf::msgs::MapMarkers& markers, const srf::msgs::Pose2D& start, const srf::msgs::Pose2D& goal,

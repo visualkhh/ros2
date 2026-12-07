@@ -17,8 +17,14 @@ srf::msgs::MapZone box(const char* name, const char* kind, double x0, double y0,
 // 셀 셋이 한 줄: A(0~1) | B(1~2) | C(2~3), 높이 0~1. 게이트 A|B 는 x=1, B|C 는 x=2 (y 0.4~0.6)
 srf::msgs::MapMarkers row_of_three() {
   srf::msgs::MapMarkers m;
-  m.zones = {box("A", "cell", 0, 0, 1, 1), box("B", "cell", 1, 0, 2, 1), box("C", "cell", 2, 0, 3, 1),
-             box("g_ab", "gate", 0.9, 0.4, 1.1, 0.6), box("g_bc", "gate", 1.9, 0.4, 2.1, 0.6)};
+  // g_bc 는 선 게이트 (path 두 점) — 일부러 C 쪽에서 B 쪽으로 그었다 (방향은 상관없다)
+  srf::msgs::MapZone line;
+  line.name = "g_bc";
+  line.kind = "gate";
+  line.shape = "path";
+  line.polygon = {{2.1, 0.5, 0.0}, {1.9, 0.5, 0.0}};
+  line.pose.position = {2.0, 0.5, 0.0};
+  m.zones = {box("A", "cell", 0, 0, 1, 1), box("B", "cell", 1, 0, 2, 1), box("C", "cell", 2, 0, 3, 1), box("g_ab", "gate", 0.9, 0.4, 1.1, 0.6), line};
   return m;
 }
 
@@ -35,11 +41,21 @@ SRF_TEST(nav_cell_route_goes_and_comes_back_through_gates) {
   CHECK_EQ(std::string("C"), route->cells[2]);
   CHECK_EQ(4u, route->gates.size());   // g_ab g_bc g_bc g_ab
   CHECK_EQ(std::string("g_bc"), route->gates[2]);
-  CHECK_EQ(9u, route->waypoints.size());  // 가운데 5 (A 는 이미 거기라 같은 셀 1개) + 게이트 4
-  CHECK_NEAR(2.5, route->waypoints[4].x, 1e-9);  // A, g_ab, B, g_bc, C
+  CHECK_EQ(13u, route->waypoints.size());  // 셀 가운데 5 + 게이트 4번 x 두 끝
   CHECK_EQ(route->waypoints.size(), route->names.size());
-  CHECK_EQ(std::string("g_ab"), route->names[1]);
-  CHECK_EQ(std::string("C"), route->names[4]);
+  // A, g_ab(A 쪽 0.9), g_ab(B 쪽 1.1), B, g_bc(B 쪽 1.9), g_bc(C 쪽 2.1), C
+  CHECK_NEAR(0.9, route->waypoints[1].x, 1e-9);
+  CHECK_NEAR(1.1, route->waypoints[2].x, 1e-9);
+  CHECK_EQ(std::string("g_ab"), route->names[2]);
+  CHECK_NEAR(1.9, route->waypoints[4].x, 1e-9);
+  CHECK_NEAR(2.1, route->waypoints[5].x, 1e-9);
+  CHECK_NEAR(2.5, route->waypoints[6].x, 1e-9);
+  CHECK_EQ(std::string("C"), route->names[6]);
+  // 돌아올 때는 반대 순서: C → g_bc(2.1, 1.9) → B → g_ab(1.1, 0.9) → A
+  CHECK_NEAR(2.1, route->waypoints[7].x, 1e-9);
+  CHECK_NEAR(1.9, route->waypoints[8].x, 1e-9);
+  CHECK_NEAR(1.1, route->waypoints[10].x, 1e-9);
+  CHECK_NEAR(0.9, route->waypoints[11].x, 1e-9);
   // 없는 셀 · 이어지지 않은 셀
   CHECK(!plan_cell_route(m, {0.5, 0.5, 0.0}, {"A", "Z"}, error).has_value());
   auto cut = m;
