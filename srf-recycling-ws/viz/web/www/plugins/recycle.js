@@ -6,10 +6,10 @@ import { button, buttonRow, element, row, select, setLevel } from './util.js';
 // 브라우저는 srf action 을 직접 못 부르므로 viz-web RPC (recycle/start|stop) 를 거친다.
 
 const COMMANDS = [
-  { text: '분리수거해', label: '모두 (캔·종이·페트)' },
-  { text: '캔 분리수거해', label: '캔 (can)' },
-  { text: '종이 분리수거해', label: '종이 (paper)' },
-  { text: '페트 분리수거해', label: '페트 (pet)' },
+  { text: '분리수거해', label: '모두' },
+  { text: '캔 분리수거해', label: '캔' },
+  { text: '종이 분리수거해', label: '종이' },
+  { text: '페트 분리수거해', label: '페트' },
   { text: '처음위치로', label: '처음 위치로' },  // 하던 미션을 멈추고 출발 자리로 (미션 중에도 받는다)
 ];
 const STATE = { idle: ['대기', ''], running: ['진행 중', 'warn'], done: ['끝', 'ok'], failed: ['실패', 'bad'], stopped: ['중지됨', 'warn'] };
@@ -23,11 +23,15 @@ const HISTORY = 40;
 export function init(host) {
   const body = host.addPanel('분리수거');
 
+  // 버튼이 좁은 패널에서 글자 단위로 꺾이지 않게: 줄바꿈 없이, 글자 폭만큼은 차지한다
+  const tidy = (node) => { node.style.whiteSpace = 'nowrap'; node.style.flex = '1 0 auto'; return node; };
   const controls = buttonRow(body);
   for (const command of COMMANDS) {
-    button(controls, command.label, () => start(command.text));
+    tidy(button(controls, command.label, () => start(command.text))).title = command.text;
   }
-  const stopButton = button(controls, '중지', async () => {
+  const tools = buttonRow(body);
+  tools.style.marginTop = '6px';
+  const stopButton = button(tools, '중지', async () => {
     try {
       const result = await host.rpc('recycle/stop', {});
       setLevel(reply, result.success ? '중지 요청' : `중지: ${result.message}`, result.success ? 'warn' : 'bad');
@@ -36,14 +40,15 @@ export function init(host) {
     }
   }, 'danger');
   stopButton.title = '하던 미션 중지 (바퀴 정지·팔 취소)';
-  const watchButton = button(controls, '검출 보기 켜기', async () => {
+  tidy(stopButton);
+  const watchButton = tidy(button(tools, '검출 보기 켜기', async () => {
     try {
       const result = await host.rpc('recycle/watch', {});
       setLevel(reply, result.message, result.success ? 'ok' : 'bad');
     } catch (error) {
       setLevel(reply, `RPC 실패: ${error.message}`, 'bad');
     }
-  });
+  }));
   watchButton.title = '미션 없이 카메라 영상을 검출기에 보내 박스만 그린다 (로봇은 움직이지 않는다)';
 
   const reply = row(body, '응답');
