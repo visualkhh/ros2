@@ -1,0 +1,71 @@
+#pragma once
+
+#include <atomic>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+
+#include "perception.hpp"
+#include "srf/msgs.hpp"
+#include "srf/node.hpp"
+#include "srf/tf/tf.hpp"
+#include "srf/tf/tf_ros.hpp"
+
+// 물체 검출 노드: 카메라 영상 (손목 RealSense · 차체 Pi) 을 검출기 서버 (tools/detect_server.py, pa200) 에 보내고 결과를 낸다.
+//   service object_detector/watch (Trigger): 검출 보기 켜기/끄기 (viz 분리수거 탭)
+//   topic   object_detector/seen (String JSON): 영상마다
+//             {"camera": "realsense"|"pi", "stamp", "objects": [{"category","label","bbox":[x0,y0,x1,y1] (0~1000),
+//              "angle" (화면 속 긴 축, 도 — 기울기), "angle_confidence", "locked"?,
+//              "base": [x,y,z] (base_link m, RealSense 깊이로), "axis_yaw" (바닥 위 긴 축, 도), "elongation", "size": [w,h] m}],
+//              "tags": [{"id","bbox"}], "gripper": [u,v] (그리퍼 끝이 비친 자리, RealSense)}
+//           object_detector/status (String JSON, 래치): {"watching", "error"}
+//           camera/fov (String JSON, 래치): 두 카메라 화각 (viz 가 부채꼴·사각뿔로 그린다)
+//   lock on: set_lock(category) — 그 종류 중 가장 큰 것에 "locked" (미션이 정한다)
+namespace srf_recycling_ws {
+
+class ObjectDetector final : public srf::Node {
+ public:
+  struct Options {
+    std::string detect_url = "http://127.0.0.1:8768/detect";
+    double detect_timeout = 5.0;
+    std::string color_topic = "camera/color/image_raw";
+    std::string depth_topic = "camera/depth/image_rect_raw";
+    std::string camera_frame = "camera_color_optical_frame";
+    std::string depth_frame = "camera_depth_optical_frame";  // D435 depth = 왼쪽 IR (RGB 에서 15 mm 옆)
+    std::string pi_topic = "pi_camera/image_raw";
+    std::string pi_frame = "pi_camera_optical_frame";
+    double pi_hfov_deg = 62.2;  // Pi 카메라 V2 (IMX219)
+    double tag_size = 0.08;     // 회수통 AprilTag 검은 테두리 한 변 (m) — 검출기가 태그 자세를 푼다
+    detector::CameraModel camera;
+  };
+
+  ObjectDetector(srf::Context& context, Options options);
+  ~ObjectDetector() override;
+
+  ObjectDetector(const ObjectDetector&) = delete;
+  ObjectDetector& operator=(const ObjectDetector&) = delete;
+
+  void set_lock(std::optional<std::string> category);
+
+ private:
+  void watch_loop();
+  // 새 영상 하나를 검출기에 보내 낸다. 새 영상이 없으면 false
+  bool look(bool pi, double& after, std::string& error);
+  void publish_status(const std::string& error);
+
+  Options options_;
+  srf::Buffer tf_buffer_;
+  std::unique_ptr<srf::TransformListener> tf_listener_;
+  srf::Subscription<srf::msgs::Image> color_subscription_;
+  srf::Subscription<srf::msgs::Image> depth_subscription_;
+  srf::Subscription<srf::msgs::Image> pi_subscription_;
+  std::mutex mutex_;
+  srf::msgs::Image color_, depth_, pi_;
+  bool color_seen_ = false, depth_seen_ = false, pi_seen_ = false;
+  std::optional<std::string> lock_;
+  std::atomic<bool> watching_{false};
+  std::thread watcher_;
+};
+
+}  // namespace srf_recycling_ws

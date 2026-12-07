@@ -46,6 +46,7 @@
 #include "hardwares/opencr/opencr_device.hpp"
 #include "nodes/robot_status/robot_status.hpp"
 #include "nodes/recycler/mission.hpp"
+#include "nodes/object_detector/object_detector.hpp"
 #include "srf/nodes/resource_monitor.hpp"
 #include "sensors/lds03/lds03_sensor.hpp"
 #include "sensors/opencr/opencr_imu.hpp"
@@ -122,6 +123,19 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   }
   if (options_.enable_resource_monitor) {
     resource_monitor_ = std::make_unique<srf::nodes::ResourceMonitor>(context_, "diagnostics", options_.resource_period);
+  }
+  if (options_.enable_camera) {
+    ObjectDetector::Options detector;
+    detector.detect_url = options_.detect_url;
+    detector.detect_timeout = options_.detect_timeout;
+    detector.color_topic = options_.camera_color_topic;
+    detector.depth_topic = options_.camera_depth_topic;
+    detector.camera_frame = options_.camera_color_frame;
+    detector.depth_frame = options_.camera_depth_frame;
+    detector.camera.color_hfov_deg = options_.camera_color_hfov_deg;
+    detector.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
+    detector.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
+    object_detector_ = std::make_unique<ObjectDetector>(context_, std::move(detector));
   }
   mission_ = std::make_unique<Mission>(context_);  // 분리수거 미션 (documents/strategy-2v.md)
 

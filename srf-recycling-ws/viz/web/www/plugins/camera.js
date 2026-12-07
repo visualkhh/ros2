@@ -145,9 +145,9 @@ export function init(host) {
       .catch(() => {});
   host.registerTopic({ name: PI_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
       .catch(() => {});
-  // recycler 가 내는 검출 (손목 RealSense 영상 기준): 로봇이 이미 알리고 있으면 onTopic 은 구독하지 않고 표시만 하므로 명시적으로 구독한다
+  // object_detector 가 내는 검출 (영상마다): 로봇이 이미 알리고 있으면 onTopic 은 구독하지 않고 표시만 하므로 명시적으로 구독한다
   host.registerTopic({ name: 'camera/fov', kind: 2, qos: 'latched', source: 'Camera' }).catch(() => {});
-  host.registerTopic({ name: 'recycle/seen', kind: 2, qos: 'default', source: 'Camera' }).catch(() => {});
+  host.registerTopic({ name: 'object_detector/seen', kind: 2, qos: 'default', source: 'Camera' }).catch(() => {});
   const view = host.addView({ id: 'camera', title: 'Camera' });
   const root = element('div', 'camera-view');
   const toolbar = element('div', 'camera-toolbar');
@@ -162,7 +162,7 @@ export function init(host) {
   particles.type = 'checkbox';
   particles.checked = true;
   particleLabel.append(particles, document.createTextNode(' particles'));
-  // 검출 박스 토글 (recycle/seen: RealSense 영상)
+  // 검출 박스 토글 (object_detector/seen: RealSense 영상)
   const boxToggle = (text, topicName) => {
     const label = document.createElement('label');
     label.className = 'stat';
@@ -174,9 +174,9 @@ export function init(host) {
     label.append(input, text_node);
     return { label, input, text_node, text };
   };
-  // 카메라마다 검출 박스를 따로 (rs = 손목 RealSense · pi = 차체 Pi 카메라), 글씨 옆에 검출 fps (recycle/seen 이 오는 빈도)
-  const rsBoxes = boxToggle('rs 검출 박스', 'recycle/seen');
-  const piBoxes = boxToggle('pi 검출 박스', 'recycle/seen');
+  // 카메라마다 검출 박스를 따로 (rs = 손목 RealSense · pi = 차체 Pi 카메라), 글씨 옆에 검출 fps (object_detector/seen 이 오는 빈도)
+  const rsBoxes = boxToggle('rs 검출 박스', 'object_detector/seen');
+  const piBoxes = boxToggle('pi 검출 박스', 'object_detector/seen');
   const detectCount = { rs: 0, pi: 0 };
   setInterval(() => {
     rsBoxes.text_node.textContent = ` rs 검출 박스 (${detectCount.rs.toFixed(1)} fps)`;
@@ -196,10 +196,10 @@ export function init(host) {
   const legend = element('div', 'camera-legend', 'depth: 0.2 m(파랑) → 3.0 m(빨강) · 정렬되지 않은 depth 센서 시점');
   depth.pane.append(legend);
 
-  // ---- 검출 박스: recycle/seen 의 bbox(0~1000, 영상 가로세로를 1000 으로 본 값) 를 RealSense 화면에 그린다 ----
+  // ---- 검출 박스: object_detector/seen 의 bbox(0~1000, 영상 가로세로를 1000 으로 본 값) 를 RealSense 화면에 그린다 ----
   //   물체·회수통·태그. 지금 노리는 것(target)은 굵게.
   const BOX_COLOR = { can: '#ff5a4e', pet: '#4ea8ff', paper: '#54d18c', obstacle: '#f0c060', bin: '#c58cff', tag: '#ffffff' };
-  const BOX_TTL_MS = 4000;  // recycler 가 볼 때마다 온다. 미션이 멈추면 박스를 오래 남기지 않는다
+  const BOX_TTL_MS = 4000;  // object_detector 가 볼 때마다 온다. 검출 보기가 꺼지면 박스를 오래 남기지 않는다
   const detections = {};  // 영상 토픽 → { objects, received }
 
   function roundRect(ctx, x, y, w, h, r) {
@@ -408,7 +408,7 @@ export function init(host) {
   }
 
   // ---- 카메라 방향·화각: 지도(2D)에 부채꼴, 3D 에 사각뿔로 그린다 (Displays 에서 카메라별로 켜고 끈다) ----
-  // 카메라 목록(이름·프레임·화각·거리)은 recycler 노드가 내는 latched 토픽 camera/fov 에서 받는다. 위치·방향은 로봇 pose 와 URDF 로 구한다.
+  // 카메라 목록(이름·프레임·화각·거리)은 object_detector 노드가 내는 latched 토픽 camera/fov 에서 받는다. 위치·방향은 로봇 pose 와 URDF 로 구한다.
   const BASE_LINK_Z = 0.010;  // base_link 는 base_footprint 보다 10 mm 위 (urdf)
   const FOV_RGB = { RealSense: '78,168,255', Pi: '255,170,60' };
   const fovCameras = new Map();  // 이름 → { name, frame, hfov_deg, vfov_deg, range_m }
@@ -496,8 +496,8 @@ export function init(host) {
     setLink('연결', 'ok');
     drawColor(message);
   });
-  // recycler: 영상마다 검출 상자 (lock on 한 것은 분홍 굵게 LOCK), AprilTag, 그리퍼 끝이 화면에 비친 자리 (노란 십자)
-  host.onTopic('recycle/seen', (message) => {
+  // object_detector: 영상마다 검출 상자 (lock on 한 것은 분홍 굵게 LOCK), AprilTag, 그리퍼 끝이 화면에 비친 자리 (노란 십자)
+  host.onTopic('object_detector/seen', (message) => {
     let data;
     try { data = JSON.parse(message.data); } catch { return; }
     // 회수통 lock on 은 집은 물체를 넣으러 가는 중 — 분리수거 대상(LOCK)과 헷갈리지 않게 '넣을 곳' 으로

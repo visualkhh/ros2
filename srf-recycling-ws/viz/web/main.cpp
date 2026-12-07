@@ -191,11 +191,12 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
     }
     return result;
   });
-  rpc.add("recycle/stop", [&context](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
+  for (const char* service : {"recycle/stop", "object_detector/watch"}) {  // watch: 검출 보기 켜기/끄기 (object_detector)
+  rpc.add(service, [&context, service](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
     srf::Json result = srf::Json::object();
     try {
       const auto response = context.services().call<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
-          "recycle/stop", srf::msgs::TriggerRequest{});
+          service, srf::msgs::TriggerRequest{});
       result["success"] = response.success;
       result["message"] = response.message;
     } catch (const std::exception& error) {
@@ -204,6 +205,7 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
     }
     return result;
   });
+  }
 }
 
 }  // namespace
@@ -246,6 +248,8 @@ int main(int argc, char** argv) {
       {"rl_nav_status", srf::net::Kind::String, srf::QOS_LATCHED},
       {"rl_nav_model_list", srf::net::Kind::String, srf::QOS_LATCHED},
       {"recycle/status", srf::net::Kind::String, srf::QOS_LATCHED},  // mission: 상태
+      {"object_detector/seen", srf::net::Kind::String, srf::QOS_DEFAULT},     // 영상마다 검출 상자 · 기울기 · 3D · lock on (카메라)
+      {"object_detector/status", srf::net::Kind::String, srf::QOS_LATCHED},  // 검출 보기 켜짐 · 검출기 오류
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
       {"camera/color/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
       {"camera/depth/image_rect_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},

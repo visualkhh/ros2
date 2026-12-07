@@ -1,7 +1,7 @@
 import { button, buttonRow, row, setLevel } from './util.js';
 
 // 분리수거 탭: mission 노드 (engine/nodes/recycler/mission.hpp, documents/strategy-2v.md)
-//   명령 5개 (모두 · 캔 · 종이 · 페트 · 처음 위치로) + 중지. 브라우저는 srf action 을 직접 못 부르므로 viz-web RPC (recycle/start|stop) 를 거친다.
+//   명령 5개 (모두 · 캔 · 종이 · 페트 · 처음 위치로) + 중지 + 검출 보기 (object_detector). 브라우저는 srf action 을 직접 못 부르므로 viz-web RPC (recycle/start|stop) 를 거친다.
 
 const COMMANDS = [
   { text: '분리수거해', label: '모두' },
@@ -27,10 +27,20 @@ export function init(host) {
       setLevel(reply, `RPC 실패: ${error.message}`, 'bad');
     }
   }, 'danger')).title = '하던 미션 중지';
+  const watchButton = tidy(button(tools, '검출 보기 켜기', async () => {
+    try {
+      const result = await host.rpc('object_detector/watch', {});
+      setLevel(reply, result.message, result.success ? 'ok' : 'bad');
+    } catch (error) {
+      setLevel(reply, `RPC 실패: ${error.message}`, 'bad');
+    }
+  }));
+  watchButton.title = '카메라 영상을 검출기에 보내 상자·기울기·lock on 을 카메라 탭에 그린다 (로봇은 움직이지 않는다)';
 
   const reply = row(body, '응답');
   const stateRow = row(body, '상태');
   const detailRow = row(body, '설명');
+  const detectRow = row(body, '검출');
 
   async function start(text) {
     setLevel(reply, `보내는 중: ${text}`, 'warn');
@@ -48,5 +58,11 @@ export function init(host) {
     const [text, level] = STATE[s.state] || [s.state, ''];
     setLevel(stateRow, `${text}${s.command ? ` · ${s.command}` : ''}`, level);
     setLevel(detailRow, s.detail || '-');
+  });
+  host.onTopic('object_detector/status', (message) => {
+    let s;
+    try { s = JSON.parse(message.data); } catch { return; }
+    watchButton.textContent = s.watching ? '검출 보기 끄기' : '검출 보기 켜기';
+    setLevel(detectRow, s.error ? s.error : s.watching ? '보는 중' : '꺼짐', s.error ? 'bad' : s.watching ? 'ok' : '');
   });
 }

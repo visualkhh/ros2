@@ -55,6 +55,7 @@ class RealSenseSensor;
 class PiCameraSensor;
 class RobotStatus;
 class Mission;
+class ObjectDetector;
 
 struct EngineOptions {
   std::string urdf_path;
@@ -157,6 +158,7 @@ class Engine {
   std::unique_ptr<RealSenseSensor> camera_sensor_;
   std::unique_ptr<PiCameraSensor> pi_camera_sensor_;
   std::unique_ptr<RobotStatus> status_;
+  std::unique_ptr<ObjectDetector> object_detector_;  // 카메라 영상 → 검출기 서버 → object_detector/seen
   std::unique_ptr<Mission> mission_;  // 분리수거 미션 (viz 분리수거 탭 명령)
   std::unique_ptr<srf::nodes::ResourceMonitor> resource_monitor_;
   std::unique_ptr<srf::sensor::SensorManager> sensors_;
