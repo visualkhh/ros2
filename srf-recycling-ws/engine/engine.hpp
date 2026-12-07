@@ -102,13 +102,13 @@ struct EngineOptions {
   double camera_color_hfov_deg = 69.0;
   double camera_depth_hfov_deg = 87.0;
   double camera_depth_vfov_deg = 58.0;
-  double camera_period = 1.0 / 15.0;        // color 15Hz (D435 스트림 그대로)
-  double camera_depth_period = 1.0 / 15.0;  // depth 15Hz (424x240)
+  double camera_period = 1.0 / 60.0;        // 새 프레임 확인 주기 — 스트림 (기본 30 fps) 보다 빨라야 프레임을 안 놓친다. 발행은 새 프레임마다
+  double camera_depth_period = 1.0 / 30.0;  // depth 30Hz (424x240)
   // Pi CSI 카메라 (선택): 연결 여부(is_connected)에는 넣지 않는다 — 없어도 로봇은 대기하지 않는다
   std::string pi_camera_topic = "pi_camera/image_raw";
   double pi_camera_hfov_deg = 62.2;  // IMX219 V2, 4:3 전체 화각
   std::string pi_camera_frame = "pi_camera_optical_frame";
-  double pi_camera_period = 0.1;  // 최대 10Hz 로 발행 (카메라 fps 가 더 낮으면 그만큼)
+  double pi_camera_period = 1.0 / 60.0;  // 새 프레임 확인 주기 — 발행 fps 는 카메라 (--pi-camera-fps) 대로 (0.1 이면 10 Hz 에서 막혔다)
   double control_read_period = 0.02;
   double control_write_period = 0.02;
   double control_period = 0.01;

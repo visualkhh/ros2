@@ -122,7 +122,7 @@ void usage() {
                "                      collision, moveit, rl, recycler, arm, status,\n"
                "                      resource_monitor, robot_state_publisher\n"
                "  --vla / --no-vla: VLA 서버의 집기 자리 제안(참고)을 켠다 / 끈다. 기본 끔 (env SRF_RECYCLING_WS_VLA=1|0, 주소 SRF_RECYCLING_WS_VLA_URL)\n"
-               "  --no-pi-camera: Pi CSI 카메라를 끈다 (기본은 켬: rpicam-apps 로 토픽 pi_camera/image_raw, 400x300@15 (4:3, IMX219 센서 전체 화각). 카메라·rpicam-vid 가 없으면 한 번 알리고 계속 다시 시도한다)\n"
+               "  --no-pi-camera: Pi CSI 카메라를 끈다 (기본은 켬: rpicam-apps 로 토픽 pi_camera/image_raw, 400x300@30 (4:3, IMX219 센서 전체 화각). 카메라·rpicam-vid 가 없으면 한 번 알리고 계속 다시 시도한다)\n"
                "  --slam: SLAM(mapping)을 켠다 (없으면 idle). 원격 viz는 --fixed-frame map\n"
                "  --ros2: ROS 2 브리지를 프로세스 안에서 켠다 (SRF_RECYCLING_WS_WITH_ROS2=ON 빌드만).\n"
                "          ROS /cmd_vel은 cmd_vel_teleop으로 들어가 twist_mux·collision_monitor를 거친다\n"
@@ -130,9 +130,9 @@ void usage() {
                "  --record PATH: 로봇 프로세스 안에서 모든 토픽을 MCAP 파일에 녹화 (srf bag info/play로 본다)\n"
                "  --token TOKEN: 같은 토큰을 가진 피어만 붙게 한다 (env SRF_RECYCLING_WS_TOKEN, 비우면 인증 없음)\n"
                "  --no-announce: UDP 9099로 위치를 알리지 않는다 (srf discover / --robot auto에 안 보임)\n"
-               "  --camera-rate: color Image 발행 주기 (기본 10Hz)\n"
-               "  --camera-depth-rate: depth Image 발행 주기 (기본 10Hz)\n"
-               "  --camera-width/height: D435 depth stream 크기 (기본 424x240), --camera-color-width/height: color stream 크기 (기본 640x360), --camera-fps: 두 stream 공통 (기본 15. 424x240 은 6/15/30/60/90)\n"
+               "  --camera-rate: 새 프레임 확인 주기 (기본 60Hz, color 는 새 프레임마다 발행 — fps 는 --camera-fps)\n"
+               "  --camera-depth-rate: depth Image 발행 상한 (기본 30Hz)\n"
+               "  --camera-width/height: D435 depth stream 크기 (기본 424x240), --camera-color-width/height: color stream 크기 (기본 640x360), --camera-fps: 두 stream 공통 (기본 30. 424x240 은 6/15/30/60/90)\n"
                "  --camera-color-decimation: color 를 더 줄이는 배율 (기본 1: 640x360 그대로 JPEG)\n"
                "  --camera-depth-decimation: depth 축소 배율 (기본 1: 424x240 그대로)\n"
                "env: OPENCR_PORT (/dev/opencr), LIDAR_PORT (auto), SRF_RECYCLING_WS_SERVER_PORT (9000), SRF_RECYCLING_WS_MAPS_DIR,\n"
@@ -187,7 +187,7 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   bool enable_pi_camera = true;
   int pi_camera_width = 400;
   int pi_camera_height = 300;
-  int pi_camera_fps = 15;
+  int pi_camera_fps = 30;  // IMX219 1640x1232 모드는 40 fps 까지
   bool slam = false;
   bool enable_ros2 = false;
   std::string record_path;
@@ -199,13 +199,13 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   std::string camera_serial;
   double scan_rate = 10.0;
   double imu_rate = 50.0;
-  double camera_rate = 15.0;  // D435 스트림 15 fps 그대로: recycler 가 영상마다 검출해 추종한다
-  double camera_depth_rate = 15.0;
+  double camera_rate = 60.0;  // 새 프레임 확인 주기 (Hz) — 스트림보다 빨라야 안 놓친다. color 발행 fps 는 --camera-fps
+  double camera_depth_rate = 30.0;
   int camera_width = 424;
   int camera_height = 240;
   int camera_color_width = 640;  // 분리수거: 검출기는 color 640x360 (16:9)
   int camera_color_height = 360;
-  int camera_fps = 15;  // D435 color 640x360 · depth 424x240 모두 6/15/30/60/90 Hz 가 있다. 발행도 15 Hz
+  int camera_fps = 30;  // D435 color 640x360 · depth 424x240 모두 6/15/30/60/90 Hz 가 있다. 발행도 30 Hz
   [[maybe_unused]] int camera_quality = 70;
   int camera_color_decimation = 1;
   int camera_depth_decimation = 1;  // depth 424x240 그대로: 낮은 해상도라 가까이(min-Z ~10 cm)까지 잰다. 손목 카메라가 물체 바로 위로 간다
@@ -469,7 +469,7 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
               scan_rate, imu_topic.c_str(), imu_rate);
   if (camera) {
     std::printf("[srf_recycling_ws] camera: color=%s %.1fHz %dx%d, depth=%s %.1fHz %dx%d\n",
-                engine_options.camera_color_topic.c_str(), camera_rate,
+                engine_options.camera_color_topic.c_str(), static_cast<double>(camera_fps),
                 camera_color_width / std::max(1, camera_color_decimation),
                 camera_color_height / std::max(1, camera_color_decimation),
                 engine_options.camera_depth_topic.c_str(), camera_depth_rate,

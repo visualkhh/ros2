@@ -50,7 +50,8 @@ bool RealSenseSensor::read(double time, double period) {
     ++color_published_;
   }
 
-  if (time - last_depth_ >= depth_period_ - 1e-9) {
+  // 확인 주기는 스트림보다 빠르다 (새 프레임만 꺼낸다). 문턱을 주기 그대로 두면 확인 시각이 흔들려 프레임을 건너뛴다 (15 Hz 가 9 Hz) → 3/4 주기
+  if (time - last_depth_ >= 0.75 * depth_period_) {
     if (auto frame = device_.take_depth()) {
       srf::msgs::Image message;
       message.header = srf::msgs::Header{frame->stamp > 0.0 ? frame->stamp : stamp, depth_frame_};  // 찍은 시각
@@ -64,8 +65,8 @@ bool RealSenseSensor::read(double time, double period) {
                                                        srf::QOS_SENSOR_DATA);
       }
       ++depth_published_;
+      last_depth_ = time;  // 꺼낸 프레임 기준 — 프레임이 없던 확인은 문턱을 미루지 않는다
     }
-    last_depth_ = time;
   }
 
   update_rates(time);
