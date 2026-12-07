@@ -100,7 +100,7 @@ export function init(host) {
   btn(cellMove, '멈춤', () => { host.cancelNavigation(); void host.rpc('nav_cell/cancel', {}).catch(() => {}); setLevel(status, 'Nav2 멈춤'); }, 'danger');
   btn(cellMove, '목표 찍기', () => startPick({ pose: TARGET })).title = '지도에서 갈 자리 클릭 → 바라볼 쪽 클릭 → nav_cell_planner 가 셀·게이트로 길을 계산 (점선)';
   btn(cellMove, '셀 경로로 가기', () => goCells(), 'primary').title = '찍은 목표로: 게이트 가운데들 + 목표를 navigate_through_poses 로';
-  btn(cellMove, '예상 경로', () => startPick({ preview: true })).title = '지도에서 시작 클릭 → 끝 클릭: nav_cell_planner 가 셀·게이트 길 (분홍 점선) 과 Nav2 예상 경로 (초록) 를 낸다 (로봇은 안 움직인다)';
+  btn(cellMove, '게이트 통과 예상 경로', () => startPick({ preview: true })).title = '지도에서 시작 클릭 → 끝 클릭: 셀·게이트를 지나는 nav_cell_planner 가 셀·게이트 길 (분홍 점선) 과 Nav2 예상 경로 (초록) 를 낸다 (로봇은 안 움직인다)';
   btn(cellMove, '지우기', () => { previewResult = null; cellPlan = null; hiddenPlan = host.latest('plan'); draw(); }).title = '예상 경로·셀 경로·Nav2 경로 (흰 선) 그림 지우기';
   const status = css(element('div', 'muted', '항목 → 지도 클릭 (영역·셀·게이트: 두 모서리 · 자리: 자리 → 바라볼 쪽 · 셀 순서: 셀들 → 완료) → 지도에 저장'), 'margin-top:10px;line-height:1.4;');
   tools.append(status);
@@ -112,7 +112,7 @@ export function init(host) {
   for (const [layer, color, label, look] of [
     ['cell', AREAS.cell.stroke, '셀', 'box'], ['gate', AREAS.gate.stroke, '게이트', 'line'], ['bin', 'rgba(92, 200, 120, 0.95)', '회수통', 'box'],
     ['approach', '#ff8c42', '회수통 앞', 'arrow'], ['start', '#5cc8ff', '로봇 출발점', 'arrow'], ['search', '#c38bff', '탐색 점', 'arrow'],
-    ['path', 'rgba(80, 220, 140, 0.95)', '예상 경로 (bt_navigator)', 'line'], ['waypoint', '#ff7ab6', '웨이포인트', 'arrow'],
+    ['path', 'rgba(80, 220, 140, 0.95)', '게이트 통과 예상 경로 (bt_navigator)', 'line'], ['waypoint', '#ff7ab6', '웨이포인트', 'arrow'],
     ['blocked', '#ff4d4d', '막힌 구간', 'dash'], ['plan', 'rgba(255, 255, 255, 0.85)', 'Nav2 마지막 경로', 'line'], [null, '#ffb02e', '찍는 중', 'dash'],
   ]) {
     const item = css(element('span', 'muted'), 'display:inline-flex;align-items:center;gap:5px;white-space:nowrap;');
@@ -429,7 +429,7 @@ export function init(host) {
     }
     if (!picking.first) {
       picking.first = world;
-      setLevel(status, picking.search ? '탐색 점: 바라볼 쪽 클릭' : picking.preview ? '예상 경로: 끝 자리 클릭' : picking.area ? (picking.area === AREAS.gate ? '게이트: 옆 셀 안 끝 점 클릭' : `${picking.area.label}: 반대쪽 모서리 클릭`) : picking.bin ? `${picking.bin.label} 회수통: 반대쪽 모서리 클릭` : `${picking.pose.label}: 바라볼 쪽 클릭`, 'warn');
+      setLevel(status, picking.search ? '탐색 점: 바라볼 쪽 클릭' : picking.preview ? '게이트 통과 예상 경로: 끝 자리 클릭' : picking.area ? (picking.area === AREAS.gate ? '게이트: 옆 셀 안 끝 점 클릭' : `${picking.area.label}: 반대쪽 모서리 클릭`) : picking.bin ? `${picking.bin.label} 회수통: 반대쪽 모서리 클릭` : `${picking.pose.label}: 바라볼 쪽 클릭`, 'warn');
     } else {
       if (picking.area) void saveArea(picking.area, picking.first, world);
       else if (picking.bin) void saveZone(picking.bin, picking.first, world);
@@ -456,7 +456,7 @@ export function init(host) {
   function startPick(what) {
     picking = { ...what, first: null };
     canvas.style.cursor = 'crosshair';
-    setLevel(status, what.search ? `탐색 점 ${searchPoints().length + 1}번: 자리 클릭` : what.preview ? '예상 경로: 시작 자리 클릭' : what.area ? (what.area === AREAS.gate ? '게이트: 한 셀 안 첫 점 클릭' : `${what.area.label}: 첫 모서리를 지도에서 클릭`) : what.bin ? `${what.bin.label} 회수통: 첫 모서리를 지도에서 클릭` : `${what.pose.label}: 자리를 지도에서 클릭`, 'warn');
+    setLevel(status, what.search ? `탐색 점 ${searchPoints().length + 1}번: 자리 클릭` : what.preview ? '게이트 통과 예상 경로: 시작 자리 클릭' : what.area ? (what.area === AREAS.gate ? '게이트: 한 셀 안 첫 점 클릭' : `${what.area.label}: 첫 모서리를 지도에서 클릭`) : what.bin ? `${what.bin.label} 회수통: 첫 모서리를 지도에서 클릭` : `${what.pose.label}: 자리를 지도에서 클릭`, 'warn');
     draw();
   }
   function stopPick(message) {
