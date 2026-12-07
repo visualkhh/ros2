@@ -6,9 +6,8 @@ import { element, setLevel } from './util.js';
 //     회수통 영역 (구역)   bin_<태그>           kind bin      tag · category        — 두 모서리 클릭
 //     회수통 앞 자리 (마커) bin_<태그>_approach  kind approach role=bin_approach · tag · category — Nav2 로 갈 목표 자세 (자리 → 바라볼 쪽)
 //     로봇 출발점 (마커)    robot_home           kind home     role=start — 지도를 불러올 때 이 자리를 initialpose 로 (srf map_catalog)
-//     회수통 길 (구역 path)  bin_<태그>_route     kind route    role=bin_route · tag · category — 지날 점들 (Nav2 through_poses)
-//     탐색 길 (구역 path)    search_route         kind route    role=search — 분리수거 대상을 찾으며 도는 길
-//   앞 자리는 [경로] 로 Nav2 가 낼 길을 미리 보고 (compute_path_to_pose), [가기] 로 실제로 보낸다 (navigate_to_pose).
+//     셀 · 게이트 (구역 box)  cell_N · gate_N     — 셀 테두리는 costmap 벽, 게이트와 겹친 곳만 열린다 (셀 사이는 게이트로만)
+//   경로는 따로 없다: 셀 순서 (셀 properties.order) 대로 셀 가운데를 지나면 벽·게이트 때문에 Nav2 는 게이트로만 간다.
 
 const BINS = [
   { tag: 30, category: 'can', label: '캔' },
@@ -29,15 +28,11 @@ const POSES = [
     find: (markers) => markers.find((m) => m.properties?.role === 'start'),  // map_catalog 는 이름이 아니라 role=start 로 찾는다
   },
 ];
-// 길 (구역 shape=path: 점을 순서대로 잇는 선) — Nav2 navigate_through_poses 로 따라간다
-//   회수통 길 bin_<태그>_route (role=bin_route) · 탐색 길 search_route (role=search, 분리수거 대상을 찾으며 도는 길)
-const PATHS = [
-  ...BINS.map((bin) => ({
-    key: `r${bin.tag}`, label: `회수통 길 · ${bin.label}`, name: `bin_${bin.tag}_route`, kind: 'route', color: '#c38bff',
-    properties: { role: 'bin_route', tag: String(bin.tag), category: bin.category },
-  })),
-  { key: 'search', label: '탐색 길', name: 'search_route', kind: 'route', color: '#ff7ab6', properties: { role: 'search' } },
-];
+// 셀·게이트 (구역 box, 두 모서리): 셀 테두리는 costmap 벽, 게이트와 겹친 곳만 열린다 (srf costmap keepout_filter) → 셀 사이는 게이트로만
+const AREAS = {
+  cell: { kind: 'cell', label: '셀', stroke: 'rgba(120, 170, 255, 0.95)', fill: 'rgba(120, 170, 255, 0.06)' },
+  gate: { kind: 'gate', label: '게이트', stroke: 'rgba(255, 209, 102, 0.95)', fill: 'rgba(255, 209, 102, 0.35)' },
+};
 const yawOf = (q) => Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
 const deg = (rad) => ((rad * 180) / Math.PI).toFixed(0);
 
@@ -96,22 +91,17 @@ export function init(host) {
     addRow(bin.tag, `회수통 · ${bin.label}`, '누르고 지도에서 두 모서리 클릭', () => startPick({ bin }), [['지우기', () => removeNames([zoneName(bin)], `${bin.label} 회수통`), 'danger']], bin !== BINS[0]);
     const pose = POSES.find((p) => p.key === `a${bin.tag}`);
     addRow(pose.key, `회수통 앞 · ${bin.label}`, 'Nav2 로 갈 자리: 누르고 지도에서 자리 클릭 → 바라볼 쪽 (회수통) 클릭', () => startPick({ pose }), [
-      ['경로', () => goTo(pose, true)], ['가기', () => goTo(pose, false), 'primary'], ['지우기', () => removePose(pose), 'danger'],
-    ]);
-    const path = PATHS.find((p) => p.key === `r${bin.tag}`);
-    addRow(path.key, path.label, '누르고 지도에서 지날 점들을 차례로 클릭 → [완료]', () => startPick({ path, points: [] }), [
-      ['경로', () => goPath(path, true)], ['가기', () => goPath(path, false), 'primary'], ['지우기', () => removeNames([path.name], path.name), 'danger'],
+      ['지우기', () => removePose(pose), 'danger'],
     ]);
   }
   const startPose = POSES.find((p) => p.key === 'start');
   addRow('start', startPose.label, '누르고 지도에서 자리 클릭 → 바라볼 쪽 클릭 (지도를 불러올 때 이 자리를 initialpose 로)', () => startPick({ pose: startPose }), [
-    ['경로', () => goTo(startPose, true)], ['가기', () => goTo(startPose, false), 'primary'], ['지우기', () => removePose(startPose), 'danger'],
-  ], true);
-  const search = PATHS.find((p) => p.key === 'search');
-  addRow(search.key, search.label, '분리수거 대상을 찾으며 돌 길: 누르고 지도에서 점들을 차례로 클릭 → [완료]', () => startPick({ path: search, points: [] }), [
-    ['경로', () => goPath(search, true)], ['가기', () => goPath(search, false), 'primary'], ['지우기', () => removeNames([search.name], search.name), 'danger'],
+    ['지우기', () => removePose(startPose), 'danger'],
   ], true);
 
+  const areaBox = element('div');
+  areaBox.style.cssText = 'margin-top:10px;padding-top:8px;border-top:1px solid #253042;display:grid;grid-template-columns:repeat(5,auto);column-gap:14px;row-gap:4px;align-items:center;';
+  card.append(areaBox);
   const actionRow = element('div');
   actionRow.style.cssText = 'display:flex;gap:6px;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid #253042;';
   card.append(actionRow);
@@ -119,11 +109,16 @@ export function init(host) {
     const result = await host.rpc('markers/save', {}).catch((error) => ({ ok: false, error }));
     setLevel(status, result.ok ? '저장됨 (지금 지도의 markers.yaml)' : '저장 실패 — 지도를 먼저 불러오세요', result.ok ? 'ok' : 'bad');
   }, 'primary');
-  btn(actionRow, '완료', () => finishPath()).title = '길 찍기를 끝내고 넣는다 (점 2개 이상)';
+  btn(actionRow, '+ 셀', () => startPick({ area: AREAS.cell })).title = '네모 칸: 두 모서리 클릭. 테두리는 벽 (게이트로만 드나든다)';
+  btn(actionRow, '+ 게이트', () => startPick({ area: AREAS.gate })).title = '셀 테두리를 걸치게 두 모서리 클릭 — 겹친 곳이 열린다';
+  btn(actionRow, '셀 순서', () => startPick({ order: [] })).title = '돌 셀을 지도에서 차례로 클릭 → [완료] (경로 대신 셀 순서)';
+  btn(actionRow, '완료', () => finishOrder());
+  btn(actionRow, '순서 경로', () => goOrder(true)).title = '셀 순서대로 Nav2 가 낼 길을 미리 본다 (로봇은 안 움직인다)';
+  btn(actionRow, '순서대로 가기', () => goOrder(false), 'primary');
   btn(actionRow, '취소', () => stopPick('취소'));
   btn(actionRow, '멈춤', () => { host.cancelNavigation(); setLevel(status, 'Nav2 멈춤'); });
   btn(actionRow, '지도 맞춤', () => { fit(); draw(); });
-  const status = element('span', 'muted', '항목 버튼 → 지도 클릭 (영역: 두 모서리 · 자리: 자리 → 바라볼 쪽 · 길: 점들 → 완료) → 지도에 저장');
+  const status = element('span', 'muted', '항목 버튼 → 지도 클릭 (영역·셀·게이트: 두 모서리 · 자리: 자리 → 바라볼 쪽 · 셀 순서: 셀들 → 완료) → 지도에 저장');
   status.style.marginLeft = '6px';
   actionRow.append(status);
   const fill = (key, values, level) => cellsOf.get(key).forEach((c, i) => setLevel(c, values[i], level));
@@ -179,21 +174,6 @@ export function init(host) {
     ctx.closePath(); ctx.fill();
     if (label) { ctx.font = '13px sans-serif'; ctx.fillText(label, s.x + 8, s.y + 18); }
   }
-  function polyline(points, color, label, dashed) {
-    if (!points.length) return;
-    const s = points.map((p) => toScreen(p.x, p.y));
-    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 2.5;
-    ctx.setLineDash(dashed ? [6, 4] : []);
-    ctx.beginPath();
-    s.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-    ctx.stroke();
-    ctx.setLineDash([]);
-    s.forEach((p, i) => {
-      ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill();
-      ctx.font = '11px sans-serif'; ctx.fillText(String(i + 1), p.x + 5, p.y - 5);
-    });
-    if (label) { ctx.font = '13px sans-serif'; ctx.fillText(label, s[0].x + 8, s[0].y + 16); }
-  }
   function draw() {
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;  // 탭이 안 보일 때
@@ -216,6 +196,21 @@ export function init(host) {
       ctx.fillStyle = '#8a94a6';
       ctx.font = '14px sans-serif';
       ctx.fillText('지도가 없다 — SLAM / Map 탭에서 지도를 불러온다', 16, 24);
+    }
+    for (const zone of zones) {
+      const area = AREAS[zone.kind];
+      if (!area || zone.shape !== 'box') continue;
+      const p = zone.pose.position;
+      const a = toScreen(p.x - zone.size.x / 2, p.y + zone.size.y / 2);
+      ctx.fillStyle = area.fill;
+      ctx.fillRect(a.x, a.y, zone.size.x * cam.scale, zone.size.y * cam.scale);
+      ctx.strokeStyle = area.stroke;
+      ctx.lineWidth = zone.kind === 'cell' ? 3 : 2;
+      ctx.strokeRect(a.x, a.y, zone.size.x * cam.scale, zone.size.y * cam.scale);
+      ctx.fillStyle = area.stroke;
+      ctx.font = '12px sans-serif';
+      const n = zone.kind === 'cell' ? orderOf(zone) : 0;
+      ctx.fillText(n ? `${zone.name}  #${n}` : zone.name, a.x + 4, a.y + (zone.kind === 'cell' ? 14 : -4));
     }
     for (const zone of zones) {
       if (zone.kind !== 'bin') continue;
@@ -246,12 +241,6 @@ export function init(host) {
       ctx.lineWidth = 2;
       ctx.stroke();
     }
-    for (const zone of zones) {
-      if (zone.shape !== 'path') continue;
-      const path = PATHS.find((p) => p.name === zone.name);
-      polyline(zone.polygon, path?.color || '#c38bff', zone.name, false);
-    }
-    if (picking?.path && picking.points.length) polyline(hover ? [...picking.points, hover] : picking.points, '#ffb02e', '', true);
     for (const pose of POSES) {
       const m = pose.find(markers);
       if (m) arrow(m.pose.position, yawOf(m.pose.orientation), pose.color, `${m.name}`);
@@ -299,17 +288,19 @@ export function init(host) {
     drag = null;
     if (!click || !picking) return;
     const world = toWorld(event.offsetX, event.offsetY);
-    if (picking.path) {
-      picking.points.push(world);
-      setLevel(status, `${picking.path.label}: 점 ${picking.points.length}개 — 더 찍거나 [완료]`, 'warn');
+    if (picking.order) {
+      const cell = cellAt(world);
+      if (cell && !picking.order.includes(cell.name)) picking.order.push(cell.name);
+      setLevel(status, cell ? `셀 순서: ${picking.order.join(' → ')} — 더 찍거나 [완료]` : '셀 안을 클릭', 'warn');
       draw();
       return;
     }
     if (!picking.first) {
       picking.first = world;
-      setLevel(status, picking.bin ? `${picking.bin.label} 회수통: 반대쪽 모서리 클릭` : `${picking.pose.label}: 바라볼 쪽 클릭`, 'warn');
+      setLevel(status, picking.area ? `${picking.area.label}: 반대쪽 모서리 클릭` : picking.bin ? `${picking.bin.label} 회수통: 반대쪽 모서리 클릭` : `${picking.pose.label}: 바라볼 쪽 클릭`, 'warn');
     } else {
-      if (picking.bin) void saveZone(picking.bin, picking.first, world);
+      if (picking.area) void saveArea(picking.area, picking.first, world);
+      else if (picking.bin) void saveZone(picking.bin, picking.first, world);
       else void savePose(picking.pose, picking.first, Math.atan2(world.y - picking.first.y, world.x - picking.first.x));
       stopPick();
     }
@@ -331,7 +322,7 @@ export function init(host) {
   function startPick(what) {
     picking = { ...what, first: null };
     canvas.style.cursor = 'crosshair';
-    setLevel(status, what.bin ? `${what.bin.label} 회수통: 첫 모서리를 지도에서 클릭` : what.path ? `${what.path.label}: 지날 점들을 차례로 클릭 → [완료]` : `${what.pose.label}: 자리를 지도에서 클릭`, 'warn');
+    setLevel(status, what.order ? '셀 순서: 돌 셀을 차례로 클릭 → [완료]' : what.area ? `${what.area.label}: 첫 모서리를 지도에서 클릭` : what.bin ? `${what.bin.label} 회수통: 첫 모서리를 지도에서 클릭` : `${what.pose.label}: 자리를 지도에서 클릭`, 'warn');
     draw();
   }
   function stopPick(message) {
@@ -359,25 +350,45 @@ export function init(host) {
     };
     reply(await host.rpc('markers/upsert', { markers: [marker] }).catch((error) => ({ ok: false, error })), `${marker.name} 지정 — [지도에 저장]을 눌러야 남는다`);
   }
-  async function finishPath() {
-    if (!picking?.path) { setLevel(status, '길을 찍는 중이 아니다', 'warn'); return; }
-    if (picking.points.length < 2) { setLevel(status, '길은 점 2개 이상', 'warn'); return; }
-    const { path, points } = picking;
-    stopPick();
-    const zone = { name: path.name, kind: path.kind, shape: 'path', polygon: points.map((p) => ({ x: p.x, y: p.y })), properties: path.properties };
-    reply(await host.rpc('markers/upsert', { zones: [zone] }).catch((error) => ({ ok: false, error })), `${path.name} (점 ${points.length}개) — [지도에 저장]을 눌러야 남는다`);
+  async function saveArea(area, a, b) {
+    const used = new Set(zones.map((z) => z.name));
+    let n = 1;
+    while (used.has(`${area.kind}_${n}`)) ++n;
+    const zone = {
+      name: `${area.kind}_${n}`, kind: area.kind, shape: 'box',
+      pose: { position: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } },
+      size: { x: Math.abs(b.x - a.x), y: Math.abs(b.y - a.y), z: 0 }, properties: {},
+    };
+    reply(await host.rpc('markers/upsert', { zones: [zone] }).catch((error) => ({ ok: false, error })), `${zone.name} 지정 — [지도에 저장]을 눌러야 남는다`);
   }
-  // 길 따라가기: 점마다 다음 점을 바라보는 자세로 (마지막 점은 앞 구간 방향)
-  async function goPath(path, preview) {
-    const zone = zones.find((z) => z.name === path.name);
-    if (!zone || zone.polygon.length < 2) { setLevel(status, `${path.label}: 먼저 길을 찍는다`, 'warn'); return; }
-    const pts = zone.polygon;
-    const poses = pts.map((p, i) => {
-      const [a, b] = i + 1 < pts.length ? [p, pts[i + 1]] : [pts[i - 1], p];
-      return { x: p.x, y: p.y, yaw: Math.atan2(b.y - a.y, b.x - a.x) };
+  const cells = () => zones.filter((z) => z.kind === 'cell' && z.shape === 'box');
+  const orderOf = (zone) => (picking?.order ? picking.order.indexOf(zone.name) + 1 : Number(zone.properties?.order) || 0);
+  const cellAt = (p) => cells().find((z) => Math.abs(p.x - z.pose.position.x) <= z.size.x / 2 && Math.abs(p.y - z.pose.position.y) <= z.size.y / 2);
+  // 셀 순서는 셀마다 properties.order = 1, 2, … (빠진 셀은 order 없음)
+  async function finishOrder() {
+    if (!picking?.order) { setLevel(status, '[셀 순서]를 먼저 누른다', 'warn'); return; }
+    const order = picking.order;
+    stopPick();
+    const changed = cells().map((z) => {
+      const { order: _old, ...rest } = z.properties || {};
+      const n = order.indexOf(z.name) + 1;
+      return { ...z, properties: n ? { ...rest, order: String(n) } : rest };
+    });
+    reply(await host.rpc('markers/upsert', { zones: changed }).catch((error) => ({ ok: false, error })), `셀 순서 ${order.join(' → ') || '(없음)'} — [지도에 저장]을 눌러야 남는다`);
+  }
+  // 순서대로: 셀 가운데를 차례로 (벽·게이트 때문에 Nav2 는 게이트로만 지난다)
+  async function goOrder(preview) {
+    const list = cells().filter((z) => Number(z.properties?.order) > 0).sort((a, b) => a.properties.order - b.properties.order);
+    if (!list.length) { setLevel(status, '셀 순서가 없다 — [셀 순서]로 정한다', 'warn'); return; }
+    const poses = list.map((z, i) => {
+      const next = list[i + 1] || list[i - 1] || z;
+      const sign = list[i + 1] ? 1 : -1;
+      const yaw = next === z ? 0 : Math.atan2(sign * (next.pose.position.y - z.pose.position.y), sign * (next.pose.position.x - z.pose.position.x));
+      return { x: z.pose.position.x, y: z.pose.position.y, yaw };
     });
     const result = await host.rpc(preview ? 'nav/compute_path_through_poses' : 'nav/navigate_through_poses', { poses }).catch((error) => ({ accepted: false, error: error.message }));
-    setLevel(status, result.accepted ? `${path.name}: ${preview ? '경로 계산 (노란 선)' : 'Nav2 로 따라가는 중'}` : `${path.name}: ${result.error || '거부'}`, result.accepted ? 'ok' : 'bad');
+    const names = list.map((z) => z.name).join(' → ');
+    setLevel(status, result.accepted ? `${names}: ${preview ? '경로 계산 (노란 선)' : 'Nav2 로 가는 중'}` : `${names}: ${result.error || '거부'}`, result.accepted ? 'ok' : 'bad');
   }
   async function removeNames(names, label) {
     reply(await host.rpc('markers/remove', { names }).catch(() => ({ ok: false })), `${label} 지움 — [지도에 저장]을 눌러야 남는다`);
@@ -387,15 +398,6 @@ export function init(host) {
     if (!m) { setLevel(status, `${pose.label}: 없다`, 'warn'); return; }
     void removeNames([m.name], m.name);
   }
-  // 경로: Nav2 가 낼 길만 계산 (로봇은 안 움직인다) · 가기: 실제로 보낸다
-  async function goTo(pose, preview) {
-    const m = pose.find(markers);
-    if (!m) { setLevel(status, `${pose.label}: 먼저 자리를 지정`, 'warn'); return; }
-    const target = { x: m.pose.position.x, y: m.pose.position.y, yaw: yawOf(m.pose.orientation) };
-    const result = await host.rpc(preview ? 'nav/compute_path_to_pose' : 'nav/navigate_to_pose', target).catch((error) => ({ accepted: false, error: error.message }));
-    setLevel(status, result.accepted ? `${m.name}: ${preview ? '경로 계산 (노란 선)' : 'Nav2 로 가는 중'}` : `${m.name}: ${result.error || '거부'}`, result.accepted ? 'ok' : 'bad');
-  }
-
   const refresh = (message) => {
     zones = message.zones || [];
     markers = message.markers || [];
@@ -405,15 +407,6 @@ export function init(host) {
       const p = zone.pose.position;
       fill(bin.tag, [zone.name, zone.kind, `tag=${zone.properties?.tag}`, zone.properties?.category, `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${zone.size.x.toFixed(2)}×${zone.size.y.toFixed(2)} m`], 'ok');
     }
-    for (const path of PATHS) {
-      const zone = zones.find((z) => z.name === path.name);
-      const props = zone?.properties || path.properties;
-      const key = props.tag ? `role=${props.role} tag=${props.tag}` : `role=${props.role}`;
-      if (!zone) { fill(path.key, [path.name, path.kind, key, props.category || '-', '미지정'], 'warn'); continue; }
-      let length = 0;
-      for (let i = 1; i < zone.polygon.length; ++i) length += Math.hypot(zone.polygon[i].x - zone.polygon[i - 1].x, zone.polygon[i].y - zone.polygon[i - 1].y);
-      fill(path.key, [zone.name, zone.kind, key, props.category || '-', `점 ${zone.polygon.length}개 · ${length.toFixed(2)} m`], 'ok');
-    }
     for (const pose of POSES) {
       const m = pose.find(markers);
       const props = m?.properties || pose.properties;
@@ -422,6 +415,17 @@ export function init(host) {
       const p = m.pose.position;
       fill(pose.key, [m.name, m.kind, key, props.category || '-', `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${deg(yawOf(m.pose.orientation))}°`], 'ok');
     }
+    areaBox.replaceChildren();
+    for (const zone of zones.filter((z) => AREAS[z.kind]).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))) {
+      const p = zone.pose.position;
+      for (const text of [zone.name, `kind=${zone.kind}`, zone.properties?.order ? `order=${zone.properties.order}` : '-', `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${zone.size.x.toFixed(2)}×${zone.size.y.toFixed(2)} m`]) {
+        const c = element('div', 'ok', text);
+        c.style.cssText = 'font-family:ui-monospace,monospace;white-space:nowrap;';
+        areaBox.append(c);
+      }
+      btn(areaBox, '지우기', () => removeNames([zone.name], zone.name), 'danger').style.cssText += ';padding:2px 8px;justify-self:end;';
+    }
+    areaBox.style.display = areaBox.childElementCount ? 'grid' : 'none';
     draw();
   };
   refresh({ zones: [], markers: [] });  // 토픽 전에 빈 칸 — 등록 뒤에 부르면 바로 받은 (latched) 값을 지운다
