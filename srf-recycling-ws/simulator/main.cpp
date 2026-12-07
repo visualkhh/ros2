@@ -282,6 +282,7 @@ int main(int argc, char** argv) {
   // 검출기 서버 (tools/detect_server.py): 실기 엔진과 같은 환경 변수
   options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", options.detect_url);
   options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", options.vla_url);
+  options.enable_vla = srf::env::flag("SRF_RECYCLING_WS_VLA", false);  // 기본 끔
   options.enable_robot_state_publisher = true;
   options.enable_camera = true;
   options.wheel_radius = srf_recycling_ws::sim::WafflePiArm::kWheelRadius;

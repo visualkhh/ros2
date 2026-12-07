@@ -83,7 +83,8 @@ struct EngineOptions {
   bool enable_recycler = true;
   std::string detect_url = "http://127.0.0.1:8768/detect";
   double detect_timeout = 5.0;
-  std::string vla_url;  // VLA 서버 (tools/vla_server.py) — 집기 자리 참고 제안. 기본 끔: SRF_RECYCLING_WS_VLA_URL=http://<PC>:8765/act 로 켠다
+  bool enable_vla = false;  // VLA 집기 자리 참고 제안. 기본 끔 — 실기 --vla, 실기·시뮬레이터 SRF_RECYCLING_WS_VLA=1
+  std::string vla_url = "http://127.0.0.1:8765/act";  // VLA 서버 (tools/vla_server.py), enable_vla 일 때만 쓴다
   double wheel_radius = 0.033;
   double wheel_separation = 0.287;
 

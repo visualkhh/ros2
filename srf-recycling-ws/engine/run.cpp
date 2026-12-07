@@ -116,11 +116,12 @@ void usage() {
                "                  [--no-pi-camera] [--pi-camera-width PX] [--pi-camera-height PX] [--pi-camera-fps N]\n"
                "                  [--executor-threads N]\n"
                "                  [--no-lidar] [--no-camera] [--slam] [--profile full|data-maker]\n"
-               "                  [--disable NAMES] [--enable NAMES] [--ros2] [--ros2-namespace NS]\n"
+               "                  [--disable NAMES] [--enable NAMES] [--vla] [--ros2] [--ros2-namespace NS]\n"
                "  --profile: full(기본) | data-maker(라이다·지도·Nav2·MoveIt·AI off)\n"
                "  --disable/--enable: 쉼표 목록. lidar, camera, pi_camera, slam, map, nav2,\n"
                "                      collision, moveit, rl, recycler, arm, status,\n"
                "                      resource_monitor, robot_state_publisher\n"
+               "  --vla: VLA 서버의 집기 자리 제안(참고)을 켠다. 기본 끔 (env SRF_RECYCLING_WS_VLA=1, 주소 SRF_RECYCLING_WS_VLA_URL)\n"
                "  --no-pi-camera: Pi CSI 카메라를 끈다 (기본은 켬: rpicam-apps 로 토픽 pi_camera/image_raw, 400x300@15 (4:3, IMX219 센서 전체 화각). 카메라·rpicam-vid 가 없으면 한 번 알리고 계속 다시 시도한다)\n"
                "  --slam: SLAM(mapping)을 켠다 (없으면 idle). 원격 viz는 --fixed-frame map\n"
                "  --ros2: ROS 2 브리지를 프로세스 안에서 켠다 (SRF_RECYCLING_WS_WITH_ROS2=ON 빌드만).\n"
@@ -452,6 +453,8 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   set_option("status", engine_options.enable_status);
   set_option("resource_monitor", engine_options.enable_resource_monitor);
   set_option("robot_state_publisher", engine_options.enable_robot_state_publisher);
+  // VLA 집기 자리 참고 제안: 기본 끔. --vla 또는 SRF_RECYCLING_WS_VLA=1 로 켠다 (주소 SRF_RECYCLING_WS_VLA_URL)
+  engine_options.enable_vla = srf::env::flag("SRF_RECYCLING_WS_VLA", false) || args.flag("--vla");
   engine_options.slam = slam;
   engine_options.control_read_period = 0.02;
   engine_options.control_write_period = 0.02;
