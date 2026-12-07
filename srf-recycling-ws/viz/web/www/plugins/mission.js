@@ -93,7 +93,7 @@ export function init(host) {
   css(btn(searchBar, '+ 탐색 점', () => startPick({ search: true })), 'border-left:4px solid #c38bff;').title = '자리 클릭 → 바라볼 쪽 클릭. 이어서 계속 찍는다 ([취소]로 끝). 번호 순서대로 돈다';
   btn(searchBar, '마지막 빼기', () => { const last = searchPoints().at(-1); if (last) void removeNames([last.name], last.name); });
   btn(searchBar, '모두 지우기', () => { const all = searchPoints().map((m) => m.name); if (all.length) void removeNames(all, '탐색 경로'); });
-  btn(searchBar, '탐색 경로 보기', () => goOrder(true)).title = '탐색 점을 차례로: 셀·게이트 웨이포인트와 bt_navigator 예상 경로 (1번에서 시작, 로봇은 안 움직인다)';
+  btn(searchBar, '탐색 경로 보기', () => { showLayers('path', 'waypoint', 'search'); void goOrder(true); }).title = '탐색 점을 차례로: 셀·게이트 웨이포인트와 bt_navigator 예상 경로 (1번에서 시작, 로봇은 안 움직인다)';
   btn(searchBar, '탐색 경로로 가기', () => goOrder(false), 'primary').title = '지금 로봇 자리에서 탐색 점을 차례로 (검출은 안 켠다 — 미션은 분리수거 탭)';
   section(tools, '이동 시험 (Nav2)');
   const cellMove = group(tools);
@@ -108,6 +108,11 @@ export function init(host) {
   const LAYERS_KEY = 'mission_marker.hidden_layers';
   const hiddenLayers = new Set(JSON.parse(localStorage.getItem(LAYERS_KEY) || '[]'));
   const on = (layer) => !hiddenLayers.has(layer);
+  const legendPaint = new Map();
+  const showLayers = (...layers) => {  // 예상 경로를 직접 요청하면 그 층은 켠다 (꺼 둔 걸 잊으면 안 보인다)
+    for (const layer of layers) { hiddenLayers.delete(layer); legendPaint.get(layer)?.(); }
+    localStorage.setItem(LAYERS_KEY, JSON.stringify([...hiddenLayers]));
+  };
   const legend = css(element('div'), 'display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:8px;font-size:11px;');
   for (const [layer, color, label, look] of [
     ['cell', AREAS.cell.stroke, '셀', 'box'], ['gate', AREAS.gate.stroke, '게이트', 'line'], ['bin', 'rgba(92, 200, 120, 0.95)', '회수통', 'box'],
@@ -127,6 +132,7 @@ export function init(host) {
         draw();
       });
       paint();
+      legendPaint.set(layer, paint);
     }
     const sw = css(element('span'), look === 'box' ? `width:12px;height:9px;border:2px solid ${color};`
       : look === 'dash' ? `width:16px;border-top:2px dashed ${color};`
@@ -559,6 +565,7 @@ export function init(host) {
   }
   // 예상 경로: 시작 → 끝 (시작은 끝을 바라보고, 끝은 들어온 방향 그대로)
   async function previewCells(start, goal) {
+    showLayers('path', 'waypoint');
     setLevel(status, '예상 경로 계산 중…', 'warn');
     previewQuietUntil = Date.now() + 60000;
     const r = await host.rpc('nav_cell/preview', { start, goal }).catch((error) => ({ ok: false, error: error.message }));
