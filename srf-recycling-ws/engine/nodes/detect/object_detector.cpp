@@ -73,15 +73,20 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
 
 ObjectDetector::~ObjectDetector() {
   watching_.store(false);
-  if (watcher_.joinable()) watcher_.join();
+  if (watcher_rs_.joinable()) watcher_rs_.join();
+  if (watcher_pi_.joinable()) watcher_pi_.join();
 }
 
 void ObjectDetector::set_watch(bool on) {
   std::lock_guard<std::mutex> guard(watch_mutex_);
   if (watching_.load() == on) return;
   watching_.store(on);
-  if (watcher_.joinable()) watcher_.join();
-  if (on) watcher_ = std::thread([this] { watch_loop(); });
+  if (watcher_rs_.joinable()) watcher_rs_.join();
+  if (watcher_pi_.joinable()) watcher_pi_.join();
+  if (on) {
+    watcher_rs_ = std::thread([this] { watch_loop(false); });
+    watcher_pi_ = std::thread([this] { watch_loop(true); });
+  }
   publish_status("");
 }
 
@@ -94,23 +99,48 @@ void ObjectDetector::publish_status(const std::string& error) {
   srf::Json out = srf::Json::object();
   out["watching"] = watching_.load();
   out["error"] = error;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    srf::Json rate = srf::Json::object(), round = srf::Json::object();
+    rate["realsense"] = rate_rs_.shown_rate;
+    rate["pi"] = rate_pi_.shown_rate;
+    round["realsense"] = rate_rs_.shown_ms;
+    round["pi"] = rate_pi_.shown_ms;
+    out["rate"] = rate;
+    out["round_ms"] = round;
+  }
   publish<srf::msgs::String>("object_detector/status", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);
 }
 
-void ObjectDetector::watch_loop() {
-  double after_rs = 0.0, after_pi = 0.0;
-  bool pi_turn = false;
+void ObjectDetector::watch_loop(bool pi) {
+  double after = 0.0;
   std::string last_error;
+  auto window = std::chrono::steady_clock::now();
   while (watching_.load()) {
     std::string error;
-    const bool pi = pi_turn;
-    pi_turn = !pi_turn;
-    const bool done = look(pi, pi ? after_pi : after_rs, error);
-    if (error != last_error) {  // 검출기가 끊기면 한 번만 알린다
-      if (!error.empty()) logger().warn("ObjectDetector: %s", error.c_str());
-      publish_status(error);
-      last_error = error;
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool done = look(pi, after, error);
+    const auto t1 = std::chrono::steady_clock::now();
+    bool show = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto& r = pi ? rate_pi_ : rate_rs_;
+      if (done) ++r.frames, r.round_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+      const double span = std::chrono::duration<double>(t1 - window).count();
+      if (span >= 2.0) {  // 2 s 마다 장/s · 평균 왕복을 status 로
+        r.shown_rate = std::round(r.frames / span * 10.0) / 10.0;
+        r.shown_ms = r.frames ? std::round(r.round_ms / r.frames) : 0.0;
+        r = Rate{0, 0.0, r.shown_rate, r.shown_ms};
+        window = t1;
+        show = true;
+      }
     }
+    if (error != last_error) {  // 검출기가 끊기면 한 번만 알린다
+      if (!error.empty()) logger().warn("ObjectDetector: [%s] %s", pi ? "pi" : "realsense", error.c_str());
+      last_error = error;
+      show = true;
+    }
+    if (show) publish_status(error);
     if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(error.empty() ? 10 : 500));
   }
 }

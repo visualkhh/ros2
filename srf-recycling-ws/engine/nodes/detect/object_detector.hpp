@@ -20,7 +20,7 @@
 //              "angle" (화면 속 긴 축, 도 — 기울기), "angle_confidence", "locked"?,
 //              "base": [x,y,z] (base_link m, RealSense 깊이로), "axis_yaw" (바닥 위 긴 축, 도), "elongation", "size": [w,h] m}],
 //              "tags": [{"id","bbox"}], "gripper": [u,v] (그리퍼 끝이 비친 자리, RealSense)}
-//           object_detector/status (String JSON, 래치): {"watching", "error"}
+//           object_detector/status (String JSON, 래치): {"watching", "error", "rate": {"realsense","pi"} 장/s, "round_ms": {…} 검출기 왕복}
 //           camera/fov (String JSON, 래치): 두 카메라 화각 (viz 가 부채꼴·사각뿔로 그린다)
 //   lock on: set_lock(category) — 그 종류 중 가장 큰 것에 "locked" (미션이 정한다)
 namespace srf_recycling_ws {
@@ -51,10 +51,15 @@ class ObjectDetector final : public srf::Node {
 
  private:
   void set_watch(bool on);
-  void watch_loop();
+  void watch_loop(bool pi);  // 카메라마다 따로 (영상 시각의 TF 를 같이 잡으므로 답이 늦어도 3D 는 맞다)
   // 새 영상 하나를 검출기에 보내 낸다. 새 영상이 없으면 false
   bool look(bool pi, double& after, std::string& error);
   void publish_status(const std::string& error);
+  struct Rate {
+    int frames = 0;           // 지난 창에서 낸 장 수
+    double round_ms = 0.0;    // 검출기 왕복 합 (ms)
+    double shown_rate = 0.0, shown_ms = 0.0;
+  };
 
   Options options_;
   srf::Buffer tf_buffer_;
@@ -67,7 +72,8 @@ class ObjectDetector final : public srf::Node {
   bool color_seen_ = false, depth_seen_ = false, pi_seen_ = false;
   std::optional<std::string> lock_;
   std::atomic<bool> watching_{false};
-  std::thread watcher_;
+  std::thread watcher_rs_, watcher_pi_;
+  Rate rate_rs_, rate_pi_;  // mutex_ 로 지킨다
   std::mutex watch_mutex_;  // set_watch 를 viz·mission 이 함께 부를 수 있다
 };
 

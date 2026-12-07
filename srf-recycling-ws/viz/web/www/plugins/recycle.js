@@ -57,6 +57,7 @@ export function init(host) {
     let s;
     try { s = JSON.parse(message.data); } catch { return; }
     watchButton.textContent = s.watching ? '검출 보기 끄기' : '검출 보기 켜기';
-    setLevel(detectRow, s.error ? s.error : s.watching ? '보는 중' : '꺼짐', s.error ? 'bad' : s.watching ? 'ok' : '');
+    const rate = s.rate && s.watching ? ` · RealSense ${s.rate.realsense} 장/s (${s.round_ms.realsense} ms) · Pi ${s.rate.pi} 장/s (${s.round_ms.pi} ms)` : '';
+    setLevel(detectRow, s.error ? s.error : s.watching ? `보는 중${rate}` : '꺼짐', s.error ? 'bad' : s.watching ? 'ok' : '');
   });
 }
