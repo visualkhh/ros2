@@ -190,15 +190,12 @@ MissionNode::Drive MissionNode::drive(Handle& handle, int generation, const std:
       }
     }
     const auto done = nav->result(0.1);
-    switch (done.status) {
-      case srf::GoalStatus::Succeeded: return Drive::Arrived;
-      case srf::GoalStatus::Accepted: continue;
-      default: {
-        const auto* r = std::any_cast<srf::msgs::nav2::NavigateThroughPosesResult>(&done.result);
-        error = r && !r->error_msg.empty() ? r->error_msg : "bt_navigator 가 멈췄다";
-        return Drive::Failed;
-      }
-    }
+    if (done.status == srf::GoalStatus::Accepted) continue;
+    // bt_navigator 는 길을 못 내도 Succeeded 로 끝내고 결과의 error_code 에 담는다 — 그것도 실패다
+    const auto* r = std::any_cast<srf::msgs::nav2::NavigateThroughPosesResult>(&done.result);
+    if (done.status == srf::GoalStatus::Succeeded && r && r->error_code == srf::msgs::nav2::NavigateThroughPosesResult::NONE) return Drive::Arrived;
+    error = r && !r->error_msg.empty() ? r->error_msg : "bt_navigator 가 멈췄다 (code " + std::to_string(r ? r->error_code : -1) + ")";
+    return Drive::Failed;
   }
 }
 
