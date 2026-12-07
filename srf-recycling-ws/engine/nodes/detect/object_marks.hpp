@@ -32,7 +32,7 @@ struct Sighting {
   srf::msgs::Vector3 scale;  // 0 이면 모른다 (Pi: 깊이가 없다) — 있던 크기를 둔다
 };
 
-constexpr int kMissesToForget = 3;
+constexpr int kMissesToForget = 2;  // 보여야 할 자리 (화면 안 · 거리 안) 에서 두 번 안 보이면 없는 것 (벽이면 벽 뒤도)
 
 // 지도 (map) 점이 바닥 위인가: 지도 안이고 그 칸이나 바로 옆 칸이 빈 칸 (0~49). 지도 밖 · 모르는 칸 · 벽 속은 아니다 (깊이 헛것 · 벽 너머)
 bool on_floor(const srf::msgs::OccupancyGrid& map, double x, double y);

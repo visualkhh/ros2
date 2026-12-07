@@ -305,15 +305,21 @@ void ObjectDetector::update_marks(const detector::Frame& frame, bool pi, std::ve
     }
   }
   const double base_yaw = srf::tfmath::yaw_of(map_from_base.rotation);
-  std::vector<srf::msgs::MapZone> bins;
+  std::vector<srf::msgs::MapZone> bins, cells;
   std::optional<srf::msgs::OccupancyGrid> map;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& z : markers_.zones)
+    for (const auto& z : markers_.zones) {
       if (z.kind == "bin") bins.push_back(z);
+      if (z.kind == "cell") cells.push_back(z);
+    }
     map = map_;
   }
-  const auto off_floor = [&](double x, double y) { return map && !detector::on_floor(*map, x, y); };
+  // 벽 칸에 겹치거나, 어느 cell 구역에도 없으면 (벽 너머 — 지도 바깥쪽은 빈 칸으로 칠해져 있다) 버린다
+  const auto off_floor = [&](double x, double y) {
+    if (map && !detector::on_floor(*map, x, y)) return true;
+    return !cells.empty() && std::none_of(cells.begin(), cells.end(), [&](const auto& z) { return srf::nodes::zone_contains(z, x, y); });
+  };
   const auto to_map = [&](Sighting& s) {
     const auto p = srf::tfmath::apply(map_from_base, srf::msgs::Point{s.at.x, s.at.y, s.at.z});
     s.at = {p.x, p.y, s.at.z};

@@ -1,4 +1,4 @@
-// object_marks: 검출 → 지도 마커 합치기 (다시 보이면 평균 · 보일 자리에서 3번 안 보이면 지움)
+// object_marks: 검출 → 지도 마커 합치기 (다시 보이면 평균 · 보일 자리에서 kMissesToForget 번 안 보이면 지움)
 #include "nodes/detect/object_marks.hpp"
 #include "test_framework.hpp"
 
@@ -34,8 +34,8 @@ SRF_TEST(object_marks_average_and_forget) {
   CHECK_EQ(2u, marks.size());
   CHECK_EQ(std::string("pet"), marks[0].category);
   CHECK_EQ(6, marks[0].seen);
-  // 보일 자리인데 3번 안 보이면 지운다. 안 보일 자리 (never) 면 세지 않는다
-  for (int i = 0; i < 3; ++i) c = merge_marks(marks, next, {}, always);
+  // 보일 자리인데 kMissesToForget 번 안 보이면 지운다. 안 보일 자리 (never) 면 세지 않는다
+  for (int i = 0; i < kMissesToForget; ++i) c = merge_marks(marks, next, {}, always);
   CHECK_EQ(0u, marks.size());
   CHECK_EQ(2u, c.removed.size());
 }
@@ -48,7 +48,8 @@ SRF_TEST(object_marks_on_floor) {
   map.info.height = 3;
   map.data = {-1, -1, -1, -1,  0, 0, 0, 100,  -1, -1, -1, -1};
   CHECK(on_floor(map, 0.15, 0.15));   // 빈 칸
-  CHECK(on_floor(map, 0.35, 0.15));   // 벽 칸이지만 바로 옆이 빈 칸 (벽에 붙은 물체)
+  CHECK(!on_floor(map, 0.35, 0.15));  // 벽 칸에 겹쳤다 (옆이 빈 칸이어도 버린다)
+  CHECK(!on_floor(map, 0.15, 0.05));  // 모르는 칸 (-1)
   CHECK(!on_floor(map, 0.15, -0.5));  // 지도 밖
   CHECK(!on_floor(map, 0.9, 0.15));   // 지도 밖 (오른쪽)
   CHECK(on_floor(srf::msgs::OccupancyGrid{}, 5.0, 5.0));  // 지도가 없으면 거르지 않는다

@@ -14,17 +14,12 @@ double gate_of(const std::string& category) { return category == "obstacle" ? 0.
 bool on_floor(const srf::msgs::OccupancyGrid& map, double x, double y) {
   const auto& info = map.info;
   if (info.resolution <= 0.0 || info.width == 0 || info.height == 0) return true;  // 지도가 없으면 거르지 않는다
-  const int cx = static_cast<int>(std::floor((x - info.origin.position.x) / info.resolution));
-  const int cy = static_cast<int>(std::floor((y - info.origin.position.y) / info.resolution));
-  for (int dy = -1; dy <= 1; ++dy) {
-    for (int dx = -1; dx <= 1; ++dx) {
-      const int u = cx + dx, v = cy + dy;
-      if (u < 0 || v < 0 || u >= static_cast<int>(info.width) || v >= static_cast<int>(info.height)) continue;
-      const auto value = map.data[static_cast<std::size_t>(v) * info.width + static_cast<std::size_t>(u)];
-      if (value >= 0 && value < 50) return true;
-    }
-  }
-  return false;
+  // 가운데 칸이 빈 칸이어야 한다 — 벽 칸에 겹친 것은 버린다 (예전엔 옆 칸만 비어도 통과해 벽 속 · 벽 너머 마커가 남았다)
+  const int u = static_cast<int>(std::floor((x - info.origin.position.x) / info.resolution));
+  const int v = static_cast<int>(std::floor((y - info.origin.position.y) / info.resolution));
+  if (u < 0 || v < 0 || u >= static_cast<int>(info.width) || v >= static_cast<int>(info.height)) return false;
+  const auto value = map.data[static_cast<std::size_t>(v) * info.width + static_cast<std::size_t>(u)];
+  return value >= 0 && value < 50;
 }
 
 std::string mark_name(const Mark& mark) {
