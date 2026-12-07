@@ -338,7 +338,7 @@ export function init(host) {
     }
     if (picking?.first) {
       const s = toScreen(picking.first.x, picking.first.y);
-      if ((picking.pose || picking.preview) && hover) {
+      if ((picking.pose || picking.preview || picking.search) && hover) {
         arrow(picking.first, Math.atan2(hover.y - picking.first.y, hover.x - picking.first.x), '#ffb02e', '');
       } else {
         ctx.fillStyle = '#ffb02e';
@@ -347,7 +347,10 @@ export function init(host) {
           const e = toScreen(hover.x, hover.y);
           ctx.setLineDash([6, 4]);
           ctx.strokeStyle = '#ffb02e';
-          ctx.strokeRect(Math.min(s.x, e.x), Math.min(s.y, e.y), Math.abs(e.x - s.x), Math.abs(e.y - s.y));
+          if (picking.area === AREAS.gate) {  // 게이트 = 선
+            ctx.lineWidth = 3;
+            ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(e.x, e.y); ctx.stroke();
+          } else ctx.strokeRect(Math.min(s.x, e.x), Math.min(s.y, e.y), Math.abs(e.x - s.x), Math.abs(e.y - s.y));
           ctx.setLineDash([]);
         }
       }
@@ -357,7 +360,7 @@ export function init(host) {
   let drag = null;
   let moved = false;  // 사용자가 끌거나 확대했으면 크기가 바뀌어도 맞추지 않는다
   canvas.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0) return;  // 왼쪽만 (오른쪽 클릭 = 탐색 경로 하나 빼기)
+    if (event.button !== 0) return;  // 왼쪽만
     canvas.setPointerCapture(event.pointerId);
     drag = { x: event.offsetX, y: event.offsetY, moved: false };
   });
