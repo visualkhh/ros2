@@ -1,7 +1,8 @@
-import { button, buttonRow, element, row, setLevel } from './util.js';
+import { element, setLevel } from './util.js';
 
-// 미션 패널 (전략 2v, documents/strategy-2v.md): 경기장마다 미리 정해 두는 것.
-//   지금: 회수통 3개 자리 — 지도에서 두 모서리를 찍어 상자 구역으로, 지도의 markers.yaml 에 저장한다.
+// 미션 (전략 2v, documents/strategy-2v.md)
+//   오른쪽 '미션' 패널: 아직 비워 둔다.
+//   가운데 '미션-마커' 탭: 지도 (map 토픽) 위에 회수통 3개 (태그 30·31·32) 자리를 두 모서리로 찍어 상자 구역으로 → 지도의 markers.yaml 에 저장.
 //   구역은 map_marker 노드 것을 그대로 쓴다: name bin_<태그>, kind bin, properties tag·category (지도 마커·구역 탭에도 보인다).
 
 const BINS = [
@@ -10,86 +11,231 @@ const BINS = [
   { tag: 32, category: 'paper', label: '종이팩' },
 ];
 const BIN_HEIGHT = 0.25;  // 상자 높이 (m) — 표시·3D 용
+const nameOf = (bin) => `bin_${bin.tag}`;
+
+function bar(parent) {
+  const node = element('div');
+  node.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 8px;';
+  parent.append(node);
+  return node;
+}
+function btn(parent, label, onClick, className = '') {
+  const node = element('button', className, label);
+  node.type = 'button';
+  node.style.whiteSpace = 'nowrap';
+  node.addEventListener('click', onClick);
+  parent.append(node);
+  return node;
+}
 
 export function init(host) {
-  const body = host.addPanel('미션');
-  const note = element('div', 'muted', '경기장 설정 — 회수통 자리를 지도에 찍고 저장한다 (두 모서리 클릭).');
-  note.style.marginBottom = '6px';
-  body.append(note);
+  host.addPanel('미션');  // 비워 둔다
 
-  const status = row(body, '상태');
-  let zones = [];
-  let picking = null;  // { bin, first }
+  const view = host.addView({ id: 'mission_marker', title: '미션-마커' });
+  view.panel.style.cssText += ';display:flex;flex-direction:column;';
+  const top = element('div');
+  top.style.cssText = 'flex:none;border-bottom:1px solid #253042;background:#10151d;padding-top:44px;';  // 위 44px: 가운데 뷰 탭 줄이 떠 있다
+  view.panel.append(top);
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = 'flex:1;min-height:0;width:100%;display:block;cursor:grab;touch-action:none;';
+  view.panel.append(canvas);
 
-  const rows = new Map();
+  // 위쪽: 회수통마다 [이름 · 자리 · 지정 · 지우기], 그 아래 [취소 · 지도 맞춤 · 지도에 저장 · 상태]
+  const binRow = bar(top);
+  const valueOf = new Map();
   for (const bin of BINS) {
-    const value = row(body, `${bin.label} (태그 ${bin.tag})`);
-    const actions = buttonRow(body);
-    button(actions, '지도에서 지정', () => startPick(bin));
-    button(actions, '지우기', () => remove(bin), 'danger');
-    rows.set(bin.tag, value);
+    const group = element('div');
+    group.style.cssText = 'display:flex;gap:4px;align-items:center;padding:2px 6px;border:1px solid #253042;border-radius:6px;';
+    group.append(element('span', '', `${bin.label} (태그 ${bin.tag})`));
+    const value = element('span', 'muted', '미지정');
+    value.style.minWidth = '9em';
+    group.append(value);
+    btn(group, '지정', () => startPick(bin));
+    btn(group, '지우기', () => remove(bin), 'danger');
+    valueOf.set(bin.tag, value);
+    binRow.append(group);
   }
-  const bottom = buttonRow(body);
-  bottom.style.marginTop = '8px';
-  button(bottom, '취소', () => stopPick('취소'));
-  button(bottom, '지도에 저장', async () => {
+  const actionRow = bar(top);
+  btn(actionRow, '취소', () => stopPick('취소'));
+  btn(actionRow, '지도 맞춤', () => { fit(); draw(); });
+  btn(actionRow, '지도에 저장', async () => {
     const result = await host.rpc('markers/save', {}).catch((error) => ({ ok: false, error }));
     setLevel(status, result.ok ? '저장됨 (지금 지도의 markers.yaml)' : '저장 실패 — 지도를 먼저 불러오세요', result.ok ? 'ok' : 'bad');
   }, 'primary');
+  const status = element('span', 'muted', '회수통마다 [지정] → 지도에서 두 모서리 클릭 → [지도에 저장]');
+  actionRow.append(status);
 
-  const nameOf = (bin) => `bin_${bin.tag}`;
+  // 지도: 끌기 = 이동 · 휠 = 확대
+  const ctx = canvas.getContext('2d');
+  const cam = { x: 0, y: 0, scale: 80, fitted: false };  // 화면 가운데의 지도 좌표 · px/m
+  let zones = [];
+  let picking = null;  // { bin, first }
+  let hover = null;
+  let image = null;
+  let imageOf = null;
+  const toScreen = (x, y) => ({ x: canvas.width / 2 + (x - cam.x) * cam.scale, y: canvas.height / 2 - (y - cam.y) * cam.scale });
+  const toWorld = (sx, sy) => ({ x: cam.x + (sx - canvas.width / 2) / cam.scale, y: cam.y - (sy - canvas.height / 2) / cam.scale });
 
-  function render() {
-    for (const bin of BINS) {
-      const zone = zones.find((z) => z.name === nameOf(bin));
-      if (!zone) { setLevel(rows.get(bin.tag), '미지정', 'warn'); continue; }
+  function gridImage(grid) {
+    if (imageOf === grid) return image;
+    const c = document.createElement('canvas');
+    c.width = grid.width; c.height = grid.height;
+    const g = c.getContext('2d');
+    const data = g.createImageData(grid.width, grid.height);
+    for (let i = 0; i < grid.width * grid.height; ++i) {
+      const v = grid.data[i];
+      data.data.set(v < 0 ? [0, 0, 0, 0] : v >= 65 ? [28, 34, 44, 255] : [150, 160, 172, 255], i * 4);
+    }
+    g.putImageData(data, 0, 0);
+    imageOf = grid; image = c;
+    return c;
+  }
+  function fit() {
+    const grid = host.latest('map');
+    if (!grid || !grid.width || !canvas.width) return;
+    const w = grid.width * grid.resolution;
+    const h = grid.height * grid.resolution;
+    cam.x = grid.origin.position.x + w / 2;
+    cam.y = grid.origin.position.y + h / 2;
+    cam.scale = Math.max(10, 0.9 * Math.min(canvas.width / w, canvas.height / h));
+    cam.fitted = true;
+  }
+  function draw() {
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;  // 탭이 안 보일 때
+    if (canvas.width !== Math.round(rect.width) || canvas.height !== Math.round(rect.height)) {
+      canvas.width = Math.round(rect.width); canvas.height = Math.round(rect.height);
+    }
+    ctx.fillStyle = '#0b0e13';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const grid = host.latest('map');
+    if (grid && grid.width) {
+      if (!cam.fitted) fit();
+      const o = toScreen(grid.origin.position.x, grid.origin.position.y);
+      ctx.save();
+      ctx.translate(o.x, o.y);
+      ctx.scale(cam.scale, -cam.scale);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(gridImage(grid), 0, 0, grid.width * grid.resolution, grid.height * grid.resolution);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#8a94a6';
+      ctx.font = '14px sans-serif';
+      ctx.fillText('지도가 없다 — SLAM / Map 탭에서 지도를 불러온다', 16, 24);
+    }
+    for (const zone of zones) {
+      if (zone.kind !== 'bin') continue;
       const p = zone.pose.position;
-      setLevel(rows.get(bin.tag), `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) · ${zone.size.x.toFixed(2)}×${zone.size.y.toFixed(2)} m`, 'ok');
+      const a = toScreen(p.x - zone.size.x / 2, p.y + zone.size.y / 2);
+      const w = zone.size.x * cam.scale;
+      const h = zone.size.y * cam.scale;
+      ctx.fillStyle = 'rgba(92, 200, 120, 0.25)';
+      ctx.fillRect(a.x, a.y, w, h);
+      ctx.strokeStyle = 'rgba(92, 200, 120, 0.95)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(a.x, a.y, w, h);
+      ctx.fillStyle = '#e8edf5';
+      ctx.font = '13px sans-serif';
+      const bin = BINS.find((b) => nameOf(b) === zone.name);
+      ctx.fillText(bin ? `${bin.label} ${bin.tag}` : zone.name, a.x + 4, a.y + 16);
+    }
+    if (picking?.first) {
+      const s = toScreen(picking.first.x, picking.first.y);
+      ctx.fillStyle = '#ffb02e';
+      ctx.beginPath(); ctx.arc(s.x, s.y, 5, 0, Math.PI * 2); ctx.fill();
+      if (hover) {
+        const e = toScreen(hover.x, hover.y);
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = '#ffb02e';
+        ctx.strokeRect(Math.min(s.x, e.x), Math.min(s.y, e.y), Math.abs(e.x - s.x), Math.abs(e.y - s.y));
+        ctx.setLineDash([]);
+      }
     }
   }
+
+  let drag = null;
+  let moved = false;  // 사용자가 끌거나 확대했으면 크기가 바뀌어도 맞추지 않는다
+  canvas.addEventListener('pointerdown', (event) => {
+    canvas.setPointerCapture(event.pointerId);
+    drag = { x: event.offsetX, y: event.offsetY, moved: false };
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    hover = toWorld(event.offsetX, event.offsetY);
+    if (drag) {
+      const dx = event.offsetX - drag.x;
+      const dy = event.offsetY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+      if (drag.moved) {
+        moved = true;
+        cam.x -= dx / cam.scale; cam.y += dy / cam.scale;
+        drag.x = event.offsetX; drag.y = event.offsetY;
+      }
+    }
+    draw();
+  });
+  canvas.addEventListener('pointerup', (event) => {
+    const click = drag && !drag.moved;
+    drag = null;
+    if (!click || !picking) return;
+    const world = toWorld(event.offsetX, event.offsetY);
+    if (!picking.first) {
+      picking.first = world;
+      setLevel(status, `${picking.bin.label} 회수통: 반대쪽 모서리 클릭`, 'warn');
+    } else {
+      void save(picking.bin, picking.first, world);
+      stopPick();
+    }
+    draw();
+  });
+  canvas.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    moved = true;
+    const before = toWorld(event.offsetX, event.offsetY);
+    cam.scale = Math.min(2000, Math.max(5, cam.scale * Math.exp(-event.deltaY * 0.0015)));
+    const after = toWorld(event.offsetX, event.offsetY);
+    cam.x += before.x - after.x; cam.y += before.y - after.y;
+    draw();
+  }, { passive: false });
+  new ResizeObserver(() => { if (!moved) cam.fitted = false; draw(); }).observe(canvas);  // 처음 보일 때 (크기가 정해질 때) 지도에 맞춘다
+  host.onTopic('map', () => draw());
 
   function startPick(bin) {
     picking = { bin, first: null };
-    host.addView({ id: 'map' }).activate();  // 가운데 Map 탭에서 찍는다
-    host.captureMapClick(onClick);
+    canvas.style.cursor = 'crosshair';
     setLevel(status, `${bin.label} 회수통: 첫 모서리를 지도에서 클릭`, 'warn');
+    draw();
   }
-
   function stopPick(message) {
     picking = null;
-    host.captureMapClick(null);
+    canvas.style.cursor = 'grab';
     if (message) setLevel(status, message);
+    draw();
   }
-
-  async function onClick(world) {
-    if (!picking) return;
-    if (!picking.first) {
-      picking.first = { x: world.x, y: world.y };
-      setLevel(status, `${picking.bin.label} 회수통: 반대쪽 모서리 클릭`, 'warn');
-      return;
-    }
-    const a = picking.first;
-    const bin = picking.bin;
-    stopPick();
+  async function save(bin, a, b) {
     const zone = {
       name: nameOf(bin), kind: 'bin', shape: 'box',
-      pose: { position: { x: (a.x + world.x) / 2, y: (a.y + world.y) / 2, z: BIN_HEIGHT / 2 }, orientation: { x: 0, y: 0, z: 0, w: 1 } },
-      size: { x: Math.abs(world.x - a.x), y: Math.abs(world.y - a.y), z: BIN_HEIGHT },
+      pose: { position: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: BIN_HEIGHT / 2 }, orientation: { x: 0, y: 0, z: 0, w: 1 } },
+      size: { x: Math.abs(b.x - a.x), y: Math.abs(b.y - a.y), z: BIN_HEIGHT },
       properties: { tag: String(bin.tag), category: bin.category },
     };
     const result = await host.rpc('markers/upsert', { zones: [zone] }).catch((error) => ({ ok: false, error }));
-    setLevel(status, result.ok ? `${bin.label} 회수통 지정 — '지도에 저장'을 눌러야 남는다` : `실패: ${result.error?.message || ''}`, result.ok ? 'ok' : 'bad');
+    setLevel(status, result.ok ? `${bin.label} 회수통 지정 — [지도에 저장]을 눌러야 남는다` : `실패: ${result.error?.message || ''}`, result.ok ? 'ok' : 'bad');
   }
-
   async function remove(bin) {
     const result = await host.rpc('markers/remove', { names: [nameOf(bin)] }).catch(() => ({ ok: false }));
-    setLevel(status, result.ok ? `${bin.label} 회수통 지움 — '지도에 저장'을 눌러야 남는다` : '지우기 실패', result.ok ? 'ok' : 'bad');
+    setLevel(status, result.ok ? `${bin.label} 회수통 지움 — [지도에 저장]을 눌러야 남는다` : '지우기 실패', result.ok ? 'ok' : 'bad');
   }
 
   host.onTopic('map_markers', (message) => {
     if (!message) return;
     zones = message.zones || [];
-    render();
+    for (const bin of BINS) {
+      const zone = zones.find((z) => z.name === nameOf(bin));
+      const value = valueOf.get(bin.tag);
+      if (!zone) { setLevel(value, '미지정', 'warn'); continue; }
+      const p = zone.pose.position;
+      setLevel(value, `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) ${zone.size.x.toFixed(2)}×${zone.size.y.toFixed(2)} m`, 'ok');
+    }
+    draw();
   });
-  render();
 }
