@@ -13,6 +13,7 @@
 #include "srf/qos.hpp"
 #include "srf/util/http.hpp"
 #include "srf/util/json.hpp"
+#include "nodes/server_health.hpp"
 
 namespace srf_recycling_ws {
 
@@ -66,7 +67,26 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
     set_watch(r.data);
     return srf::msgs::SetBoolResponse{true, r.data ? "검출 보기 켬" : "검출 보기 끔"};
   });
+  create_service<srf::msgs::String, srf::msgs::String>("object_detector/model", [this](const srf::msgs::String& r) {
+    const auto response = srf::http::post_json(server_base(options_.detect_url) + "/model", r.data, 60.0);
+    if (!response.body.empty()) return srf::msgs::String{response.body};
+    srf::Json out = srf::Json::object();
+    out["ok"] = false;
+    out["error"] = response.error.empty() ? "http " + std::to_string(response.status) : response.error;
+    return srf::msgs::String{out.dump()};
+  });
   publish_status("");
+  health_ = std::thread([this] {
+    while (!closing_.load()) {
+      const auto health = server_health(options_.detect_url).dump();
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        server_ = health;
+      }
+      publish_status(std::nullopt);
+      for (int i = 0; i < 30 && !closing_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  });
   {
     // 두 카메라의 방향·화각 (viz 가 TF·URDF 로 구한 카메라 자리에서 지도엔 부채꼴, 3D 엔 사각뿔로 그린다). 세로 화각 = 영상 비율 (RealSense 16:9, Pi 4:3)
     const auto vfov = [](double hfov_deg, double aspect) { return 2.0 * std::atan(std::tan(hfov_deg * kDeg / 2.0) * aspect) / kDeg; };
@@ -90,6 +110,8 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
 }
 
 ObjectDetector::~ObjectDetector() {
+  closing_.store(true);
+  if (health_.joinable()) health_.join();
   watching_.store(false);
   for (auto& t : watchers_) t.join();
 }
@@ -115,13 +137,15 @@ void ObjectDetector::set_lock(std::optional<std::string> category) {
   lock_ = std::move(category);
 }
 
-void ObjectDetector::publish_status(const std::string& error) {
+void ObjectDetector::publish_status(std::optional<std::string> error) {
   srf::Json out = srf::Json::object();
   out["watching"] = watching_.load();
-  out["error"] = error;
   out["detect_url"] = options_.detect_url;  // viz 분리수거 탭이 그 서버의 /health · 모델 바꾸기를 직접 부른다
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (error) status_error_ = *error;
+    out["error"] = status_error_;
+    out["server"] = srf::Json::parse(server_).value_or(srf::Json());
     srf::Json rate = srf::Json::object(), round = srf::Json::object();
     rate["realsense"] = rate_rs_.shown_rate;
     rate["pi"] = rate_pi_.shown_rate;
@@ -129,6 +153,24 @@ void ObjectDetector::publish_status(const std::string& error) {
     round["pi"] = rate_pi_.shown_ms;
     out["rate"] = rate;
     out["round_ms"] = round;
+    srf::Json last = srf::Json::object();
+    for (const auto& [name, r] : {std::pair<const char*, const Rate*>{"realsense", &rate_rs_}, {"pi", &rate_pi_}}) {
+      srf::Json one = srf::Json::object();
+      one["at"] = r->last_at_ms;
+      one["ms"] = r->last_ms;
+      one["body"] = r->last_body;
+      last[name] = one;
+    }
+    out["last"] = last;
+    srf::Json stats = srf::Json::object();
+    for (const auto& [name, r] : {std::pair<const char*, const Rate*>{"realsense", &rate_rs_}, {"pi", &rate_pi_}}) {
+      srf::Json one = srf::Json::object();
+      one["requests"] = static_cast<std::int64_t>(r->requests);
+      one["responses"] = static_cast<std::int64_t>(r->responses);
+      one["mean_ms"] = r->responses ? std::round(r->response_ms / static_cast<double>(r->responses)) : 0.0;
+      stats[name] = one;
+    }
+    out["stats"] = stats;
   }
   publish<srf::msgs::String>("object_detector/status", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);
 }
@@ -203,7 +245,17 @@ bool ObjectDetector::look(bool pi, std::string& error) {
   }
   const auto request = pi ? detector::detect_request(frame.color, std::nullopt, options_.pi_hfov_deg, options_.tag_size)
                           : detector::detect_request(frame.color);
+  const auto sent = std::chrono::steady_clock::now();
+  const double sent_at_ms = std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
   const auto response = srf::http::post(options_.detect_url, request.content_type, request.body, options_.detect_timeout);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& r = pi ? rate_pi_ : rate_rs_;
+    ++r.requests;
+    r.last_at_ms = sent_at_ms, r.last_ms = std::round(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sent).count());
+    r.last_body = !response.body.empty() ? response.body.substr(0, 8192) : "(응답 없음) " + response.error;
+    if (response.ok) ++r.responses, r.response_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sent).count();
+  }
   if (!response.ok) {
     error = "검출기 서버(" + options_.detect_url + "): " + (response.error.empty() ? "http " + std::to_string(response.status) : response.error);
     return false;

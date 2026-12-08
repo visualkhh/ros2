@@ -32,6 +32,7 @@ const srf::Json& at_path(const srf::Json& j, const std::string& path, bool schem
 srf::Json to_json(double v) { return v; }
 srf::Json to_json(int v) { return v; }
 srf::Json to_json(bool v) { return v; }
+srf::Json to_json(const std::string& v) { return v; }
 template <class C>
 srf::Json to_json(const C& list) {
   auto a = srf::Json::array();
@@ -51,6 +52,7 @@ std::string assign(int& out, const srf::Json& j) {
   return out = static_cast<int>(j.as_int()), "";
 }
 std::string assign(bool& out, const srf::Json& j) { return j.is_bool() ? (out = j.as_bool(), "") : "true/false 여야 한다"; }
+std::string assign(std::string& out, const srf::Json& j) { return j.is_string() ? (out = j.as_string(), "") : "문자열이어야 한다"; }
 std::string assign(std::vector<double>& out, const srf::Json& j) {
   if (!numbers(j, 0)) return "숫자 목록이어야 한다";
   out.clear();

@@ -191,8 +191,8 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
     }
     return result;
   });
-  // 셀 이동 (nav_cell_planner): {x, y, yaw?} → {ok, cells, gates, waypoints, accepted?}
-  for (const char* service : {"nav_cell/plan", "nav_cell/goto", "nav_cell/preview", "nav_cell/cancel"}) {
+  // 셀 이동 (nav_cell_planner): {x, y, yaw?} → {ok, cells, gates, waypoints, accepted?} · 미션 정책 목록 (recycle/policies)
+  for (const char* service : {"nav_cell/plan", "nav_cell/goto", "nav_cell/preview", "nav_cell/cancel", "recycle/policies", "object_detector/model", "vla_pilot/model"}) {
     rpc.add(service, [&context, service](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
       try {
         const auto response = context.services().call<srf::msgs::String, srf::msgs::String>(service, srf::msgs::String{params.dump()});
@@ -200,7 +200,7 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
       } catch (const std::exception& error) {
         srf::Json result = srf::Json::object();
         result["ok"] = false;
-        result["error"] = std::string("nav_cell_planner 없음: ") + error.what();
+        result["error"] = std::string(service) + " 없음: " + error.what();
         return result;
       }
     });
@@ -260,7 +260,8 @@ int main(int argc, char** argv) {
       {"moveit_path", srf::net::Kind::Path, srf::QOS_DEFAULT},
       {"recycle/status", srf::net::Kind::String, srf::QOS_LATCHED},  // mission: 상태
       {"object_detector/seen", srf::net::Kind::String, srf::QOS_DEFAULT},     // 영상마다 검출 상자 · 기울기 · 3D · lock on (카메라)
-      {"object_detector/status", srf::net::Kind::String, srf::QOS_LATCHED},  // 검출 보기 켜짐 · 검출기 오류
+      {"object_detector/status", srf::net::Kind::String, srf::QOS_LATCHED},  // 검출 보기 켜짐 · 검출기 오류 · 서버 /health · 요청 통계
+      {"vla_pilot/status", srf::net::Kind::String, srf::QOS_LATCHED},        // VLA 집는 중 · 마지막 결과 · 서버 /health · 요청 통계
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
       {"camera/color/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
       {"camera/depth/image_rect_raw_viz", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},  // 반 해상도 10 Hz (원본 49 Mbps 는 WiFi 를 다 먹는다)

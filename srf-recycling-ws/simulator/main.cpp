@@ -302,8 +302,6 @@ int main(int argc, char** argv) {
     options.detect_item_drop_rate = std::stod(srf::env::get("SRF_SIM_DETECT_DROP", "0.30"));
     options.detect_item_flip_rate = std::stod(srf::env::get("SRF_SIM_DETECT_FLIP", "0.08"));
   }
-  options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", options.vla_url);
-  options.enable_vla = srf::env::flag("SRF_RECYCLING_WS_VLA", false);  // 기본 끔
   options.enable_robot_state_publisher = true;
   options.enable_camera = true;
   options.wheel_radius = srf_recycling_ws::sim::WafflePiArm::kWheelRadius;

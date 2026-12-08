@@ -50,6 +50,7 @@
 #include "nodes/detect/object_detector.hpp"
 #include "nodes/detect/scan_object_filter.hpp"
 #include "nodes/nav/nav_cell_planner.hpp"
+#include "nodes/vla/vla_pilot.hpp"
 #include "srf/nodes/resource_monitor.hpp"
 #include "sensors/lds03/lds03_sensor.hpp"
 #include "sensors/opencr/opencr_imu.hpp"
@@ -140,6 +141,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     object_detector_ = std::make_unique<ObjectDetector>(context_, std::move(detector));
     // 원본 scan → (object_detector 가 올린 물품·박스 마커 둘레 점을 지움) → scan_localcostmap: Nav2 로컬 costmap 만 쓴다 (충돌 감시는 원본 — 물체를 몸으로 박지 않게, 앞에 서면 mission_manager 가 팔로 치운다)
     scan_object_filter_ = std::make_unique<ScanObjectFilter>(context_);
+    vla_pilot_ = std::make_unique<VlaPilot>(context_);  // 영상만 들고 있다가 미션이 vla_pick 을 부를 때만 서버에 묻는다
   }
   mission_manager_ = std::make_unique<MissionManager>(context_);  // 분리수거 미션 (documents/strategy-2v.md)
 

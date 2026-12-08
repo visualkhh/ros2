@@ -137,6 +137,14 @@ struct MissionPolicy {
       double accept_px = 30.0, reject_px = 250.0, category_bonus_px = 80.0;
       double step_m = 0.03, total_m = 0.06, gain = 0.7;
     } align;
+    struct Vla {
+      bool enabled = false;              // 집기를 VLA (action vla_pick → pa200 SmolVLA 서버) 로
+      std::string url = "http://pa200.local:8766/act";
+      int execute_steps = 5;             // 행동 묶음 (50 칸) 에서 이만큼 쓰고 다시 묻는다
+      double hz = 10.0;                  // 행동 주기 (학습 데이터 10 Hz)
+      double timeout_s = 40.0;
+      bool fallback = true;              // VLA 로 못 집으면 스크립트 집기 (lock on 부터)
+    } vla;
   } pick;
   struct Deliver {
     double bin_stop_m = 0.17;
@@ -278,6 +286,12 @@ void visit_policy(P& p, F&& f) {
   f("pick.align.step_m", p.pick.align.step_m);
   f("pick.align.total_m", p.pick.align.total_m);
   f("pick.align.gain", p.pick.align.gain);
+  f("pick.vla.enabled", p.pick.vla.enabled);
+  f("pick.vla.url", p.pick.vla.url);
+  f("pick.vla.execute_steps", p.pick.vla.execute_steps);
+  f("pick.vla.hz", p.pick.vla.hz);
+  f("pick.vla.timeout_s", p.pick.vla.timeout_s);
+  f("pick.vla.fallback", p.pick.vla.fallback);
   f("deliver.bin_stop_m", p.deliver.bin_stop_m);
   f("deliver.square_back_m", p.deliver.square_back_m);
   f("deliver.over_margin_m", p.deliver.over_margin_m);

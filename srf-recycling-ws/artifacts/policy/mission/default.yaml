@@ -146,6 +146,13 @@ pick:  # 집기
     step_m: 0.03
     total_m: 0.06
     gain: 0.7
+  vla:  # VLA 집기 (pa200 SmolVLA 서버)
+    enabled: false  # 집기를 VLA 로
+    url: "http://pa200.local:8766/act"
+    execute_steps: 5  # 행동 묶음 (50 칸) 에서 이만큼 쓰고 다시 묻는다
+    hz: 10.0
+    timeout_s: 40.0
+    fallback: true  # VLA 로 못 집으면 스크립트 집기
 
 deliver:  # 회수통에 넣기
   bin_stop_m: 0.17

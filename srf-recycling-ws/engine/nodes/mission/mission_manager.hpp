@@ -119,6 +119,7 @@ class MissionManager final : public srf::Node {
     double yaw = 0.0;         // 마커 방향 (map) — depth 로 잰 긴 축
     srf::msgs::Vector3 size;  // 마커 크기 (depth 로 잰 길이·폭·높이)
   };
+  using VlaClient = srf::ActionClient<srf::msgs::String, srf::msgs::String, srf::msgs::String>;  // vla_pilot 의 vla_pick
   using ThroughClient = srf::ActionClient<srf::msgs::nav2::NavigateThroughPosesGoal, srf::msgs::nav2::NavigateThroughPosesFeedback,
                                           srf::msgs::nav2::NavigateThroughPosesResult>;
   enum class Drive { Arrived, Found, Stopped, Failed };
@@ -147,6 +148,7 @@ class MissionManager final : public srf::Node {
   bool still_on_floor(const std::string& category, const srf::msgs::Point& spot);  // 새 영상 두 장에 그 종류가 그 자리 (map, 6 cm) 에 아직 보이나          // 같은 이름 마커의 새 자리 (없으면 nullopt)
   bool collect(Handle& handle, int generation, const Target& t, std::string& error);  // 집기 → 회수통 넣기
   bool pick(Handle& handle, int generation, const Target& t, std::string& error);
+  bool vla_pick(Handle& handle, int generation, const Target& t, std::string& error);  // 둘러보는 자세에서 VLA (vla_pick) 로 집고 쥐었나 본다
   // tcp (base_link) 가 heights 높이마다 팔이 닿게: 안 닿으면 몸을 앞뒤로 (15 cm 까지) 옮기고 tcp 를 다시 잰다
   bool fit_reach(Handle& handle, int generation, srf::msgs::Point& tcp, const std::vector<double>& heights, std::string& error);
   bool lock_on(Handle& handle, int generation, const Target& t, srf::msgs::Point& where, std::string& error);
@@ -172,6 +174,7 @@ class MissionManager final : public srf::Node {
   std::unique_ptr<Server> server_;
   std::unique_ptr<ThroughClient> through_;
   std::unique_ptr<MoveClient> move_;
+  std::unique_ptr<VlaClient> vla_;
   srf::Subscription<srf::msgs::LaserScan> scan_subscription_;
   std::optional<srf::msgs::LaserScan> scan_;
   srf::Subscription<srf::msgs::JointState> joint_subscription_;

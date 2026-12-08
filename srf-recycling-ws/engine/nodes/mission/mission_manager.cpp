@@ -9,6 +9,8 @@
 #include "srf/qos.hpp"
 
 #include "srf/tf/math.hpp"
+#include <filesystem>
+
 #include "srf/util/env.hpp"
 #include "srf/util/json.hpp"
 
@@ -183,6 +185,7 @@ MissionManager::MissionManager(srf::Context& context) : Node(context, "mission_m
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   through_ = std::make_unique<ThroughClient>(context, srf::msgs::nav2::NAVIGATE_THROUGH_POSES_ACTION);
   move_ = std::make_unique<MoveClient>(context, srf::msgs::moveit::MOVE_ACTION);
+  vla_ = std::make_unique<VlaClient>(context, "vla_pick");
   scan_subscription_ = subscribe<srf::msgs::LaserScan>("scan", [this](const srf::msgs::LaserScan& m) {
     std::lock_guard<std::mutex> lock(mutex_);
     scan_ = m;
@@ -225,6 +228,34 @@ MissionManager::MissionManager(srf::Context& context) : Node(context, "mission_m
         // 한 번에 하나. 단 "처음위치로" 는 하던 미션을 멈추게 하고 받는다 (run 이 generation 을 올린다)
         return parse_command(goal.data) == "home" || active_.load() == 0;
       });
+  // 정책 파일 목록 (viz 분리수거 탭의 선택 상자): {"default": 시작 정책, "policies": [{name, vla, url, fallback, warnings}]}
+  create_service<srf::msgs::String, srf::msgs::String>("recycle/policies", [](const srf::msgs::String&) {
+    const std::string dir = srf::env::get("SRF_RECYCLING_WS_POLICY_DIR", SRF_RECYCLING_WS_POLICY_DIR);
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec))
+      if (entry.path().extension() == ".yaml" && entry.path().stem() != "schema") names.push_back(entry.path().stem().string());
+    std::sort(names.begin(), names.end());
+    srf::Json out = srf::Json::object();
+    out["default"] = srf::env::get("SRF_MISSION_POLICY", "default");
+    auto list = srf::Json::array();
+    for (const auto& name : names) {
+      srf::Json p = srf::Json::object();
+      p["name"] = name;
+      try {
+        const auto loaded = load_mission_policy(dir, name);
+        p["vla"] = loaded.policy.pick.vla.enabled;
+        p["url"] = loaded.policy.pick.vla.url;
+        p["fallback"] = loaded.policy.pick.vla.fallback;
+        p["warnings"] = static_cast<std::int64_t>(loaded.warnings.size());
+      } catch (const std::exception& e) {
+        p["error"] = std::string(e.what());
+      }
+      list.push(p);
+    }
+    out["policies"] = list;
+    return srf::msgs::String{out.dump()};
+  });
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("recycle/stop", [this](const srf::msgs::TriggerRequest&) {
     if (active_.load() == 0) return srf::msgs::TriggerResponse{false, "하던 미션이 없다"};
     ++generation_;
@@ -295,8 +326,14 @@ srf::msgs::String MissionManager::run(Handle& handle) {
   logger().info("MissionManager: 명령 %s (\"%s\")", command->c_str(), text.c_str());
   {
     // 정책: 명령마다 다시 읽는다 — "분리수거해 policy=이름" 이 SRF_MISSION_POLICY (기본 default) 보다 앞. 못 읽으면 코드 기본값으로 계속
-    std::string name = srf::env::get("SRF_MISSION_POLICY", "default");
-    if (const auto at = text.find("policy="); at != std::string::npos) name = text.substr(at + 7, text.find(' ', at) == std::string::npos ? std::string::npos : text.find(' ', at) - at - 7);
+    //   "fallback=on|off" 는 그 정책의 pick.vla.fallback 을 덮어쓴다 (viz 분리수거 탭의 "VLA 실패 시")
+    const auto arg = [&](const std::string& key) -> std::optional<std::string> {
+      const auto at = text.find(key + "=");
+      if (at == std::string::npos) return std::nullopt;
+      const auto from = at + key.size() + 1, end = text.find(' ', from);
+      return text.substr(from, end == std::string::npos ? std::string::npos : end - from);
+    };
+    const std::string name = arg("policy").value_or(srf::env::get("SRF_MISSION_POLICY", "default"));
     const std::string dir = srf::env::get("SRF_RECYCLING_WS_POLICY_DIR", SRF_RECYCLING_WS_POLICY_DIR);
     try {
       auto loaded = load_mission_policy(dir, name);
@@ -309,6 +346,10 @@ srf::msgs::String MissionManager::run(Handle& handle) {
     } catch (const std::exception& e) {
       logger().warn("MissionManager: [정책] %s/%s.yaml 을 못 읽었다 (%s) — 코드 기본값으로", dir.c_str(), name.c_str(), e.what());
       pol_ = MissionPolicy{};
+    }
+    if (const auto fallback = arg("fallback"); fallback && (*fallback == "on" || *fallback == "off")) {
+      pol_.pick.vla.fallback = *fallback == "on";
+      logger().info("MissionManager: [정책] 명령이 pick.vla.fallback=%s 로 덮어씀", *fallback == "on" ? "true" : "false");
     }
     result["policy"] = pol_.name;
   }
@@ -1113,6 +1154,17 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
     logger().info("MissionManager: [집기] %s 지금 눈에 보인다 → 설 자리로 돌지 않고 바로 lock on", t.name.c_str());
   } else if (!approach(lying, t.map)) {
     return false;
+  }
+  // 1-2) VLA 집기 (정책 pick.vla.enabled): 시범 데이터처럼 물체가 0.45~0.85 m 앞에 보이는 자리에서 넘긴다. 못 집으면 fallback 이면 아래 lock on 부터
+  if (pol_.pick.vla.enabled) {
+    set_phase("집기", t.name);
+    if (vla_pick(handle, generation, t, error)) return true;
+    if (!alive(handle, generation)) return error = "중지", false;
+    if (!pol_.pick.vla.fallback) return false;
+    logger().warn("MissionManager: [VLA] %s 못 집었다 (%s) → 스크립트 집기", t.name.c_str(), error.c_str());
+    std::string ignore;
+    (void)release(handle, generation, ignore);
+    error.clear();
   }
   // 2) 눈 lock on: 마커로 고른 물체를 영상마다 다시 찾아 붙들고 (고개 joint1 · 몸) 한 걸음씩 다가가 몸 정면 pol_.lockon.pick_x_m 에 세운다
   srf::msgs::Point p;
@@ -2201,6 +2253,54 @@ void MissionManager::align_between_fingers(Handle& handle, int generation, const
     logger().info("MissionManager: [집기 시야] %s 화면 오차 (%.0f, %.0f) → 손끝 %+.1f, %+.1f cm", t.name.c_str(), du, dv, cx * 100.0, cy * 100.0);
     p.x = next.x, p.y = next.y;
   }
+}
+
+bool MissionManager::vla_pick(Handle& handle, int generation, const Target& t, std::string& error) {
+  // 시범은 둘러보는 자세 (look_pose = teacher.json ready_pose) · 그리퍼 연 채로 시작했다
+  srf::msgs::moveit::MoveGroupGoal ready;
+  ready.joint_goal = {pol_.head.look_pose[0], pol_.head.look_pose[1], pol_.head.look_pose[2], pol_.head.look_pose[3]};
+  ready.grip = pol_.pick.grip_open;
+  ready.speed = pol_.pick.arm_fast;
+  ready.cartesian = false;
+  if (!arm(handle, generation, ready, error)) return false;
+  static const std::map<std::string, std::string> kWord{{"can", "can"}, {"pet", "plastic bottle"}, {"paper", "paper box"}};  // vla_demos category_word 중 하나
+  const auto word = kWord.find(t.category);
+  srf::Json goal = srf::Json::object();
+  goal["task"] = "pick up the " + (word != kWord.end() ? word->second : t.category);
+  goal["url"] = pol_.pick.vla.url;
+  goal["execute_steps"] = pol_.pick.vla.execute_steps;
+  goal["hz"] = pol_.pick.vla.hz;
+  goal["timeout_s"] = pol_.pick.vla.timeout_s;
+  publish_status("running", "recycle", t.name + " VLA 로 집는다");
+  std::shared_ptr<srf::ClientGoalHandle<srf::msgs::String, srf::msgs::String, srf::msgs::String>> h;
+  try {
+    h = vla_->send_goal(srf::msgs::String{goal.dump()});
+  } catch (const std::exception& e) {
+    error = std::string("VLA (vla_pick) 없음: ") + e.what();
+    return false;
+  }
+  srf::ActionResult result{srf::GoalStatus::Accepted, {}};
+  while ((result = h->result(0.05)).status == srf::GoalStatus::Accepted) {
+    if (!alive(handle, generation)) {
+      (void)h->cancel();
+      error = "중지";
+      return false;
+    }
+  }
+  head_held_ = true;  // vla_pilot 이 arm_joint_command_mission 으로 팔을 쥐었다 — 다음 MoveIt 전에 mux 를 놓게
+  const auto* text = std::any_cast<srf::msgs::String>(&result.result);
+  const auto r = text ? srf::Json::parse(text->data) : std::nullopt;
+  if (!r || !(*r)["ok"].as_bool()) {
+    error = "VLA: " + (r ? (*r)["reason"].as_string("?") + " " + (*r)["detail"].as_string() : std::string("결과 없음"));
+    return false;
+  }
+  std::string why;
+  if (holding(why).value_or(false)) {
+    logger().info("MissionManager: [VLA] %s 쥐었다 (%s)", t.name.c_str(), why.c_str());
+    return true;
+  }
+  error = "VLA 가 끝났는데 쥐지 않았다 (" + why + ")";
+  return false;
 }
 
 bool MissionManager::arm(Handle& handle, int generation, srf::msgs::moveit::MoveGroupGoal goal, std::string& error) {

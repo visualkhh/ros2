@@ -21,6 +21,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/status/robot_status.cpp
   engine/nodes/mission/mission_manager.cpp
   engine/nodes/mission/mission_policy.cpp
+  engine/nodes/vla/vla_pilot.cpp
   engine/nodes/detect/object_detector.cpp
     engine/nodes/detect/object_marks.cpp
   engine/nodes/detect/perception.cpp
@@ -235,6 +236,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/status/robot_status.cpp
     engine/nodes/mission/mission_manager.cpp
     engine/nodes/mission/mission_policy.cpp
+    engine/nodes/vla/vla_pilot.cpp
     engine/nodes/detect/object_detector.cpp
     engine/nodes/detect/object_marks.cpp
     engine/nodes/detect/perception.cpp
@@ -296,9 +298,11 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_mission_manager.cpp
     tests/test_object_marks.cpp
     tests/test_mission_policy.cpp
+    tests/test_vla_pilot.cpp
     engine/nodes/detect/object_marks.cpp
     engine/nodes/mission/mission_manager.cpp
     engine/nodes/mission/mission_policy.cpp
+    engine/nodes/vla/vla_pilot.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests/test_main.cpp
   )
   target_include_directories(srf_recycling_ws_tests PRIVATE

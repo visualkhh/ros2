@@ -57,6 +57,7 @@ class PiCameraSensor;
 class RobotStatus;
 class MissionManager;
 class ObjectDetector;
+class VlaPilot;
 class ScanObjectFilter;
 class NavCellPlanner;
 
@@ -87,8 +88,6 @@ struct EngineOptions {
   double detect_min_latency = 0.0;
   double detect_item_drop_rate = 0.0;
   double detect_item_flip_rate = 0.0;
-  bool enable_vla = false;  // VLA 집기 자리 참고 제안. 기본 끔 — 실기 --vla / --no-vla, 실기·시뮬레이터 SRF_RECYCLING_WS_VLA=1|0
-  std::string vla_url = "http://127.0.0.1:8765/act";  // VLA 서버 (tools/vla_server.py), enable_vla 일 때만 쓴다
   double wheel_radius = 0.033;
   double wheel_separation = 0.287;
 
@@ -167,6 +166,7 @@ class Engine {
   std::unique_ptr<ObjectDetector> object_detector_;
   std::unique_ptr<ScanObjectFilter> scan_object_filter_;  // 검출한 물체 둘레 점을 지운 scan_localcostmap (로컬 costmap 용)  // 카메라 영상 → 검출기 서버 → object_detector/seen
   std::unique_ptr<NavCellPlanner> nav_cell_planner_;  // 셀·게이트 → 웨이포인트 → navigate_through_poses
+  std::unique_ptr<VlaPilot> vla_pilot_;  // VLA 집기 (action vla_pick — 정책 pick.vla.enabled 일 때 미션이 부른다)
   std::unique_ptr<MissionManager> mission_manager_;  // 분리수거 미션 (viz 분리수거 탭 명령)
   std::unique_ptr<srf::nodes::ResourceMonitor> resource_monitor_;
   std::unique_ptr<srf::sensor::SensorManager> sensors_;

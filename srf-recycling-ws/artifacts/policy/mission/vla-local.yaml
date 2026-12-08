@@ -1,0 +1,6 @@
+# vla 와 같고 추론 서버만 이 컴퓨터 (ml/vla/serve_smolvla.py --port 8766) — 시뮬레이터와 서버를 한 PC 에서 돌릴 때
+extends: vla
+name: vla-local
+pick:
+  vla:
+    url: "http://127.0.0.1:8766/act"

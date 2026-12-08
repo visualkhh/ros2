@@ -689,6 +689,39 @@ properties:
             type: number
             default: 0.7
             minimum: 0
+      vla:
+        type: object
+        description: "VLA 집기 (engine/nodes/vla/vla_pilot — pa200 SmolVLA 서버 ml/vla/serve_smolvla.py)"
+        properties:
+          enabled:
+            type: boolean
+            default: false
+            description: "집기를 VLA 로 (lock on · 스크립트 집기 대신)"
+          url:
+            type: string
+            default: "http://pa200.local:8766/act"
+            description: "추론 서버 /act"
+          execute_steps:
+            type: integer
+            default: 5
+            minimum: 1
+            maximum: 50
+            description: "행동 묶음 (50 칸) 에서 이만큼 쓰고 다시 묻는다"
+          hz:
+            type: number
+            default: 10.0
+            minimum: 1
+            maximum: 50
+            description: "행동 주기 (학습 데이터 10 Hz)"
+          timeout_s:
+            type: number
+            default: 40.0
+            minimum: 1
+            maximum: 600
+          fallback:
+            type: boolean
+            default: true
+            description: "VLA 로 못 집으면 스크립트 집기 (lock on 부터)"
   deliver:
     type: object
     description: "회수통에 넣기"

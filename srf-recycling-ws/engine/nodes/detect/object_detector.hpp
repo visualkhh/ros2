@@ -23,7 +23,10 @@
 //              "angle" (화면 속 긴 축, 도 — 기울기), "angle_confidence", "locked"?,
 //              "base": [x,y,z] (base_link m, RealSense 깊이로), "axis_yaw" (바닥 위 긴 축, 도), "elongation", "size": [w,h] m}],
 //              "tags": [{"id","bbox"}], "gripper": [u,v] (그리퍼 끝이 비친 자리, RealSense)}
-//           object_detector/status (String JSON, 래치): {"watching", "error", "detect_url", "rate": {"realsense","pi"} 장/s, "round_ms": {…} 검출기 왕복}
+//           object_detector/status (String JSON, 래치): {"watching", "error", "detect_url", "rate": {"realsense","pi"} 장/s, "round_ms": {…} 검출기 왕복, "last": {"realsense"|"pi": {"at" epoch ms, "ms", "body" 응답 원문}} 마지막 요청,
+//                    "stats": {"realsense"|"pi": {"requests", "responses", "mean_ms"}} 켜진 뒤 누계,
+//                    "server": 검출기 서버 /health (노드가 3 s 마다 — nodes/server_health.hpp)}
+//   service object_detector/model (String JSON {"name"}): 검출기 서버의 모델을 바꾼다 (POST /model) — viz 분리수거 탭
 //           camera/fov (String JSON, 래치): 두 카메라 화각 (viz 가 부채꼴·사각뿔로 그린다)
 //   지도 마커: 물품 (item_<종류>_<번호>) · 박스 (box_<번호>) 를 map_marker 에 바로 올린다 (휘발성, kind=dynamic, owner=object_detector).
 //           다시 보이면 자리 평균, 보일 자리인데 연달아 3번 안 보이면 지운다 (object_marks.hpp). 회수통 구역 안 · 몸 위 · 그리퍼 둘레는 뺀다
@@ -64,13 +67,17 @@ class ObjectDetector final : public srf::Node {
   void watch_loop(bool pi);
   // 새 영상 하나를 검출기에 보내 낸다. 새 영상이 없으면 false
   bool look(bool pi, std::string& error);
-  void publish_status(const std::string& error);
+  void publish_status(std::optional<std::string> error);  // nullopt: 마지막 오류를 그대로 둔다
   using Sighting = detector::Sighting;
   void update_marks(const detector::Frame& frame, bool pi, std::vector<Sighting> sightings, const std::vector<Sighting>& far_pi);
   struct Rate {
     int frames = 0;           // 지난 창에서 낸 장 수
     double round_ms = 0.0;    // 검출기 왕복 합 (ms)
     double shown_rate = 0.0, shown_ms = 0.0;
+    double last_at_ms = 0.0, last_ms = 0.0;
+    long requests = 0, responses = 0;  // 노드가 켜진 뒤 검출기에 보낸 요청 · 받은 응답 (http ok)
+    double response_ms = 0.0;          // 받은 응답 왕복 합 (ms)
+    std::string last_body;             // 마지막 응답 원문 (8 KB 까지, 실패면 오류) — viz 분리수거 탭  // 마지막 요청 시각 (벽시계 epoch ms) · 그 왕복 (ms) — viz 분리수거 탭
     std::chrono::steady_clock::time_point window = std::chrono::steady_clock::now();
     double claimed = 0.0;    // 이미 보낸 (누가 맡은) 영상 시각 — 같은 영상을 두 번 보내지 않는다
     double published = 0.0;  // 낸 영상 시각 — 늦게 온 옛 답은 버린다
@@ -101,6 +108,10 @@ class ObjectDetector final : public srf::Node {
   LockTrack track_;  // mutex_
   std::atomic<bool> watching_{false};
   std::vector<std::thread> watchers_;
+  std::thread health_;                 // 3 s 마다 검출기 서버 /health → status "server"
+  std::atomic<bool> closing_{false};
+  std::string status_error_;           // mutex_
+  std::string server_ = "null";        // 마지막 /health 결과 JSON (mutex_)
   Rate rate_rs_, rate_pi_;  // mutex_ 로 지킨다
   std::mutex watch_mutex_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
