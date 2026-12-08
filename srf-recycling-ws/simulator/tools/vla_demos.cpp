@@ -154,6 +154,7 @@ struct TeacherConfig {
   double pregrasp_dz = 0.07;
   double pregrasp_pitch = 35.0;
   double descend_dz = 0.015;
+  double descend_dz_lying = 0.0;  // 누운 물품은 가운데 높이까지 내려가야 손가락이 지름을 감싼다 (위만 잡으면 미끄러진다)
   double descend_pitch = 45.0;
   double lift_dz = 0.12;
   double lift_pitch = 20.0;
@@ -204,6 +205,7 @@ TeacherConfig load_teacher(const std::string& path) {
   t.pregrasp_dz = num("pregrasp_dz", t.pregrasp_dz);
   t.pregrasp_pitch = num("pregrasp_pitch", t.pregrasp_pitch);
   t.descend_dz = num("descend_dz", t.descend_dz);
+  t.descend_dz_lying = num("descend_dz_lying", t.descend_dz_lying);
   t.descend_pitch = num("descend_pitch", t.descend_pitch);
   t.lift_dz = num("lift_dz", t.lift_dz);
   t.lift_pitch = num("lift_pitch", t.lift_pitch);
@@ -408,6 +410,12 @@ int main(int argc, char** argv) {
     double last_progress = 1e9;
     Phase last_phase = phase;
     std::array<double, 3> grasp{};  // 닫기 시작할 때의 물체 위치 (들어 올리면 물체가 손과 같이 움직인다)
+    // 쥐는 자세: 원하는 높이부터 1 cm 씩 올려 가며 팔이 닿는 가장 낮은 높이 (손가락이 바닥에 닿는 자세는 IK 가 거른다)
+    const auto descend_ik = [&](double x, double y, double z, const std::array<double, 4>& seed) {
+      std::optional<std::array<double, 4>> q;
+      for (int up = 0; up <= 4 && !q; ++up) q = expert.ik(x, y, z + (item.lying ? teacher.descend_dz_lying : teacher.descend_dz) + 0.01 * up, teacher.descend_pitch, seed);
+      return q;
+    };
 
     for (int k = 0; k < max_steps && phase != Phase::Done; ++k) {
       // ---- 관측 (행동 전) ----
@@ -470,7 +478,7 @@ int main(int argc, char** argv) {
             for (const double dx : (pass == 0 ? std::vector<double>{-0.02, 0.0, 0.02} : std::vector<double>{0.0})) {
               for (const double dy : (pass == 0 ? std::vector<double>{-0.02, 0.0, 0.02} : std::vector<double>{0.0})) {
                 ok = ok && expert.ik(s + dx, dy, z + teacher.pregrasp_dz, teacher.pregrasp_pitch, reach).has_value() &&
-                     expert.ik(s + dx, dy, z + teacher.descend_dz, teacher.descend_pitch, reach).has_value() &&
+                     descend_ik(s + dx, dy, z, reach).has_value() &&
                      expert.ik(s + dx, dy, z + teacher.lift_dz, teacher.lift_pitch, reach).has_value();
               }
             }
@@ -535,10 +543,21 @@ int main(int argc, char** argv) {
               align_mode = mode;
               progress_reset = true;  // 진행도의 기준이 바뀌었다
             }
-            const double to_g = std::atan2(gy, gx);
+            // 물체를 밀지 않게: G 가 물체 너머에 있으면 물체 둘레 (반지름 0.38 m) 를 돌아 G 쪽으로 간 다음 들어간다
+            const double phi_r = std::atan2(-item_local[1], -item_local[0]);  // 물체에서 본 로봇 방향
+            const double phi_g = std::atan2(gy - item_local[1], gx - item_local[0]);  // 물체에서 본 G 방향
+            const double dphi = wrap(phi_g - phi_r);
+            double wx = gx, wy = gy;
+            if (std::abs(dphi) > 0.35) {
+              const double phi = phi_r + clampd(dphi, -0.6, 0.6);
+              wx = item_local[0] + 0.38 * std::cos(phi);
+              wy = item_local[1] + 0.38 * std::sin(phi);
+            }
+            if (mode == 0) align_metric = gd + 0.3 * std::abs(dphi);
+            const double to_g = std::atan2(wy, wx);
             if (gd > teacher.align_tol_pos) {
               a.w = clampd(teacher.base_w_gain * to_g, -teacher.base_max_w, teacher.base_max_w);
-              a.v = std::abs(to_g) < teacher.base_align_angle ? clampd(teacher.base_v_gain * gd, 0.02, teacher.base_max_v) : 0.0;
+              a.v = std::abs(to_g) < teacher.base_align_angle ? clampd(teacher.base_v_gain * std::hypot(wx, wy), 0.02, teacher.base_max_v) : 0.0;
             } else {
               a.w = clampd(teacher.base_w_gain * e, -teacher.base_max_w, teacher.base_max_w);
               a.v = 0.0;
@@ -566,11 +585,12 @@ int main(int argc, char** argv) {
         case Phase::Descend:
         case Phase::Lift: {
           const double dz = phase == Phase::Pregrasp ? teacher.pregrasp_dz
-                                                        : phase == Phase::Descend ? teacher.descend_dz : teacher.lift_dz;
+                                                        : phase == Phase::Descend ? (item.lying ? teacher.descend_dz_lying : teacher.descend_dz)
+                                                                                  : teacher.lift_dz;
           const double pitch = phase == Phase::Pregrasp ? teacher.pregrasp_pitch
                                                          : phase == Phase::Descend ? teacher.descend_pitch : teacher.lift_pitch;
           if (phase != Phase::Lift) grasp = {item_local[0], item_local[1], std::max(item_center, item.lying ? teacher.grasp_min_z_lying : teacher.grasp_min_z)};
-          const auto q = expert.ik(grasp[0], grasp[1], grasp[2] + dz, pitch, q4);
+          const auto q = phase == Phase::Descend ? descend_ik(grasp[0], grasp[1], grasp[2], q4) : expert.ik(grasp[0], grasp[1], grasp[2] + dz, pitch, q4);
           if (!q) {
             reason = "ik";
             fail_phase = phase_names[static_cast<int>(phase)];

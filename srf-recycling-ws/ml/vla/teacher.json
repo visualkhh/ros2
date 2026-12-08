@@ -32,5 +32,6 @@
   "shake_amp": 0.15,
   "shake_count": 1,
   "grasp_min_z": 0.055,
-  "grasp_min_z_lying": 0.04
+  "grasp_min_z_lying": 0,
+  "descend_dz_lying": 0
 }
