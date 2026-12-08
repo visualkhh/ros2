@@ -151,7 +151,7 @@ class MissionManager final : public srf::Node {
   bool arm_to(Handle& handle, int generation, const srf::msgs::Point& tcp, double grip, double speed, std::string& error, double prefer = 60.0);
   void base(double vx, double wz = 0.0);  // cmd_vel_recycle (0 = 선다)
   double side_room(bool left);
-  double turn_room();  // 앞 (±40°) 밖 라이다 최소 거리 — 제자리로 돌아도 몸이 안 닿나 (shortcut: 라이다 중심 기준 원, 몸 다각형은 안 본다)  // 옆 (60~120°) 라이다 최소 거리 — 쓸 쪽을 고른다
+  double turn_room(double* angle = nullptr);  // angle: 가장 가까운 점의 방향 (rad, 앞 0)  // 앞 (±40°) 밖 라이다 최소 거리 — 제자리로 돌아도 몸이 안 닿나 (shortcut: 라이다 중심 기준 원, 몸 다각형은 안 본다)  // 옆 (60~120°) 라이다 최소 거리 — 쓸 쪽을 고른다
   void sim_sleep(double seconds);  // 로봇 시간으로 기다린다 (배속과 같은 뜻)
   void publish_status(const std::string& state, const std::string& command, const std::string& detail);
 
@@ -177,6 +177,20 @@ class MissionManager final : public srf::Node {
   std::set<std::string> wanted_;           // 아직 안 넣은 종류 (찾는 것)
   std::optional<Target> found_;            // 찾은 물체 (drive · look_around 가 채운다)
   std::map<std::string, int> skipped_;     // 집기·넣기를 못 해 넘긴 마커 → 그때 본 횟수 (5번 더 보이면 다시 고른다)
+  // 눈으로 한 번도 못 본 채 lock on 을 놓친 자리 (종류 · map) → 횟수. 세 번이면 그 둘레 10 cm 마커는 헛것 (검출기가 박스·벽을 이름만 바꿔 계속 부른다)
+  struct Ghost {
+    std::string category;
+    double x = 0.0, y = 0.0;
+    int count = 0;
+  };
+  std::vector<Ghost> ghosts_;
+  void skip_ghosts();  // mutex_ 를 쥐고 부른다: 헛것 자리의 마커를 skipped_ 에 넣는다
+  // lock on 막판 (집는 자리 20 cm 안) 에 눈으로 본 종류 다수 — 마커 종류와 다르면 이 종류 통에 넣는다 (마커 종류만 믿고 종이를 캔 통에 넣었다, seed 16·25·33)
+  std::string eyed_category_;
+  // 미션 단계 (recycle/status 의 phase · target): 탐색 → 대상 (마커로 고른 것으로 간다) → lockon (서서 보고 눈으로 붙든다) → 집기 → 넣기 → 귀환
+  std::string phase_, phase_target_;
+  void set_phase(const std::string& phase, const std::string& target = "");
+  std::string delivered_category_;  // collect 가 넣은 통 종류
   std::map<std::string, int> tries_;  // 종류 → 잇달아 못 집은 횟수 (다가가는 쪽 · 높이를 바꾼다)
   std::mt19937 rng_{20261207};  // 다시 집을 때 다가가는 방향을 흔든다 (씨앗 고정 — 재현)
   std::set<std::string> paused_;      // 이 탐색 점에서는 쉬는 종류 (kMaxTries 번 못 집었다)

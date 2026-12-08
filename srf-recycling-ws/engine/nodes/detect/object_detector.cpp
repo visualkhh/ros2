@@ -318,7 +318,12 @@ void ObjectDetector::update_marks(const detector::Frame& frame, bool pi, std::ve
   // 벽 칸에 겹치거나, 어느 cell 구역에도 없으면 (벽 너머 — 지도 바깥쪽은 빈 칸으로 칠해져 있다) 버린다
   const auto off_floor = [&](double x, double y) {
     if (map && !detector::on_floor(*map, x, y)) return true;
-    return !cells.empty() && std::none_of(cells.begin(), cells.end(), [&](const auto& z) { return srf::nodes::zone_contains(z, x, y); });
+    // cell 둘레 25 cm 까지는 둔다 — 회수통 앞 (cell 밖 · 벽 안) 으로 밀려난 물품까지 버려 못 찾았다 (seed 4)
+    return !cells.empty() && std::none_of(cells.begin(), cells.end(), [&](const auto& z) {
+      const double yaw = srf::tfmath::yaw_of(z.pose.orientation), dx = x - z.pose.position.x, dy = y - z.pose.position.y;
+      const double u = std::cos(yaw) * dx + std::sin(yaw) * dy, v = -std::sin(yaw) * dx + std::cos(yaw) * dy;
+      return std::abs(u) <= z.size.x / 2.0 + 0.25 && std::abs(v) <= z.size.y / 2.0 + 0.25;
+    });
   };
   const auto to_map = [&](Sighting& s) {
     const auto p = srf::tfmath::apply(map_from_base, srf::msgs::Point{s.at.x, s.at.y, s.at.z});
@@ -331,13 +336,26 @@ void ObjectDetector::update_marks(const detector::Frame& frame, bool pi, std::ve
       return std::hypot(s.at.x - z.pose.position.x, s.at.y - z.pose.position.y) < margin;
     });
   };
+  std::vector<srf::msgs::Vector3> boxes;  // 이미 올린 박스 마커 자리
+  {
+    std::lock_guard<std::mutex> guard(marks_mutex_);
+    for (const auto& m : marks_)
+      if (m.category == "obstacle" && m.seen >= 3) boxes.push_back(m.at);  // 세 번 넘게 본 박스만
+  }
   std::vector<Sighting> keep;
   for (auto s : sightings) {
-    const bool item = s.category != "obstacle";
+    // 깊이로 잰 크기가 상자만 하면 물품이 아니다 (seed 8: 골판지 상자 21×21×25 cm 를 paper 로 불러 lock on 을 열 번 넘게 했다) — 물품은 페트 서 있어도 높이 ~15 cm
+    if (s.category != "obstacle" && (std::max(s.scale.x, s.scale.y) > 0.16 || s.scale.z > 0.22)) s.category = "obstacle";
+    bool item = s.category != "obstacle";
     const auto& b = s.at;  // 아직 base_link
     if (b.x > -0.217 && b.x < 0.09 && std::abs(b.y) < 0.16) continue;  // 로봇 몸 위 (상판에 떨어진 것 · 자기 몸)
     if (item && std::hypot(b.x - tcp.x, b.y - tcp.y) < 0.10) continue;  // 그리퍼에 쥔 것 · 쥐려는 것
     to_map(s);
+    // 박스 마커 20 cm 안의 paper 는 골판지 박스를 종이로 부른 것이다 (검출기 v11: 박스 둘레에 paper 헛마커가 생겼다 지워졌다 — seed 20 에서 7번 lock on 헛수고)
+    if (s.category == "paper" && std::any_of(boxes.begin(), boxes.end(), [&](const auto& o) { return std::hypot(s.at.x - o.x, s.at.y - o.y) < 0.20; })) {  // 12 cm 로는 헛마커가 14~19 cm 에 남았다 (seed 22)
+      s.category = "obstacle";
+      item = false;
+    }
     if (off_floor(s.at.x, s.at.y)) continue;  // 지도 밖 · 벽 속 (깊이 헛것 · 벽 너머)
     if (item && in_bin(s, 0.0)) continue;  // 회수통 안 (이미 넣은 것)
     keep.push_back(s);

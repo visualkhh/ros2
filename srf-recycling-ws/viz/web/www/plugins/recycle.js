@@ -79,7 +79,8 @@ export function init(host) {
     let s;
     try { s = JSON.parse(message.data); } catch { return; }
     const [text, level] = STATE[s.state] || [s.state, ''];
-    setLevel(stateRow, `${text}${s.command ? ` · ${s.command}` : ''}`, level);
+    const phase = s.phase ? ` · [${s.phase}${s.target ? ` ${s.target}` : ''}]` : '';  // 탐색 · 대상 · lockon · 집기 · 넣기 · 귀환
+    setLevel(stateRow, `${text}${s.command ? ` · ${s.command}` : ''}${phase}`, level);
     setLevel(detailRow, s.detail || '-');
   });
   host.onTopic('object_detector/status', (message) => {
