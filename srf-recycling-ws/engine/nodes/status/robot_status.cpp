@@ -113,6 +113,7 @@ RobotStatus::RobotStatus(srf::Context& context, OpenCrDevice& opencr, LdsDevice*
   // main loop와 무관하게 진단/arm_status를 주기적으로 발행한다.
   poll_timer_ = create_timer(0.1, [this] { poll(); });
   melody_timer_ = create_timer(0.02, [this] { melody_tick(); });
+  play_subscription_ = subscribe<srf::msgs::String>("buzzer/play", [this](const srf::msgs::String& m) { (void)play_melody(m.data); });
 }
 
 bool RobotStatus::play_melody(const std::string& name) {
@@ -138,6 +139,34 @@ bool RobotStatus::play_melody(const std::string& name) {
     notes = {{880, 180}, {0, 80}, {880, 180}, {0, 80}, {880, 180}};
   } else if (name == "beep") {
     notes = {{2000, 150}};
+  // 분리수거 미션 단계 소리 (사용자 지시 2026-12-08: 시작·끝·단계마다 귀로 구분) — 짧게 (≤ 0.6 s), 다음 소리가 오면 끊고 바꾼다
+  //   시작·성공은 올라가고, 실패·끝은 내려가고, 진행 단계는 음 높이·횟수로 가른다
+  } else if (name == "mission_start") {   // 시작: 도-미-솔 올라감
+    notes = {{523, 110}, {659, 110}, {784, 160}};
+  } else if (name == "mission_search") {  // 탐색: 낮은 삑 한 번
+    notes = {{698, 90}};
+  } else if (name == "mission_target") {  // 대상 정함 (마커로 고름): 삑삑
+    notes = {{988, 70}, {0, 60}, {988, 70}};
+  } else if (name == "mission_lockon") {  // lockon (서서 본다): 빠르게 세 번
+    notes = {{1319, 50}, {0, 40}, {1319, 50}, {0, 40}, {1319, 50}};
+  } else if (name == "mission_pick") {    // 집기 시작 (눈으로 붙었다): 높은 긴 삑
+    notes = {{1568, 200}};
+  } else if (name == "mission_grab") {    // 쥐었다: 올라가는 두 음
+    notes = {{1047, 90}, {1568, 150}};
+  } else if (name == "mission_deliver") { // 넣으러 간다: 솔-도 내려감 (짧게)
+    notes = {{784, 90}, {523, 130}};
+  } else if (name == "mission_dropped") { // 통에 넣었다: 도-미-솔-도
+    notes = {{523, 90}, {659, 90}, {784, 90}, {1047, 220}};
+  } else if (name == "mission_skip") {    // 못 했다 · 넘긴다: 낮고 긴 음
+    notes = {{330, 300}};
+  } else if (name == "mission_forget") {  // 마커 자리에 없다 (마커 지움): 라-미 내려감
+    notes = {{440, 120}, {330, 180}};
+  } else if (name == "mission_home") {    // 처음 자리로: 솔-미-도 내려감
+    notes = {{784, 110}, {659, 110}, {523, 160}};
+  } else if (name == "mission_done") {    // 다 했다: 도-미-솔-도-미 올라감
+    notes = {{523, 100}, {659, 100}, {784, 100}, {1047, 100}, {1319, 300}};
+  } else if (name == "mission_fail") {    // 미션 실패·중지로 끝: 솔-도 낮게 두 번
+    notes = {{392, 200}, {0, 80}, {262, 400}};
   } else {
     return false;
   }

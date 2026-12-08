@@ -382,6 +382,18 @@ export function init(host) {
       ctx.lineWidth = 2;
       ctx.stroke();
     }
+    {  // 로봇 중심 (base_link = 두 바퀴 축 가운데 · 제자리 회전 중심) — 몸통 상자 가운데는 6.4 cm 뒤
+      const robot = host.robotPose?.();
+      if (robot) {
+        const s = toScreen(robot.x, robot.y);
+        ctx.fillStyle = '#ffeb3b';
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(s.x, s.y, 4, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+        ctx.font = 'bold 11px sans-serif';
+        ctx.fillText('base_link', s.x + 6, s.y - 6);
+      }
+    }
     for (const pose of POSES) {
       const m = pose.find(markers);
       if (m && on(pose.key === 'start' ? 'start' : 'approach')) arrow(m.pose.position, yawOf(m.pose.orientation), pose.color, `${m.name}`);

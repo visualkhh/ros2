@@ -1,6 +1,7 @@
 #include "realsense_sensor.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -61,6 +62,21 @@ bool RealSenseSensor::read(double time, double period) {
       message.step = frame->step;
       message.data = std::move(frame->data);
       if (!depth_topic_.empty()) {
+        // viz 용 (_viz): 3 장에 한 장 (10 Hz) · 가로세로 반 — 원본 16UC1 424x240 30 Hz 는 49 Mbps 라 WiFi (실측 ~30 Mbps) 를 혼자 다 먹어
+        //   viz 의 color 까지 10 fps 로 떨어졌다 (실기 2026-12-08). 검출기 · 미션은 로봇 안에서 원본을 그대로 쓴다
+        if (depth_published_ % 3 == 0 && message.encoding == "16UC1" && message.width >= 2 && message.height >= 2) {
+          srf::msgs::Image half;
+          half.header = message.header;
+          half.encoding = message.encoding;
+          half.width = message.width / 2;
+          half.height = message.height / 2;
+          half.step = half.width * 2;
+          half.data.resize(static_cast<std::size_t>(half.step) * half.height);
+          for (std::uint32_t y = 0; y < half.height; ++y)
+            for (std::uint32_t x = 0; x < half.width; ++x)
+              std::memcpy(&half.data[static_cast<std::size_t>(y) * half.step + x * 2], &message.data[static_cast<std::size_t>(2 * y) * message.step + 4 * x], 2);
+          context().topics().publish<srf::msgs::Image>(depth_topic_ + "_viz", std::move(half), srf::QOS_SENSOR_DATA);
+        }
         context().topics().publish<srf::msgs::Image>(depth_topic_, std::move(message),
                                                        srf::QOS_SENSOR_DATA);
       }

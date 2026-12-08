@@ -244,7 +244,6 @@ int main(int argc, char** argv) {
                                             {"slam", "navigation", "teleop", "diagnostics", "markers", "scheduler", "resources", "mapeditor"});
   registry.add("opencr", "OpenCR", "/plugins/opencr.js");
   registry.add("moveit", "MoveIt", "/plugins/moveit.js");
-  registry.add("rl_nav", "RL Nav", "/plugins/rl_nav.js");
   registry.add("manipulator", "Manipulator", "/plugins/manipulator.js");
   registry.add("camera", "Camera", "/plugins/camera.js");
   registry.add("recycle", "분리수거", "/plugins/recycle.js");
@@ -259,14 +258,12 @@ int main(int argc, char** argv) {
       {"moveit_target_pose", srf::net::Kind::Pose, srf::QOS_DEFAULT},
       {"moveit_arm", srf::net::Kind::Path, srf::QOS_DEFAULT},
       {"moveit_path", srf::net::Kind::Path, srf::QOS_DEFAULT},
-      {"rl_nav_status", srf::net::Kind::String, srf::QOS_LATCHED},
-      {"rl_nav_model_list", srf::net::Kind::String, srf::QOS_LATCHED},
       {"recycle/status", srf::net::Kind::String, srf::QOS_LATCHED},  // mission: 상태
       {"object_detector/seen", srf::net::Kind::String, srf::QOS_DEFAULT},     // 영상마다 검출 상자 · 기울기 · 3D · lock on (카메라)
       {"object_detector/status", srf::net::Kind::String, srf::QOS_LATCHED},  // 검출 보기 켜짐 · 검출기 오류
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
       {"camera/color/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
-      {"camera/depth/image_rect_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
+      {"camera/depth/image_rect_raw_viz", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},  // 반 해상도 10 Hz (원본 49 Mbps 는 WiFi 를 다 먹는다)
       {"pi_camera/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
   };
 

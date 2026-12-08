@@ -30,7 +30,7 @@ SRF_TEST(mission_search_route_and_seen) {
   CHECK_NEAR(2.0, route[1].x, 1e-9);
   CHECK_NEAR(10.0, route[2].x, 1e-9);
   CHECK(search_route(srf::msgs::MapMarkers{}).empty());
-  // 찾을 물체: object_detector 마커 · 찾는 종류 · 두 번 넘게 본 것 · 넘긴 것 아님 · 거리 안에서 가장 가까운 것
+  // 찾을 물체: object_detector 마커 · 찾는 종류 · 한 번이라도 본 것 · 넘긴 것 아님 · 거리 안에서 가장 가까운 것
   srf::msgs::MapMarkers seen;
   const auto add = [&](const char* name, const char* category, double x, const char* times) {
     srf::msgs::MapMarker k;
@@ -41,15 +41,17 @@ SRF_TEST(mission_search_route_and_seen) {
     seen.markers.push_back(k);
   };
   add("item_can_1", "can", 0.5, "3");
-  add("item_pet_2", "pet", 0.3, "1");    // 한 번 본 것 — 헛것일 수 있다
+  add("item_pet_2", "pet", 0.3, "1");    // 한 번 본 것도 고른다 (헛것이면 lock on 에서 지워진다)
   add("box_3", "obstacle", 0.2, "5");    // 박스는 찾는 종류가 아니다
   add("item_paper_4", "paper", 0.9, "4");
   const std::set<std::string> all{"can", "pet", "paper"};
-  CHECK_EQ(std::string("item_can_1"), std::string(pick_target(seen, all, {}, 0.0, 0.0, 1.2)->name));
-  CHECK_EQ(std::string("item_paper_4"), std::string(pick_target(seen, all, {{"item_can_1", 1}}, 0.0, 0.0, 1.2)->name));  // 넘긴 것은 빼고 (넘길 때 1번 → 지금 3번: 5번 더 안 봤다)
-  CHECK_EQ(std::string("item_can_1"), std::string(pick_target(seen, all, {{"item_can_1", -2}}, 0.0, 0.0, 1.2)->name));  // 넘긴 뒤 5번 더 보였다 → 다시
-  CHECK(pick_target(seen, all, {}, 0.0, 0.0, 0.4) == nullptr);  // 거리 밖
-  CHECK(pick_target(seen, {"pet"}, {}, 0.0, 0.0, 1.2) == nullptr);
+  CHECK_EQ(std::string("item_pet_2"), std::string(pick_target(seen, all, {}, 0.0, 0.0, 1.2)->name));
+  const std::map<std::string, int> no_pet{{"item_pet_2", 1}};
+  CHECK_EQ(std::string("item_can_1"), std::string(pick_target(seen, all, no_pet, 0.0, 0.0, 1.2)->name));
+  CHECK_EQ(std::string("item_paper_4"), std::string(pick_target(seen, all, {{"item_pet_2", 1}, {"item_can_1", 1}}, 0.0, 0.0, 1.2)->name));  // 넘긴 것은 빼고 (넘길 때 1번 → 지금 3번: 5번 더 안 봤다)
+  CHECK_EQ(std::string("item_can_1"), std::string(pick_target(seen, all, {{"item_pet_2", 1}, {"item_can_1", -2}}, 0.0, 0.0, 1.2)->name));  // 넘긴 뒤 5번 더 보였다 → 다시
+  CHECK(pick_target(seen, all, {}, 0.0, 0.0, 0.25) == nullptr);  // 거리 밖
+  CHECK(pick_target(seen, {"pet"}, no_pet, 0.0, 0.0, 1.2) == nullptr);
 }
 
 SRF_TEST(mission_front_point_and_object_at) {

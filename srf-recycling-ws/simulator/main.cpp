@@ -287,7 +287,6 @@ int main(int argc, char** argv) {
   // 맵 목록/로드/저장은 SLAM 여부와 무관하게 항상 쓸 수 있어야 한다.
   options.enable_map = true;
   options.slam = slam;
-  options.enable_rl = false;  // 기본 RPP (사용자 지시 2026-12-07)
   options.enable_arm = true;
   options.enable_status = true;
   // 시뮬 카메라: color 69° (RGB 센서), depth 87° (왼쪽 IR 센서, 15 mm 옆) — 실기 D435 와 같다
@@ -296,6 +295,13 @@ int main(int argc, char** argv) {
   options.camera_depth_vfov_deg = 2.0 * std::atan(std::tan(43.5 * 3.141592653589793 / 180.0) * 240.0 / 424.0) * 180.0 / 3.141592653589793;
   // 검출기 서버 (tools/detect_server.py): 실기 엔진과 같은 환경 변수
   options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", options.detect_url);
+  // 실기 검출에 맞춘다 (2026-12-08 실기 lock on 54번 vs 시뮬 87번): 실기는 WiFi 왕복 550 ms, lock on 중 대상을 본 장 43% (시뮬 61%),
+  //   본 것 중 다른 물품 종류로 부른 장 14% (시뮬 6%) → 시뮬 검출 답을 0.55 s 늦추고 물품 30% 를 버리고 8% 를 다른 물품으로 바꾼다 (--no-noise 면 끔)
+  if (noisy) {
+    options.detect_min_latency = std::stod(srf::env::get("SRF_SIM_DETECT_LATENCY", "0.55"));
+    options.detect_item_drop_rate = std::stod(srf::env::get("SRF_SIM_DETECT_DROP", "0.30"));
+    options.detect_item_flip_rate = std::stod(srf::env::get("SRF_SIM_DETECT_FLIP", "0.08"));
+  }
   options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", options.vla_url);
   options.enable_vla = srf::env::flag("SRF_RECYCLING_WS_VLA", false);  // 기본 끔
   options.enable_robot_state_publisher = true;

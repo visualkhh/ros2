@@ -12,3 +12,4 @@ yolo*.pt
 artifacts/models/sam2/
 artifacts/models/sam/
 MUJOCO_LOG.TXT
+tools/.ort-cuda12/

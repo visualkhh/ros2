@@ -51,6 +51,7 @@ class RobotStatus final : public srf::Node {
   double melody_next_ = 0.0;
   bool melody_active_ = false;
   srf::Timer melody_timer_;
+  srf::Subscription<srf::msgs::String> play_subscription_;  // buzzer/play (멜로디 이름) — 미션이 단계마다 소리 낸다
 };
 
 }  // namespace srf_recycling_ws

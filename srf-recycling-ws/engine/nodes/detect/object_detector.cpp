@@ -1,7 +1,12 @@
 #include "object_detector.hpp"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <functional>
+#include <random>
+#include <thread>
 #include <utility>
 
 #include "srf/nodes/map/map_marker.hpp"
@@ -106,6 +111,7 @@ void ObjectDetector::set_watch(bool on) {
 
 void ObjectDetector::set_lock(std::optional<std::string> category) {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (category != lock_) track_ = {};
   lock_ = std::move(category);
 }
 
@@ -160,6 +166,7 @@ void ObjectDetector::watch_loop(bool pi) {
 }
 
 bool ObjectDetector::look(bool pi, std::string& error) {
+  const auto claimed_at = std::chrono::steady_clock::now();
   detector::Frame frame;
   std::optional<std::string> lock_on;
   {
@@ -203,12 +210,72 @@ bool ObjectDetector::look(bool pi, std::string& error) {
   }
   auto seen = detector::parse_detect_reply(response.body, error);
   if (!seen) return false;
+  // 시뮬레이터만: 실기 검출처럼 늦게 · 덜 · 헷갈리게 (실기 2026-12-08 측정 — simulator/main.cpp)
+  if (options_.item_drop_rate > 0.0 || options_.item_flip_rate > 0.0) {
+    thread_local std::mt19937 rng(static_cast<std::uint32_t>(std::hash<std::thread::id>{}(std::this_thread::get_id())));
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    static const std::array<std::string, 3> kItems{"can", "pet", "paper"};
+    std::vector<detector::Detection> kept;
+    for (auto& d : seen->objects) {
+      const auto it = std::find(kItems.begin(), kItems.end(), d.category);
+      if (it != kItems.end()) {
+        if (u(rng) < options_.item_drop_rate) continue;
+        if (u(rng) < options_.item_flip_rate) d.category = kItems[(static_cast<std::size_t>(it - kItems.begin()) + 1 + (u(rng) < 0.5 ? 0 : 1)) % 3];
+      }
+      kept.push_back(std::move(d));
+    }
+    seen->objects = std::move(kept);
+  }
+  if (options_.min_latency > 0.0) std::this_thread::sleep_until(claimed_at + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(options_.min_latency)));
 
-  // lock on: 정한 종류 중 가장 큰 것
+  // lock on: 정한 종류 중 (따라가던 것이 있으면 그 자리에 가장 가까운 것, 없으면 가장 큰 것)
+  std::optional<srf::msgs::Transform> map_from_base;
+  if (has_tf && !pi && lock_on) {
+    try {
+      map_from_base = tf_buffer_.lookup_transform("map", "base_link", frame.color.header.stamp).transform;
+    } catch (const std::exception&) {
+      try {
+        map_from_base = tf_buffer_.lookup_transform("map", "base_link").transform;
+      } catch (const std::exception&) {
+      }
+    }
+  }
+  LockTrack track;
+  if (map_from_base) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (track_.valid && (track_.category != *lock_on || std::chrono::steady_clock::now() - track_.at > std::chrono::milliseconds(1000))) track_ = {};  // 진짜 검출 뒤 1 s 까지만 (깜빡 놓침 메우기)
+    track = track_;
+  }
+  std::optional<std::array<double, 2>> track_px;  // 따라가던 자리를 지금 화면에 투영
+  if (track.valid) {
+    const auto b = srf::tfmath::apply(srf::tfmath::inverse(*map_from_base), track.map);
+    track_px = detector::project(frame, srf::msgs::Vector3{b.x, b.y, b.z});
+  }
   const detector::Detection* locked = nullptr;
   if (lock_on) {
+    const auto score = [&](const detector::Detection& d) { return track_px ? -std::hypot(d.cx() - (*track_px)[0], d.cy() - (*track_px)[1]) : d.area(); };
     for (const auto& d : seen->objects) {
-      if (d.category == *lock_on && (!locked || d.area() > locked->area())) locked = &d;
+      if (d.category == *lock_on && (!locked || score(d) > score(*locked))) locked = &d;
+    }
+    // 검출기가 이 장에서 놓쳤다 (실기 검출은 깜빡인다): 따라가던 자리 둘레 깊이에서 덩어리를 다시 잡아 "본 것" 으로 낸다
+    if (!locked && track_px && (*track_px)[0] > -100.0 && (*track_px)[0] < 1100.0 && (*track_px)[1] > -100.0 && (*track_px)[1] < 1100.0) {
+      const double hw = std::max(40.0, 0.65 * track.w), hh = std::max(40.0, 0.65 * track.h);
+      const std::array<double, 4> window{std::max(0.0, (*track_px)[0] - hw), std::max(0.0, (*track_px)[1] - hh), std::min(1000.0, (*track_px)[0] + hw),
+                                         std::min(1000.0, (*track_px)[1] + hh)};
+      const auto expected = srf::tfmath::apply(srf::tfmath::inverse(*map_from_base), track.map);
+      if (window[2] - window[0] > 10.0 && window[3] - window[1] > 10.0) {
+        if (const auto shape = detector::locate_shape(frame, window, kItemRadius);
+            shape && std::hypot(shape->center.x - expected.x, shape->center.y - expected.y) < 0.08) {
+          if (const auto c = detector::project(frame, shape->center)) {
+            detector::Detection d;
+            d.category = *lock_on;
+            d.label = "tracked";
+            d.bbox = {(*c)[0] - track.w / 2.0, (*c)[1] - track.h / 2.0, (*c)[0] + track.w / 2.0, (*c)[1] + track.h / 2.0};
+            seen->objects.push_back(d);
+            locked = &seen->objects.back();
+          }
+        }
+      }
     }
   }
   std::vector<Sighting> sightings, far_pi;  // 이 영상의 물품·박스 (base_link) → 지도 마커
@@ -216,6 +283,30 @@ bool ObjectDetector::look(bool pi, std::string& error) {
   out["camera"] = pi ? "pi" : "realsense";
   out["stamp"] = frame.color.header.stamp;
   out["objects"] = srf::Json::array();
+  // 팔 링크를 화면 좌표 (0~1000) 로: 링크 원점 사이를 8 점씩 — 검출 상자가 팔 위에 앉았는지 본다
+  std::vector<std::array<double, 2>> arm_pixels;
+  if (has_tf) {
+    static const std::array<const char*, 5> kChain{"link2", "link3", "link4", "link5", "end_effector_link"};
+    std::vector<srf::msgs::Vector3> joints;
+    try {
+      for (const auto* link : kChain) joints.push_back(tf_buffer_.lookup_transform("base_link", link).transform.translation);
+      for (const auto* finger : {"gripper_left_link", "gripper_right_link"}) {
+        const auto f = tf_buffer_.lookup_transform("base_link", finger).transform.translation;
+        for (int k = 0; k <= 8; ++k) {
+          const double s = k / 8.0;
+          const srf::msgs::Vector3 p{joints.back().x + s * (f.x - joints.back().x), joints.back().y + s * (f.y - joints.back().y), joints.back().z + s * (f.z - joints.back().z)};
+          if (const auto at = detector::project(frame, p)) arm_pixels.push_back(*at);
+        }
+      }
+      for (std::size_t i = 1; i < joints.size(); ++i)
+        for (int k = 0; k <= 8; ++k) {
+          const double s = k / 8.0;
+          const srf::msgs::Vector3 p{joints[i - 1].x + s * (joints[i].x - joints[i - 1].x), joints[i - 1].y + s * (joints[i].y - joints[i - 1].y), joints[i - 1].z + s * (joints[i].z - joints[i - 1].z)};
+          if (const auto at = detector::project(frame, p)) arm_pixels.push_back(*at);
+        }
+    } catch (const std::exception&) {
+    }
+  }
   for (const auto& d : seen->objects) {
     srf::Json o = srf::Json::object();
     o["category"] = d.category;
@@ -231,6 +322,19 @@ bool ObjectDetector::look(bool pi, std::string& error) {
     if (!pi && has_tf && item) {
       if (const auto shape = detector::locate_shape(frame, d.bbox, kItemRadius)) {
         o["base"] = numbers({shape->center.x, shape->center.y, shape->center.z}, 3);
+        // 잠근 것의 자리 · 크기를 기억 — 다음 장에 놓쳐도 여기서 이어 잡는다. 진짜 검출만: 깊이 모양으로 이어 잡은 것 (tracked) 으로 고치면
+        //   빈 바닥 · 기둥으로 한 장씩 흘러가 헛것을 쫓았다 (실기 2026-12-08: 물체가 화면 밖인데 기둥 옆에 "pet LOCK tracked")
+        if (&d == locked && map_from_base && d.label != "tracked") {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (lock_ == lock_on) {
+            track_.valid = true;
+            track_.category = *lock_on;
+            track_.map = srf::tfmath::apply(*map_from_base, srf::msgs::Point{shape->center.x, shape->center.y, shape->center.z});
+            if (d.label != "tracked") track_.w = d.width(), track_.h = d.height();
+            track_.at = std::chrono::steady_clock::now();
+          }
+        }
+        if (d.label == "tracked") o["tracked"] = true;
         Sighting s{d.category, d.label, shape->center, 0.0, {}};
         if (shape->pixels > 0) {
           o["axis_yaw"] = std::round(shape->axis_yaw / kDeg * 10.0) / 10.0;
@@ -244,6 +348,15 @@ bool ObjectDetector::look(bool pi, std::string& error) {
         if (std::max(shape->footprint[0], shape->footprint[1]) <= kItemMaxSize) sightings.push_back(s);
       }
     } else if (has_tf && (item || d.category == "obstacle")) {
+      // 자기 팔·그리퍼: TF 로 팔 링크 (link2 → … → 손끝 · 두 손가락) 를 화면에 그려 그 선 위 점이 상자 안에 둘 넘게 들면 버린다
+      //   (실기 2026-12-08: Pi 가 앞으로 뻗은 팔을 박스 · pet 으로 불러 마커가 로봇을 따라다녔다 — 사용자: "TF 확인해서 매니퓰레이터 · 그리퍼는 알아서 걸러라")
+      //   손목 카메라 물품은 빼지 않는다 (쥐려는 것이 손가락 사이에 있다) — 손목 카메라는 박스만 거른다
+      if (!item || pi) {
+        const int inside = static_cast<int>(std::count_if(arm_pixels.begin(), arm_pixels.end(), [&](const auto& a) {
+          return a[0] >= d.bbox[0] && a[0] <= d.bbox[2] && a[1] >= d.bbox[1] && a[1] <= d.bbox[3];
+        }));
+        if (inside >= 2) continue;
+      }
       // 바닥 투영 (Pi 물품 · 두 카메라의 박스): 상자 아래 끝 가운데가 바닥에 닿는 점 → 시선 방향으로 반 깊이 더 (물품 3.3 cm · 박스 10 cm)
       if (const auto floor = detector::floor_point(frame, 0.5 * (d.bbox[0] + d.bbox[2]), d.bbox[3])) {
         const auto camera = frame.base_from_camera.translation;

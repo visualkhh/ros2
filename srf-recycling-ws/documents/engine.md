@@ -180,7 +180,7 @@ flowchart LR
 |---|---|
 | `global_costmap` · `local_costmap` | 라이다 장애물 + 부풀림 (로봇 반경 0.22 m) |
 | `planner_server` | NavFn · ThetaStar · Smac2D · SmacHybrid 플러그인 |
-| `controller_server` | 경로 추종. 기본은 `RlNavController`(ONNX 정책, 없으면 MPPI/RPP 로 위임), 꺼지면 RegulatedPurePursuit. 출력 `cmd_vel_nav` |
+| `controller_server` | 경로 추종 RegulatedPurePursuit. 출력 `cmd_vel_nav` |
 | `behavior_server` | 후진·회전 등 복구 동작 (`cmd_vel_nav`) |
 | `bt_navigator` | `NavigateToPose` action. 1 초마다 재계획, 막히면 복구 3번 |
 | `explore` (frontier) | SLAM 지도의 프론티어를 따라 탐사 |
@@ -393,7 +393,6 @@ engine/
     ├── object_marker/          본 물체 → 지도 마커
     ├── pick_place/ grasp_detector/   집기 보조 (시뮬레이터 / 실기)
     ├── nav_behavior/           hide · approach
-    ├── rl_nav/                 Nav2 controller 플러그인 (ONNX 정책)
     └── robot_status/           배터리·팔 온도·부저 서비스
 ```
 

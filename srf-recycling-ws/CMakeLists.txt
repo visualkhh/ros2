@@ -20,6 +20,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/engine.cpp
   engine/nodes/status/robot_status.cpp
   engine/nodes/mission/mission_manager.cpp
+  engine/nodes/mission/mission_policy.cpp
   engine/nodes/detect/object_detector.cpp
     engine/nodes/detect/object_marks.cpp
   engine/nodes/detect/perception.cpp
@@ -74,37 +75,6 @@ if(SRF_RECYCLING_WS_BUILD_REALSENSE)
   endif()
 endif()
 
-# RL nav: ONNX Runtime을 찾으면 GPU(CUDA/CoreML) → CPU 순으로 쓴다.
-# 못 찾아도 RL 컨트롤러 플러그인은 빌드한다. 정책 없이 fallback 컨트롤러로 주행하고
-# diagnostics에 onnxruntime=false를 남긴다.
-option(SRF_RECYCLING_WS_BUILD_RL_NAV "Build ONNX RL navigation controller" ON)
-if(DEFINED ENV{ONNXRUNTIME_ROOT} AND EXISTS "$ENV{ONNXRUNTIME_ROOT}")
-  set(_srf_recycling_ws_ort_default "$ENV{ONNXRUNTIME_ROOT}")
-elseif(EXISTS "$ENV{HOME}/opt/onnxruntime-gpu/1.26.0")
-  set(_srf_recycling_ws_ort_default "$ENV{HOME}/opt/onnxruntime-gpu/1.26.0")
-else()
-  set(_srf_recycling_ws_ort_default "")
-endif()
-set(SRF_RECYCLING_WS_ONNXRUNTIME_ROOT "${_srf_recycling_ws_ort_default}" CACHE PATH
-    "ONNX Runtime vendor root (include/, lib/)")
-set(SRF_RECYCLING_WS_RL_NAV_FOUND OFF)
-if(SRF_RECYCLING_WS_BUILD_RL_NAV)
-  list(APPEND SRF_RECYCLING_WS_REAL_SOURCES
-    engine/ml/onnx_policy.cpp
-    engine/nodes/nav/rl_nav_controller.cpp)
-  find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h
-    HINTS "${SRF_RECYCLING_WS_ONNXRUNTIME_ROOT}" ENV ONNXRUNTIME_ROOT ENV HOMEBREW_PREFIX
-    PATH_SUFFIXES include include/onnxruntime)
-  find_library(ONNXRUNTIME_LIBRARY onnxruntime
-    HINTS "${SRF_RECYCLING_WS_ONNXRUNTIME_ROOT}" ENV ONNXRUNTIME_ROOT ENV HOMEBREW_PREFIX
-    PATH_SUFFIXES lib)
-  if(ONNXRUNTIME_INCLUDE_DIR AND ONNXRUNTIME_LIBRARY)
-    set(SRF_RECYCLING_WS_RL_NAV_FOUND ON)
-  else()
-    message(STATUS "srf_recycling_ws: ONNX Runtime 없음 — RL은 CPU fallback 컨트롤러로만 동작한다")
-  endif()
-endif()
-
 add_executable(srf_recycling_ws_real ${SRF_RECYCLING_WS_REAL_SOURCES})
 
 target_include_directories(srf_recycling_ws_real PRIVATE
@@ -156,23 +126,9 @@ target_compile_definitions(srf_recycling_ws_real PRIVATE
   SRF_RECYCLING_WS_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf"
     SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf"
   SRF_RECYCLING_WS_MAPS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/maps"
+  SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/policy/mission"
   SRF_RECYCLING_WS_MODELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/models"
 )
-if(SRF_RECYCLING_WS_BUILD_RL_NAV)
-  target_compile_definitions(srf_recycling_ws_real PRIVATE SRF_RECYCLING_WS_ENABLE_RL_NAV=1)
-  if(SRF_RECYCLING_WS_RL_NAV_FOUND)
-    target_include_directories(srf_recycling_ws_real PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
-    target_link_libraries(srf_recycling_ws_real PRIVATE ${ONNXRUNTIME_LIBRARY})
-    if(UNIX AND NOT APPLE)
-      target_link_options(srf_recycling_ws_real PRIVATE -Wl,--disable-new-dtags)
-    endif()
-    target_compile_definitions(srf_recycling_ws_real PRIVATE SRF_RECYCLING_WS_HAS_ONNXRUNTIME=1)
-    get_filename_component(ONNXRUNTIME_LIBRARY_DIR "${ONNXRUNTIME_LIBRARY}" DIRECTORY)
-    set_target_properties(srf_recycling_ws_real PROPERTIES
-      BUILD_RPATH "${ONNXRUNTIME_LIBRARY_DIR}"
-      INSTALL_RPATH "${ONNXRUNTIME_LIBRARY_DIR}")
-  endif()
-endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   target_compile_options(srf_recycling_ws_real PRIVATE -Wno-psabi)
 endif()
@@ -278,6 +234,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/engine.cpp
     engine/nodes/status/robot_status.cpp
     engine/nodes/mission/mission_manager.cpp
+    engine/nodes/mission/mission_policy.cpp
     engine/nodes/detect/object_detector.cpp
     engine/nodes/detect/object_marks.cpp
     engine/nodes/detect/perception.cpp
@@ -320,26 +277,10 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     SRF_RECYCLING_WS_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf"
     SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf"
     SRF_RECYCLING_WS_MAPS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/maps"
+    SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/policy/mission"
     SRF_RECYCLING_WS_MODELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/models")
   target_compile_options(srf_recycling_ws_simulator PRIVATE -Wall -Wextra -Wpedantic)
-  if(SRF_RECYCLING_WS_BUILD_RL_NAV)
-    target_sources(srf_recycling_ws_simulator PRIVATE
-      engine/ml/onnx_policy.cpp
-      engine/nodes/nav/rl_nav_controller.cpp)
-    target_compile_definitions(srf_recycling_ws_simulator PRIVATE SRF_RECYCLING_WS_ENABLE_RL_NAV=1)
-    if(SRF_RECYCLING_WS_RL_NAV_FOUND)
-      target_include_directories(srf_recycling_ws_simulator PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
-      target_link_libraries(srf_recycling_ws_simulator PRIVATE ${ONNXRUNTIME_LIBRARY})
-      if(UNIX AND NOT APPLE)
-        target_link_options(srf_recycling_ws_simulator PRIVATE -Wl,--disable-new-dtags)
-      endif()
-      target_compile_definitions(srf_recycling_ws_simulator PRIVATE SRF_RECYCLING_WS_HAS_ONNXRUNTIME=1)
-      get_filename_component(ONNXRUNTIME_LIBRARY_DIR "${ONNXRUNTIME_LIBRARY}" DIRECTORY)
-      set_target_properties(srf_recycling_ws_simulator PROPERTIES
-        BUILD_RPATH "${ONNXRUNTIME_LIBRARY_DIR}"
-        INSTALL_RPATH "${ONNXRUNTIME_LIBRARY_DIR}")
-    endif()
-  endif()
+
 
   # 데이터 수집기 (Qt): 로봇을 스텝으로 움직이며 D435 color/depth + Pi color 저장.
   add_subdirectory(data-maker data_maker_build)
@@ -354,8 +295,10 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     engine/nodes/nav/nav_cell_planner.cpp
     tests/test_mission_manager.cpp
     tests/test_object_marks.cpp
+    tests/test_mission_policy.cpp
     engine/nodes/detect/object_marks.cpp
     engine/nodes/mission/mission_manager.cpp
+    engine/nodes/mission/mission_policy.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests/test_main.cpp
   )
   target_include_directories(srf_recycling_ws_tests PRIVATE
@@ -364,6 +307,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests
   )
   target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core)
+  target_compile_definitions(srf_recycling_ws_tests PRIVATE SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/policy/mission")
   target_compile_options(srf_recycling_ws_tests PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME srf_recycling_ws_tests COMMAND srf_recycling_ws_tests)
 endif()

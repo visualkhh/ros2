@@ -99,6 +99,8 @@ def read_tags(image, hfov_deg=None, tag_size=None):
 
 
 class Handler(BaseHTTPRequestHandler):
+    # HTTP/1.1 = keep-alive: 로봇이 연결을 이어 써서 장마다 TCP 연결을 다시 맺지 않는다 (WiFi 왕복 ~120 ms × 몇 번이 한 장 ~0.5 s 였다). 모든 답에 Content-Length 가 있다
+    protocol_version = "HTTP/1.1"
     state = None  # Model
 
     def reply(self, status, body):

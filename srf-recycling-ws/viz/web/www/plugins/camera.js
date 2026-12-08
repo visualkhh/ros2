@@ -1,7 +1,7 @@
 import { element } from './util.js';
 
 const COLOR_TOPIC = 'camera/color/image_raw';
-const DEPTH_TOPIC = 'camera/depth/image_rect_raw';
+const DEPTH_TOPIC = 'camera/depth/image_rect_raw_viz';  // 로봇이 viz 용으로 낸 반 해상도 10 Hz (원본 30 Hz 는 WiFi 를 다 먹어 color 까지 10 fps 였다)
 const PI_TOPIC = 'pi_camera/image_raw';  // Pi CSI 카메라 (engine --pi-camera)
 
 const STYLE = `

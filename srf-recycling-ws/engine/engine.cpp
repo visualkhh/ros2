@@ -59,10 +59,6 @@
 #include "hardwares/picamera/pi_camera.hpp"
 #include "sensors/picamera/pi_camera_sensor.hpp"
 
-#ifdef SRF_RECYCLING_WS_ENABLE_RL_NAV
-#include "nodes/nav/rl_nav_controller.hpp"
-#endif
-
 namespace srf_recycling_ws {
 
 namespace {
@@ -131,6 +127,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     ObjectDetector::Options detector;
     detector.detect_url = options_.detect_url;
     detector.detect_timeout = options_.detect_timeout;
+    detector.min_latency = options_.detect_min_latency;
+    detector.item_drop_rate = options_.detect_item_drop_rate;
+    detector.item_flip_rate = options_.detect_item_flip_rate;
     detector.color_topic = options_.camera_color_topic;
     detector.depth_topic = options_.camera_depth_topic;
     detector.camera_frame = options_.camera_color_frame;
@@ -328,15 +327,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
 
   srf::nodes::nav2::ControllerRegistry controller_registry =
       srf::nodes::nav2::builtin_controllers();
+  // RPP (2026-12-08 실기): MPPI 로 두 판 돌려 보니 제자리 한 바퀴 넘게 5번 (RPP 판 0번) · 넣은 수도 같거나 적어 되돌렸다
   std::string follow_plugin =
       "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController";
-#ifdef SRF_RECYCLING_WS_ENABLE_RL_NAV
-  if (options_.enable_rl) {
-    controller_registry.add("rl_nav_controller::RlNavController",
-                            [] { return std::make_unique<srf_recycling_ws::RlNavController>(); });
-    follow_plugin = "rl_nav_controller::RlNavController";
-  }
-#endif
   controller_ = std::make_unique<srf::nodes::nav2::ControllerServer>(
       context_, *local_costmap_, "controller_server",
       std::map<std::string, srf::ParamValue>{
@@ -346,6 +339,10 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"FollowPath.lookahead_dist", 0.35},
           {"FollowPath.use_collision_detection", true},
           {"FollowPath.rotate_to_heading_min_angle", 0.35},
+          // 제자리 회전은 천천히 (기본 1.8 rad/s): 실기 (2026-12-08) 빠르게 돌면 카펫에서 바퀴가 미끄러지고 스캔 매칭이 따라가지 못해
+          //   위치가 틀어지고 → 틀어진 위치로 또 돌아 gate 둘레에서 26 바퀴를 돌았다 (사용자: "localization 의 쥐약은 회전")
+          {"FollowPath.rotate_to_heading_angular_vel", 0.6},
+          {"FollowPath.max_angular_accel", 1.0},
           // 덜 느려지게 (사용자 지시 2026-12-07 "빠르게 다니고"): 굽은 길 감속은 반경 0.3 m 아래만 · 목표 앞 감속은 0.3 m 부터
           {"FollowPath.regulated_linear_scaling_min_radius", 0.3},
           {"FollowPath.regulated_linear_scaling_min_speed", 0.10},
@@ -400,7 +397,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"max_linear_accel", 0.5},
           {"max_angular_accel", 2.0},
           {"max_linear_speed", 0.26},
-          {"max_angular_speed", 1.82},
+          {"max_angular_speed", 1.0},  // 모든 회전 상한 (Nav2 · 미션 turn 1.6 포함) — 빠른 회전이 localization 을 깼다 (실기 2026-12-08)
           {"frequency", 100.0},
           {"input_timeout", 0.5}});
   if (options_.enable_collision_monitor) {

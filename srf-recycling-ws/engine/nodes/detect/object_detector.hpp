@@ -35,6 +35,10 @@ class ObjectDetector final : public srf::Node {
   struct Options {
     std::string detect_url = "http://127.0.0.1:8768/detect";
     double detect_timeout = 5.0;
+    // 시뮬레이터가 실기에 맞추려고 쓴다 (실기는 0): 렌더 영상 + 가까운 검출기는 실기보다 빠르고 잘 본다
+    double min_latency = 0.0;     // s — 영상을 맡은 뒤 이만큼 지나서야 답을 쓴다 (실기 WiFi 왕복)
+    double item_drop_rate = 0.0;  // 물품 (can · pet · paper) 검출을 이 확률로 버린다
+    double item_flip_rate = 0.0;  // 남은 물품 검출의 종류를 이 확률로 다른 물품 종류로 바꾼다
     std::string color_topic = "camera/color/image_raw";
     std::string depth_topic = "camera/depth/image_rect_raw";
     std::string camera_frame = "camera_color_optical_frame";
@@ -71,7 +75,9 @@ class ObjectDetector final : public srf::Node {
     double claimed = 0.0;    // 이미 보낸 (누가 맡은) 영상 시각 — 같은 영상을 두 번 보내지 않는다
     double published = 0.0;  // 낸 영상 시각 — 늦게 온 옛 답은 버린다
   };
-  static constexpr int kInFlight = 3;
+  // 6: 요청마다 새 TCP 연결 (srf::http, Connection: close) 이라 pa200 까지 WiFi 왕복 ~120 ms 에 한 장 ~0.5 s — 3 개로는 RealSense 5.6 장/s 였다 (2026-12-08 실기)
+  //   → 12: keep-alive 를 넣어도 장마다 WiFi 업로드 (40 KB) 가 0.3~0.5 s (연결 하나당 느리다, 2026-12-08 curl 로 확인) — 겹친 수만큼 장/s 가 는다 (3:5.6 → 6:10.9 → 6+keep-alive:13.8)
+  static constexpr int kInFlight = 12;
 
   Options options_;
   srf::Buffer tf_buffer_;
@@ -83,6 +89,16 @@ class ObjectDetector final : public srf::Node {
   srf::msgs::Image color_, depth_, pi_;
   bool color_seen_ = false, depth_seen_ = false, pi_seen_ = false;
   std::optional<std::string> lock_;
+  // lock on 추적 (손목 RealSense): 한 번 본 물체는 검출기가 놓친 장에도 깊이 덩어리 (형상) 로 따라간다 — 유도탄처럼 잠근 것을 놓지 않는다
+  //   지난 자리 (map) 를 지금 영상에 투영한 둘레에서 바닥 위로 솟은 덩어리를 다시 잡는다. 3 s 동안 못 잡으면 놓는다
+  struct LockTrack {
+    bool valid = false;
+    std::string category;
+    srf::msgs::Point map;
+    double w = 0.0, h = 0.0;  // 화면 상자 크기 (0~1000)
+    std::chrono::steady_clock::time_point at;
+  };
+  LockTrack track_;  // mutex_
   std::atomic<bool> watching_{false};
   std::vector<std::thread> watchers_;
   Rate rate_rs_, rate_pi_;  // mutex_ 로 지킨다

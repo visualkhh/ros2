@@ -74,7 +74,6 @@ struct EngineOptions {
   bool enable_map = true;
   bool enable_nav2 = true;   // Nav2/costmap/planner/controller/explorer
   bool enable_collision_monitor = true;  // 텔레옵/주행 cmd_vel 충돌 감시
-  bool enable_rl = true;
   bool enable_arm = true;
   bool enable_status = true;
   bool enable_resource_monitor = true;  // 이 장비의 CPU·RAM·GPU 등을 diagnostics 로 (노드 resource_monitor)
@@ -84,6 +83,10 @@ struct EngineOptions {
   // 검출기 서버 (tools/detect_server.py: 물체·회수통 bbox + AprilTag) — 미션 (2v) 이 쓴다
   std::string detect_url = "http://127.0.0.1:8768/detect";
   double detect_timeout = 5.0;
+  // 시뮬레이터가 실기 검출에 맞추려고 쓴다 (실기는 0 — ObjectDetector::Options 의 같은 이름 참고)
+  double detect_min_latency = 0.0;
+  double detect_item_drop_rate = 0.0;
+  double detect_item_flip_rate = 0.0;
   bool enable_vla = false;  // VLA 집기 자리 참고 제안. 기본 끔 — 실기 --vla / --no-vla, 실기·시뮬레이터 SRF_RECYCLING_WS_VLA=1|0
   std::string vla_url = "http://127.0.0.1:8765/act";  // VLA 서버 (tools/vla_server.py), enable_vla 일 때만 쓴다
   double wheel_radius = 0.033;

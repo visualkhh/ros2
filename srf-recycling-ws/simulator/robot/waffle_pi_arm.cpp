@@ -543,11 +543,12 @@ ArmStatus WafflePiArm::arm_status() const {
   ArmStatus status;
   status.position = measured_;
   status.velocity = arm_velocity_;
-  // 전류(A): 모터가 내는 힘 / 토크 상수 + 대기 전류 (XM430: 약 1.8 Nm/A, 그리퍼는 랙 반경 ~ 1 cm 로 N → Nm)
-  for (std::size_t i = 0; i < 5; ++i) {
-    const double torque = i == 4 ? effort_[i] * 0.01 : effort_[i];
-    status.current[i] = 0.05 + std::abs(torque) / 1.8;
-  }
+  // 전류(A): 모터가 내는 힘 / 토크 상수 + 대기 전류 (XM430: 약 1.8 Nm/A)
+  for (std::size_t i = 0; i < 4; ++i) status.current[i] = 0.05 + std::abs(effort_[i]) / 1.8;
+  // 그리퍼는 실기 (2026-12-08, 집기 13번) 처럼: 물체를 누르면 전류 한도 ~0.598 A 에 붙고, 빈손으로 끝까지 닫히면 0 A · 위치 0
+  //   (실기 OpenCR 은 닫힌 그리퍼를 0.0000 으로 읽는다 — 시뮬은 -0.010 까지 내려가 "빈손 기준 < -0.008" 이 시뮬에서만 맞았다)
+  status.position[4] = std::max(0.0, measured_[4]);
+  status.current[4] = std::abs(effort_[4]) >= 0.5 * kGripForce ? 0.598 : 0.0;  // 누르고 있다 (얇은 것도) = 한도 전류
   status.present = true;
   return status;
 }

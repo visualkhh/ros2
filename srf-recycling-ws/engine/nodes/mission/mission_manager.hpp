@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <limits>
 #include <optional>
 #include <map>
 #include <random>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include "nodes/nav/nav_cell_planner.hpp"
+#include "nodes/mission/mission_policy.hpp"
 #include "srf/action.hpp"
 #include "srf/msgs.hpp"
 #include "srf/net/rpc.hpp"
@@ -79,8 +81,15 @@ struct SeenObject {
   std::string category;
   srf::msgs::Point base;
   double cy = 500.0;
+  double cx = 500.0;
+  bool has_base = true;
+  double axis_yaw = std::numeric_limits<double>::quiet_NaN();  // 깊이 덩어리의 바닥 위 긴 축 (base_link, rad)
+  double elongation = 0.0;
+  double image_angle = std::numeric_limits<double>::quiet_NaN();  // 검출 모델이 준 화면 속 긴 축 (도, 0 = 화면 가로)
+  double image_angle_confidence = 0.0;  // 깊이로 3D 를 잡았다 (아니면 화면 상자만 — 그리퍼 사이 시야 맞추기에만 쓴다)
 };
-std::vector<SeenObject> parse_seen(const srf::Json& seen);
+// with_boxes: 3D 없는 상자도 (화면 자리 cx·cy 만) 넣는다
+std::vector<SeenObject> parse_seen(const srf::Json& seen, bool with_boxes = false);
 // 몸 앞 통로 (base_link, x > 몸 앞 끝 0.07 · |y| < half_width) 안 가장 가까운 라이다 점 (base_link). 없으면 nullopt
 std::optional<srf::msgs::Point> front_point(const srf::msgs::LaserScan& scan, const srf::msgs::Transform& base_from_scan, double half_width);
 // 지도 점 (x, y) 이 object_detector 가 올린 물체 (회수통 빼고) 둘레 (반경 radius + margin) 안이면 그 마커
@@ -122,11 +131,14 @@ class MissionManager final : public srf::Node {
 
   srf::msgs::String run(Handle& handle);
   // 셀 이동: 지금 자리 → 자리들 (goals) 을 차례로. look 이면 가는 동안 wanted 가 보이면 멈춘다 (Found, found_ 에 종류)
-  Drive drive(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look, std::string& error);  // 갇히면 뒤로 빼고 다시 (2번)
+  // aim (map): 가는 동안 고개를 그 마커 쪽으로 (1.5 m 안). look: 탐색 — 고개를 천천히 위아래로 (발밑까지)
+  Drive drive(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look, std::string& error,
+              const srf::msgs::Point* aim = nullptr);  // 갇히면 뒤로 빼고 다시 (2번)
   void back_out(Handle& handle, int generation, double meters);  // 똑바로 뒤로 (뒤 라이다를 보며)
   void clear_deck(Handle& handle, int generation);  // 차체 위에 떨어진 것을 팔로 쳐내 바닥에 떨군다
   bool square_in(Handle& handle, int generation, const srf::msgs::Pose2D& goal, std::string& error);  // 회수통 칸 앞에서 직각으로 맞춰 똑바로 들어간다
-  Drive drive_once(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look, std::string& error);
+  Drive drive_once(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look, std::string& error,
+                   const srf::msgs::Point* aim = nullptr);
   bool alive(Handle& handle, int generation) const { return generation_.load() == generation && !handle.is_cancel_requested(); }
   void set_watch(bool on);
   std::optional<Target> visible_target();                  // 로봇 둘레 (kSeeRange) 에 찾는 물체가 있으면
@@ -137,7 +149,9 @@ class MissionManager final : public srf::Node {
   bool pick(Handle& handle, int generation, const Target& t, std::string& error);
   // tcp (base_link) 가 heights 높이마다 팔이 닿게: 안 닿으면 몸을 앞뒤로 (15 cm 까지) 옮기고 tcp 를 다시 잰다
   bool fit_reach(Handle& handle, int generation, srf::msgs::Point& tcp, const std::vector<double>& heights, std::string& error);
-  bool lock_on(Handle& handle, int generation, const Target& t, srf::msgs::Point& where, std::string& error);  // 눈 lock on 접근 → where = 몸 앞 물체 (base_link)
+  bool lock_on(Handle& handle, int generation, const Target& t, srf::msgs::Point& where, std::string& error);
+  // 그리퍼 사이 시야로 맞춘다: 손 위 (height) 에서 손목 카메라 화면의 물체 상자 가운데를 손끝이 비치는 화면 자리로 오게 p (base_link) 를 고친다
+  void align_between_fingers(Handle& handle, int generation, const Target& t, srf::msgs::Point& p, double height, double prefer);  // 눈 lock on 접근 → where = 몸 앞 물체 (base_link)
   bool deliver(Handle& handle, int generation, const std::string& category, std::string& error);
   bool release(Handle& handle, int generation, std::string& error);  // 그리퍼를 연다 (쥔 것을 놓는다)
   Drive look_around(Handle& handle, int generation, std::string& error);  // 선 자리에서 고개·몸을 돌려 본다 (Found · Arrived = 다 봤다)
@@ -165,6 +179,8 @@ class MissionManager final : public srf::Node {
   double grip_current_ = 0.0 / 0.0;  // 그리퍼 모터 전류 (A, joint_states effort) — 없으면 NaN
   std::atomic<bool> carrying_{false};     // 쥔 채 회수통으로 가는 중 — drive 가 걸음마다 쥐고 있나 본다  // joint1~4 · gripper_left_joint (쓸기 끝나면 이 자세로 돌아간다)
   std::atomic<bool> holding_base_{false};  // 치우는 중: 팔이 움직이는 동안도 cmd_vel_recycle 로 세워 둔다
+  bool head_held_ = false;  // 미션이 고개를 직접 쥐었다 (arm_joint_command_mission) — 다음 MoveIt 동작 전에 mux timeout (0.5 s) 만큼 놓는다
+  MissionPolicy pol_;      // 지금 명령의 정책 (run() 이 명령마다 artifacts/policy/mission/<이름>.yaml 에서 다시 읽는다)
   std::vector<std::pair<srf::msgs::Point, int>> pushed_at_;  // 쓸어 본 자리 (map) · 횟수 — 같은 자리가 또 막히면 그만
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
@@ -172,6 +188,8 @@ class MissionManager final : public srf::Node {
   srf::Subscription<srf::msgs::String> seen_subscription_;
   std::vector<SeenObject> seen_;  // 마지막 RealSense 검출 (mutex_)
   int seen_seq_ = 0;
+  std::vector<SeenObject> seen_view_;  // 마지막 RealSense 검출 상자 전부 (3D 없는 것도) — 그리퍼 사이 시야 맞추기 (mutex_)
+  std::optional<std::array<double, 2>> seen_gripper_;  // 그 영상에서 손끝이 비치는 화면 자리 (0~1000)
   std::mutex mutex_;
   srf::msgs::MapMarkers markers_;
   std::set<std::string> wanted_;           // 아직 안 넣은 종류 (찾는 것)
@@ -190,6 +208,7 @@ class MissionManager final : public srf::Node {
   // 미션 단계 (recycle/status 의 phase · target): 탐색 → 대상 (마커로 고른 것으로 간다) → lockon (서서 보고 눈으로 붙든다) → 집기 → 넣기 → 귀환
   std::string phase_, phase_target_;
   void set_phase(const std::string& phase, const std::string& target = "");
+  void beep(const std::string& sound);  // buzzer/play — robot_status 가 OpenCR 부저로 (mission_* 멜로디)
   std::string delivered_category_;  // collect 가 넣은 통 종류
   std::map<std::string, int> tries_;  // 종류 → 잇달아 못 집은 횟수 (다가가는 쪽 · 높이를 바꾼다)
   std::mt19937 rng_{20261207};  // 다시 집을 때 다가가는 방향을 흔든다 (씨앗 고정 — 재현)

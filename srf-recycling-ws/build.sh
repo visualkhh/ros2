@@ -72,21 +72,14 @@ configure_srf() {
 }
 
 configure_ws() {
-  local -a ort_args=()
   local -a rs_args=()
-  local ort_root="${SRF_RECYCLING_WS_ONNXRUNTIME_ROOT:-${ONNXRUNTIME_ROOT:-$HOME/opt/onnxruntime-gpu/1.26.0}}"
-  if [ -d "$ort_root" ]; then
-    export ONNXRUNTIME_ROOT="$ort_root"
-    ort_args+=(-DSRF_RECYCLING_WS_ONNXRUNTIME_ROOT="$ort_root"
-               -UONNXRUNTIME_INCLUDE_DIR -UONNXRUNTIME_LIBRARY)
-  fi
   if [ -n "${SRF_RECYCLING_WS_REALSENSE_ROOT:-}" ]; then
     rs_args+=(-DSRF_RECYCLING_WS_REALSENSE_ROOT="$SRF_RECYCLING_WS_REALSENSE_ROOT")
   fi
   cmake -S "$here" -B "$SRF_RECYCLING_WS_BUILD_DIR" \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSRF_RECYCLING_WS_BUILD_TESTS=ON \
         ${policy_args[@]+"${policy_args[@]}"} \
-        ${ort_args[@]+"${ort_args[@]}"} ${rs_args[@]+"${rs_args[@]}"}
+        ${rs_args[@]+"${rs_args[@]}"}
 }
 
 build_robot() {
