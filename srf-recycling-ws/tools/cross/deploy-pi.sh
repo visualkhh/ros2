@@ -27,7 +27,7 @@ cat > "$bin/run.sh" <<'EOF'
 #!/usr/bin/env bash
 # 로봇 엔진 실행 (deploy-pi.sh 가 놓은 것). 인자는 그대로 넘긴다 (--help 참고)
 cd "$(dirname "$0")"
-export SRF_RECYCLING_WS_DETECT_URL="${SRF_RECYCLING_WS_DETECT_URL:-http://10.2.150.203:8768/detect}"  # pa200 검출기 (sim_v2, GPU)
+export SRF_RECYCLING_WS_DETECT_URL="${SRF_RECYCLING_WS_DETECT_URL:-http://pa200.local:8768/detect}"  # pa200 검출기 (sim_v2, GPU) — pak 의 /etc/hosts 로 푼다 (documents/network.md)
 export SRF_RECYCLING_WS_POLICY_DIR="${SRF_RECYCLING_WS_POLICY_DIR:-$PWD/artifacts/policy/mission}"  # 미션 정책 (명령마다 다시 읽는다)
 exec ./build/srf_recycling_ws_real "$@"
 EOF
