@@ -2,6 +2,7 @@
 
 SRF로 만드는 미션 워크스페이스. 로봇이 작업 영역의 캔·페트병·종이를 인식하고 집어서 종류별 분리수거함으로 옮긴다.
 
+- **새 장비 설정 (빌드 · venv · 모델 · AI 서버 · pak 배포): [documents/setup.md](documents/setup.md)**
 - 미션 명세서(초안): [documents/mission.md](documents/mission.md)
 - 프로젝트 3 발제 정리: [documents/brief.md](documents/brief.md)
 - 로봇: ROBOTIS TurtleBot3 Manipulation(Waffle Pi + OpenMANIPULATOR-X) + 손목 RealSense D435 + 차체 정면 Pi Camera V2 (IMX219) — [`engine/description/turtlebot3_manipulation_description`](engine/description/turtlebot3_manipulation_description/README.md) (`waffle-mpx-lyrical`의 xacro·메시를 그대로, xacro로 펼친 URDF)
@@ -136,7 +137,7 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 
 ## 머신러닝 (설계)
 
-`ml/` — 장치는 auto(CUDA→MPS→CPU)로 고르고, 없으면 CPU로 fallback한다. 공통 venv는 `ml/.venv`이고 `ml/setting-venv.sh`로 만든다. `ml/vlm`은 `srf_recycling_ws_dataset`(헤드리스 라벨 데이터 생성기)로 SmolVLM2를 미세조정해 **ONNX로 export**한다. 시뮬레이터는 데이터 출처 중 하나라 워크스페이스 최상위에 둔다 (시뮬레이터 내부가 아니라 스냅샷·데이터셋 도구, bag, 토픽으로 쓴다):
+`ml/` — 장치는 auto(CUDA→MPS→CPU)로 고르고, 없으면 CPU로 fallback한다. 공통 venv는 `ml/.venv`이고 `ml/setting-venv.sh`로 만든다 (SmolVLA 는 `ml/vla/setting-venv.sh` → `ml/vla/.venv`, 전체 목록은 [documents/setup.md](documents/setup.md)). `ml/vlm`은 `srf_recycling_ws_dataset`(헤드리스 라벨 데이터 생성기)로 SmolVLM2를 미세조정해 **ONNX로 export**한다. 시뮬레이터는 데이터 출처 중 하나라 워크스페이스 최상위에 둔다 (시뮬레이터 내부가 아니라 스냅샷·데이터셋 도구, bag, 토픽으로 쓴다):
 [전체](ml/README.md) · [vlm](ml/vlm/README.md) (물품 선택·보류) · [vla](ml/vla/README.md) (접근·집기·놓기) · [llm](ml/llm/README.md) (말 → 스킬, 시스템 프롬프트·출력 스키마)
 
 ### 실행·정지 스크립트 (워크스페이스 루트)

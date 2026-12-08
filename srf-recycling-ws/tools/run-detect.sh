@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 물체 검출기 서버(:8768 /detect)만 띄운다. CPU 만 쓴다 (자기 venv: tools/.venv). 정지: ./tools/stop-detect.sh
+# 물체 검출기 서버(:8768 /detect)만 띄운다. GPU(CUDA) 가 있으면 쓰고 없으면 CPU (자기 venv: tools/.venv, documents/setup.md). 정지: ./tools/stop-detect.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 ws="$(cd "$here/.." && pwd)"
