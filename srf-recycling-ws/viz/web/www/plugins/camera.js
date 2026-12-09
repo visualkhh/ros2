@@ -224,6 +224,28 @@ export function init(host) {
     ctx.lineWidth = line;
     ctx.font = `${Math.max(11, Math.round(width / 28))}px sans-serif`;
     ctx.textBaseline = 'bottom';
+    if (found.ignoreMask.length) {  // 그리퍼가 비친 자리 (엔진 ignore_mask): 이 안의 검출은 버렸다 — 반투명 회색
+      ctx.fillStyle = 'rgba(160, 160, 175, 0.35)';
+      ctx.strokeStyle = 'rgba(200, 200, 215, 0.8)';
+      ctx.lineWidth = 1;
+      for (const poly of found.ignoreMask) {
+        ctx.beginPath();
+        poly.forEach(([u, v], i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, (u / 1000) * width, (v / 1000) * height));
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        const top = poly.reduce((a, b) => (b[1] < a[1] ? b : a));  // 위쪽 끝에 라벨: 무엇을 왜 무시하나
+        const text = `무시 · 그리퍼 ${found.ignoreGripMm ?? '?'} mm`;
+        const tw = ctx.measureText(text).width + 8, th = Math.max(14, Math.round(width / 24));
+        const tx = Math.min(Math.max(0, (top[0] / 1000) * width - tw / 2), width - tw), ty = Math.max(0, (top[1] / 1000) * height - th);
+        ctx.fillStyle = 'rgba(120, 120, 135, 0.85)';
+        ctx.fillRect(tx, ty, tw, th);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(text, tx + 4, ty + th - 2);
+        ctx.fillStyle = 'rgba(160, 160, 175, 0.35)';
+      }
+      ctx.lineWidth = line;
+    }
     if (found.gripper) {  // 그리퍼 끝이 화면에 비친 자리 (카메라 중심과 다르다): 십자
       const gx = (found.gripper[0] / 1000) * width, gy = (found.gripper[1] / 1000) * height, r = Math.max(8, width / 40);
       ctx.strokeStyle = '#ffe14d';
@@ -239,11 +261,13 @@ export function init(host) {
       const y = (b[1] / 1000) * height;
       const w = ((b[2] - b[0]) / 1000) * width;
       const h = ((b[3] - b[1]) / 1000) * height;
-      const color = object.locked ? '#ff2bd6' : (BOX_COLOR[object.category] || '#f0c060');  // lock on = 분홍 굵게
+      const color = object.ignored ? '#8a8a96' : object.locked ? '#ff2bd6' : (BOX_COLOR[object.category] || '#f0c060');  // lock on = 분홍 굵게 · 무시 = 회색 점선
       ctx.strokeStyle = color;
       ctx.lineWidth = object.locked ? line * 3 : line;
+      ctx.setLineDash(object.ignored ? [line * 3, line * 2] : []);
       roundRect(ctx, x, y, w, h, Math.min(10, w / 4, h / 4));
       ctx.stroke();
+      ctx.setLineDash([]);
       if (typeof object.angle === 'number') {  // 검출기가 낸 화면 속 긴 축: 상자 가운데를 지나는 선 (누운 물체가 얼마나 돌았나)
         const a = (object.angle * Math.PI) / 180, half = Math.max(w, h) * 0.5;
         const cx = x + w / 2, cy = y + h / 2;
@@ -507,12 +531,14 @@ export function init(host) {
     const objects = (Array.isArray(data.objects) ? data.objects : []).map((o) => ({
       ...o, label: `${lockText(o)}${o.label || ''}${o.rejected ? ` · 제외: ${o.rejected}` : ''}`,
     }));
+    for (const o of Array.isArray(data.ignored) ? data.ignored : []) objects.push({ ...o, ignored: true, label: `무시: ${o.label || ''}` });
     for (const t of Array.isArray(data.tags) ? data.tags : []) objects.push({ category: 'tag', label: String(t.id), bbox: t.bbox });
     // camera: 어느 카메라 영상의 검출인가 (pi = 차체 Pi 카메라 — 회수통 찾기·다가가기, 없으면 손목 RealSense)
     const topic = data.camera === 'pi' ? PI_TOPIC : COLOR_TOPIC;
     detectCount[data.camera === 'pi' ? 'pi' : 'rs'] += 1;
-    detections[topic] = { objects, received: performance.now(), gripper: Array.isArray(data.gripper) ? data.gripper : null };
-    boxStat.textContent = `검출 ${objects.length}`;
+    detections[topic] = { objects, received: performance.now(), gripper: Array.isArray(data.gripper) ? data.gripper : null,
+      ignoreMask: Array.isArray(data.ignore_mask) ? data.ignore_mask : [], ignoreGripMm: data.ignore_grip_mm };
+    boxStat.textContent = `검출 ${objects.filter((o) => !o.ignored).length}`;
   });
   host.onTopic(PI_TOPIC, (message) => {
     piFrames += 1;

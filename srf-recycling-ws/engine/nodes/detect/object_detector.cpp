@@ -35,7 +35,7 @@ srf::Json box_json(const std::array<double, 4>& b) { return numbers({b[0], b[1],
 }  // namespace
 
 ObjectDetector::ObjectDetector(srf::Context& context, Options options)
-    : Node(context, "object_detector"), options_(std::move(options)) {
+    : Node(context, "object_detector"), options_(std::move(options)), gripper_mask_(options_.gripper_mask_path) {
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   const auto keep = [this](srf::msgs::Image& slot, bool& seen) {
     return [this, &slot, &seen](const srf::msgs::Image& m) {
@@ -278,6 +278,31 @@ bool ObjectDetector::look(bool pi, std::string& error) {
     }
     seen->objects = std::move(kept);
   }
+  // 손목 RealSense 에 비친 자기 그리퍼: 지금 벌림의 측정 다각형 안에 대부분 든 검출은 버린다 (viz 에 ignore_mask · ignored 로 보인다)
+  std::vector<detector::Polygon> ignore;
+  double ignore_grip = 0.0;
+  srf::Json ignored = srf::Json::array();
+  if (!pi && has_tf && !gripper_mask_.empty()) {
+    try {
+      const double grip = tf_buffer_.lookup_transform("link5", "gripper_left_link").transform.translation.y - 0.021;  // URDF: 관절 원점 y 0.021, 축 +y
+      ignore = gripper_mask_.at(grip);
+      ignore_grip = grip;
+      std::vector<detector::Detection> kept;
+      for (auto& d : seen->objects) {
+        if (detector::covered(d.bbox, ignore) >= 0.6) {
+          srf::Json o = srf::Json::object();
+          o["category"] = d.category;
+          o["label"] = d.label;
+          o["bbox"] = box_json(d.bbox);
+          ignored.push(std::move(o));
+        } else {
+          kept.push_back(std::move(d));
+        }
+      }
+      seen->objects = std::move(kept);
+    } catch (const std::exception&) {
+    }
+  }
   if (options_.min_latency > 0.0) std::this_thread::sleep_until(claimed_at + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(options_.min_latency)));
 
   // lock on: 정한 종류 중 (따라가던 것이 있으면 그 자리에 가장 가까운 것, 없으면 가장 큰 것)
@@ -424,6 +449,14 @@ bool ObjectDetector::look(bool pi, std::string& error) {
       }
     }
     out["objects"].push(std::move(o));
+  }
+  out["ignored"] = std::move(ignored);
+  out["ignore_mask"] = srf::Json::array();  // 다각형마다 [[u, v], ...] (0~1000)
+  out["ignore_grip_mm"] = std::round(ignore_grip * 10000.0) / 10.0;  // 그때 그리퍼 벌림 — viz 라벨
+  for (const auto& poly : ignore) {
+    srf::Json p = srf::Json::array();
+    for (const auto& q : poly) p.push(numbers({q[0], q[1]}, 0));
+    out["ignore_mask"].push(std::move(p));
   }
   out["tags"] = srf::Json::array();
   for (const auto& t : seen->tags) {

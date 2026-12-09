@@ -276,6 +276,7 @@ int main(int argc, char** argv) {
   srf_recycling_ws::EngineOptions options;
   options.urdf_path = SRF_RECYCLING_WS_URDF_PATH;
   options.maps_dir = SRF_RECYCLING_WS_MAPS_DIR;
+  options.gripper_mask = "sim_realsense_gripper_mask.json";  // 시뮬 렌더 그리퍼 (tools/gripper-mask 로 시뮬레이터에서 잰 것)
   // 영속: 스케줄 (artifacts/schedule/), 마지막 지도 (artifacts/maps/map.json).
   //   시뮬레이터는 켤 때마다 로봇이 출발점에 다시 놓이므로 지도만 이어 받고 위치는 출발 마커로 (restore=map).
   options.schedule_dir = (std::filesystem::path(SRF_RECYCLING_WS_MAPS_DIR) / ".." / "schedule").lexically_normal().string();

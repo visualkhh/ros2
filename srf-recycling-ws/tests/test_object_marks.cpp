@@ -1,4 +1,5 @@
 // object_marks: 검출 → 지도 마커 합치기 (다시 보이면 평균 · 보일 자리에서 kMissesToForget 번 안 보이면 지움)
+#include "nodes/detect/gripper_mask.hpp"
 #include "nodes/detect/object_marks.hpp"
 #include "test_framework.hpp"
 
@@ -53,4 +54,20 @@ SRF_TEST(object_marks_on_floor) {
   CHECK(!on_floor(map, 0.15, -0.5));  // 지도 밖
   CHECK(!on_floor(map, 0.9, 0.15));   // 지도 밖 (오른쪽)
   CHECK(on_floor(srf::msgs::OccupancyGrid{}, 5.0, 5.0));  // 지도가 없으면 거르지 않는다
+}
+
+SRF_TEST(gripper_mask_covers_fingers_not_gap) {
+  using namespace srf_recycling_ws::detector;
+  // 오목 (ㄷ 자): 가운데 틈은 덮지 않는다
+  const std::vector<Polygon> u{{{0, 0}, {300, 0}, {300, 1000}, {200, 1000}, {200, 100}, {100, 100}, {100, 1000}, {0, 1000}}};
+  CHECK_NEAR(1.0, covered({0, 200, 100, 900}, u), 1e-9);
+  CHECK_NEAR(0.0, covered({110, 200, 190, 900}, u), 1e-9);
+  // 실기 측정 (2026-12-09 pak): 가장 가까운 벌림을 고른다. 화면 아래 가운데는 그리퍼, 위 가운데 (바닥) 는 아니다
+  const GripperMask mask(SRF_RECYCLING_WS_GRIPPER_MASK);
+  CHECK(!mask.empty());
+  for (const double grip : {0.0, 0.009, 0.019}) {
+    CHECK(covered({450, 900, 550, 990}, mask.at(grip)) > 0.9);
+    CHECK(covered({450, 100, 550, 300}, mask.at(grip)) < 0.01);
+  }
+  CHECK(GripperMask("/nonexistent.json").empty());
 }

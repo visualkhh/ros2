@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include "gripper_mask.hpp"
 #include "object_marks.hpp"
 #include "perception.hpp"
 #include "srf/msgs.hpp"
@@ -49,6 +50,7 @@ class ObjectDetector final : public srf::Node {
     std::string pi_topic = "pi_camera/image_raw";
     std::string pi_frame = "pi_camera_optical_frame";
     double pi_hfov_deg = 62.2;  // Pi 카메라 V2 (IMX219)
+    std::string gripper_mask_path;  // 손목 RealSense 그리퍼 무시 영역 (gripper_mask.hpp) — 비면 거르지 않는다
     double tag_size = 0.08;     // 회수통 AprilTag 검은 테두리 한 변 (m) — 검출기가 태그 자세를 푼다
     detector::CameraModel camera;
   };
@@ -106,6 +108,7 @@ class ObjectDetector final : public srf::Node {
     std::chrono::steady_clock::time_point at;
   };
   LockTrack track_;  // mutex_
+  detector::GripperMask gripper_mask_;
   std::atomic<bool> watching_{false};
   std::vector<std::thread> watchers_;
   std::thread health_;                 // 3 s 마다 검출기 서버 /health → status "server"

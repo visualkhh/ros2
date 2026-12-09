@@ -25,6 +25,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/detect/object_detector.cpp
     engine/nodes/detect/object_marks.cpp
   engine/nodes/detect/perception.cpp
+  engine/nodes/detect/gripper_mask.cpp
   engine/nodes/nav/nav_cell_planner.cpp
   engine/nodes/detect/scan_object_filter.cpp
   engine/controls/opencr/opencr_control.cpp
@@ -240,6 +241,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/detect/object_detector.cpp
     engine/nodes/detect/object_marks.cpp
     engine/nodes/detect/perception.cpp
+  engine/nodes/detect/gripper_mask.cpp
     engine/nodes/nav/nav_cell_planner.cpp
     engine/nodes/detect/scan_object_filter.cpp
     engine/controls/opencr/opencr_control.cpp
@@ -300,6 +302,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_mission_policy.cpp
     tests/test_vla_pilot.cpp
     engine/nodes/detect/object_marks.cpp
+    engine/nodes/detect/gripper_mask.cpp
     engine/nodes/mission/mission_manager.cpp
     engine/nodes/mission/mission_policy.cpp
     engine/nodes/vla/vla_pilot.cpp
@@ -311,7 +314,8 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests
   )
   target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core)
-  target_compile_definitions(srf_recycling_ws_tests PRIVATE SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/policy/mission")
+  target_compile_definitions(srf_recycling_ws_tests PRIVATE SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/policy/mission"
+    SRF_RECYCLING_WS_GRIPPER_MASK="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/calibration/realsense_gripper_mask.json")
   target_compile_options(srf_recycling_ws_tests PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME srf_recycling_ws_tests COMMAND srf_recycling_ws_tests)
 endif()

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -136,6 +137,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     detector.camera_frame = options_.camera_color_frame;
     detector.depth_frame = options_.camera_depth_frame;
     detector.camera.color_hfov_deg = options_.camera_color_hfov_deg;
+    detector.gripper_mask_path = (std::filesystem::path(options_.urdf_path).parent_path().parent_path() / "calibration" / options_.gripper_mask).string();
     detector.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
     detector.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
     object_detector_ = std::make_unique<ObjectDetector>(context_, std::move(detector));
