@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""YOLO-OBB 추가 학습: 사전학습 yolo11*-obb (DOTA) 에서 우리 클래스로 이어 학습하고, 끝나면 test 로 재고 ONNX 로 내보낸다.
+
+  ml/.venv/bin/python ml/yolo-obb/train.py --data artifacts/datasets/yolo-obb/sim_v3/data.yaml --name sim_v3
+
+결과: artifacts/ml/yolo-obb/runs/<name>/ (weights/best.pt · best.onnx · results.csv · 그림들)
+좌우 뒤집기는 끈다 (fliplr 0): 뒤집으면 AprilTag 무늬가 거울상이 되어 번호를 못 가린다 (ml/detector 와 같은 이유).
+"""
+import argparse
+from pathlib import Path
+
+from ultralytics import YOLO
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data", type=Path, required=True, help="convert.py 가 만든 data.yaml")
+    parser.add_argument("--name", required=True)
+    parser.add_argument("--model", default="yolo11s-obb.pt", help="사전학습 가중치 (없으면 ultralytics 가 받는다) 또는 이어 학습할 best.pt")
+    parser.add_argument("--epochs", type=int, default=40)
+    parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--imgsz", type=int, default=640)
+    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--fraction", type=float, default=1.0, help="train 일부만 (빠른 확인용)")
+    args = parser.parse_args()
+    project = ROOT / "artifacts/ml/yolo-obb/runs"
+    model = YOLO(args.model)
+    model.train(data=str(args.data), epochs=args.epochs, batch=args.batch, imgsz=args.imgsz, workers=args.workers, device=0,
+                project=str(project), name=args.name, exist_ok=True, fliplr=0.0, fraction=args.fraction, patience=10)
+    best = YOLO(str(project / args.name / "weights/best.pt"))
+    metrics = best.val(data=str(args.data), split="test", imgsz=args.imgsz, batch=args.batch, project=str(project), name=args.name + "_test", exist_ok=True)
+    print(f"[yolo-obb] test mAP50 {metrics.box.map50:.3f} · mAP50-95 {metrics.box.map:.3f}", flush=True)
+    print(f"[yolo-obb] onnx {best.export(format='onnx', imgsz=args.imgsz)}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
