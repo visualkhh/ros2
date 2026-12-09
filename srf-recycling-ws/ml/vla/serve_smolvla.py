@@ -117,6 +117,8 @@ class Handler(BaseHTTPRequestHandler):
     loading: str | None = None
     load_error = ""
     swap_lock = threading.Lock()
+    dump = ""
+    dumped = 0
 
     @classmethod
     def load(cls, name: str):
@@ -173,6 +175,10 @@ class Handler(BaseHTTPRequestHandler):
             images = {name: to_rgb(parts[name], info.get(name, {}), shape) for name, shape in CAMERAS.items()}
             t0 = time.perf_counter()
             actions = self.model.act(info.get("task", "pick up the can"), state, images)
+            if self.dump:  # 디버그: 받은 입력과 낸 행동을 그대로 남긴다 (학습 프레임과 비교)
+                Handler.dumped += 1
+                np.savez_compressed(Path(self.dump) / f"{Handler.dumped:05d}.npz", task=info.get("task", ""), state=np.asarray(state),
+                                    actions=actions, **images)
             self.reply(200, {"actions": actions.astype(np.float64).round(5).tolist(), "ms": round((time.perf_counter() - t0) * 1000, 1)})
         except Exception as e:  # 엔진은 오류면 스크립트 집기로 되돌아간다
             self.reply(400, {"error": f"{type(e).__name__}: {e}"})
@@ -187,9 +193,12 @@ def main():
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8766)
     p.add_argument("--device", default="cuda")
+    p.add_argument("--dump", default="", help="디버그: 요청마다 입력 이미지 · state · 행동을 <dump>/NNNNN.npz 로")
     p.add_argument("--runs", default=str(RUNS), help="고를 수 있는 체크포인트: <runs>/<run>/checkpoints/<step>/pretrained_model")
     args = p.parse_args()
-    Handler.runs, Handler.device = Path(args.runs), args.device
+    Handler.runs, Handler.device, Handler.dump = Path(args.runs), args.device, args.dump
+    if args.dump:
+        Path(args.dump).mkdir(parents=True, exist_ok=True)
     Handler.model = Model(args.model, args.device)
     print(f"[serve_smolvla] {args.model} → http://{args.host}:{args.port}/act", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()

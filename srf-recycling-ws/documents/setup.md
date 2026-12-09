@@ -114,7 +114,7 @@ pak 의 엔진은 검출기를 `http://pa200.local:8768/detect` 로 부른다 �
 ## 8. SmolVLA 학습 (pa200)
 
 ```bash
-tmux new -s train
-VERSION=v10 STEPS=20000 BATCH=16 ./ml/vla/train-smolvla.sh   # 시범 → LeRobot 변환 → 추가 학습, 2000 step 마다 체크포인트
+VERSION=v10 STEPS=20000 BATCH=16 nohup ./ml/vla/train-smolvla.sh > artifacts/logs/train-smolvla.log 2>&1 &   # ssh 가 끊겨도 계속 (pa200 에 tmux 없음)
+# 시범 → LeRobot 변환 → 추가 학습, 2000 step 마다 artifacts/ml/vla/runs/smolvla-<버전>/checkpoints/<step>
 ```
 시범 데이터 (`artifacts/datasets/vla/<버전>`) 는 PC 에서 시뮬로 만들어 rsync 로 보낸다 ([ml/vla/README.md](../ml/vla/README.md)).
