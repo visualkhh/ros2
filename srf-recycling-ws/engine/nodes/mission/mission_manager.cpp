@@ -357,7 +357,7 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
         publish_skills();
         return false;
       },
-      4);  // 감지 (카메라만) 는 팔 · 바퀴 스킬과 같이 돈다 + 켜질 때 수납
+      5);  // 감지 · 주행 트래킹 (카메라만) 은 팔 · 바퀴 스킬과 같이 돈다 + 켜질 때 수납
   // 정책 파일 목록 (viz 분리수거 탭의 선택 상자): {"default": 시작 정책, "policies": [{name, vla, url, fallback, warnings}]}
   create_service<srf::msgs::String, srf::msgs::String>("recycle/policies", [](const srf::msgs::String&) {
     const std::string dir = srf::env::get("SRF_RECYCLING_WS_POLICY_DIR", SRF_RECYCLING_WS_POLICY_DIR);
@@ -387,9 +387,10 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
     return srf::msgs::String{out.dump()};
   });
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("recycle/stop", [this](const srf::msgs::TriggerRequest&) {
-    if (active_.load() == 0 && !skills_.running("detect")) return srf::msgs::TriggerResponse{false, "하던 미션이 없다"};
+    if (active_.load() == 0 && !skills_.running("detect") && !skills_.running("drive_track")) return srf::msgs::TriggerResponse{false, "하던 미션이 없다"};
     ++generation_;  // 스킬 전부 (모두 중지)
     detect_stop_ = true;
+    drive_track_stop_ = true;
     return srf::msgs::TriggerResponse{true, "중지"};
   });
   // 스킬 하나 중지: {"skill": 이름} (또는 이름만)
@@ -406,6 +407,7 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
     } else {
       // shortcut: 팔 · 바퀴 스킬은 모두 팔을 써서 한 번에 하나뿐 — generation 하나로 멈춘다. 자원이 안 겹치는 구동 스킬이 같이 돌게 되면 스킬마다 generation 으로
       if (name == "detect") detect_stop_ = true;
+      else if (name == "drive_track") drive_track_stop_ = true;
       else ++generation_;
       out["message"] = "중지: " + skill->title;
     }
@@ -486,6 +488,7 @@ srf::msgs::String MissionManager::run(Handle& handle) {
     return srf::msgs::String{result.dump()};
   }
   if (name == "detect") return detect(handle);
+  if (name == "drive_track") return drive_track(handle, args);  // 감지처럼 generation 밖 — run_skill 은 시작마다 generation 을 올려 같이 도는 goto 가 이것을 멈췄을 것이다
   if (name == "remember") return remember(args);  // 팔 · 바퀴를 안 쓴다 — run_skill (generation 을 올려 도는 스킬을 멈춘다) 을 거치지 않는다
   if (name == "home") {  // 처음 위치로: 하던 것을 멈추게 하고 (팔 · 바퀴가 풀릴 때까지 10 s) 받는다
     ++generation_;
@@ -2295,9 +2298,14 @@ bool MissionManager::vla_pick(Handle& handle, int generation, const Target& t, s
 
 bool MissionManager::arm(Handle& handle, int generation, srf::msgs::moveit::MoveGroupGoal goal, std::string& error) {
   // 관절 목표는 한계 안으로 (재 둔 관절 값이 한계를 조금 넘으면 MoveIt 이 거부했다 — 집기 닫기)
-  static constexpr std::array<double, 4> lower{-3.141592653589793, -3.141592653589793, -3.141592653589793, -3.141592653589793};  // ±180° — engine.cpp 와 같다
-  static constexpr std::array<double, 4> upper{3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793};
-  for (std::size_t i = 0; i < goal.joint_goal.size() && i < 4; ++i) goal.joint_goal[i] = std::clamp(goal.joint_goal[i], lower[i] + 1e-4, upper[i] - 1e-4);
+  for (std::size_t i = 0; i < goal.joint_goal.size() && i < 4; ++i) goal.joint_goal[i] = std::clamp(goal.joint_goal[i], kArmLower[i] + 1e-4, kArmUpper[i] - 1e-4);
+  ++arm_moving_;  // 주행 트래킹이 비켜 준다 (skills/drive_track.cpp)
+  struct Done {
+    std::atomic<int>& n;
+    ~Done() { --n; }
+  } done{arm_moving_};
+  // 주행 트래킹이 arm_servo (mux 40) 로 쥐고 있었으면 풀릴 때까지 (arm_servo input_timeout 0.5 + mux timeout 0.5) — MoveIt (10) 첫 부분이 묻혀 튀지 않게
+  while (now() - drive_track_sent_.load() < 1.1 && alive(handle, generation)) sim_sleep(0.05);
   if (head_held_) {  // 주행 중 미션이 쥔 고개를 mux 가 MoveIt 에 넘기게 (timeout 0.5) — 아니면 궤적 첫 0.5 s 가 묻히고 튄다
     sim_sleep(pol_.lockon.release_wait_s);
     head_held_ = false;
@@ -2398,7 +2406,7 @@ void MissionManager::base(double vx, double wz) {
 }
 
 void MissionManager::set_watch(bool on) {
-  if (!on && skills_.running("detect")) return;  // 감지 스킬이 켜 둔 것은 끄지 않는다
+  if (!on && (skills_.running("detect") || skills_.running("drive_track"))) return;  // 감지 · 주행 트래킹이 켜 둔 것은 끄지 않는다
   try {
     (void)call_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_watch", srf::msgs::SetBoolRequest{on});
   } catch (const std::exception& e) {

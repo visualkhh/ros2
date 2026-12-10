@@ -108,6 +108,15 @@ properties:
       max_joint_speed: {type: number, default: 0.3, minimum: 0.05, maximum: 1, description: "화면 서보: 관절 최고 속도 (rad/s)"}
       smooth: {type: number, default: 0.25, minimum: 0.01, maximum: 1, description: "화면 서보: 새로 본 물체 자리를 이만큼만 섞는다 (1 = 바로 그 자리) — 작을수록 깊이가 튀어도 덜 흔들린다"}
       window_s: {type: number, default: 0.6, minimum: 0.05, maximum: 10, description: "servo: 트랙이 없는 물체만 — 최근 이만큼 본 3D 가운데값으로 겨눈다 (트랙이 있으면 트랙 자리 · 상태로)"}
+  drive_track:
+    type: object
+    description: "주행 트래킹: 주행 자세 (cruise) 그대로 joint1 만 돌려 물체를 + 에 — 흔들림 최소"
+    properties:
+      deadband_deg: {type: number, default: 2.0, minimum: 0, maximum: 30, description: "+ 에서 가로로 이 안이면 joint1 을 안 움직인다"}
+      smooth: {type: number, default: 0.25, minimum: 0.01, maximum: 1, description: "틱 (50 ms) 마다 목표 각을 새 값 쪽으로 이만큼만 (저역 통과, 1 = 바로)"}
+      max_joint_speed: {type: number, default: 0.5, minimum: 0.05, maximum: 2, description: "joint1 최고 속도 (rad/s)"}
+      center_after_s: {type: number, default: 3.0, minimum: 0.2, maximum: 60, description: "이만큼 못 보면 가운데 (cruise joint1) 로 — 그 전엔 기억한 자리 (odom) 를 겨눈다"}
+      center_speed: {type: number, default: 0.2, minimum: 0.01, maximum: 2, description: "가운데로 돌아가는 joint1 속도 (rad/s)"}
   head:
     type: object
     description: "고개 (손목 카메라 joint1 · joint4)"

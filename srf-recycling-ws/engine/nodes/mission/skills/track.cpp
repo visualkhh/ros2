@@ -15,8 +15,6 @@ namespace srf_recycling_ws {
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
-// 팔 관절 한계 (engine.cpp arm_lower/upper_limits 와 같다 — arm_servo 도 이 안으로 자른다)
-constexpr std::array<double, 4> kLower{-2.82, -1.79, -0.94, -1.79}, kUpper{2.82, 1.57, 1.38, 2.04};
 constexpr double kJumpStep = 0.02;    // 낸 관절이 틱에 이보다 많이 바뀌며 앞 틱과 거꾸로 가면 "튐" 으로 센다 (시험 숫자 — 출렁임)
 constexpr double kCrossPx = 250.0;    // 시험 숫자: + 에서 이 안 (화면 1000 기준)
 }  // namespace
@@ -81,7 +79,7 @@ std::array<double, 4> visual_servo_step(const std::array<double, 4>& q, const sr
     for (std::size_t k = 0; k < 4; ++k) d[k] = A[k][4] / A[k][k];
     bool hit = false;
     for (std::size_t k = 0; k < 4; ++k)
-      if (free[k] && ((q[k] <= kLower[k] + 1e-6 && d[k] < 0.0) || (q[k] >= kUpper[k] - 1e-6 && d[k] > 0.0))) free[k] = false, hit = true;
+      if (free[k] && ((q[k] <= kArmLower[k] + 1e-6 && d[k] < 0.0) || (q[k] >= kArmUpper[k] - 1e-6 && d[k] > 0.0))) free[k] = false, hit = true;
     if (!hit) break;
   }
   // 걸음은 gain 만큼, 가장 큰 관절이 max_step 을 넘으면 다 같이 줄인다 (방향은 그대로)
@@ -89,7 +87,7 @@ std::array<double, 4> visual_servo_step(const std::array<double, 4>& q, const sr
   for (const double v : d) biggest = std::max(biggest, std::abs(gain * v));
   const double scale = biggest > max_step ? max_step / biggest : 1.0;
   auto next = q;
-  for (std::size_t k = 0; k < 4; ++k) next[k] = std::clamp(q[k] + gain * d[k] * scale, kLower[k], kUpper[k]);
+  for (std::size_t k = 0; k < 4; ++k) next[k] = std::clamp(q[k] + gain * d[k] * scale, kArmLower[k], kArmUpper[k]);  // 팔 관절 한계 (mission_policy.hpp — arm_servo 도 이 안으로 자른다)
   return next;
 }
 
@@ -153,7 +151,13 @@ std::optional<srf::msgs::Point> MissionManager::track_where(const Tracker& tr) {
   }
 }
 
-bool MissionManager::track_tick(Tracker& tr) {
+std::array<double, 2> MissionManager::track_ray(const std::array<double, 2>& px) const {
+  const double tanh = std::tan(camera_.color_hfov_deg * kPi / 360.0);
+  const double aspect = color_.width > 0 ? static_cast<double>(color_.height) / color_.width : 9.0 / 16.0;
+  return {(px[0] - 500.0) / 500.0 * tanh, (px[1] - 500.0) / 500.0 * tanh * aspect};
+}
+
+void MissionManager::track_see(Tracker& tr) {
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   const auto now = std::chrono::steady_clock::now();
   const auto& tp = pol_.track;
@@ -284,6 +288,11 @@ bool MissionManager::track_tick(Tracker& tr) {
     track_end(tr);
     tr.has = tr.confirmed = false, tr.track_id = -1;
   }
+}
+
+bool MissionManager::track_tick(Tracker& tr) {
+  track_see(tr);
+  const auto& tp = pol_.track;
   // 관절 한 걸음: 물체 (지금 base_link) 를 + 시선 위 standoff 에. 없으면 주행 자세 쪽으로
   const auto prev = tr.q;
   if (const auto where = track_where(tr)) {
@@ -293,7 +302,7 @@ bool MissionManager::track_tick(Tracker& tr) {
     //   팔이 맞춰 선 동안 본 장마다 10 % 씩 따라간다 (화면 오차 비례 보정, ±250 px)
     const auto px_of = [&](double ax, double ay) { return std::array<double, 2>{500.0 + 500.0 * std::tan(ax) / tanh, 500.0 + 500.0 * std::tan(ay) / (tanh * aspect)}; };
     const std::array<double, 2> aim_px{tr.cross[0] - tr.bias[0], tr.cross[1] - tr.bias[1]};
-    const std::array<double, 2> ray{(aim_px[0] - 500.0) / 500.0 * tanh, (aim_px[1] - 500.0) / 500.0 * tanh * aspect};
+    const auto ray = track_ray(aim_px);
     //   팔 · 몸 · 물체가 서 있을 때만 (움직이는 동안은 늦게 온 상자가 뒤처져 bias 가 ±200 px 흔들렸다)
     if (tr.fresh && tr.still && tr.speed < 0.05 && std::abs(tr.error[0]) < 0.05 && std::abs(tr.error[1]) < 0.05) {
       const auto model = px_of(tr.error[0] + std::atan(ray[0]), tr.error[1] + std::atan(ray[1]));  // 3D 가 지금 비칠 자리

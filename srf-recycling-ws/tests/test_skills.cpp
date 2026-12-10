@@ -68,7 +68,7 @@ SRF_TEST(skills_arm_poses_file) {
   CHECK(error.empty());
   CHECK(find_pose(poses, "stow") != nullptr);
   CHECK(find_pose(poses, "cruise") != nullptr);
-  CHECK_EQ(std::string("open"), find_pose(poses, "stow")->grip);
+  CHECK_EQ(std::string("close"), find_pose(poses, "stow")->grip);  // 수납은 그리퍼를 닫는다 (사용자 2026-12-10, 086a22c)
   CHECK_EQ(std::string("자세 없음: x (있는 것: a)"), pose_missing(parse_arm_poses(R"({"poses":{"a":{"joints":[0,0,0,0]}}})", error), "x"));
   error.clear();
   CHECK(parse_arm_poses(R"({"poses":{"bad":{"joints":[0,0]}}})", error).empty());

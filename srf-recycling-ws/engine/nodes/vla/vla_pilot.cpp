@@ -22,9 +22,6 @@ namespace srf_recycling_ws {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-// 관절 한계 (mission_manager arm() 과 같다) — 서버 값이 조금 넘어도 그 안으로
-constexpr std::array<double, 4> kLower{-3.141592653589793, -3.141592653589793, -3.141592653589793, -3.141592653589793};  // ±180° — engine.cpp 와 같다
-constexpr std::array<double, 4> kUpper{3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793};
 constexpr double kGripMin = -0.010, kGripMax = 0.019;
 constexpr double kMaxV = 0.15, kMaxW = 1.0;  // 학습 데이터 (조교 0.08 m/s · 0.5 rad/s) 의 두 배 안
 
@@ -252,7 +249,7 @@ void VlaPilot::send(const VlaAction& a) {
   srf::msgs::JointState arm;
   arm.name = {"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"};
   arm.position.resize(5);
-  for (std::size_t i = 0; i < 4; ++i) arm.position[i] = std::clamp(a[2 + i] + joint_offset_[i], kLower[i] + 1e-4, kUpper[i] - 1e-4);
+  for (std::size_t i = 0; i < 4; ++i) arm.position[i] = std::clamp(a[2 + i] + joint_offset_[i], kArmLower[i] + 1e-4, kArmUpper[i] - 1e-4);  // 서버 값이 조금 넘어도 한계 안으로
   arm.position[4] = std::clamp(a[6], kGripMin, kGripMax);
   publish<srf::msgs::JointState>("arm_joint_command_mission", arm);
 }

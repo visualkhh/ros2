@@ -190,3 +190,37 @@ SRF_TEST(mission_visual_servo_step) {
   std::printf("  servo 0.5 rad/s 따라가기: 가로 각 오차 최대 %.3f rad\n", worst);
   CHECK(worst < 0.10);  // ~6° (+ 250 px 는 ~17°)
 }
+
+// 주행 트래킹: joint1_aim 은 주행 자세 joint2~4 그대로 joint1 만으로 물체를 + 가로에 · joint1_follow 는 데드밴드 · 저역 통과 · 속도 제한
+SRF_TEST(mission_drive_track_joint1) {
+  using namespace srf_recycling_ws;
+  constexpr double kPi = 3.14159265358979323846;
+  srf::msgs::Transform cam;  // mission_visual_servo_step 과 같은 카메라
+  cam.translation = {0.043, 0.0175, 0.071};
+  cam.rotation = srf::tfmath::multiply(srf::tfmath::from_rpy(0.0, kPi / 6.0, 0.0), srf::tfmath::from_rpy(-kPi / 2.0, 0.0, -kPi / 2.0));
+  const std::array<double, 2> ray{0.05, 0.25};
+  for (const auto& obj : {srf::msgs::Point{0.6, 0.3, 0.03}, srf::msgs::Point{0.5, -0.4, 0.03}}) {
+    std::array<double, 4> q{-0.0522, -2.0693, 1.5278, 0.6381};  // cruise (manipulator.json)
+    for (int k = 0; k < 5; ++k) q[0] = joint1_aim(q, cam, obj, ray, -0.01);
+    CHECK(std::abs(servo_error(q, cam, obj, ray, -0.01)[0]) < 0.01);  // 가로 0.6° 안
+    CHECK_NEAR(-2.0693, q[1], 1e-12);                                // joint2~4 는 그대로
+  }
+  const double db = 2.0 * kPi / 180.0;
+  auto r = joint1_follow(0.0, 0.0, 0.03, db, 1.0, 0.025);  // 데드밴드 안: 그 자리
+  CHECK_NEAR(0.0, r[0], 1e-12);
+  r = joint1_follow(0.0, 0.0, 1.0, db, 1.0, 0.025);  // 멀다: 한 틱 max_step 까지
+  CHECK_NEAR(0.025, r[0], 1e-12);
+  r = joint1_follow(0.0, 0.0, 1.0, 0.0, 0.25, 10.0);  // 저역 통과: 목표는 smooth 만큼만
+  CHECK_NEAR(0.25, r[1], 1e-12);
+  // 물체가 0.1 rad/s 로 돌고 검출이 틱마다 ±0.08 rad 튄다: joint1 은 거꾸로 가지 않고 따라간다
+  double q = 0.0, aim = 0.0;
+  int reversals = 0;
+  for (int k = 0; k < 200; ++k) {
+    r = joint1_follow(q, aim, 0.005 * k + (k % 2 ? 0.08 : -0.08), db, 0.25, 0.025);
+    if (r[0] < q - 1e-9) ++reversals;
+    q = r[0], aim = r[1];
+  }
+  std::printf("  주행 트래킹 joint1: 끝 %.3f (물체 %.3f) · 거꾸로 %d\n", q, 0.005 * 199, reversals);
+  CHECK_EQ(0, reversals);
+  CHECK(std::abs(q - 0.995) < 0.1);
+}
