@@ -34,6 +34,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "hardwares/opencr/simulator_opencr.hpp"
@@ -375,7 +376,14 @@ int main(int argc, char** argv) {
   robot->set_manual_arm(false);
   srf_recycling_ws::sim::SimulatorOpenCr opencr(*robot, true, seed);
   srf_recycling_ws::sim::SimulatorRealSense camera(*robot, SRF_RECYCLING_WS_URDF_PATH, true, seed, width, height);
-  if (!eval_only) camera.start();  // --eval: 그리지 않는다 (조교는 진실값만 본다)
+  if (!eval_only) {  // --eval: 그리지 않는다 (조교는 진실값만 본다)
+    camera.start();
+    // 첫 영상까지 기다린다 — 코어 수만큼 같이 켜면 렌더러가 늦게 떠 shard 첫 회차들의 앞 장 (많게는 전부) 이 비었다
+    for (int i = 0; i < 1200 && !(camera.snapshot_color() && camera.snapshot_depth()); ++i) {
+      QApplication::processEvents();
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
 
   // depth → color 정렬 (--pick-only): 두 광학 프레임은 한 카메라 몸에 붙어 사이 자세가 늘 같다 → 한 번만 잰다
   namespace render = srf_recycling_ws::sim::render;

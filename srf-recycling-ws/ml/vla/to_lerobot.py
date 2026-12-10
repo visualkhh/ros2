@@ -90,6 +90,21 @@ def main():
 
     rows = [json.loads(line) for line in (args.src / "episodes.jsonl").read_text().splitlines() if line.strip()]
     good = [r for r in rows if r.get("success")]
+    # 영상이 빠진 장이 있는 회차는 뺀다 (렌더러가 늦게 떠 shard 첫 회차 앞 장이 빈 적이 있다 — 검정 · 앞 장으로 채우면 틀린 관측을 배운다)
+    depth_key = "depth_aligned" if args.format == "pick" else "depth"
+
+    def complete(row):
+        episode = args.src / "episodes" / row["episode"]
+        for line in (episode / "steps.jsonl").read_text().splitlines():
+            s = json.loads(line)
+            if not all(s.get(k) and (episode / s[k]).exists() for k in ("rgb", depth_key)):
+                return False
+        return True
+
+    whole = [r for r in good if complete(r)]
+    if len(whole) < len(good):
+        print(f"[to_lerobot] 영상 빠진 회차 {len(good) - len(whole)} 개 뺌", flush=True)
+    good = whole
     if args.limit:
         good = good[: args.limit]
     hz = rows[0].get("hz", 10.0) if rows else 10.0
