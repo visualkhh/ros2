@@ -23,6 +23,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/mission/skills/skills.cpp
   engine/nodes/mission/skills/track.cpp
   engine/nodes/mission/skills/approach.cpp
+  engine/nodes/mission/skills/pick.cpp
   engine/nodes/mission/skills/clear.cpp
   engine/nodes/mission/skills/pose.cpp
   engine/nodes/mission/skills/goto.cpp
@@ -261,6 +262,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/mission/skills/skills.cpp
     engine/nodes/mission/skills/track.cpp
     engine/nodes/mission/skills/approach.cpp
+    engine/nodes/mission/skills/pick.cpp
     engine/nodes/mission/skills/clear.cpp
     engine/nodes/mission/skills/pose.cpp
     engine/nodes/mission/skills/goto.cpp
@@ -340,6 +342,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     engine/nodes/mission/skills/skills.cpp
     engine/nodes/mission/skills/track.cpp
     engine/nodes/mission/skills/approach.cpp
+    engine/nodes/mission/skills/pick.cpp
     engine/nodes/mission/skills/clear.cpp
     engine/nodes/mission/skills/pose.cpp
     engine/nodes/mission/skills/goto.cpp
