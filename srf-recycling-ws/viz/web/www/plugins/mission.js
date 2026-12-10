@@ -54,7 +54,7 @@ export function init(host) {
   //   시작은 recycle/start {skill, …} · 스킬 하나 중지는 skills/stop · [모두 중지] 는 recycle/stop
   const panel = host.addPanel('미션');
   const steps = element('div');
-  steps.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:6px';
+  steps.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:6px;min-width:0';  // .panel .body 는 grid — min-width:0 없으면 긴 글 폭만큼 패널 밖으로 넓어진다
   const heading = (text) => { const h = element('div', 'muted', text); h.style.cssText = 'font-size:11px;letter-spacing:0.04em;margin-top:4px'; return h; };
   const stateBox = element('div');
   stateBox.style.cssText = 'display:flex;flex-direction:column;gap:4px';
@@ -83,11 +83,11 @@ export function init(host) {
     const row = element('div');
     row.style.cssText = 'display:flex;flex-direction:column;gap:2px;border-left:3px solid #253042;padding-left:6px';
     const line = element('div');
-    line.style.cssText = 'display:flex;align-items:center;gap:6px';
+    line.style.cssText = 'display:flex;align-items:flex-start;gap:6px';
     const lamp = element('span');
-    lamp.style.cssText = 'display:inline-block;width:10px;height:10px;border-radius:50%;flex:none';
+    lamp.style.cssText = 'display:inline-block;width:10px;height:10px;border-radius:50%;flex:none;margin-top:5px';
     const text = element('span');
-    text.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    text.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere';  // 긴 진행 글은 줄바꿈 — [결과] [중지] 가 패널 밖으로 밀리지 않게
     const result = element('pre');
     result.style.cssText = 'display:none;margin:0;font-size:11px;white-space:pre-wrap;max-height:160px;overflow:auto';
     const more = btn(line, '결과', () => { result.style.display = result.style.display === 'none' ? 'block' : 'none'; });
