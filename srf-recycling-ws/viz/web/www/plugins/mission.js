@@ -61,7 +61,7 @@ export function init(host) {
   const resources = element('div', 'muted', '자원: -');
   resources.style.fontSize = '11px';
   const runBox = element('div');
-  runBox.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px';
+  runBox.style.cssText = 'display:flex;flex-direction:column;gap:6px';
   const stepStatus = element('div');
   steps.append(heading('스킬 (지금 상태)'), stateBox, resources, heading('스킬 실행'), runBox, stepStatus);
   panel.append(steps);
@@ -117,9 +117,30 @@ export function init(host) {
     setLevel(stepStatus, '이동: "x, y" 또는 지도 마커 이름을 넣는다 (또는 미션-마커 탭 [목표 찍기])', 'bad');
     return null;
   };
+  // 실행 버튼 묶음 (사용자 2026-12-10 "카테고리 좀 나눠라") — 스킬 이름 → 묶음. 표에 없는 새 스킬은 "기타"
+  const GROUPS = [['작업', ['recycle', 'clear']], ['팔', ['track', 'approach']], ['자세', ['pose']], ['이동', ['goto', 'home', 'look_around']], ['인식', ['detect', 'remember']], ['기타', []]];
+  const groupBoxes = new Map();
+  const groupOf = (skill) => {
+    const name = (GROUPS.find(([, names]) => names.includes(skill)) || GROUPS[GROUPS.length - 1])[0];
+    if (!groupBoxes.has(name)) {
+      const row = element('div');
+      row.style.cssText = 'display:flex;align-items:flex-start;gap:6px';
+      const label = element('div', 'muted', name);
+      label.style.cssText = 'flex:none;width:34px;font-size:11px;padding-top:6px';
+      const box = element('div');
+      box.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:0';
+      row.append(label, box);
+      groupBoxes.set(name, { row, box });
+      // 묶음 순서는 GROUPS 순서 (엔진이 스킬을 알려 주는 순서와 상관없이)
+      const order = GROUPS.map(([n]) => n);
+      const next = [...groupBoxes.entries()].filter(([n]) => order.indexOf(n) > order.indexOf(name)).sort(([a], [b]) => order.indexOf(a) - order.indexOf(b))[0];
+      runBox.insertBefore(row, next ? next[1].row : null);
+    }
+    return groupBoxes.get(name).box;
+  };
   const runButton = (key, label, goal) => {
     if (buttons.has(key)) return buttons.get(key);
-    const b = btn(runBox, label, () => { const g = typeof goal === 'function' ? goal() : goal; if (g) void start(g, label); }, 'primary');
+    const b = btn(groupOf(key.split(':')[0]), label, () => { const g = typeof goal === 'function' ? goal() : goal; if (g) void start(g, label); }, 'primary');
     if (key === 'goto') b.after(gotoInput, gotoList);
     buttons.set(key, b);
     return b;
@@ -138,7 +159,7 @@ export function init(host) {
       r.halt.style.display = k.state === '사용중' ? '' : 'none';
       // 실행 버튼: 자세 스킬은 자세마다 (엔진이 알려 준 poses)
       const goals = k.name === 'pose'
-        ? (s.poses || []).map((p) => [`pose:${p.name}`, `자세 · ${p.title}`, { skill: 'pose', name: p.name }])
+        ? (s.poses || []).map((p) => [`pose:${p.name}`, p.title, { skill: 'pose', name: p.name }])  // 자세 묶음 안이라 "자세 ·" 는 뺀다
         : [[k.name, k.title, k.name === 'goto' ? gotoGoal : { skill: k.name }]];
       for (const [key, label, goal] of goals) {
         const b = runButton(key, label, goal);

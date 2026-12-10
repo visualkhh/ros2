@@ -17,8 +17,6 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 // 팔 관절 한계 (engine.cpp arm_lower/upper_limits 와 같다 — arm_servo 도 이 안으로 자른다)
 constexpr std::array<double, 4> kLower{-2.82, -1.79, -0.94, -1.79}, kUpper{2.82, 1.57, 1.38, 2.04};
-constexpr double kServoGain = 0.7;    // 틱 (50 ms) 마다 남은 오차의 이만큼 — 낸 관절 사이 고리라 (검출 늦음이 안 든다) 1 아래면 안 출렁인다
-constexpr double kServoStep = 0.05;   // 틱마다 관절 한도 (rad) = 1 rad/s — arm_servo 최대 속도
 constexpr double kJumpStep = 0.02;    // 낸 관절이 틱에 이보다 많이 바뀌며 앞 틱과 거꾸로 가면 "튐" 으로 센다 (시험 숫자 — 출렁임)
 constexpr double kCrossPx = 250.0;    // 시험 숫자: + 에서 이 안 (화면 1000 기준)
 }  // namespace
@@ -255,7 +253,7 @@ bool MissionManager::track_tick(Tracker& tr) {
       if (!tr.confirmed || (best->track_id >= 0 && best->track_id == tr.track_id && std::hypot(at.x - tr.odom.x, at.y - tr.odom.y) > tp.match_m)) {
         tr.odom = at;  // 처음 · 같은 트랙이 멀리 옮겨졌다 — 바로 그 자리
       } else {
-        constexpr double kAlpha = 0.6;  // 깊이가 튄 장 하나로 팔이 튀지 않게 조금 누른다
+        const double kAlpha = tp.smooth;  // 깊이가 튄 장 하나로 팔이 튀지 않게 누른다 (track.smooth)
         tr.odom = {tr.odom.x + kAlpha * (at.x - tr.odom.x), tr.odom.y + kAlpha * (at.y - tr.odom.y), tr.odom.z + kAlpha * (at.z - tr.odom.z)};
       }
       if (!tr.confirmed)
@@ -301,14 +299,14 @@ bool MissionManager::track_tick(Tracker& tr) {
       const auto model = px_of(tr.error[0] + std::atan(ray[0]), tr.error[1] + std::atan(ray[1]));  // 3D 가 지금 비칠 자리
       for (std::size_t k = 0; k < 2; ++k) tr.bias[k] = std::clamp(tr.bias[k] + 0.1 * ((tr.fresh->cx - model[0]) * (k == 0) + (tr.fresh->cy - model[1]) * (k == 1) - tr.bias[k]), -250.0, 250.0);
     }
-    tr.q = visual_servo_step(tr.q, tr.link5_camera, *where, ray, tr.standoff, tp.pitch_deg * kPi / 180.0, tr.footprint_z, kServoGain, kServoStep);
+    tr.q = visual_servo_step(tr.q, tr.link5_camera, *where, ray, tr.standoff, tp.pitch_deg * kPi / 180.0, tr.footprint_z, tp.servo_gain, tp.max_joint_speed * 0.05);  // 틱 50 ms
     tr.error = servo_error(tr.q, tr.link5_camera, *where, ray, tr.footprint_z);
     if (++tr.ticks % 20 == 0)
       logger().info("MissionManager: [트래킹] 물체 (%.3f, %.3f, %.3f) · 팔 %.2f %.2f %.2f %.2f · + 에서 %.3f, %.3f rad · 카메라 %.2f m · 마지막 본 화면 (%.0f, %.0f) + (%.0f, %.0f) bias (%.0f, %.0f)", where->x, where->y,
                     where->z, tr.q[0], tr.q[1], tr.q[2], tr.q[3], tr.error[0], tr.error[1], tr.error[2], tr.last_px[0], tr.last_px[1], tr.cross[0], tr.cross[1], tr.bias[0], tr.bias[1]);
   } else {
     const auto& home = pose("cruise");
-    for (std::size_t k = 0; k < 4; ++k) tr.q[k] += std::clamp(home[k] - tr.q[k], -kServoStep, kServoStep);
+    for (std::size_t k = 0; k < 4; ++k) tr.q[k] += std::clamp(home[k] - tr.q[k], -tp.max_joint_speed * 0.05, tp.max_joint_speed * 0.05);
   }
   for (std::size_t k = 0; k < 4; ++k)
     if (std::abs(tr.q[k] - prev[k]) > kJumpStep && (tr.q[k] - prev[k]) * tr.step[k] < 0.0) {

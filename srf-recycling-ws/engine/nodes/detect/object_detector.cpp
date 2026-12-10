@@ -320,11 +320,16 @@ bool ObjectDetector::look(std::string& error) {
   }
   frame.model = options_.camera;
   // 영상 시각의 TF (없으면 가장 최근) — 영상은 ~0.5 s 전이라 최신 TF 로 팔 · 그리퍼를 투영하면 팔이 움직일 때 튀었다 (노란 + 가 화면 밖까지)
+  //   영상이 TF 보다 몇 ms 앞서면 그 시각 TF 가 올 때까지 (모두 합쳐 0.1 s 까지) 기다리고, 그래도 없으면 가장 최근 자세
+  const auto tf_wait_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
   const auto tf_at = [&](const std::string& parent, const std::string& child) {
-    try {
-      return tf_buffer_.lookup_transform(parent, child, frame.color.header.stamp).transform;
-    } catch (const std::exception&) {  // 영상이 TF 보다 몇 ms 앞서면 가장 최근 자세
-      return tf_buffer_.lookup_transform(parent, child).transform;
+    for (;;) {
+      try {
+        return tf_buffer_.lookup_transform(parent, child, frame.color.header.stamp).transform;
+      } catch (const std::exception&) {
+        if (std::chrono::steady_clock::now() >= tf_wait_until) return tf_buffer_.lookup_transform(parent, child).transform;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
     }
   };
   bool has_tf = true;
@@ -332,14 +337,37 @@ bool ObjectDetector::look(std::string& error) {
     const auto at = [&](const std::string& child) { return tf_at("base_link", child); };
     frame.base_from_camera = at(options_.camera_frame);
     frame.base_from_depth = at(options_.depth_frame);
-    frame.gripper_z = at("end_effector_link").translation.z;
+    frame.tcp = at("end_effector_link").translation;
+    frame.gripper_z = frame.tcp->z;
   } catch (const std::exception&) {
     has_tf = false;  // TF 가 없으면 3D 없이 상자만 낸다
   }
   // depth_every 장마다 raw depth + 스펙을 싣는다 (WiFi 로 ~0.15 MB 더 — 시뮬 640x360 PNG) — color←depth 를 TF 로 알아야 한다
   std::optional<detector::DetectDepth> depth;
   if (has_tf && options_.depth_every > 0 && depth_count_.fetch_add(1) % options_.depth_every == 0) depth = detector::detect_depth(frame);
-  const auto request = detector::detect_request(frame.color, std::nullopt, 0.0, 0.0, depth ? &*depth : nullptr);
+  // 찍은 때 TF 묶음 → 요청 meta (서버가 그대로 돌려준다). 답이 오면 frame 에 든 이 값으로 마커를 찍는다
+  if (has_tf) {
+    try {
+      frame.map_from_base = tf_at("map", "base_link");
+    } catch (const std::exception&) {  // 지도 TF 가 아직 없다 (SLAM 시작 직후)
+    }
+  }
+  srf::Json meta = srf::Json::object();
+  meta["stamp"] = frame.color.header.stamp;
+  if (has_tf) {
+    const auto pose = [](const srf::msgs::Transform& t) {
+      srf::Json j = srf::Json::array();
+      for (const double v : {t.translation.x, t.translation.y, t.translation.z, t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w}) j.push(v);
+      return j;
+    };
+    srf::Json tf = srf::Json::object();  // [x, y, z, qx, qy, qz, qw]
+    tf["base_link<-" + options_.camera_frame] = pose(frame.base_from_camera);
+    if (frame.base_from_depth) tf["base_link<-" + options_.depth_frame] = pose(*frame.base_from_depth);
+    if (frame.map_from_base) tf["map<-base_link"] = pose(*frame.map_from_base);
+    if (frame.tcp) tf["base_link<-end_effector_link"] = pose(srf::msgs::Transform{*frame.tcp, {0.0, 0.0, 0.0, 1.0}});
+    meta["tf"] = tf;
+  }
+  const auto request = detector::detect_request(frame.color, std::nullopt, 0.0, 0.0, depth ? &*depth : nullptr, &meta);
   const auto sent = std::chrono::steady_clock::now();
   const double sent_at_ms = std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
   const std::string url = detect_url();
@@ -526,7 +554,7 @@ bool ObjectDetector::look(std::string& error) {
   }
   if (has_tf) {
     try {  // 그리퍼 끝이 화면에 비친 자리 (카메라는 그리퍼 옆에 있다)
-      const auto tcp = tf_at("base_link", "end_effector_link").translation;
+      const auto tcp = *frame.tcp;  // 찍은 때 TF 묶음
       if (const auto at = detector::project(frame, tcp)) out["gripper"] = numbers({(*at)[0], (*at)[1]}, 0);
     } catch (const std::exception&) {
     }
@@ -559,21 +587,9 @@ bool ObjectDetector::look(std::string& error) {
 ObjectDetector::MarkUpdate ObjectDetector::update_marks(const detector::Frame& frame, std::vector<Sighting> sightings,
                                                         const std::vector<detector::Polygon>& ignore, std::vector<srf::Json>& objects) {
   MarkUpdate result;
-  srf::msgs::Transform map_from_base;
-  try {
-    try {
-      map_from_base = tf_buffer_.lookup_transform("map", "base_link", frame.color.header.stamp).transform;
-    } catch (const std::exception&) {
-      map_from_base = tf_buffer_.lookup_transform("map", "base_link").transform;
-    }
-  } catch (const std::exception&) {
-    return result;  // 지도 TF 가 아직 없다 (SLAM 시작 직후)
-  }
-  srf::msgs::Vector3 tcp{0.0, 0.0, 10.0};
-  try {
-    tcp = tf_buffer_.lookup_transform("base_link", "end_effector_link", frame.color.header.stamp).transform.translation;
-  } catch (const std::exception&) {
-  }
+  if (!frame.map_from_base) return result;  // 지도 TF 가 아직 없다 (SLAM 시작 직후)
+  const srf::msgs::Transform map_from_base = *frame.map_from_base;  // 찍은 때 TF 묶음 (보낼 때 찍어 둔 것)
+  const srf::msgs::Vector3 tcp = frame.tcp.value_or(srf::msgs::Vector3{0.0, 0.0, 10.0});
   const double base_yaw = srf::tfmath::yaw_of(map_from_base.rotation);
   std::vector<srf::msgs::MapZone> bins, cells;
   std::optional<srf::msgs::OccupancyGrid> map;

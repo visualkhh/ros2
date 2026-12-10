@@ -149,7 +149,7 @@ std::optional<DetectDepth> detect_depth(const Frame& frame) {
 }
 
 DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<srf::msgs::Transform>& odom_from_base, double hfov_deg, double tag_size,
-                             const DetectDepth* depth) {
+                             const DetectDepth* depth, const srf::Json* meta) {
   srf::Json info = srf::Json::object();
   info["encoding"] = image.encoding;
   info["width"] = static_cast<std::int64_t>(image.width);
@@ -170,6 +170,7 @@ DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<
     meta["qw"] = odom_from_base->rotation.w;
     info["meta"] = meta;
   }
+  if (meta) info["meta"] = *meta;  // 서버는 그대로 돌려준다 (찍은 때 TF 묶음 — object_detector)
   std::string png;
   if (depth != nullptr) {
     png = encode_png16(depth->depth);

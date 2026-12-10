@@ -64,7 +64,7 @@ struct DetectRequest {
 // depth 를 주면 부분 "depth" (raw depth 16 비트 PNG) + info color_camera · depth_camera · color_from_depth · camera_pose — 서버가 정렬해 물체마다 depth3d
 struct DetectDepth;
 DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<srf::msgs::Transform>& odom_from_base = std::nullopt,
-                             double hfov_deg = 0.0, double tag_size = 0.0, const DetectDepth* depth = nullptr);
+                             double hfov_deg = 0.0, double tag_size = 0.0, const DetectDepth* depth = nullptr, const srf::Json* meta = nullptr);
 // /detect 답 → Seen. 형식이 틀리면 nullopt + error
 std::optional<Seen> parse_detect_reply(const std::string& body, std::string& error);
 
@@ -122,6 +122,9 @@ struct Frame {
   // depth 센서 (왼쪽 IR) 자세: RGB 와 15 mm 떨어져 있다. 없으면 base_from_camera (같은 자리로 본다)
   std::optional<srf::msgs::Transform> base_from_depth;
   double gripper_z = 1e9;  // 그 영상 시각의 그리퍼 끝 높이 (base_link) — 깊이 덩어리에서 이보다 높은 점(그리퍼 자신)은 뺀다
+  // 찍은 때 TF 묶음 (보낼 때 찍어 두고 검출 요청 meta 로도 보낸다, 사용자 2026-12-10) — 답이 늦게 와도 마커 · 노란 + 는 이것으로
+  std::optional<srf::msgs::Transform> map_from_base;
+  std::optional<srf::msgs::Vector3> tcp;  // base_link ← end_effector_link
 };
 
 // frame 의 depth + 화각으로 만든 내부값 (px) + TF (base_from_depth 가 없으면 color 와 같은 자리) → 검출 요청에 실을 depth. depth 가 16UC1 이 아니면 nullopt

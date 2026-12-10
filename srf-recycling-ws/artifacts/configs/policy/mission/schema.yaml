@@ -104,6 +104,9 @@ properties:
       pitch_deg: {type: number, default: 60.0, minimum: -30, maximum: 90, description: "내려다보는 각 (0 수평 · 90 바로 아래) — 닿는 것 중 이에 가까운 것"}
       speed: {type: number, default: 0.5, minimum: 0.05, maximum: 1, description: "팔 속도 (MoveIt 비율)"}
       servo: {type: boolean, default: true, description: "MoveIt 으로 서고 가기 대신 arm_servo 로 쉬지 않고 따라간다"}
+      servo_gain: {type: number, default: 0.3, minimum: 0.01, maximum: 1, description: "화면 서보: 틱 (50 ms) 마다 남은 오차의 이만큼 — 작을수록 부드럽다"}
+      max_joint_speed: {type: number, default: 0.3, minimum: 0.05, maximum: 1, description: "화면 서보: 관절 최고 속도 (rad/s)"}
+      smooth: {type: number, default: 0.25, minimum: 0.01, maximum: 1, description: "화면 서보: 새로 본 물체 자리를 이만큼만 섞는다 (1 = 바로 그 자리) — 작을수록 깊이가 튀어도 덜 흔들린다"}
       window_s: {type: number, default: 0.6, minimum: 0.05, maximum: 10, description: "servo: 트랙이 없는 물체만 — 최근 이만큼 본 3D 가운데값으로 겨눈다 (트랙이 있으면 트랙 자리 · 상태로)"}
   head:
     type: object
