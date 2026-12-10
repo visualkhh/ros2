@@ -25,7 +25,7 @@ const std::vector<Skill>& skill_table() {
       {"goto", "이동", {"팔", "바퀴", "그리퍼"}, false},  // drive() 가 길 막은 것을 팔로 치운다 — 그래서 팔 · 그리퍼도
       {"look_around", "둘러보기", {"팔", "바퀴", "그리퍼", "카메라"}, false},
       {"action", "행동", {"팔", "그리퍼"}, false},  // 팔 행동 (manipulator.json actions) — 바퀴 안 씀
-      {"detect", "감지", {"카메라"}, true},
+      {"detect", "감지 (오브젝트 마커 업데이트)", {"카메라"}, true},  // 마커는 휘발성 (지도 파일에 안 쌓임, 엔진 다시 켜면 없음)
       {"remember", "기억", {}, false},
   };
   return table;
