@@ -15,7 +15,7 @@ constexpr float ARM_DIR[ARM_GRIPPER] = {1, 1, 1, 1};
 // Extended Position 모드로 쓰고 펌웨어가 바퀴 수를 정리한다: 읽기는 한 바퀴 안 (±180°), 목표는 지금 바퀴에 붙여 보낸다
 // → 바로 뒤 (±180°) 를 지나는 일이 없다. documents/manipulator/joint1-rear-zero.md
 constexpr bool ARM_WRAP[ARM_GRIPPER] = {true, false, false, false};
-constexpr float ARM_WRAP_LIMIT_RAD = 2.8274f;       // ±162° — Extended 모드는 모터의 Min/Max Position Limit 이 안 걸린다
+constexpr float ARM_WRAP_LIMIT_RAD = 3.14159265f;   // ±180° (한계를 푼다, 사용자 2026-12-10 — 옛 ±162°) — Extended 모드는 모터의 Min/Max Position Limit 이 안 걸린다
 
 // 그리퍼 — 프로토콜 값은 손가락 하나 [m] (0 = 닫힘, + = 열림). 링크 구조라 서보각과 비선형 → 실측표 구간별 직선 (Lv2 2026-10-24 실측)
 constexpr size_t GRIPPER_TABLE = 5;
