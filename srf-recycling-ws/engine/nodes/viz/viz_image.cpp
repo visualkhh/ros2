@@ -45,7 +45,7 @@ void VizImage::on_image(const srf::msgs::Image& message, int index) {
     out.data = encode_jpeg_rgb(message.data.data(), static_cast<int>(message.width), static_cast<int>(message.height),
                                static_cast<int>(message.step != 0 ? message.step : message.width * 3), quality);
   } else if (index == 1 && message.encoding == "16UC1") {
-    constexpr int kFactor = 1;  // 원래 해상도 640x360 (사용자 2026-12-10: 해상도 맞추기)
+    constexpr int kFactor = 2;  // 640x360 → 320x180: viz 표시에는 넉넉하고 Pi 인코딩이 1/4
     out.width = message.width / kFactor;
     out.height = message.height / kFactor;
     out.data = encode_depth_jpeg(message.data.data(), static_cast<int>(message.width), static_cast<int>(message.height),
