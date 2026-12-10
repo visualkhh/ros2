@@ -39,6 +39,7 @@ class OpenCrDevice : public srf::hardware::Hardware {
   virtual void write(const srf::msgs::Twist& command) = 0;
   virtual void write_arm(const std::array<double, 5>& position) = 0;
   virtual void set_arm_torque(bool enabled) = 0;
+  virtual void set_arm_torque_joints(const std::array<int, 5>& on) { (void)on; }  // 관절별 (joint1~4 · 그리퍼: 1 켬 · 0 끔 · -1 그대로) — 시뮬은 무시
   virtual void buzzer(int frequency_hz, int duration_ms) = 0;
   virtual void reboot_arm(const std::array<bool, 5>& joints) = 0;
   virtual void tick() = 0;

@@ -160,6 +160,20 @@ void OpenCrSerial::set_arm_torque(bool enabled) {
   (void)write_command(enabled ? "AT,1" : "AT,0");
 }
 
+void OpenCrSerial::set_arm_torque_joints(const std::array<int, 5>& on) {
+  std::string line = "AT";
+  {
+    // 바꾼 관절은 유지 목표를 버린다 — 손으로 옮긴 뒤 다시 켰을 때 옛 목표로 튀지 않게 (펌웨어는 켤 때 지금 자세를 목표로)
+    std::lock_guard<std::mutex> lock(arm_command_mutex_);
+    for (std::size_t i = 0; i < on.size(); ++i) {
+      line += on[i] < 0 ? "," : on[i] ? ",1" : ",0";
+      if (on[i] >= 0) last_arm_target_[i] = std::numeric_limits<double>::quiet_NaN();
+    }
+    has_arm_target_ = std::any_of(last_arm_target_.begin(), last_arm_target_.end(), [](double v) { return std::isfinite(v); });
+  }
+  (void)write_command(line);
+}
+
 void OpenCrSerial::reboot_arm(const std::array<bool, 5>& joints) {
   {
     std::lock_guard<std::mutex> lock(arm_command_mutex_);

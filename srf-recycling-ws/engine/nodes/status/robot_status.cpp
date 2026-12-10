@@ -42,6 +42,19 @@ RobotStatus::RobotStatus(srf::Context& context, OpenCrDevice& opencr, LdsDevice*
         opencr_.set_arm_torque(request.data);
         return srf::msgs::SetBoolResponse{true, request.data ? "torque on" : "torque off"};
       });
+  // 관절별 토크 (사용자 2026-12-10: 토크 먹힌 관절만 따로) — "1,0,,1," = joint1~4 · 그리퍼 (1 켬 · 0 끔 · 빈칸 그대로)
+  create_service<srf::msgs::String, srf::msgs::TriggerResponse>(
+      "arm/set_torque_joints", [this](const srf::msgs::String& request) {
+        std::array<int, 5> on{-1, -1, -1, -1, -1};
+        std::stringstream stream(request.data);
+        std::string field;
+        for (std::size_t i = 0; i < on.size() && std::getline(stream, field, ','); ++i) {
+          if (field == "1" || field == "0") on[i] = field == "1";
+          else if (!field.empty()) return srf::msgs::TriggerResponse{false, "칸마다 1 · 0 · 빈칸 (joint1~4, 그리퍼): " + request.data};
+        }
+        opencr_.set_arm_torque_joints(on);
+        return srf::msgs::TriggerResponse{true, "torque " + request.data};
+      });
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
       "arm/stop", [this](const srf::msgs::TriggerRequest&) {
         const ArmStatus arm = opencr_.arm_status();

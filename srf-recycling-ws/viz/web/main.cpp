@@ -132,6 +132,16 @@ void register_arm_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
             return result;
           });
 
+  rpc.add("arm/set_torque_joints",  // {mask: "1,0,,1,"} — joint1~4 · 그리퍼 (1 켬 · 0 끔 · 빈칸 그대로)
+          [&context](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
+            const auto response = context.services().call<srf::msgs::String, srf::msgs::TriggerResponse>(
+                "arm/set_torque_joints", srf::msgs::String{params["mask"].as_string()});
+            srf::Json result = srf::Json::object();
+            result["success"] = response.success;
+            result["message"] = response.message;
+            return result;
+          });
+
   rpc.add("arm/stop",
           [&context](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
             const auto response = context.services().call<srf::msgs::TriggerRequest,

@@ -11,11 +11,34 @@ export function init(host) {
   status.classList.add('nowrap');
 
   const actions = buttonRow(body);
-  let torqueOn = true;
-  const torqueButton = button(actions, 'Torque ON', () => {
-    torqueOn = !torqueOn;
-    host.setArmTorque(torqueOn);
+  let torqueOn = true;  // 하나라도 켜져 있다
+  // 관절별 토크 (사용자 2026-12-10: 토크 먹힌 관절만 따로) — joint1~4 · 그리퍼. 줄마다 [T] 버튼
+  const jointTorque = [true, true, true, true, true];
+  const torqueToggles = [];
+  function renderJointTorque() {
+    torqueToggles.forEach((b, i) => {
+      b.textContent = jointTorque[i] ? 'T' : 'off';
+      b.className = jointTorque[i] ? '' : 'danger';
+      b.title = `${NAMES[i]} 토크 ${jointTorque[i] ? '켜짐' : '꺼짐 — 손으로 움직일 수 있다'} (누르면 바꾼다)`;
+    });
+  }
+  function setAllTorque(on) {
+    torqueOn = on;
+    jointTorque.fill(on);
+    host.setArmTorque(on);
     renderTorque();
+    renderJointTorque();
+  }
+  function setJointTorque(index, on) {
+    jointTorque[index] = on;
+    host.rpc('arm/set_torque_joints', { mask: jointTorque.map((_, k) => (k === index ? (on ? '1' : '0') : '')).join(',') })
+      .catch((error) => setLevel(status, `관절 토크: ${error.message}`, 'bad'));
+    torqueOn = jointTorque.some(Boolean);
+    renderTorque();
+    renderJointTorque();
+  }
+  const torqueButton = button(actions, 'Torque ON', () => {
+    setAllTorque(!torqueOn);
     if (!torqueOn) moving = false;
   }, 'primary');
   function renderTorque() {
@@ -27,9 +50,7 @@ export function init(host) {
   // 컨트롤러는 바꿔 끼우지 않는다: 손 조작은 arm_joint_command_teleop (joint_state_mux 우선순위 100) 으로 보내 MoveIt (10) 을 잠깐 이긴다
   const setManualMode = async () => true;
   const preset = async (mode) => {
-    torqueOn = true;
-    host.setArmTorque(true);
-    renderTorque();
+    setAllTorque(true);
     if (!(await setManualMode(false))) return;
     try {
       const response = await host.rpc('moveit/send_goal', {
@@ -84,9 +105,7 @@ export function init(host) {
     resetButton.disabled = true;
     setTimeout(() => {
       resetButton.disabled = false;
-      torqueOn = true;
-      host.setArmTorque(true);
-      renderTorque();
+      setAllTorque(true);
     }, 2000);
   });
 
@@ -126,7 +145,12 @@ export function init(host) {
     const value = document.createElement('div');
     value.className = 'value';
     value.textContent = '0.0°';
-    wrapper.append(label, range, value);
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.style.cssText = 'flex:none;min-width:34px;padding:2px 4px;font-size:11px';
+    toggle.addEventListener('click', () => setJointTorque(index, !jointTorque[index]));
+    torqueToggles[index] = toggle;
+    wrapper.append(label, range, value, toggle);
     body.append(wrapper);
     sliders.push(range);
     labels.push(value);
@@ -134,11 +158,7 @@ export function init(host) {
       const degrees = Number(range.value);
       value.textContent = `${degrees.toFixed(1)}°`;
       if (updating) return;
-      if (!torqueOn) {
-        torqueOn = true;
-        host.setArmTorque(true);
-        renderTorque();
-      }
+      if (!jointTorque[index]) setJointTorque(index, true);  // 이 관절만 켠다
       setManualMode(true);
       target[index] = degrees * RAD;
       if (servo) servoUntil = Date.now() + 8000;
@@ -158,17 +178,19 @@ export function init(host) {
   const gripperValue = document.createElement('div');
   gripperValue.className = 'value';
   gripperValue.textContent = '0.0 mm';
-  gripperWrapper.append(gripperLabel, gripper, gripperValue);
+  const gripperToggle = document.createElement('button');
+  gripperToggle.type = 'button';
+  gripperToggle.style.cssText = 'flex:none;min-width:34px;padding:2px 4px;font-size:11px';
+  gripperToggle.addEventListener('click', () => setJointTorque(4, !jointTorque[4]));
+  torqueToggles[4] = gripperToggle;
+  gripperWrapper.append(gripperLabel, gripper, gripperValue, gripperToggle);
+  renderJointTorque();
   body.append(gripperWrapper);
   gripper.addEventListener('input', () => {
     const mm = Number(gripper.value);
     gripperValue.textContent = `${mm.toFixed(1)} mm`;
     if (updating) return;
-    if (!torqueOn) {
-      torqueOn = true;
-      host.setArmTorque(true);
-      renderTorque();
-    }
+    if (!jointTorque[4]) setJointTorque(4, true);
     setManualMode(true);
     target[4] = mm / 1000;
     moving = true;

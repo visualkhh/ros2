@@ -41,6 +41,7 @@ class OpenCrSerial final : public OpenCrDevice {
   void write(const srf::msgs::Twist& command) override;
   void write_arm(const std::array<double, 5>& position) override;  // NaN = 그 관절 유지
   void set_arm_torque(bool enabled) override;
+  void set_arm_torque_joints(const std::array<int, 5>& on) override;
   void buzzer(int frequency_hz, int duration_ms) override;  // B,<Hz>,<ms>
   // AR: 고른 DYNAMIXEL을 reboot해 Hardware Error를 지운다. true=joint1..4/gripper.
   void reboot_arm(const std::array<bool, 5>& joints) override;
