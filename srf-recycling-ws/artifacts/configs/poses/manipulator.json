@@ -4,12 +4,14 @@
     "cruise": {"title": "주행 자세", "joints": [-0.0522, -2.0693, 1.5278, 0.6381]},
     "home": {"title": "home", "joints": [0.5, -1.75, 1.35, 0.8]},
     "push_middle_start": {"title": "middle 밀기 시작", "joints": [-0.0031, 0.8713, -0.3958, -0.5292], "grip": "close"},
-    "push_middle_end": {"title": "middle 밀기 끝", "joints": [-1.5815, 0.8713, -0.3958, -0.5262], "grip": "close"}
+    "push_middle_end": {"title": "middle 밀기 끝", "joints": [-1.5815, 0.8713, -0.3958, -0.5262], "grip": "close"},
+    "push_low_start": {"title": "low 밀기 시작", "joints": [0.3482, 1.2625, -1.3054, 1.5355], "grip": "close"},
+    "push_low_end": {"title": "low 밀기 끝", "joints": [-1.5708, 1.2625, -1.3054, 1.5355], "grip": "close"}
   },
   "actions": {
     "push_middle_left": {"title": "middle ← 밀기", "steps": [{"pose": "cruise", "joint1_deg": -20}, {"pose": "push_middle_start", "joint1_deg": -20}, {"pose": "push_middle_end", "joint1_deg": 90.6, "speed": "sweep"}, {"pose": "cruise", "joint1_deg": 90.6}, {"pose": "cruise"}]},
     "push_middle_right": {"title": "middle 밀기 →", "steps": [{"pose": "cruise", "joint1_deg": 20}, {"pose": "push_middle_start", "joint1_deg": 20}, {"pose": "push_middle_end", "joint1_deg": -90.6, "speed": "sweep"}, {"pose": "cruise", "joint1_deg": -90.6}, {"pose": "cruise"}]},
-    "push_low_left": {"title": "low ← 밀기", "steps": [{"pose": "cruise", "joint1_deg": -40}, {"pose": "push_low", "joint1_deg": -40}, {"pose": "push_low", "joint1_deg": 40, "speed": "sweep"}, {"pose": "cruise", "joint1_deg": 40}, {"pose": "cruise"}]},
-    "push_low_right": {"title": "low 밀기 →", "steps": [{"pose": "cruise", "joint1_deg": 40}, {"pose": "push_low", "joint1_deg": 40}, {"pose": "push_low", "joint1_deg": -40, "speed": "sweep"}, {"pose": "cruise", "joint1_deg": -40}, {"pose": "cruise"}]}
+    "push_low_left": {"title": "low ← 밀기", "steps": [{"pose": "cruise", "joint1_deg": -20}, {"pose": "push_low_start", "joint1_deg": -20}, {"pose": "push_low_end", "joint1_deg": 90, "speed": "sweep"}, {"pose": "cruise", "joint1_deg": 90}, {"pose": "cruise"}]},
+    "push_low_right": {"title": "low 밀기 →", "steps": [{"pose": "cruise", "joint1_deg": 20}, {"pose": "push_low_start", "joint1_deg": 20}, {"pose": "push_low_end", "joint1_deg": -90, "speed": "sweep"}, {"pose": "cruise", "joint1_deg": -90}, {"pose": "cruise"}]}
   }
 }
