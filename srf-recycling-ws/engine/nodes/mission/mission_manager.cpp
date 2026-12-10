@@ -2277,8 +2277,8 @@ bool MissionManager::vla_pick(Handle& handle, int generation, const Target& t, s
 
 bool MissionManager::arm(Handle& handle, int generation, srf::msgs::moveit::MoveGroupGoal goal, std::string& error) {
   // 관절 목표는 한계 안으로 (재 둔 관절 값이 한계를 조금 넘으면 MoveIt 이 거부했다 — 집기 닫기)
-  static constexpr std::array<double, 4> lower{-2.827433388230814, -1.790707812546182, -0.9424777960769379, -1.790707812546182};
-  static constexpr std::array<double, 4> upper{2.827433388230814, 1.5707963267948966, 1.382300767579509, 2.0420352248333655};
+  static constexpr std::array<double, 4> lower{-3.141592653589793, -3.141592653589793, -3.141592653589793, -3.141592653589793};  // ±180° — engine.cpp 와 같다
+  static constexpr std::array<double, 4> upper{3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793};
   for (std::size_t i = 0; i < goal.joint_goal.size() && i < 4; ++i) goal.joint_goal[i] = std::clamp(goal.joint_goal[i], lower[i] + 1e-4, upper[i] - 1e-4);
   if (head_held_) {  // 주행 중 미션이 쥔 고개를 mux 가 MoveIt 에 넘기게 (timeout 0.5) — 아니면 궤적 첫 0.5 s 가 묻히고 튄다
     sim_sleep(pol_.lockon.release_wait_s);

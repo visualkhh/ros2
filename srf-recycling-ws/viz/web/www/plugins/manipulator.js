@@ -3,7 +3,7 @@ import { button, buttonRow, row, setLevel, select } from './util.js';
 const DEG = 180 / Math.PI;
 const RAD = Math.PI / 180;
 const NAMES = ['joint1', 'joint2', 'joint3', 'joint4', 'gripper_left_joint'];
-const RANGES = [[-162, 162], [-102.6, 90], [-54, 79.2], [-102.6, 117]];
+const RANGES = [[-180, 180], [-180, 180], [-180, 180], [-180, 180]];  // engine.cpp 관절 한계와 같다 (사용자 2026-12-10 다 풀었다)
 
 export function init(host) {
   const body = host.addPanel('Manipulator');

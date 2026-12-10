@@ -23,8 +23,8 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 // 관절 한계 (mission_manager arm() 과 같다) — 서버 값이 조금 넘어도 그 안으로
-constexpr std::array<double, 4> kLower{-2.827433388230814, -1.790707812546182, -0.9424777960769379, -1.790707812546182};
-constexpr std::array<double, 4> kUpper{2.827433388230814, 1.5707963267948966, 1.382300767579509, 2.0420352248333655};
+constexpr std::array<double, 4> kLower{-3.141592653589793, -3.141592653589793, -3.141592653589793, -3.141592653589793};  // ±180° — engine.cpp 와 같다
+constexpr std::array<double, 4> kUpper{3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793};
 constexpr double kGripMin = -0.010, kGripMax = 0.019;
 constexpr double kMaxV = 0.15, kMaxW = 1.0;  // 학습 데이터 (조교 0.08 m/s · 0.5 rad/s) 의 두 배 안
 

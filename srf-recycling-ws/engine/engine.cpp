@@ -191,8 +191,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     controller_params.erase("arm_command_controller.auto_activate");
   }
   // 팔 관절 한계 (MoveIt 과 arm_servo 가 같이 쓴다)
-  const std::vector<double> arm_lower_limits{-2.827433388230814, -1.790707812546182, -0.9424777960769379, -1.790707812546182};
-  const std::vector<double> arm_upper_limits{2.827433388230814, 1.5707963267948966, 1.382300767579509, 2.0420352248333655};
+  const std::vector<double> arm_lower_limits{-3.141592653589793, -3.141592653589793, -3.141592653589793, -3.141592653589793};  // 네 관절 모두 ±180° — 한계를 푼다 (ROBOTIS ±0.57π 등 → 사용자 2026-12-10 "다 풀어봐"). joint1 은 펌웨어 ARM_WRAP_LIMIT_RAD (±162°) 가 따로 자른다
+  const std::vector<double> arm_upper_limits{3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793};
   if (options_.enable_arm) {
     joint_mux_ = std::make_unique<srf::nodes::JointStateMux>(context_, "joint_state_mux");  // 기본: moveit 10 · servo 40 · mission 50 · teleop 100 → arm_joint_command
     arm_servo_ = std::make_unique<srf::nodes::ArmServo>(
