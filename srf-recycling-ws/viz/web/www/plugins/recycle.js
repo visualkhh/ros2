@@ -1,4 +1,5 @@
 import { button, buttonRow, row, select, setLevel } from './util.js';
+import { ago, detectRows, pretty, showServer, stats, textArea } from './object_detector.js';
 
 // 분리수거 탭: mission_manager 노드 (engine/nodes/mission/mission_manager.hpp, documents/strategy-2v.md)
 //   명령 셋: 분리수거 · 중지 · 중지하고 처음 위치로 (+ 검출 보기, object_detector). 브라우저는 srf action 을 직접 못 부르므로 viz-web RPC (recycle/start|stop) 를 거친다.
@@ -56,42 +57,8 @@ export function init(host) {
   const reply = row(body, '응답');
   const stateRow = row(body, '상태');
   const detailRow = row(body, '설명');
-  const detectRow = row(body, '검출');
-  const serverRow = row(body, 'Detect 서버');
-  const detectModel = select(row(body, 'Detect 모델'));
-  const detectReqRow = row(body, 'Detect 요청');
-  const detectStatsRow = row(body, 'Detect 통계');
-  // 마지막 응답 원문 — 늘 갱신하는 텍스트 상자 (끌어서 늘려 본다). JSON 이면 들여 쓴다
-  const area = (label) => {
-    const t = document.createElement('textarea');
-    t.readOnly = true;
-    t.rows = 3;
-    t.spellcheck = false;
-    Object.assign(t.style, { width: '100%', resize: 'vertical', fontFamily: 'monospace', fontSize: '11px', whiteSpace: 'pre', boxSizing: 'border-box' });
-    row(body, label).replaceChildren(t);
-    return t;
-  };
-  const pretty = (text) => { try { return JSON.stringify(JSON.parse(text), null, 1); } catch { return text || ''; } };
-  const detectBody = area('Detect 응답');
-  const stats = (s) => (s ? `요청 ${s.requests} · 응답 ${s.responses} · 평균 ${Math.round(s.mean_ms)} ms` : '-');
-  // 마지막 요청 시각 (로봇 벽시계 epoch ms) · 응답 (왕복 ms)
-  const ago = (at, ms) => (at > 0 ? `${new Date(at).toLocaleTimeString('ko-KR', { hour12: false })} · 응답 ${Math.round(ms)} ms` : '-');
-
-  // 검출기 서버 상태 · 모델 목록은 object_detector 노드가 3 s 마다 /health 로 잰 것 (object_detector/status "server"). 브라우저는 서버에 직접 붙지 않는다
-  const showServer = (row, h, model) => {
-    if (!h || typeof h !== 'object') return setLevel(row, '-');
-    const host = String(h.url || '').replace(/^https?:\/\//, '');
-    const at = h.at > 0 ? ` · ${new Date(h.at).toLocaleTimeString('ko-KR', { hour12: false })} ${Math.round(h.ms)} ms` : '';
-    setLevel(row, h.ok ? `연결됨 · ${model === undefined ? (h.name || h.model || '-') : (model || '모델 안 고름')} @ ${host}${at}` : `끊김 · ${host} (${h.error || '?'})${at}`, h.ok ? 'ok' : 'bad');
-  };
-  detectModel.addEventListener('change', async () => {
-    try {
-      const r = await host.rpc('object_detector/model', { name: detectModel.value });  // 노드가 그 뒤로 POST <서버>/detect/<모델>
-      host.toast?.(r.ok ? `Detect 모델 → ${r.name}` : `Detect 모델 실패: ${r.error || '?'}`);
-    } catch (error) {
-      host.toast?.(`Detect 모델 실패: ${error.message}`);
-    }
-  });
+  detectRows(host, body);  // 검출 · Detect 서버 · 모델 · 요청 · 통계 · 응답 (Object Detector 패널과 같은 것)
+  const area = (label) => textArea(body, label);
 
   // VLA (engine/nodes/vla/vla_pilot · 서버 tools/vla_server.py): 고른 정책이 VLA 를 쓰나 · 서버 /health (브라우저가 직접, CORS *) · 집는 중 · 마지막 결과
   const vlaRow = row(body, 'VLA');
@@ -189,18 +156,5 @@ export function init(host) {
     let s;
     try { s = JSON.parse(message.data); } catch { return; }
     watchButton.textContent = s.watching ? '검출 보기 끄기' : '검출 보기 켜기';
-    showServer(serverRow, s.server, s.model || '');
-    // 모델은 로봇 (노드) 이 고른다 — 서버에 기본 모델이 없다. 안 골랐으면 맨 위 "고르세요"
-    const names = ['', ...(Array.isArray(s.server?.models) ? s.server.models : [])];
-    const model = s.model || '';
-    if (names.length > 1 && document.activeElement !== detectModel && (detectModel.options.length !== names.length || detectModel.value !== model)) {
-      detectModel.replaceChildren(...names.map((name) => new Option(name || '— 모델을 고르세요 —', name)));
-      detectModel.value = model;
-    }
-    if (s.stats) setLevel(detectStatsRow, `RealSense ${stats(s.stats.realsense)}`);
-    if (s.last) detectBody.value = `// RealSense\n${pretty(s.last.realsense?.body)}`;
-    if (s.last) setLevel(detectReqRow, `RealSense ${ago(s.last.realsense?.at, s.last.realsense?.ms)}`);
-    const rate = s.rate && s.watching ? ` · RealSense ${s.rate.realsense} 장/s (${s.round_ms.realsense} ms)` : '';
-    setLevel(detectRow, s.error ? s.error : s.watching ? `보는 중${rate}` : '꺼짐', s.error ? 'bad' : s.watching ? 'ok' : '');
   });
 }
