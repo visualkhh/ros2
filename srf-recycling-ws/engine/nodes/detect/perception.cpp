@@ -222,6 +222,7 @@ std::optional<Seen> parse_detect_reply(const std::string& body, std::string& err
       d.image_angle_confidence = o["angle_confidence"].as_double(1.0);
     }
     if (o["depth3d"].is_object()) d.depth3d = o["depth3d"];
+    d.raw = o;
     if (d.width() <= 0.0 || d.height() <= 0.0) continue;
     seen.objects.push_back(std::move(d));
   }
@@ -396,7 +397,7 @@ std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::a
   return shape->center;
 }
 
-std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius, double max_height) {
+std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius, double max_height, FindStats* stats) {
   const auto p = pinhole(frame);
   if (!p) return std::nullopt;
   // 1) 깊이에서 bbox 가 가리키는 덩어리 (bbox 는 어느 덩어리인지 고르는 데만)
@@ -422,7 +423,7 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
   dc.cy = p->dh * 0.5;
   dc.width = p->dw;
   dc.height = p->dh;
-  if (const auto found = find_object(mm, dc, frame.base_from_depth.value_or(frame.base_from_camera), box, kFloorZ, radius, nullptr,
+  if (const auto found = find_object(mm, dc, frame.base_from_depth.value_or(frame.base_from_camera), box, kFloorZ, radius, stats,
                                      frame.gripper_z - 0.035, max_height))  // 손가락 끝은 그리퍼 끝(TCP) 보다 3 cm 쯤 아래까지
     return found;
   // 2) bbox 가운데 60 % 의 가까운 면(20 백분위) → 시선 방향으로 반지름만큼 안쪽

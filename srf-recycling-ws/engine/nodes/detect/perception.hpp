@@ -26,6 +26,8 @@ struct Detection {
   double image_angle_confidence = 0.0;
   std::array<double, 2> size{};
   srf::Json depth3d;  // 검출기 서버가 depth 로 잰 3D (요청에 depth 를 실었을 때만, 아니면 null) — seen 에 그대로
+  std::vector<std::array<double, 2>> polygon;  // 윤곽 (yolo-seg) 0~1000 — object_detector 가 raw 의 px 를 영상 크기로 바꿔 채운다
+  srf::Json raw;      // 검출기 서버가 낸 물체 그대로 (polygon · score · 앞으로 늘 필드) — seen 에 다 싣는다 (사용자 2026-12-10: "모든 건 다 들어가야지")
   bool detected = false;  // 마지막 영상에서 검출됨 (아니면 움직인 만큼 예측한 상자)
   [[nodiscard]] double width() const { return bbox[2] - bbox[0]; }
   [[nodiscard]] double height() const { return bbox[3] - bbox[1]; }
@@ -129,7 +131,8 @@ std::optional<DetectDepth> detect_depth(const Frame& frame);
 std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::array<double, 4>& bbox, double radius);
 // 같지만 깊이 덩어리를 잡았으면 긴 축 방향·길쭉함까지 (못 잡으면 중심만, elongation 1)
 // max_height: 덩어리로 보는 바닥 위 높이 한계 (큰 물체는 키운다). radius 0 이면 보이는 면 (앞면) 의 자리
-std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius, double max_height = 0.25);
+// stats: 깊이 창 진단 (덩어리를 못 잡았을 때 창에 바닥이 보였나 — object_detector 가 빈 자리 증거로)
+std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius, double max_height = 0.25, FindStats* stats = nullptr);
 // bbox 안 한 점(0~1000)의 3D: 그 둘레 깊이의 percentile (0~1). 회수통처럼 큰 것의 앞면·윗면에 쓴다.
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile);
 // base_link 의 점 → 컬러 영상 좌표 (0~1000). 카메라 뒤면 nullopt (화면 밖이어도 값은 준다: 0~1000 밖)

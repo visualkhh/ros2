@@ -262,6 +262,19 @@ export function init(host) {
       ctx.lineWidth = object.locked ? line * 3 : line;
       roundRect(ctx, x, y, w, h, Math.min(10, w / 4, h / 4));
       ctx.stroke();
+      if (Array.isArray(object.polygon) && object.polygon.length >= 3) {  // yolo-seg 윤곽 (0~1000): 반투명 채움 + 테두리
+        ctx.save();
+        ctx.beginPath();
+        object.polygon.forEach(([px, py], i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, (px / 1000) * width, (py / 1000) * height));
+        ctx.closePath();
+        ctx.globalAlpha = 0.25;
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = line * 1.5;
+        ctx.stroke();
+        ctx.restore();
+      }
       if (typeof object.angle === 'number') {  // 검출기가 낸 화면 속 긴 축: 상자 가운데를 지나는 선 (누운 물체가 얼마나 돌았나)
         const a = (object.angle * Math.PI) / 180, half = Math.max(w, h) * 0.5;
         const cx = x + w / 2, cy = y + h / 2;

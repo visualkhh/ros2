@@ -26,6 +26,7 @@ class GripperMask {
 };
 
 // 상자 (0~1000) 가 다각형들에 덮인 비율 (0~1, 12 x 12 격자 표본). 다각형은 오목해도 된다
-double covered(const std::array<double, 4>& bbox, const std::vector<Polygon>& polygons);
+// shape (물체 윤곽, yolo-seg) 를 주면 상자 안에서도 윤곽 안 표본만 센다 — 상자만 그리퍼에 걸친 옆 물체를 버리지 않게
+double covered(const std::array<double, 4>& bbox, const std::vector<Polygon>& polygons, const Polygon& shape = {});
 
 }  // namespace srf_recycling_ws::detector

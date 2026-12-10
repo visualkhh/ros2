@@ -104,4 +104,13 @@ SRF_TEST(parse_detect_reply_keeps_depth3d) {
   CHECK(seen.has_value());
   CHECK_EQ(12.0, seen->objects[0].depth3d["points"].as_double());
   CHECK(seen->objects[1].depth3d.is_null());
+  CHECK_EQ(12.0, seen->objects[0].raw["depth3d"]["points"].as_double());  // 서버 물체는 통째로 (raw) 남는다 → seen 에 다 실린다
+}
+
+SRF_TEST(parse_detect_reply_keeps_polygon_and_score) {  // yolo-seg: polygon (px) · score 도 raw 로
+  std::string error;
+  const auto seen = parse_detect_reply(R"({"ok":true,"objects":[{"category":"can","label":"x","bbox":[1,2,30,40],"score":0.9,"polygon":[[10,20],[30,20],[30,40]]}]})", error);
+  CHECK(seen.has_value());
+  CHECK_EQ(0.9, seen->objects[0].raw["score"].as_double());
+  CHECK_EQ(3u, seen->objects[0].raw["polygon"].as_array().size());
 }

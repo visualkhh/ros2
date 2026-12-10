@@ -33,7 +33,8 @@
 //           (서버에 기본 모델이 없다: detect_url 이 /detect/<모델> 로 끝나야 검출된다. status "model" 이 지금 고른 것)
 //           camera/fov (String JSON, 래치): 카메라 화각 (viz 가 부채꼴·사각뿔로 그린다)
 //   지도 마커: 물품 (item_<종류>_<번호>) · 박스 (box_<번호>) 를 map_marker 에 바로 올린다 (휘발성, kind=dynamic, owner=object_detector).
-//           다시 보이면 자리 평균, 보일 자리인데 연달아 3번 안 보이면 지운다 (object_marks.hpp). 회수통 구역 안 · 몸 위 · 그리퍼 둘레는 뺀다
+//           마커 = 트랙: 다시 보이면 자리 평균, 후보 → 확정 → 유지, 보일 자리에서 depth 로 빈 자리이거나 오래 못 보면 지운다 (object_marks.hpp).
+//           seen 의 물체마다 "track": {"id", "state" (tentative|confirmed|coasting), "confidence"} — 마커 속성 track · state · confidence 도. 회수통 구역 안 · 몸 위 · 그리퍼 둘레는 뺀다
 //   lock on: set_lock(category) — 그 종류 중 가장 큰 것에 "locked" (미션이 정한다)
 namespace srf_recycling_ws {
 
@@ -56,6 +57,7 @@ class ObjectDetector final : public srf::Node {
     double tag_size = 0.08;     // 회수통 AprilTag 검은 테두리 한 변 (m) — 검출기가 태그 자세를 푼다
     int depth_every = 0;        // N 장마다 raw depth + 카메라 스펙을 검출 요청에 싣는다 (서버가 정렬해 물체마다 depth3d) — 0 = 안 싣는다
     detector::CameraModel camera;
+    detector::TrackRules track;  // 트랙 (지도 마커) 확정 · 삭제 규칙 (object_marks.hpp)
   };
 
   ObjectDetector(srf::Context& context, Options options);
@@ -65,6 +67,7 @@ class ObjectDetector final : public srf::Node {
   ObjectDetector& operator=(const ObjectDetector&) = delete;
 
   void set_lock(std::optional<std::string> category);
+  srf::Json tracks();  // 지금 트랙 (지도 마커) 전부 — detector::tracks_json
 
  private:
   void set_watch(bool on);
@@ -74,7 +77,12 @@ class ObjectDetector final : public srf::Node {
   bool look(std::string& error);
   void publish_status(std::optional<std::string> error);  // nullopt: 마지막 오류를 그대로 둔다
   using Sighting = detector::Sighting;
-  void update_marks(const detector::Frame& frame, std::vector<Sighting> sightings);
+  // 트랙 (지도 마커) 갱신: objects (seen JSON) 에 "track" {id, state, confidence} 를 붙이고 map_marker 에 보낼 것을 낸다 (보내기는 seen 을 낸 뒤)
+  struct MarkUpdate {
+    srf::msgs::MapMarkers upsert;
+    std::vector<std::string> removed;
+  };
+  MarkUpdate update_marks(const detector::Frame& frame, std::vector<Sighting> sightings, const std::vector<detector::Polygon>& ignore, std::vector<srf::Json>& objects);
   struct Rate {
     int frames = 0;           // 지난 창에서 낸 장 수
     double round_ms = 0.0;    // 검출기 왕복 합 (ms)
@@ -133,7 +141,6 @@ class ObjectDetector final : public srf::Node {
   std::mutex marks_mutex_;
   std::vector<detector::Mark> marks_;  // map_marker 에 올린 것과 같다 (검출 스레드들이 함께 고친다)
   int next_mark_id_ = 0;
-  double miss_counted_at_ = -1e9;  // 놓침을 마지막으로 센 영상 시각 — 놓침은 0.7 s 에 한 번만 센다 (영상 두 장이 아니라 두 번 봐서)  // set_watch 를 viz·mission 이 함께 부를 수 있다
 };
 
 }  // namespace srf_recycling_ws

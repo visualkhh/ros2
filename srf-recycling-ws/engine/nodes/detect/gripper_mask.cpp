@@ -32,7 +32,7 @@ const std::vector<Polygon>& GripperMask::at(double grip) const {
   return std::min_element(masks_.begin(), masks_.end(), [&](const auto& a, const auto& b) { return std::abs(a.first - grip) < std::abs(b.first - grip); })->second;
 }
 
-double covered(const std::array<double, 4>& bbox, const std::vector<Polygon>& polygons) {
+double covered(const std::array<double, 4>& bbox, const std::vector<Polygon>& polygons, const Polygon& shape) {
   if (polygons.empty()) return 0.0;
   const auto inside = [](const Polygon& poly, double x, double y) {  // 반직선 교차 수 (오목 다각형도)
     bool in = false;
@@ -44,13 +44,16 @@ double covered(const std::array<double, 4>& bbox, const std::vector<Polygon>& po
     return in;
   };
   constexpr int kGrid = 12;
-  int hit = 0;
+  int hit = 0, total = 0;
   for (int i = 0; i < kGrid; ++i)
     for (int j = 0; j < kGrid; ++j) {
       const double x = bbox[0] + (i + 0.5) / kGrid * (bbox[2] - bbox[0]), y = bbox[1] + (j + 0.5) / kGrid * (bbox[3] - bbox[1]);
+      if (shape.size() >= 3 && !inside(shape, x, y)) continue;  // 윤곽 밖 (상자 귀퉁이) 은 세지 않는다
+      ++total;
       if (std::any_of(polygons.begin(), polygons.end(), [&](const Polygon& poly) { return inside(poly, x, y); })) ++hit;
     }
-  return static_cast<double>(hit) / (kGrid * kGrid);
+  if (total == 0) return shape.empty() ? 0.0 : covered(bbox, polygons);  // 윤곽이 표본 사이로 빠질 만큼 가늘다 → 상자로
+  return static_cast<double>(hit) / total;
 }
 
 }  // namespace srf_recycling_ws::detector
