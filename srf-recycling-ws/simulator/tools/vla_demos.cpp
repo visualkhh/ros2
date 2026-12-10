@@ -334,39 +334,42 @@ int main(int argc, char** argv) {
   const srf_recycling_ws::sim::ArmCollision arm_collision(SRF_RECYCLING_WS_URDF_PATH, SRF_RECYCLING_WS_SRDF_PATH);
   const Expert expert{*chain, &arm_collision};
   // 쥐는 자세: 원하는 높이부터 1 cm 씩 올려 가며 팔이 닿는 가장 낮은 높이 (손가락이 바닥에 닿는 자세는 IK 가 거른다)
-  // 손목 하향각 (deg): 0 = 위 (pregrasp) · 1 = 내리기 · 2 = 들기. pick-only 의 선 물품은 가파르게 (standing_pitch) —
-  //   35~45° 로 비스듬히 들어가면 손바닥 · 손목이 물체 너머 벽에 닿아 막혔다 (벽 0~2 cm 서 있는 것 39 %)
-  const auto pitch_of = [&](int which, bool lying) {
-    if (pick_only && !lying && which != 2) return teacher.standing_pitch;
-    return which == 0 ? teacher.pregrasp_pitch : which == 1 ? teacher.descend_pitch : teacher.lift_pitch;
+  const std::array<double, 4> reach_seed = expert.ik(teacher.reach_x, 0.0, teacher.reach_z, teacher.reach_pitch, teacher.ready).value_or(teacher.ready);
+  // 한 자세 IK (which: 0 = 위 (pregrasp) · 1 = 내리기 · 2 = 들기). pick-only 의 선 물품은 가파른 손목 (standing_pitch) 부터 —
+  //   35~45° 로 비스듬히 들어가면 손바닥 · 손목이 물체 너머 벽에 닿았다 — 안 되면 보통 각 (키 큰 캔 · PET 은 멀면 가파르게 못 간다).
+  //   지금 관절 seed 로 안 풀리면 시작 자세 seed 로 한 번 더 (자리 고를 때는 풀렸는데 회차 중에 ik 로 끝났다)
+  const auto solve = [&](double x, double y, double z, int which, bool lying, const std::array<double, 4>& seed) {
+    const double normal = which == 0 ? teacher.pregrasp_pitch : which == 1 ? teacher.descend_pitch : teacher.lift_pitch;
+    std::optional<std::array<double, 4>> q;
+    for (const double p : {pick_only && !lying && which != 2 ? teacher.standing_pitch : normal, normal})
+      for (const auto* s : {&seed, &reach_seed})
+        if (!q) q = expert.ik(x, y, z, p, *s);
+    return q;
   };
   // 드는 자세: pick-only 는 쥔 자리에서 몸 쪽으로 lift_pull 당겨 들어 본다 (벽 옆에서 들고 흔들면 물체가 벽에 부딪혀 빠졌다) — 안 풀리면 제자리 위로
   const auto lift_ik = [&](double x, double y, double z, const std::array<double, 4>& seed) {
     if (pick_only && teacher.lift_pull > 0.0) {
       const double rx = x + teacher.shoulder_offset, r = std::max(std::hypot(rx, y), 1e-6), k = std::max(r - teacher.lift_pull, 0.1) / r;
-      if (auto q = expert.ik(k * rx - teacher.shoulder_offset, k * y, z + teacher.lift_dz, teacher.lift_pitch, seed)) return q;
+      if (auto q = solve(k * rx - teacher.shoulder_offset, k * y, z + teacher.lift_dz, 2, false, seed)) return q;
     }
-    return expert.ik(x, y, z + teacher.lift_dz, teacher.lift_pitch, seed);
+    return solve(x, y, z + teacher.lift_dz, 2, false, seed);
   };
   const auto descend_ik_for = [&](double x, double y, double z, bool lying, const std::array<double, 4>& seed) {
     std::optional<std::array<double, 4>> q;
-    for (int up = 0; up <= 4 && !q; ++up) q = expert.ik(x, y, z + (lying ? teacher.descend_dz_lying : teacher.descend_dz) + 0.01 * up, pitch_of(1, lying), seed);
+    for (int up = 0; up <= 4 && !q; ++up) q = solve(x, y, z + (lying ? teacher.descend_dz_lying : teacher.descend_dz) + 0.01 * up, 1, lying, seed);
     return q;
   };
   // (x,y,z) 에 놓인 물체를 위 → 내리기 → 들기 세 자세 모두 IK 로 풀 수 있나
   const auto graspable = [&](double x, double y, double z, bool lying, const std::array<double, 4>& seed) {
-    return expert.ik(x, y, z + teacher.pregrasp_dz, pitch_of(0, lying), seed).has_value() && descend_ik_for(x, y, z, lying, seed).has_value() &&
+    return solve(x, y, z + teacher.pregrasp_dz, 0, lying, seed).has_value() && descend_ik_for(x, y, z, lying, seed).has_value() &&
            lift_ik(x, y, z, seed).has_value();
   };
-  // 쥐는 높이 (base_link): 누운 것은 가운데, 선 것은 윗면 grasp_below_top 아래 (가운데 + 3 cm 보다 높지 않게 — PET 어깨 · 목은 미끄럽다)
-  //   선 것을 가운데 + descend_dz 로 쥐면 190 ml 종이팩 (높이 10 cm) 은 윗면 5 mm 아래를 집어 빈손이었다
   const auto grasp_height = [&](const RecyclableItem& item) {
     const double center = std::max(0.02, item.z + item.height / 2) - kBaseLinkZ;
     if (item.lying) return std::max(center, teacher.grasp_min_z_lying);
     const double top = item.z + item.height - kBaseLinkZ;
     return std::max(std::min(top - teacher.grasp_below_top, center + 0.03), teacher.grasp_min_z);
   };
-  const std::array<double, 4> reach_seed = expert.ik(teacher.reach_x, 0.0, teacher.reach_z, teacher.reach_pitch, teacher.ready).value_or(teacher.ready);
 
   RecyclingWorld world;
   auto* robot = static_cast<WafflePiArm*>(world.add(
@@ -714,11 +717,10 @@ int main(int argc, char** argv) {
           const double dz = phase == Phase::Pregrasp ? teacher.pregrasp_dz
                                                         : phase == Phase::Descend ? (item.lying ? teacher.descend_dz_lying : teacher.descend_dz)
                                                                                   : teacher.lift_dz;
-          const double pitch = pitch_of(phase == Phase::Pregrasp ? 0 : phase == Phase::Descend ? 1 : 2, item.lying);
           if (phase != Phase::Lift) grasp = {grip_local[0], grip_local[1], grasp_height(item)};
           const auto q = phase == Phase::Descend ? descend_ik(grasp[0], grasp[1], grasp[2], q4)
                          : phase == Phase::Lift  ? lift_ik(grasp[0], grasp[1], grasp[2], q4)
-                                                 : expert.ik(grasp[0], grasp[1], grasp[2] + dz, pitch, q4);
+                                                 : solve(grasp[0], grasp[1], grasp[2] + dz, 0, item.lying, q4);
           if (!q) {
             reason = "ik";
             fail_phase = phase_names[static_cast<int>(phase)];
