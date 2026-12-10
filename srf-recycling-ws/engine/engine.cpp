@@ -56,6 +56,7 @@
 #include "nodes/detect/object_detector.hpp"
 #include "nodes/nav/nav_cell_planner.hpp"
 #include "nodes/vla/vla_pilot.hpp"
+#include "nodes/viz/viz_image.hpp"
 #include "srf/nodes/resource_monitor.hpp"
 #include "sensors/lds03/lds03_sensor.hpp"
 #include "sensors/opencr/opencr_imu.hpp"
@@ -142,6 +143,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     detector.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
     detector.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
     object_detector_ = std::make_unique<ObjectDetector>(context_, std::move(detector));
+    viz_image_ = std::make_unique<VizImage>(context_, options_.camera_color_topic, options_.camera_depth_topic);
     vla_pilot_ = std::make_unique<VlaPilot>(context_, (std::filesystem::path(srf::env::get("SRF_RECYCLING_WS_CALIBRATION_DIR", SRF_RECYCLING_WS_CALIBRATION_DIR)) / options_.aim_offset).string());  // 영상만 들고 있다가 미션이 vla_pick 을 부를 때만 서버에 묻는다
   }
   mission_manager_ = std::make_unique<MissionManager>(context_, options_.aim_offset,

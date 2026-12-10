@@ -13,6 +13,7 @@ set(SRF_BUILD_VIZ OFF)
 set(SRF_BUILD_EXAMPLES OFF)
 add_subdirectory(../srf/engine engine_build)
 find_package(ZLIB REQUIRED)  # perception.cpp: 검출 요청에 싣는 depth 를 16 비트 PNG 로
+find_package(JPEG REQUIRED)  # frame_encode.cpp: RealSense color · viz 로 보낼 영상 (viz_image) JPEG
 
 
 set(SRF_RECYCLING_WS_REAL_SOURCES
@@ -32,6 +33,8 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/detect/perception.cpp
   engine/nodes/detect/gripper_mask.cpp
   engine/nodes/nav/nav_cell_planner.cpp
+  engine/nodes/viz/viz_image.cpp
+  engine/hardwares/realsense/frame_encode.cpp
   engine/controls/opencr/opencr_control.cpp
   engine/hardwares/lds03/lds03_device.cpp
   engine/sensors/lds03/lds03_sensor.cpp
@@ -42,7 +45,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/hardwares/serial.cpp
 )
 
-# RealSense D435: librealsense2 + libjpeg가 있을 때만 Hardware/Sensor를 포함한다.
+# RealSense D435: librealsense2 가 있을 때만 Hardware/Sensor를 포함한다 (libjpeg 는 위에서 늘 찾는다).
 # 없으면 srf_recycling_ws_real은 카메라 없이 빌드되고 --no-camera와 같은 상태가 된다.
 # ROS 경로를 하드코딩하지 않는다. standalone prefix는 SRF_RECYCLING_WS_REALSENSE_ROOT,
 # CMAKE_PREFIX_PATH, PKG_CONFIG_PATH 중 하나로 지정한다.
@@ -64,16 +67,9 @@ if(SRF_RECYCLING_WS_BUILD_REALSENSE)
     endif()
   endif()
   if(realsense2_FOUND OR SRF_RECYCLING_WS_RS2_FOUND)
-    find_package(JPEG QUIET)
-    if(JPEG_FOUND)
-      list(APPEND SRF_RECYCLING_WS_REAL_SOURCES
-        engine/hardwares/realsense/realsense_device.cpp
-        engine/hardwares/realsense/frame_encode.cpp)
-      set(SRF_RECYCLING_WS_REALSENSE_FOUND ON)
-      message(STATUS "srf_recycling_ws: RealSense D435 활성 (librealsense2 + libjpeg)")
-    else()
-      message(STATUS "srf_recycling_ws: libjpeg 없음 — RealSense 비활성")
-    endif()
+    list(APPEND SRF_RECYCLING_WS_REAL_SOURCES engine/hardwares/realsense/realsense_device.cpp)
+    set(SRF_RECYCLING_WS_REALSENSE_FOUND ON)
+    message(STATUS "srf_recycling_ws: RealSense D435 활성 (librealsense2 + libjpeg)")
   else()
     message(STATUS "srf_recycling_ws: librealsense2 없음 — RealSense 비활성")
   endif()
@@ -84,7 +80,7 @@ add_executable(srf_recycling_ws_real ${SRF_RECYCLING_WS_REAL_SOURCES})
 target_include_directories(srf_recycling_ws_real PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/engine
   ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(srf_recycling_ws_real PRIVATE srf::core ZLIB::ZLIB)
+target_link_libraries(srf_recycling_ws_real PRIVATE srf::core ZLIB::ZLIB JPEG::JPEG)
 
 # bag 녹화 (--record PATH). srf::bag(srf/tools/srf/bag)은 엔진에만 의존한다.
 add_subdirectory(../srf/tools/srf/bag bag_build)
@@ -105,7 +101,7 @@ if(SRF_RECYCLING_WS_REALSENSE_FOUND)
   elseif(TARGET PkgConfig::SRF_RECYCLING_WS_RS2)
     set(_srf_rs2_target PkgConfig::SRF_RECYCLING_WS_RS2)
   endif()
-  target_link_libraries(srf_recycling_ws_real PRIVATE ${_srf_rs2_target} JPEG::JPEG)
+  target_link_libraries(srf_recycling_ws_real PRIVATE ${_srf_rs2_target})
   target_compile_definitions(srf_recycling_ws_real PRIVATE SRF_RECYCLING_WS_HAS_REALSENSE=1)
 
   set(_srf_rs2_rpath_dirs "")
@@ -165,7 +161,6 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   add_subdirectory(../srf/simulator simulator_build)
   # 시뮬레이터 버저 소리: Qt Multimedia가 있으면 실제 스피커로 낸다.
   find_package(Qt6 QUIET COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets Multimedia)
-  find_package(JPEG REQUIRED)  # 시뮬레이터 RealSense color 를 실기처럼 JPEG 로 인코딩한다
   # macOS SDK에는 AGL.framework가 없다. Qt가 WrapOpenGL에 다시 넣는 경우가 있어
   # Multimedia find 이후 한 번 더 걷어낸다 (srf/simulator 쪽 필터와 같은 처리).
   if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
@@ -266,6 +261,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/detect/perception.cpp
   engine/nodes/detect/gripper_mask.cpp
     engine/nodes/nav/nav_cell_planner.cpp
+    engine/nodes/viz/viz_image.cpp
     engine/controls/opencr/opencr_control.cpp
     engine/sensors/lds03/lds03_sensor.cpp
     engine/sensors/opencr/opencr_imu.cpp
@@ -327,6 +323,8 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_opencr.cpp
     tests/test_align_depth.cpp
     tests/test_detect_depth.cpp
+    tests/test_frame_encode.cpp
+    engine/hardwares/realsense/frame_encode.cpp
     engine/nodes/detect/perception.cpp
     engine/nodes/detect/object_marks.cpp
     engine/nodes/detect/gripper_mask.cpp
@@ -344,7 +342,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests
   )
-  target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core ZLIB::ZLIB)
+  target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core ZLIB::ZLIB JPEG::JPEG)
   target_compile_definitions(srf_recycling_ws_tests PRIVATE SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/policy/mission"
     SRF_RECYCLING_WS_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs"
     SRF_RECYCLING_WS_GRIPPER_MASK="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/calibration/object_detect/real_realsense_gripper_ignore_mask.json")

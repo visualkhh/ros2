@@ -6,6 +6,8 @@
 #include <jpeglib.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <csetjmp>
 #include <cstdlib>
 #include <cstring>
@@ -78,6 +80,36 @@ std::vector<std::uint8_t> encode_jpeg_rgb(const std::uint8_t* bytes, int width, 
   jpeg_destroy_compress(&compressor);
   if (output != buffer.data) std::free(output);  // 넘쳐서 라이브러리가 따로 잡은 버퍼
   return result;
+}
+
+std::vector<std::uint8_t> encode_depth_jpeg(const std::uint8_t* z16, int width, int height, int stride, int factor, int quality) {
+  static const auto lut = [] {  // camera.js DEPTH_LUT 와 같은 256 색 (파랑 → 초록 → 빨강)
+    std::array<std::uint8_t, 256 * 3> table{};
+    const auto channel = [](double v) { return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0)); };
+    for (int i = 0; i < 256; ++i) {
+      const double t = i / 255.0;
+      table[i * 3] = channel(1.5 - std::abs(4 * t - 3));
+      table[i * 3 + 1] = channel(1.5 - std::abs(4 * t - 2));
+      table[i * 3 + 2] = channel(1.5 - std::abs(4 * t - 1));
+    }
+    return table;
+  }();
+  factor = std::max(1, factor);
+  const int ow = width / factor, oh = height / factor;
+  if (z16 == nullptr || ow <= 0 || oh <= 0 || stride < width * 2) return {};
+  std::vector<std::uint8_t> rgb(static_cast<std::size_t>(ow) * static_cast<std::size_t>(oh) * 3, 0);
+  std::uint8_t* d = rgb.data();
+  for (int y = 0; y < oh; ++y) {
+    const std::uint8_t* s = z16 + static_cast<std::size_t>(y * factor) * static_cast<std::size_t>(stride);
+    for (int x = 0; x < ow; ++x, d += 3) {
+      const std::uint8_t* p = s + static_cast<std::size_t>(x * factor) * 2;
+      const int mm = p[0] | (p[1] << 8);
+      if (mm == 0) continue;
+      const double t = std::clamp((mm / 1000.0 - 0.2) / 2.8, 0.0, 1.0);
+      std::memcpy(d, &lut[static_cast<std::size_t>(std::lround(t * 255.0)) * 3], 3);
+    }
+  }
+  return encode_jpeg_rgb(rgb.data(), ow, oh, ow * 3, quality);
 }
 
 void decimate_rgb(const std::uint8_t* src, int width, int height, int stride, int factor, bool bgr, std::uint8_t* out) {

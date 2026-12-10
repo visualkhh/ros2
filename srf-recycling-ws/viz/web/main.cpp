@@ -263,8 +263,7 @@ int main(int argc, char** argv) {
       {"object_detector/status", srf::net::Kind::String, srf::QOS_LATCHED},  // 검출 보기 켜짐 · 검출기 오류 · 서버 /health · 요청 통계
       {"vla_pilot/status", srf::net::Kind::String, srf::QOS_LATCHED},        // VLA 집는 중 · 마지막 결과 · 서버 /health · 요청 통계
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
-      {"camera/color/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
-      {"camera/depth/image_rect_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},  // 원본 424x240 30 Hz (사용자 2026-12-09) — 선 위에서는 zlib
+      // 카메라 영상은 늘 받지 않는다: camera.js 가 Camera 탭을 볼 때만 …/compressed (로봇 viz_image 노드) 를 topic/lease 로 빌린다
   };
 
   srf::net::PeerNetworkOptions network;
