@@ -210,10 +210,15 @@ std::vector<ArmAction> parse_arm_actions(const std::string& text, std::string& e
     }
     ArmAction action{name, a["title"].as_string(name), {}};
     for (const auto& s : a["steps"].as_array()) {
-      ArmStep step{s["pose"].as_string(), std::nullopt, s["speed"].as_string("fast")};
+      ArmStep step{s["pose"].as_string(), std::nullopt, s["speed"].as_string("fast"), std::nullopt, s["grip"].as_string()};
       if (s["joint1_deg"].is_number()) step.joint1_deg = s["joint1_deg"].as_double();
-      if (step.pose.empty() || (step.speed != "fast" && step.speed != "sweep")) {
-        error = name + ": 걸음마다 pose (자세 이름) 와 speed (fast · sweep)";
+      if (s["joints"].is_array() && s["joints"].as_array().size() == 4) {
+        std::array<double, 4> q{};
+        for (std::size_t i = 0; i < 4; ++i) q[i] = s["joints"].as_array()[i].as_double();
+        step.joints = q;
+      }
+      if ((step.pose.empty() && !step.joints) || (step.speed != "fast" && step.speed != "sweep")) {
+        error = name + ": 걸음마다 pose (자세 이름) 또는 joints (rad 4개), speed (fast · sweep)";
         action.steps.clear();
         break;
       }

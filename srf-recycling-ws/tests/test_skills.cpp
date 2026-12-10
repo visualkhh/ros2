@@ -82,6 +82,13 @@ SRF_TEST(skills_arm_poses_file) {
   CHECK_EQ(-40.0, *find_action(actions, "sweep")->steps[0].joint1_deg);
   CHECK_EQ(std::string("sweep"), find_action(actions, "sweep")->steps[1].speed);
   CHECK(find_action(actions, "bad") == nullptr);
+  // joints 걸음 (녹화에서 뽑은 경유 자세 — 자세 이름 없이)
+  error.clear();
+  const auto via = parse_arm_actions(R"({"actions":{"pull":{"steps":[{"joints":[0.1,1.2,-1.0,0.5],"grip":"close","speed":"sweep"}]}}})", error);
+  CHECK(error.empty());
+  CHECK(find_action(via, "pull")->steps[0].joints.has_value());
+  CHECK_NEAR(1.2, (*find_action(via, "pull")->steps[0].joints)[1], 1e-12);
+  CHECK_EQ(std::string("close"), find_action(via, "pull")->steps[0].grip);
   error.clear();
   CHECK(find_action(load_arm_actions(error), "push_middle_left") != nullptr);
   CHECK(error.empty());

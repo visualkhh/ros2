@@ -15,21 +15,23 @@ MissionManager::SkillEnd MissionManager::skill_action(Handle& handle, int genera
     return {"failed", "행동 없음: " + name + " (있는 것: " + (have.empty() ? "없음" : have) + ")"};
   }
   for (const auto& s : a->steps)  // 움직이기 전에 다 있나 — 중간에 멈춰 팔이 내려간 채로 남지 않게
-    if (!find_pose(poses_, s.pose)) return {"failed", a->title + ": " + pose_missing(poses_, s.pose)};
+    if (!s.joints && !find_pose(poses_, s.pose)) return {"failed", a->title + ": " + pose_missing(poses_, s.pose)};
   result["action"] = name;
   const double t0 = now();
   const auto took = [&] { result["took_s"] = std::round((now() - t0) * 10.0) / 10.0; };
   for (std::size_t i = 0; i < a->steps.size(); ++i) {
     const auto& s = a->steps[i];
-    const ArmPose* p = find_pose(poses_, s.pose);
+    const ArmPose* p = s.joints ? nullptr : find_pose(poses_, s.pose);  // joints 걸음 = 녹화에서 뽑은 경유 자세
+    const std::array<double, 4> q = s.joints ? *s.joints : p->joints;
+    const std::string grip = !s.grip.empty() ? s.grip : p ? p->grip : "";
     char j1[32] = "";
     if (s.joint1_deg) std::snprintf(j1, sizeof(j1), " · joint1 %+.0f°", *s.joint1_deg);
-    const std::string what = std::to_string(i + 1) + "/" + std::to_string(a->steps.size()) + " " + p->title + j1;
+    const std::string what = std::to_string(i + 1) + "/" + std::to_string(a->steps.size()) + " " + (p ? p->title : "경유") + j1;
     publish_status("running", "action", a->title + " — " + what);
     srf::msgs::moveit::MoveGroupGoal goal;
-    goal.joint_goal = {s.joint1_deg ? *s.joint1_deg * M_PI / 180.0 : p->joints[0], p->joints[1], p->joints[2], p->joints[3]};
-    if (p->grip == "open") goal.grip = pol_.pick.grip_open;
-    else if (p->grip == "close") goal.grip = pol_.pick.grip_closed;
+    goal.joint_goal = {s.joint1_deg ? *s.joint1_deg * M_PI / 180.0 : q[0], q[1], q[2], q[3]};
+    if (grip == "open") goal.grip = pol_.pick.grip_open;
+    else if (grip == "close") goal.grip = pol_.pick.grip_closed;
     goal.speed = s.speed == "sweep" ? pol_.pick.arm_sweep : pol_.pick.arm_fast;
     goal.cartesian = false;
     std::string error;
