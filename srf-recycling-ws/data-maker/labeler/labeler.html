@@ -161,6 +161,8 @@
       <button id="excludeSelected" title="선택한 박스를 제외 목록에 추가">선택 제외</button>
       <button id="autoDirBtn" title="이 사진의 박스들에 긴 축 기준 기본 방향(front/top)을 채운다 — 손으로 수정 가능">방향 자동</button>
       <button id="refineBtn" title="선택 박스를 SAM2/SAM 으로 다듬기 (R)">SAM로 다듬기</button>
+      <button id="restoreBtn" title="이 사진 라벨을 가져온 원본(엔진 세션) 것으로 되돌린다 (Ctrl+Z 로 취소)">원본 복구</button>
+      <button id="restoreAllBtn" title="이 세션의 모든 사진 라벨을 가져온 원본 것으로 되돌린다 (검수 · 수정 모두 사라진다 · labels.jsonl.bak 에 직전 것이 남는다)">전체 원본 복구</button>
       <span class="meta">자동은 초안이다. 박스를 끌어 만들고, 클릭해 고치고, 클래스를 바꾼 뒤 저장.</span>
     </div>
     <div id="canvasWrap">
@@ -1398,6 +1400,7 @@ function autoBody(key) {
     exclude: $("exclude").value,
     nested: $("nested").checked,
     gripper_detect: $("gripperDetect").checked,
+    polygon: $("showPoly").checked,  // 켜 두면 자동 라벨 박스마다 SAM 윤곽
   };
 }
 
@@ -1640,6 +1643,35 @@ $("autoBtn").addEventListener("click", () => autoLabel(false, false));
 $("backendSel").addEventListener("change", updateBackendUi);
 $("yoloConf").addEventListener("input", () => { $("yoloConfVal").textContent = parseFloat($("yoloConf").value).toFixed(2); });
 $("refineBtn").addEventListener("click", () => refineSelected().catch(fail));
+$("restoreBtn").addEventListener("click", () => restoreOriginal(false).catch(fail));
+$("restoreAllBtn").addEventListener("click", () => restoreOriginal(true).catch(fail));
+
+// 원본으로 복구: 가져온 엔진 세션의 라벨을 작업 세션에 다시 쓴다 (사진 하나 · 전체)
+async function restoreOriginal(all) {
+  if (!state.session || (!all && !state.currentKey)) return;
+  if (!confirm(all ? "이 세션의 모든 라벨을 원본으로 되돌릴까? (검수 · 수정이 모두 사라진다)" : "이 사진 라벨을 원본으로 되돌릴까? (Ctrl+Z 로 취소)")) return;
+  setBusy(true, "원본으로 복구 중...");
+  try {
+    const data = await api("/api/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(all ? { session: state.session.path, all: true } : { session: state.session.path, images: [state.currentKey] }),
+    });
+    if (!all && state.boxes.length) pushUndo();
+    state.labels = data.labels || {};
+    state.boxes = clone(state.labels[state.currentKey] ? state.labels[state.currentKey].objects : []);
+    state.edited = !!(state.labels[state.currentKey] && state.labels[state.currentKey].edited);
+    state.selected = -1;
+    state.ghosts = [];
+    state.dirty = false;
+    $("sessionMeta").textContent = `${state.session.name} · ${state.images.length}장 · 라벨 ${Object.keys(state.labels).length}`;
+    renderFrameList();
+    draw();
+    showStatus(`원본으로 복구 — ${data.restored}장 (${data.source})`, "good");
+  } finally {
+    setBusy(false);
+  }
+}
 $("autoDirBtn").addEventListener("click", autoDirAll);
 $("excludeSelected").addEventListener("click", () => excludeSelected());
 $("include").addEventListener("change", () => storageSet("labeler.include.v4", $("include").value));

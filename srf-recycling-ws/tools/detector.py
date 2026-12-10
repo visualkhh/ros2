@@ -253,12 +253,35 @@ _REQUEST = {
         {"name": "hfov_deg", "type": "number", "required": False, "description": "카메라 수평 화각 (°) — 주면 AprilTag pose 를 낸다"},
         {"name": "tag_size", "type": "number", "required": False, "description": "AprilTag 검은 테두리 한 변 (m) — hfov_deg 와 같이"},
         {"name": "meta", "type": "any", "required": False, "description": "그대로 돌려준다 (요청 짝 맞추기)"},
+        # depth (선택, tools/depth3d.py): 주면 서버가 depth 를 color 에 맞춰 물체마다 depth3d 를 낸다. depth 를 주고 스펙이 모자라면 400
+        {"name": "depth", "type": "bytes", "required": False, "units": "mm (uint16, 0 = 없음)",
+         "description": "multipart 부분 \"depth\": 16 비트 1 채널 PNG, raw depth (depth_camera 크기) 또는 depth_aligned 면 color 크기. JSON 이면 depth_b64"},
+        {"name": "color_camera", "type": "object {width,height,fx,fy,cx,cy}", "required": False, "units": "px",
+         "description": "color 영상 내부값 (영상 크기와 같아야 한다). depth 를 주면 필요"},
+        {"name": "depth_camera", "type": "object {width,height,fx,fy,cx,cy}", "required": False, "units": "px",
+         "description": "depth 영상 내부값. depth 를 주면 필요 (depth_aligned 면 안 줘도 된다)"},
+        {"name": "color_from_depth", "type": "object {t:number[3], r:number[9] | number[4]}", "required": False, "units": "t m",
+         "description": "p_color = R·p_depth + t (둘 다 광학 좌표: x 오른쪽 · y 아래 · z 앞). r = 3x3 행 우선 9 개 또는 사원수 [x,y,z,w]. depth 를 주면 필요 (depth_aligned 면 안 줘도 된다)"},
+        {"name": "depth_aligned", "type": "bool", "required": False, "default": False, "description": "true 면 depth 가 이미 color 에 맞춰져 있다 — 정렬을 건너뛴다"},
+        {"name": "camera_pose", "type": "object {t:number[3], r:number[9] | number[4], floor_z?:number}", "required": False, "units": "t · floor_z m",
+         "description": "base_link ← color 광학 (p_base = R·p_color + t). floor_z = base_link 에서 바닥 높이 (기본 0). 주면 depth3d.base (바닥 위 높이 · 긴 축 yaw · 누움) 도 낸다"},
     ],
 }
 _OBJECT = [
     {"name": "category", "type": "string", "description": "can · pet · paper · obstacle · bin · tag …"},
     {"name": "label", "type": "string", "description": "세부 클래스 (예: coca_cola_250ml)"},
     {"name": "bbox", "type": "int[4]", "description": "[x0, y0, x1, y1] 영상 크기를 0~1000 으로 (축 정렬 상자)"},
+    {"name": "depth3d", "type": "object | 없음", "description": "요청에 depth 가 있을 때만. 윤곽 (없으면 bbox) 안 depth 의 중앙값 ±8 cm 점 (배경 · 바닥 번짐 빼고) 으로 잰 3D — 보이는 면이라 중심은 실제보다 카메라 쪽",
+     "fields": [
+         {"name": "valid_ratio", "type": "number", "description": "0~1 — 윤곽 (bbox) 안 픽셀 중 depth 가 있는 몫"},
+         {"name": "points", "type": "int", "description": "남은 점 수 (10 개보다 적으면 아래 값 없음)"},
+         {"name": "depth_m", "type": "number", "description": "color 광학 z 중앙값 (m)"},
+         {"name": "optical", "type": "object {center:number[3], size:number[3]}", "description": "color 광학 좌표 (x 오른쪽 · y 아래 · z 앞, m): 중심 (중앙값), 주축마다 폭 (2~98 백분위, 긴 것부터)"},
+         {"name": "base", "type": "object {center:number[3], size:number[3], top:number, yaw_deg:number, lying:bool}",
+          "description": "camera_pose 를 줬을 때만 (base_link, m): size = [바닥 위 긴 축 · 짧은 축 · 높이], top = 바닥 위 윗면 높이, yaw_deg = 바닥 위 긴 축 (base x 에서, -90~90), lying = 긴 축 > 높이"},
+         {"name": "polygon", "type": "int[][2]", "description": "yolo-seg 만: 남은 점의 바깥 윤곽 (원본 영상 픽셀, 40 점 이하) — 고친 윤곽"},
+         {"name": "implausible", "type": "bool", "description": "물품 (can · pet · paper) 크기가 말이 안 되게 크거나 작다 (가장 긴 쪽 2 cm 미만 · 20/35/25 cm 넘음) — 버리지 않고 표시만"},
+     ]},
 ]
 _OBJECT_BY_FORMAT = {
     "centernet": [],

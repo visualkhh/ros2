@@ -405,7 +405,37 @@ def import_session(root: Path, source: str, name: str) -> dict:
         raise ValueError(f"이미 있다: {dest} — 다른 이름을 쓴다 (덮어쓰지 않는다)")
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, dest)
+    (dest / IMPORTED_FROM).write_text(str(src) + "\n", encoding="utf-8")  # 원본으로 복구할 때 쓴다
     return {"ok": True, "path": str(dest), "name": name}
+
+
+IMPORTED_FROM = "imported_from.txt"
+
+
+def source_of(root: Path, session: Path) -> Path:
+    """가져온 작업 세션의 엔진 원본 세션 — imported_from.txt, 없으면 (이 기능 전에 가져온 것) engines 아래 같은 이름."""
+    marker = session / IMPORTED_FROM
+    candidates = [Path(marker.read_text(encoding="utf-8").strip())] if marker.exists() else []
+    candidates += sorted((root / ENGINES_NAME).glob(f"*/{session.name}"))
+    for src in candidates:
+        if _is_session(src) and (src / "labels.jsonl").exists():
+            return src
+    raise ValueError(f"원본 세션을 못 찾았다: {session.name} (가져온 세션만 복구할 수 있다)")
+
+
+def restore_labels(root: Path, session: Path, images: list | None) -> dict:
+    """원본 라벨로 되돌린다 — images 가 없으면 전체. 원본에 없는 사진은 라벨을 지운다. 고치기 전 파일은 labels.jsonl.bak 로 남는다 (write_labels)."""
+    src = source_of(root, session)
+    original = read_labels(src / "labels.jsonl")
+    labels = read_labels(session / "labels.jsonl")
+    keys = [Path(str(k)).as_posix() for k in images] if images else sorted(set(original) | set(labels))
+    for key in keys:
+        if key in original:
+            labels[key] = original[key]
+        else:
+            labels.pop(key, None)
+    write_labels(session / "labels.jsonl", labels)
+    return {"ok": True, "restored": len(keys), "source": str(src), "labels": labels}
 
 
 def export_info(root: Path) -> dict:
@@ -1028,6 +1058,30 @@ class SamRefiner:
                 raise RuntimeError("SAM 마스크가 너무 작다")
             return refined, float(scores[0] if len(scores) else 0.0), mask_axis(mask), mask_polygon(mask)
 
+    def polygons(self, image: Image.Image, objects: list[dict]) -> None:
+        """자동 라벨 박스마다 SAM 마스크로 윤곽 (polygon) 과 마스크에 맞춘 박스를 채운다 — 영상 인코딩은 한 번만. 실패한 박스는 그대로 둔다."""
+        import numpy as np
+        with self.lock:
+            self.load()
+            self.predictor.set_image(np.asarray(image.convert("RGB")).copy())
+            for obj in objects:
+                if str(obj.get("variant", "")) == "obstacle/gripper":
+                    continue
+                try:
+                    masks, _, _ = self.predictor.predict(box=np.asarray(obj["bbox"], dtype=np.float32), multimask_output=False)
+                except Exception as error:  # noqa: BLE001 - 한 박스 실패로 전체를 버리지 않는다
+                    self.error = str(error)
+                    continue
+                mask = masks[0]
+                ys, xs = np.where(mask)
+                polygon = mask_polygon(mask) if len(xs) else None
+                if not polygon:
+                    continue
+                box = clamp_box([float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1)], image.width, image.height)
+                if box is not None:
+                    obj["bbox"] = box
+                obj["polygon"] = polygon
+
 
 class LabelerModels:
     def __init__(self):
@@ -1176,7 +1230,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             path = urlparse(self.path).path
             body = self._body()
-            if path == "/api/label":
+            if path == "/api/restore":  # 원본으로 복구: images=[키…] 또는 all=true
+                root = resolve_root(body.get("root") or str(self.server.root))
+                session = resolve_session(root, body.get("session"))
+                images = None if body.get("all") else [str(k) for k in body.get("images") or []]
+                if images is not None and not images:
+                    raise ValueError("복구할 사진이 없다 (images 또는 all)")
+                with self.server.labels_lock:
+                    self._send_json(restore_labels(root, session, images))
+            elif path == "/api/label":
                 root = resolve_root(body.get("root") or str(self.server.root))
                 session = resolve_session(root, body.get("session"))
                 image_key = body.get("image")
@@ -1294,6 +1356,8 @@ class Handler(BaseHTTPRequestHandler):
                     # 남은 박스와 거의 같은 자리(IoU>0.5)면 같은 물체의 중복이라 회색으로도 안 보인다
                     dropped = [obj for obj in found if not any(obj is kept or iou(obj["bbox"], kept["bbox"]) > 0.5
                                                                for kept in objects)]
+                    if body.get("polygon", True) and objects:  # 자동 라벨도 윤곽까지 — 박스마다 SAM 마스크 (사용자 2026-12-10: "사각형으로만 나온다")
+                        self.server.models.sam.polygons(rgb, objects)
                     if gripper_detect and is_gripper_camera and not any(
                         str(obj.get("variant", "")) == "obstacle/gripper" for obj in objects
                     ):

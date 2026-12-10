@@ -12,6 +12,7 @@ set(SRF_BUILD_BENCH OFF)
 set(SRF_BUILD_VIZ OFF)
 set(SRF_BUILD_EXAMPLES OFF)
 add_subdirectory(../srf/engine engine_build)
+find_package(ZLIB REQUIRED)  # perception.cpp: 검출 요청에 싣는 depth 를 16 비트 PNG 로
 
 
 set(SRF_RECYCLING_WS_REAL_SOURCES
@@ -79,7 +80,7 @@ add_executable(srf_recycling_ws_real ${SRF_RECYCLING_WS_REAL_SOURCES})
 target_include_directories(srf_recycling_ws_real PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/engine
   ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(srf_recycling_ws_real PRIVATE srf::core)
+target_link_libraries(srf_recycling_ws_real PRIVATE srf::core ZLIB::ZLIB)
 
 # bag 녹화 (--record PATH). srf::bag(srf/tools/srf/bag)은 엔진에만 의존한다.
 add_subdirectory(../srf/tools/srf/bag bag_build)
@@ -264,7 +265,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     simulator/hardwares/realsense/simulator_realsense.cpp
     engine/hardwares/realsense/frame_encode.cpp
   )
-  target_link_libraries(srf_recycling_ws_simulator PRIVATE JPEG::JPEG)
+  target_link_libraries(srf_recycling_ws_simulator PRIVATE JPEG::JPEG ZLIB::ZLIB)
   target_include_directories(srf_recycling_ws_simulator PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -316,6 +317,8 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_vla_pilot.cpp
     tests/test_opencr.cpp
     tests/test_align_depth.cpp
+    tests/test_detect_depth.cpp
+    engine/nodes/detect/perception.cpp
     engine/nodes/detect/object_marks.cpp
     engine/nodes/detect/gripper_mask.cpp
     engine/nodes/mission/mission_manager.cpp
@@ -328,7 +331,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests
   )
-  target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core)
+  target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core ZLIB::ZLIB)
   target_compile_definitions(srf_recycling_ws_tests PRIVATE SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/policy/mission"
     SRF_RECYCLING_WS_GRIPPER_MASK="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/calibration/object_detect/real_realsense_gripper_ignore_mask.json")
   target_compile_options(srf_recycling_ws_tests PRIVATE -Wall -Wextra -Wpedantic)

@@ -9,11 +9,14 @@
                     description 은 그 폴더 classes.json 의 "description" (없으면 형식 · 입력 · 클래스 수로 만든다)
   POST /detect/<모델>  multipart/form-data: info(JSON {"encoding","width","height","meta"(선택 — 그대로 돌려준다)}) + image(원본 바이트). 옛 JSON {"image_b64",…} 도 받는다
                     → {"ok":true,"model","objects":[{"category","label","bbox"(0~1000)}],"tags":[{"id","center"(0~1000),"bbox"(0~1000)}],"answer":"<objects JSON 글자>"}
+                    depth (선택): 부분 "depth" (16 비트 PNG, mm) + info color_camera · depth_camera · color_from_depth (· depth_aligned · camera_pose) →
+                    서버가 depth 를 color 에 맞춰 물체마다 "depth3d" (3D 중심 · 크기 · 고친 윤곽 …, tools/depth3d.py). 스펙이 모자라면 400
                     모델은 늘 부르는 쪽이 고른다 (기본 모델 없음 — 경로 없는 /detect 는 400). 처음 부를 때 올려 두고 계속 들고 있다.
                     tags = AprilTag tag36h11 (회수통 안쪽 뒷벽: 30 can · 31 pet · 32 paper). 엔진 recycler 가 회수통 종류를 확인한다.
 장치: --device auto|cuda|gpu|mps|cpu (cuda → gpu → cpu 폴백)
 """
 import argparse
+import base64
 import json
 import math
 from email.parser import BytesParser
@@ -26,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
+import depth3d  # noqa: E402  (tools/depth3d.py)
 import server_log  # noqa: E402  (tools/server_log.py)
 import numpy as np
 from pupil_apriltags import Detector as TagDetector
@@ -130,15 +134,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             body = self.rfile.read(length) if length else b""
-            raw_image = None
+            raw_image = raw_depth = None
             content_type = self.headers.get("Content-Type", "")
             if content_type.startswith("multipart/form-data"):  # 영상은 바이트 그대로 (info = JSON: encoding·width·height·meta)
                 parts = {p.get_param("name", header="content-disposition"): p.get_payload(decode=True)
                          for p in BytesParser(policy=default).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + body).iter_parts()}
                 payload = json.loads(parts["info"].decode("utf-8"))
                 raw_image = parts["image"]
+                raw_depth = parts.get("depth")
             else:
                 payload = json.loads(body.decode("utf-8")) if body else {}
+                raw_depth = base64.b64decode(payload["depth_b64"]) if payload.get("depth_b64") else None
             if not self.path.startswith("/detect/"):
                 self.reply(404 if self.path != "/detect" else 400,
                            {"ok": False, "error": "모델을 경로로 고른다: POST /detect/<모델> (목록: GET /models)" if self.path == "/detect" else "not found"})
@@ -147,10 +153,16 @@ class Handler(BaseHTTPRequestHandler):
             image = image_from(payload, raw_image)
             started = time.time()
             answer = detector.answer(image)
+            objects = json.loads(answer)
+            depth_ms = None
+            if raw_depth:
+                depth_started = time.time()
+                depth3d.annotate(objects, *depth3d.prepare(payload, raw_depth, image.size, objects))
+                depth_ms = round((time.time() - depth_started) * 1000, 1)
             tags = read_tags(image, payload.get("hfov_deg"), payload.get("tag_size"))
-            server_log.log("detect_server", "RESPONSE", model=detector.name, size=list(image.size), n=len(json.loads(answer)), tags=[t["id"] for t in tags],
-                           ms=round((time.time() - started) * 1000))
-            self.reply(200, {"ok": True, "model": detector.name, "objects": json.loads(answer), "tags": tags, "answer": answer, "meta": payload.get("meta")})
+            server_log.log("detect_server", "RESPONSE", model=detector.name, size=list(image.size), n=len(objects), tags=[t["id"] for t in tags],
+                           ms=round((time.time() - started) * 1000), depth_ms=depth_ms)
+            self.reply(200, {"ok": True, "model": detector.name, "objects": objects, "tags": tags, "answer": answer, "meta": payload.get("meta")})
         except Exception as error:  # noqa: BLE001 - 노드에 그대로 알린다
             server_log.log("detect_server", "ERROR", path=self.path, error=str(error))
             self.reply(400, {"ok": False, "error": str(error)})

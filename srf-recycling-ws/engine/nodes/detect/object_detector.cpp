@@ -269,7 +269,10 @@ bool ObjectDetector::look(std::string& error) {
   } catch (const std::exception&) {
     has_tf = false;  // TF 가 없으면 3D 없이 상자만 낸다
   }
-  const auto request = detector::detect_request(frame.color);
+  // depth_every 장마다 raw depth + 스펙을 싣는다 (WiFi 로 ~0.15 MB 더 — 시뮬 640x360 PNG) — color←depth 를 TF 로 알아야 한다
+  std::optional<detector::DetectDepth> depth;
+  if (has_tf && options_.depth_every > 0 && depth_count_.fetch_add(1) % options_.depth_every == 0) depth = detector::detect_depth(frame);
+  const auto request = detector::detect_request(frame.color, std::nullopt, 0.0, 0.0, depth ? &*depth : nullptr);
   const auto sent = std::chrono::steady_clock::now();
   const double sent_at_ms = std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
   const std::string url = detect_url();
@@ -409,6 +412,7 @@ bool ObjectDetector::look(std::string& error) {
       o["angle_confidence"] = d.image_angle_confidence;
     }
     if (&d == locked) o["locked"] = true;
+    if (!d.depth3d.is_null()) o["depth3d"] = d.depth3d;
     const bool item = d.category == "can" || d.category == "pet" || d.category == "paper";
     // 깊이로 3D (RealSense 물품): 바닥 위 덩어리의 중심 · 긴 축 · 크기
     if (has_tf && item) {

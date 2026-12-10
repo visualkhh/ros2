@@ -561,6 +561,14 @@ void setup() {
   imu.begin();
   imu.SEN.gyro_cali_start();
   while (!imu.SEN.gyro_cali_get_done()) imu.update();  // gyro bias at rest (~2 s)
+
+  // 다 켜졌다 — 올라온 걸 귀로 알게 (사용자 2026-12-10: 음계 · 높고 튀는 소리는 싫다 → 짧고 굵고 낮게) — 낮게 살짝 쓸어 올린 뒤 한 번 둥
+  for (int k = 0; k <= 8; ++k) {
+    tone(BDPIN_BUZZER, 330 + k * 25, 14);
+    delay(12);
+  }
+  tone(BDPIN_BUZZER, 523, 120);
+  delay(130);
   last_cmd_ms = millis();
 }
 
