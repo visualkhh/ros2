@@ -315,6 +315,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_mission_policy.cpp
     tests/test_vla_pilot.cpp
     tests/test_opencr.cpp
+    tests/test_align_depth.cpp
     engine/nodes/detect/object_marks.cpp
     engine/nodes/detect/gripper_mask.cpp
     engine/nodes/mission/mission_manager.cpp

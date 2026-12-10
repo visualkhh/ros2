@@ -85,6 +85,21 @@ export function init(host) {
   let moving = false;
   let updating = false;
   let speed = 0.35;
+  // servo: 켜면 joint 슬라이더 목표를 arm_servo/joint_target 으로 바로 보낸다 — 부드럽게 따라가는 건 엔진 arm_servo (속도·가속 한계)
+  let servo = false;
+  let servoUntil = 0;  // 이때까지 목표를 계속 보낸다 (arm_servo 는 입력이 0.5 s 끊기면 선다)
+  const measured = [0, 0, 0, 0];
+
+  const servoWrapper = document.createElement('div');
+  servoWrapper.className = 'field';
+  const servoLabel = document.createElement('label');
+  servoLabel.textContent = 'servo';
+  const servoBox = document.createElement('input');
+  servoBox.type = 'checkbox';
+  servoBox.title = 'joint 슬라이더를 arm_servo 로 보낸다 (끄면 예전처럼 teleop)';
+  servoWrapper.append(servoLabel, servoBox);
+  body.append(servoWrapper);
+  servoBox.addEventListener('change', () => { servo = servoBox.checked; servoUntil = 0; });
 
   for (let index = 0; index < 4; ++index) {
     const wrapper = document.createElement('div');
@@ -114,7 +129,8 @@ export function init(host) {
       }
       setManualMode(true);
       target[index] = degrees * RAD;
-      moving = true;
+      if (servo) servoUntil = Date.now() + 8000;
+      else moving = true;
     });
   }
 
@@ -175,7 +191,8 @@ export function init(host) {
     }
     const loadText = (name) => (loads.has(name) ? ` · ${Math.abs(loads.get(name)).toFixed(2)} A` : '');
     const loadColor = (name) => (Math.abs(loads.get(name) || 0) >= 1.0 ? '#ff6b6b' : Math.abs(loads.get(name) || 0) >= 0.5 ? '#ffb84d' : '');
-    if (moving) return;
+    for (let index = 0; index < 4; ++index) if (Number.isFinite(values.get(NAMES[index]))) measured[index] = values.get(NAMES[index]);
+    if (moving || Date.now() < servoUntil) return;
     for (let index = 0; index < 4; ++index) {
       const value = values.get(NAMES[index]);
       if (Number.isFinite(value)) {
@@ -214,6 +231,11 @@ export function init(host) {
   });
 
   setInterval(() => {
+    if (Date.now() < servoUntil) {
+      // 닿으면 그만 보낸다 — arm_servo 가 서고 MoveIt 에 넘긴다
+      if (measured.every((value, index) => Math.abs(value - target[index]) < 0.01)) servoUntil = 0;
+      else host.sendJointState('arm_servo/joint_target', NAMES.slice(0, 4), target.slice(0, 4));
+    }
     if (!moving) return;
     let moved = false;
     for (let index = 0; index < 5; ++index) {

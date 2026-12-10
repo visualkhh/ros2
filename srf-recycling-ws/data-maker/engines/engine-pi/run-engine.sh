@@ -19,8 +19,8 @@ if [ ! -x "$bin" ]; then
   "$ws/build.sh" robot
 fi
 camera_fps="${CAMERA_FPS:-15}"
-camera_width="${CAMERA_WIDTH:-424}"
-camera_height="${CAMERA_HEIGHT:-240}"
+camera_width="${CAMERA_WIDTH:-640}"
+camera_height="${CAMERA_HEIGHT:-360}"
 camera_rate="${CAMERA_RATE:-2}"
 depth_rate="${CAMERA_DEPTH_RATE:-2}"
 args=(

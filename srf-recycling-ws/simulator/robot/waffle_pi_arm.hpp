@@ -95,7 +95,7 @@ class WafflePiArm final : public srf::simulator::SimulatorRobot {
   static constexpr double kScanRangeMin = 0.12;
   static constexpr double kScanRangeMax = 3.5;
   static constexpr double kImuPeriod = 0.01;
-  static constexpr double kCameraPeriod = 1.0 / 30.0;  // 30Hz (실기 D435: color 640x360@30 · depth 424x240@30, 2026-12-08)
+  static constexpr double kCameraPeriod = 1.0 / 30.0;  // 30Hz (실기 D435: color 640x360@30 · depth 640x360@30, 2026-12-10)
 
  private:
   struct Noise {

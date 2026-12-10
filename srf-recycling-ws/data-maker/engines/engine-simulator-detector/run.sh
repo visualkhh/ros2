@@ -6,10 +6,15 @@
 #   VERSION=v13 TRAIN_COUNT=30000 VAL_COUNT=1000 TEST_COUNT=1000 ./data-maker/engines/engine-simulator-detector/run.sh
 #   SESSION=sim_v13_custom JOBS=4 ./data-maker/engines/engine-simulator-detector/run.sh
 #   FORCE=1 ./data-maker/engines/engine-simulator-detector/run.sh     # 기존 세션을 지우고 다시
+#   DEPTH=0 ./data-maker/engines/engine-simulator-detector/run.sh     # 깊이 영상을 남기지 않는다 (기본 1)
 #
 # 결과: artifacts/data-maker/engines/<엔진 이름>/<SESSION>/
 #   session.json · frames.jsonl · labels.jsonl
 #   <phase>/rs_color/*.png | <phase>/pi_color/*.png     (phase 01~08 train, 09 val, 10 test)
+#   <phase>/rs_depth/*.png                              (DEPTH=1: 16비트 mm, 0 = 없음 · 실기 D435 처럼 왼쪽 IR 자리 640x360 · 87° → color 와 픽셀이 안 맞는다)
+#   <phase>/rs_depth_aligned/*.png                      (DEPTH=1: color 에 맞춘 깊이, ROS aligned_depth_to_color 처럼 · 빈 곳 0)
+#     labels.jsonl "depth" · "depth_aligned" · "depth_camera" (fx·fy·cx·cy · color_from_depth t·r) / frames.jsonl "rs_depth" · "rs_depth_aligned"
+#   labels.jsonl 물체마다 "polygon": 보이는 윤곽 [[x,y],...] (원본 픽셀) · 카메라 내부값은 "camera" (fx·fy·cx·cy)
 #
 # labeler:  ./data-maker/labeler/run-labeler.sh       (세션 목록에 뜬다)
 # 학습셋:   data-maker/labeler/export.py --session artifacts/data-maker/engines/engine-simulator-detector/<SESSION> \
@@ -30,6 +35,7 @@ TRAIN_COUNT="${TRAIN_COUNT:-4000}"
 VAL_COUNT="${VAL_COUNT:-300}"
 TEST_COUNT="${TEST_COUNT:-300}"
 FORCE="${FORCE:-0}"
+DEPTH="${DEPTH:-1}"
 NPROC="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 DEFAULT_JOBS=$((NPROC / 8))
 [ "$DEFAULT_JOBS" -lt 1 ] && DEFAULT_JOBS=1
@@ -54,6 +60,8 @@ mkdir -p "$S/.work"
 TRAIN_PHASES=(01_sim 02_sim 03_sim 04_sim 05_sim 06_sim 07_sim 08_sim)
 VAL_PHASE=09_sim
 TEST_PHASE=10_sim
+depth_arg=()
+[ "$DEPTH" = "1" ] && depth_arg=(--depth)
 
 for spec in "train $TRAIN_COUNT 11" "val $VAL_COUNT 99" "test $TEST_COUNT 123"; do
   set -- $spec
@@ -70,7 +78,7 @@ for spec in "train $TRAIN_COUNT 11" "val $VAL_COUNT 99" "test $TEST_COUNT 123"; 
     [ "$j" -lt "$rem" ] && n=$((n + 1))
     [ "$n" -gt 0 ] || continue
     part="$S/.work/$split.part$j"
-    "$BIN" --out "$part" --count "$n" --seed "$((seed * 1000 + j + 1))" >"$part.log" 2>&1 &
+    "$BIN" --out "$part" --count "$n" --seed "$((seed * 1000 + j + 1))" ${depth_arg[@]+"${depth_arg[@]}"} >"$part.log" 2>&1 &
     pids+=("$!")
   done
   start_ts=$(date +%s)
@@ -102,7 +110,7 @@ for spec in "train $TRAIN_COUNT 11" "val $VAL_COUNT 99" "test $TEST_COUNT 123"; 
 done
 
 log "세션 정리 (labels.jsonl · frames.jsonl · session.json)"
-"$P" - "$S" "$VERSION" "$(date -Iseconds)" "$TRAIN_COUNT" "$VAL_COUNT" "$TEST_COUNT" "$JOBS" <<'PY'
+"$P" - "$S" "$VERSION" "$(date -Iseconds)" "$TRAIN_COUNT" "$VAL_COUNT" "$TEST_COUNT" "$JOBS" "$DEPTH" <<'PY'
 import json
 import math
 import shutil
@@ -110,7 +118,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-session, version, created, train_count, val_count, test_count, jobs = sys.argv[1:8]
+session, version, created, train_count, val_count, test_count, jobs, depth_on = sys.argv[1:9]
 session = Path(session)
 work = session / ".work"
 specs = [
@@ -192,6 +200,12 @@ for split, phases in specs:
         dst = session / phase / camera / name
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
+        depths = {}  # --depth: depth → rs_depth/ (pi_depth/) · depth_aligned → rs_depth_aligned/, 같은 이름
+        for key in ("depth", "depth_aligned"):
+            if label.get(key):
+                depths[key] = f"{phase}/{camera.replace('_color', '_' + key)}/{name}"
+                (session / depths[key]).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(shard / label[key], session / depths[key])
 
         objects = []
         for obj in label.get("objects", []):
@@ -208,8 +222,9 @@ for split, phases in specs:
             if direction:
                 obj["direction"] = direction
             objects.append(obj)
-        row = {k: v for k, v in label.items() if k != "image"}
+        row = {k: v for k, v in label.items() if k not in ("image", "depth", "depth_aligned")}
         row["image"] = f"{phase}/{camera}/{name}"
+        row.update(depths)
         row["objects"] = objects
         row["source"] = "auto"  # 시뮬레이터 자동 라벨 — labeler 에서 미검수(주황)로 보인다
         labels.append(row)
@@ -230,6 +245,7 @@ for split, phases in specs:
             "phase_count": totals[phase],
             "time": created,
             camera: row["image"],
+            **{camera.replace("_color", "_" + key): path for key, path in depths.items()},
             "size": {camera: [label.get("width"), label.get("height")]},
             "odom": {"x": robot.get("x"), "y": robot.get("y"), "yaw": robot.get("yaw")},
             "joints": joints,
@@ -251,7 +267,7 @@ meta = {
     "version": version,
     "topics": {"color": "camera/color/image_raw", "pi": "pi_camera/image_raw"},
     "steps": steps,
-    "settings": {"train": train_count, "val": val_count, "test": test_count, "jobs": jobs},
+    "settings": {"train": train_count, "val": val_count, "test": test_count, "jobs": jobs, "depth": depth_on == "1"},
     "counts": counts,
 }
 (session / "session.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n")

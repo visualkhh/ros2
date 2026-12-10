@@ -14,6 +14,7 @@ peft==0.22.0
 num2words
 pillow
 pupil-apriltags  # detect_server: 회수통 AprilTag (tag36h11)
+opencv-python-headless  # detector.py yolo-seg: 마스크 윤곽 (findContours · approxPolyDP · minAreaRect)
 numpy
 onnx
 onnxscript

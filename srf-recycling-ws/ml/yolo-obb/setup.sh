@@ -9,5 +9,5 @@ PY=ml/.venv/bin/python
 pins=$(mktemp)
 trap 'rm -f "$pins"' EXIT
 "$PY" -m pip freeze | grep -iE '^(torch|torchvision|numpy)==' > "$pins"
-"$PY" -m pip install -c "$pins" ultralytics
+"$PY" -m pip install -c "$pins" ultralytics onnx onnxslim  # onnx · onnxslim: ONNX 내보내기 (없으면 ultralytics 가 export 중에 받아 numpy 까지 올린다)
 "$PY" -c "import ultralytics, torch; print('ultralytics', ultralytics.__version__, '· torch', torch.__version__, '· cuda', torch.cuda.is_available())"

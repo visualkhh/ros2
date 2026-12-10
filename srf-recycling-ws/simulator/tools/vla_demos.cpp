@@ -1,5 +1,5 @@
 // VLA 시범 데이터 생성기 (헤드리스): 시뮬레이터 "진실값 선생"이 물체의 진짜 위치로 바퀴·팔·그리퍼를 움직이고,
-// 10 Hz 마다 로봇이 실기에서도 받는 관측(RealSense color 640x360 · depth 424x240 · 모터 상태 · odom · 라이다)과
+// 10 Hz 마다 로봇이 실기에서도 받는 관측(RealSense color 640x360 · depth 640x360 · 모터 상태 · odom · 라이다)과
 // 선생의 행동을 기록한다. 학습할 VLA 는 영상과 모터 상태만 보고 선생처럼 움직이는 법을 배운다 (진실값은 truth 에만, 입력이 아니다).
 //
 //   srf_recycling_ws_vla_demos --out DIR --episodes 200 --seed 1
@@ -235,7 +235,7 @@ int main(int argc, char** argv) {
   std::string out_dir = "vla_demos";
   int episodes = 20;
   std::uint32_t seed = 1;
-  std::uint32_t width = 640, height = 360;  // 실기 D435 color (depth 는 SimulatorRealSense 가 424x240 으로 따로 그린다)
+  std::uint32_t width = 640, height = 360;  // 실기 D435 color (depth 는 SimulatorRealSense 가 왼쪽 IR 자리에서 640x360 으로 따로 그린다)
   double dart_ratio = 0.5;
   int max_steps = static_cast<int>(35.0 / kActionPeriod);  // 35초
   std::string teacher_path = "ml/vla/teacher.json";

@@ -169,7 +169,7 @@ int main(int argc, char** argv) {
   int port = 9000;
   double duration = 0.0;
   srf_recycling_ws::sim::SceneConfig scene;
-  std::uint32_t camera_width = 640;  // 실기 D435 color 640x360 (depth 는 424x240 으로 따로 줄인다)
+  std::uint32_t camera_width = 640;  // 실기 D435 color 640x360 (depth 도 640x360, 왼쪽 IR 자리에서 따로 그린다)
   std::uint32_t camera_height = 360;
   std::uint32_t seed = 42;
   double sim_speed = 1.0;  // --speed: 실시간 대비 배속 (0 = 일시정지)
@@ -294,7 +294,7 @@ int main(int argc, char** argv) {
   // 시뮬 카메라: color 69° (RGB 센서), depth 87° (왼쪽 IR 센서, 15 mm 옆) — 실기 D435 와 같다
   options.camera_color_hfov_deg = 69.0;
   options.camera_depth_hfov_deg = 87.0;  // D435 depth (왼쪽 IR) — 시뮬레이터도 실기처럼 color 와 따로 그린다
-  options.camera_depth_vfov_deg = 2.0 * std::atan(std::tan(43.5 * 3.141592653589793 / 180.0) * 240.0 / 424.0) * 180.0 / 3.141592653589793;
+  options.camera_depth_vfov_deg = 2.0 * std::atan(std::tan(43.5 * 3.141592653589793 / 180.0) * 360.0 / 640.0) * 180.0 / 3.141592653589793;
   // 검출기 서버 (tools/detect_server.py): 실기 엔진과 같은 환경 변수
   options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", options.detect_url);
   // 실기 검출에 맞춘다 (2026-12-08 실기 lock on 54번 vs 시뮬 87번): 실기는 WiFi 왕복 550 ms, lock on 중 대상을 본 장 43% (시뮬 61%),

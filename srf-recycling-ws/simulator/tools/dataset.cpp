@@ -1,6 +1,6 @@
 // 헤드리스 학습 데이터 생성기 (VLM 미세조정용): 장면·로봇 자세·카메라 각도·팔·조명·방해 요소를 무작위로 바꿔
 // 로봇 카메라 RGB를 찍고, 정답을 자동으로 붙인다.
-//   - 물품: 시뮬레이터 진실값 + 물체 번호 버퍼 → 보이는 상자, 가림 비율, 카메라 기준 3D 위치, 자세(누움·방향)
+//   - 물품: 시뮬레이터 진실값 + 물체 번호 버퍼 → 보이는 상자, 보이는 윤곽(polygon), 가림 비율, 카메라 기준 3D 위치, 자세(누움·방향)
 //   - 지도 마커(map_marker: 바구니·매트·접근 자세 …): 3D 상자 투영 + 깊이 비교 → 보이는 상자·비율
 //   - 지도 구역(통로·감속·셀 …): 깊이 영상을 바닥으로 되돌려 구역에 속한 픽셀 → 영역 상자·비율
 //   - 카메라 내부 파라미터·자세, 장면 설정, 진실 JSON
@@ -22,6 +22,8 @@
 #include <string>
 #include <vector>
 
+#include "hardwares/realsense/align_depth.hpp"
+#include "hardwares/realsense/d435_depth.hpp"
 #include "render/scene_renderer.hpp"
 #include "srf/nodes/map/map_marker.hpp"
 #include "srf/util/args.hpp"
@@ -33,7 +35,6 @@ using namespace srf_recycling_ws::sim;
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kD435Fov = 69.0 * kPi / 180.0;      // D435 color 수평 화각 (손목 카메라)
 constexpr double kPiCameraFov = 62.2 * kPi / 180.0;  // Pi 카메라 V2 (IMX219) 수평 화각 (차체 앞, 정면)
 
 std::string esc(const std::string& s) {
@@ -84,6 +85,102 @@ std::string kv_json(const std::vector<srf::msgs::KeyValue>& properties) {
 // 0~1000 (엔진 vlm.cpp norm_coord · vqa.py norm_box 와 같다: 0.5 올림)
 int norm(int value, int size) { return static_cast<int>(std::floor(value * 1000.0 / size + 0.5)); }
 
+// 열린 꺾은선 Douglas-Peucker (양 끝은 남긴다)
+std::vector<std::array<int, 2>> simplify(const std::vector<std::array<int, 2>>& line, double eps) {
+  std::vector<bool> keep(line.size(), false);
+  keep.front() = keep.back() = true;
+  std::vector<std::pair<std::size_t, std::size_t>> stack{{0, line.size() - 1}};
+  while (!stack.empty()) {
+    const auto [a, b] = stack.back();
+    stack.pop_back();
+    const double ax = line[a][0], ay = line[a][1], dx = line[b][0] - ax, dy = line[b][1] - ay;
+    const double len = std::max(1e-9, std::hypot(dx, dy));
+    double worst = -1.0;
+    std::size_t at = a;
+    for (std::size_t i = a + 1; i < b; ++i) {
+      const double d = std::abs(dx * (line[i][1] - ay) - dy * (line[i][0] - ax)) / len;
+      if (d > worst) worst = d, at = i;
+    }
+    if (worst > eps) {
+      keep[at] = true;
+      stack.push_back({a, at});
+      stack.push_back({at, b});
+    }
+  }
+  std::vector<std::array<int, 2>> out;
+  for (std::size_t i = 0; i < line.size(); ++i)
+    if (keep[i]) out.push_back(line[i]);
+  return out;
+}
+
+// 물체 번호 버퍼에서 id 가 보이는 픽셀의 바깥 윤곽 (원본 픽셀 [[x,y],...], 8-이웃 Moore 추적 → Douglas-Peucker eps px). 안 보이면 null.
+// eps 0.75: 45° 계단 (0.71 px) 만 지우고 모양은 남긴다 (1.0 이면 캔 · 종이팩이 상자처럼 뭉개졌다)
+// shortcut: 가려져 여러 조각이면 가장 큰 조각만 (YOLO-seg 라벨은 한 줄에 다각형 하나) — 조각을 다 쓰려면 ultralytics merge_multi_segment 식으로 잇는다
+std::string polygon_json(const std::vector<std::int32_t>& ids, int width, const Box2& box, int id, double eps = 0.75) {
+  if (!box.valid()) return "null";
+  const int bw = box.x1 - box.x0 + 1, bh = box.y1 - box.y0 + 1;
+  static constexpr int dx[8] = {-1, -1, 0, 1, 1, 1, 0, -1};  // W NW N NE E SE S SW (화면 기준 시계 방향)
+  static constexpr int dy[8] = {0, -1, -1, -1, 0, 1, 1, 1};
+  const auto hit = [&](int x, int y) {
+    return x >= 0 && y >= 0 && x < bw && y < bh && ids[static_cast<std::size_t>(box.y0 + y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(box.x0 + x)] == id;
+  };
+  // 상자 안 8-이웃 덩어리들 중 가장 큰 것
+  std::vector<int> part(static_cast<std::size_t>(bw * bh), 0);
+  int parts = 0, best = 0, best_size = 0;
+  std::vector<int> queue;
+  for (int s = 0; s < bw * bh; ++s) {
+    if (part[static_cast<std::size_t>(s)] != 0 || !hit(s % bw, s / bw)) continue;
+    part[static_cast<std::size_t>(s)] = ++parts;
+    queue.assign(1, s);
+    for (std::size_t q = 0; q < queue.size(); ++q) {
+      const int x = queue[q] % bw, y = queue[q] / bw;
+      for (int d = 0; d < 8; ++d) {
+        const int nx = x + dx[d], ny = y + dy[d];
+        if (hit(nx, ny) && part[static_cast<std::size_t>(ny * bw + nx)] == 0) {
+          part[static_cast<std::size_t>(ny * bw + nx)] = parts;
+          queue.push_back(ny * bw + nx);
+        }
+      }
+    }
+    if (static_cast<int>(queue.size()) > best_size) best = parts, best_size = static_cast<int>(queue.size());
+  }
+  const auto in = [&](int x, int y) { return x >= 0 && y >= 0 && x < bw && y < bh && part[static_cast<std::size_t>(y * bw + x)] == best; };
+  int sx = 0, sy = 0;
+  while (!in(sx, sy)) sx + 1 < bw ? ++sx : (sx = 0, ++sy);  // 래스터 첫 픽셀 → 왼쪽(W)은 비었다
+  std::vector<std::array<int, 2>> contour{{sx, sy}};
+  int px = sx, py = sy, back = 0, second_x = -1, second_y = -1;
+  for (int step = 0; step < 4 * bw * bh + 8; ++step) {
+    int k = 1;
+    while (k <= 8 && !in(px + dx[(back + k) % 8], py + dy[(back + k) % 8])) ++k;
+    if (k > 8) break;  // 외딴 한 픽셀
+    const int d = (back + k) % 8, nx = px + dx[d], ny = py + dy[d];
+    if (px == sx && py == sy && nx == second_x && ny == second_y) break;  // 처음과 같은 걸음 → 한 바퀴 돌았다
+    if (step == 0) second_x = nx, second_y = ny;
+    const int ex = px + dx[(d + 7) % 8] - nx, ey = py + dy[(d + 7) % 8] - ny;  // 직전에 본 빈 칸 (새 점의 이웃)
+    for (back = 0; back < 8 && (dx[back] != ex || dy[back] != ey); ++back) {
+    }
+    px = nx, py = ny;
+    contour.push_back({px, py});
+  }
+  if (contour.size() > 1) contour.pop_back();  // 마지막은 시작점으로 돌아온 것
+  std::vector<std::array<int, 2>> poly = contour;
+  if (contour.size() > 3) {  // 닫힌 윤곽: 시작점과 가장 먼 점에서 둘로 나눠 줄인다
+    std::size_t far = 0;
+    for (std::size_t i = 1; i < contour.size(); ++i)
+      if (std::hypot(contour[i][0] - sx, contour[i][1] - sy) > std::hypot(contour[far][0] - sx, contour[far][1] - sy)) far = i;
+    std::vector<std::array<int, 2>> a(contour.begin(), contour.begin() + static_cast<std::ptrdiff_t>(far) + 1);
+    std::vector<std::array<int, 2>> b(contour.begin() + static_cast<std::ptrdiff_t>(far), contour.end());
+    b.push_back(contour.front());
+    poly = simplify(a, eps);
+    const auto tail = simplify(b, eps);
+    poly.insert(poly.end(), tail.begin() + 1, tail.end() - 1);
+  }
+  std::string out = "[";
+  for (std::size_t i = 0; i < poly.size(); ++i)
+    out += (i ? ",[" : "[") + std::to_string(box.x0 + poly[i][0]) + "," + std::to_string(box.y0 + poly[i][1]) + "]";
+  return out + "]";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -103,6 +200,7 @@ int main(int argc, char** argv) {
   const auto print_usage = [&] {
     std::printf(
           "usage: %s [--out DIR] [--count N] [--seed N] [--sensor d435|picam] [--depth]\n"
+          "  --depth: D435 깊이 depth/*.png (640x360, 실기처럼 왼쪽 IR 자리) + depth_aligned/*.png (color 에 맞춤) — 16비트 mm\n"
           "          [--min-pixels N]   (항상 헤드리스)\n"
           "  출력: DIR/images/*.png, DIR/labels.jsonl (물품·지도 마커·구역 정답, 카메라)\n",
           argv[0]);
@@ -129,7 +227,10 @@ int main(int argc, char** argv) {
     return 2;
   }
   std::filesystem::create_directories(std::filesystem::path(out_dir) / "images");
-  if (save_depth) std::filesystem::create_directories(std::filesystem::path(out_dir) / "depth");
+  if (save_depth) {
+    std::filesystem::create_directories(std::filesystem::path(out_dir) / "depth");
+    std::filesystem::create_directories(std::filesystem::path(out_dir) / "depth_aligned");
+  }
 
   RecyclingWorld world;
   // 회수통·태그·구역의 정답 상자는 월드 배치(진실)에서 만든다 — 지도 파일의 마커는 쓰지 않는다 (지도에는 마커가 없다)
@@ -303,7 +404,7 @@ int main(int argc, char** argv) {
     render::Camera camera;
     camera.width = picam ? 400 : 640;
     camera.height = picam ? 300 : 360;
-    camera.set_fov(picam ? kPiCameraFov : kD435Fov);
+    camera.set_fov(picam ? kPiCameraFov : d435::kColorHorizontalFov);
     camera.world_from_optical = robot_mesh.link_pose(picam ? "pi_camera_optical_frame" : "camera_color_optical_frame", robot, joints);
     std::vector<render::Instance> scene_instances;
     world.add_render_instances(scene_instances);
@@ -359,10 +460,37 @@ int main(int argc, char** argv) {
     }();
     QImage(frame.rgb.data(), frame.width, frame.height, frame.width * 3, QImage::Format_RGB888)
         .save(QString::fromStdString((std::filesystem::path(out_dir) / "images" / (stem + ".png")).string()));
+    // 깊이 파일: D435 는 실기처럼 왼쪽 IR 자리 640x360 · 87° (depth/) + color 에 맞춘 640x360 (depth_aligned/, ROS aligned_depth_to_color 처럼).
+    //   가림 판정·윤곽은 아래에서 color 자리 깊이 (frame.depth_mm) 를 그대로 쓴다. Pi 카메라는 depth 센서가 없어 예전처럼 color 자리 깊이만
+    std::string depth_json;
     if (save_depth) {
-      QImage(reinterpret_cast<const uchar*>(frame.depth_mm.data()), frame.width, frame.height, frame.width * 2,
-             QImage::Format_Grayscale16)
-          .save(QString::fromStdString((std::filesystem::path(out_dir) / "depth" / (stem + ".png")).string()));
+      const auto save16 = [&](const std::vector<std::uint16_t>& mm, int w, int h, const char* dir) {
+        QImage(reinterpret_cast<const uchar*>(mm.data()), w, h, w * 2, QImage::Format_Grayscale16)
+            .save(QString::fromStdString((std::filesystem::path(out_dir) / dir / (stem + ".png")).string()));
+      };
+      if (picam) {
+        save16(frame.depth_mm, frame.width, frame.height, "depth");
+        depth_json = ",\"depth\":\"depth/" + stem + ".png\"";
+      } else {
+        const render::Camera depth_cam = d435::depth_camera(robot_mesh.link_pose("camera_depth_optical_frame", robot, joints));
+        std::mt19937 depth_rng(options.seed);
+        const auto depth_mm = d435::render_depth(depth_cam, scene_instances, lighting, options, &depth_rng);
+        const render::Pose color_from_depth = camera.world_from_optical.inverse() * depth_cam.world_from_optical;
+        srf_recycling_ws::CameraExtrinsics extrinsics;
+        for (int a = 0; a < 3; ++a)
+          for (int b = 0; b < 3; ++b) extrinsics.r[a * 3 + b] = color_from_depth.r[a][b];
+        extrinsics.t[0] = color_from_depth.t.x, extrinsics.t[1] = color_from_depth.t.y, extrinsics.t[2] = color_from_depth.t.z;
+        const srf_recycling_ws::CameraIntrinsics depth_k{depth_cam.width, depth_cam.height, depth_cam.fx, depth_cam.fy, depth_cam.cx, depth_cam.cy};
+        const srf_recycling_ws::CameraIntrinsics color_k{camera.width, camera.height, camera.fx, camera.fy, camera.cx, camera.cy};
+        save16(depth_mm, depth_cam.width, depth_cam.height, "depth");
+        save16(srf_recycling_ws::align_depth_to_color(depth_mm, depth_k, color_k, extrinsics), camera.width, camera.height, "depth_aligned");
+        depth_json = ",\"depth\":\"depth/" + stem + ".png\",\"depth_aligned\":\"depth_aligned/" + stem + ".png\",\"depth_camera\":{\"width\":" +
+                     std::to_string(depth_cam.width) + ",\"height\":" + std::to_string(depth_cam.height) + ",\"fx\":" + num(depth_cam.fx, 3) +
+                     ",\"fy\":" + num(depth_cam.fy, 3) + ",\"cx\":" + num(depth_cam.cx, 3) + ",\"cy\":" + num(depth_cam.cy, 3) +
+                     ",\"color_from_depth\":{\"t\":[" + num(extrinsics.t[0], 5) + "," + num(extrinsics.t[1], 5) + "," + num(extrinsics.t[2], 5) + "],\"r\":[";
+        for (int i = 0; i < 9; ++i) depth_json += (i ? "," : "") + num(extrinsics.r[i], 6);
+        depth_json += "]}}";
+      }
     }
 
     // 5) 물품 정답
@@ -376,7 +504,7 @@ int main(int argc, char** argv) {
     }
     const render::Pose optical_from_world = camera.world_from_optical.inverse();
     std::ostringstream line;
-    line << "{\"image\":\"images/" << stem << ".png\",\"sensor\":\"" << sensor << "\"" << (save_depth ? ",\"depth\":\"depth/" + stem + ".png\"" : "")
+    line << "{\"image\":\"images/" << stem << ".png\",\"sensor\":\"" << sensor << "\"" << depth_json
          << ",\"width\":" << frame.width << ",\"height\":" << frame.height << ",\"camera\":{\"fx\":" << num(camera.fx, 3)
          << ",\"fy\":" << num(camera.fy, 3) << ",\"cx\":" << num(camera.cx, 3) << ",\"cy\":" << num(camera.cy, 3)
          << ",\"world_from_optical\":{\"t\":[" << num(camera.world_from_optical.t.x) << ","
@@ -402,7 +530,7 @@ int main(int argc, char** argv) {
            << num(item->pose.theta) << ",\"roll\":" << num(item->lay_roll) << ",\"camera_xyz\":[" << num(c.x) << "," << num(c.y) << "," << num(c.z)
            << "],\"distance\":" << num(std::sqrt(c.x * c.x + c.y * c.y + c.z * c.z)) << ",\"bbox\":" << vis.json()
            << ",\"bbox_full\":" << all.json() << ",\"pixels\":" << vis.pixels << ",\"visible_ratio\":" << num(ratio, 3)
-           << ",\"visible\":" << (vis.pixels >= min_pixels ? "true" : "false") << ",\"truncated\":"
+           << ",\"polygon\":" << polygon_json(frame.ids, frame.width, vis, item->id) << ",\"visible\":" << (vis.pixels >= min_pixels ? "true" : "false") << ",\"truncated\":"
            << (truncated ? "true" : "false") << "}";
       first = false;
     }
@@ -420,8 +548,8 @@ int main(int argc, char** argv) {
            << ",\"world\":[" << num(o.x) << "," << num(o.y) << ",0],\"yaw\":" << num(o.yaw) << ",\"camera_xyz\":["
            << num(c.x) << "," << num(c.y) << "," << num(c.z) << "],\"distance\":" << num(std::sqrt(c.x * c.x + c.y * c.y + c.z * c.z))
            << ",\"bbox\":" << vis.json() << ",\"bbox_full\":" << all.json() << ",\"pixels\":" << vis.pixels
-           << ",\"visible_ratio\":" << num(ratio, 3) << ",\"visible\":" << (vis.pixels >= min_pixels ? "true" : "false")
-           << ",\"truncated\":" << (truncated ? "true" : "false") << "}";
+           << ",\"visible_ratio\":" << num(ratio, 3) << ",\"polygon\":" << polygon_json(frame.ids, frame.width, vis, id)
+           << ",\"visible\":" << (vis.pixels >= min_pixels ? "true" : "false") << ",\"truncated\":" << (truncated ? "true" : "false") << "}";
       first = false;
     }
 

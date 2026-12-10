@@ -4,6 +4,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <thread>
 
 #include "srf/qos.hpp"
@@ -2918,18 +2919,24 @@ void MissionManager::track(Handle& handle, int generation) {
     logger().warn("MissionManager: [트래킹] 카메라 TF (link5 → camera_color_optical_frame) 없음: %s", e.what());
     return;
   }
-  const auto aim = [&](const srf::msgs::Point& at) {
+  // at 을 바라보는 팔 자세 (없으면 로그)
+  const auto solve = [&](const srf::msgs::Point& at) -> std::optional<std::array<double, 4>> {
     const auto t0 = std::chrono::steady_clock::now();
     const auto q = aim_joints(at, cam, footprint_z, tp.standoff_m, tp.pitch_deg, j1_min, j1_max);
     if (!q) {
       logger().warn("MissionManager: [트래킹] (%.2f, %.2f, %.2f) 를 바라보는 팔 자세가 없다 (joint1 %.2f ~ %.2f 밖 — 몸을 돌려야 한다 · 화면 밖 · 너무 가깝다)", at.x, at.y,
                     at.z, j1_min, j1_max);
-      return false;
+      return std::nullopt;
     }
     const auto tcp = arm_camera_tcp(*q, cam, footprint_z)[1];
     logger().info("MissionManager: [트래킹] 그리퍼가 물체를 바라본다: 팔 (%.2f, %.2f, %.2f, %.2f) 손끝 (%.3f, %.3f, %.3f) · 물체까지 %.2f m · 내려다봄 %.0f° (계산 %.0f ms)", (*q)[0], (*q)[1], (*q)[2], (*q)[3],
                   tcp.x, tcp.y, tcp.z, std::hypot(at.x - tcp.x, at.y - tcp.y, at.z - tcp.z), ((*q)[1] + (*q)[2] + (*q)[3]) * 180.0 / kPi,
                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    return q;
+  };
+  const auto aim = [&](const srf::msgs::Point& at) {
+    const auto q = solve(at);
+    if (!q) return false;
     srf::msgs::moveit::MoveGroupGoal goal;
     goal.joint_goal = {(*q)[0], (*q)[1], (*q)[2], (*q)[3]};
     goal.grip = pol_.pick.grip_open;
@@ -2944,6 +2951,103 @@ void MissionManager::track(Handle& handle, int generation) {
   std::optional<srf::msgs::Point> target, aimed;  // 쫓는 물체 3D 자리 (base_link) · 마지막으로 팔을 보낸 자리
   std::string category;
   bool warned = false;
+  // 처음 (또는 놓친 뒤): 화면에서 + 에 가장 가까운 상자 중 3D 가 잡힌 것 (acquire_px 안)
+  const auto acquire = [&](const std::vector<SeenObject>& view, const std::array<double, 2>& cross) {
+    const SeenObject* best = nullptr;
+    double best_d = tp.acquire_px;
+    for (const auto& o : view) {
+      const double d = std::hypot(o.cx - cross[0], o.cy - cross[1]);
+      if (o.has_base && o.category != "obstacle" && o.category != "bin" && d < best_d) best = &o, best_d = d;
+    }
+    if (!best) return false;
+    target = best->base, category = best->category, aimed.reset();
+    logger().info("MissionManager: [트래킹] %s 를 잡았다 — 화면 (%.0f, %.0f) · + 에서 %.0f px · 3D (%.3f, %.3f, %.3f)", category.c_str(), best->cx, best->cy, best_d,
+                  target->x, target->y, target->z);
+    return true;
+  };
+  // 같은 물체: 3D 로 쫓던 자리에서 match_m 안이거나, 화면에서 + 에서 near_px 안 (겨눈 뒤에는 + 에 있어야 한다 — 먼 캔은 깊이가 시점마다 10 cm 넘게 달랐다).
+  //   그중 + 에 가장 가까운 것
+  const auto match = [&](const std::vector<SeenObject>& view, const std::array<double, 2>& cross) {
+    const SeenObject* best = nullptr;
+    double best_d = 1e9;
+    for (const auto& o : view) {
+      if (!o.has_base || o.category == "obstacle" || o.category == "bin") continue;
+      const double px = std::hypot(o.cx - cross[0], o.cy - cross[1]);
+      if ((std::hypot(o.base.x - target->x, o.base.y - target->y) < tp.match_m || px < tp.near_px) && px < best_d) best = &o, best_d = px;
+    }
+    return best;
+  };
+  // 가운데값 (깊이가 튄 장은 버린다)
+  const auto median = [](const std::vector<srf::msgs::Point>& samples) {
+    const auto mid = [&](auto get) {
+      std::vector<double> v;
+      for (const auto& s : samples) v.push_back(get(s));
+      std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+      return v[v.size() / 2];
+    };
+    return srf::msgs::Point{mid([](const srf::msgs::Point& s) { return s.x; }), mid([](const srf::msgs::Point& s) { return s.y; }),
+                            mid([](const srf::msgs::Point& s) { return s.z; })};
+  };
+  const auto cross_of = [&](const std::array<double, 2>& gripper) { return std::array<double, 2>{gripper[0] + aim_offset_px_[0], gripper[1] + aim_offset_px_[1]}; };
+  if (tp.servo) {
+    // track.servo: MoveIt 으로 서고 가기 대신 arm_servo 로 따라간다 — 팔이 움직이는 동안의 영상도 쓴다 (3D 는 base_link 라).
+    //   새 영상마다 최근 window_s 의 3D 가운데값, 그게 마지막으로 겨눈 자리에서 move_m 넘게 바뀌면 다시 겨눈다.
+    //   목표 관절은 20 Hz 로 늘 낸다 (input_timeout 전에) — 놓쳐도 마지막 자세를 지킨다. 그만두면 안 내고, arm_servo 가 서고 놓는다 (mux 가 MoveIt 으로)
+    using Clock = std::chrono::steady_clock;
+    std::array<double, 4> q = pol_.head.look_pose;
+    std::deque<std::pair<Clock::time_point, srf::msgs::Point>> window;
+    auto last_seen = Clock::now();
+    int seq;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      seq = seen_seq_;
+    }
+    while (alive(handle, generation)) {
+      srf::msgs::JointState command;
+      command.name = {"joint1", "joint2", "joint3", "joint4"};  // 그리퍼는 arm_servo 가 마지막 명령값을 지킨다
+      command.position = {q[0], q[1], q[2], q[3]};
+      publish<srf::msgs::JointState>("arm_servo/joint_target", command, srf::QOS_COMMAND);  // arm_servo → joint_state_mux (40)
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      const auto now = Clock::now();
+      if (target && now - last_seen > std::chrono::duration<double>(tp.hold_s)) {
+        logger().info("MissionManager: [트래킹] %.1f 초 동안 %s 를 못 봤다 — 놓고 그 자리에서 + 에 가까운 것을 다시 고른다", tp.hold_s, category.c_str());
+        target.reset();
+      }
+      std::vector<SeenObject> view;
+      std::optional<std::array<double, 2>> gripper;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (seen_seq_ == seq) continue;
+        seq = seen_seq_;
+        view = seen_view_;
+        gripper = seen_gripper_;
+      }
+      if (!gripper) {
+        if (!warned) logger().warn("MissionManager: [트래킹] 검출기가 그리퍼 화면 자리를 안 준다 — 기다린다");
+        warned = true;
+        continue;
+      }
+      if (!target) {
+        if (!acquire(view, cross_of(*gripper))) continue;
+        window.clear();
+      } else if (const auto* best = match(view, cross_of(*gripper))) {
+        window.emplace_back(now, best->base);
+      } else {
+        continue;
+      }
+      last_seen = now;
+      if (window.empty()) window.emplace_back(now, *target);
+      while (now - window.front().first > std::chrono::duration<double>(tp.window_s)) window.pop_front();
+      std::vector<srf::msgs::Point> samples;
+      for (const auto& w : window) samples.push_back(w.second);
+      target = median(samples);
+      if (aimed && std::hypot(target->x - aimed->x, target->y - aimed->y, target->z - aimed->z) < tp.move_m) continue;
+      logger().info("MissionManager: [트래킹] %s 3D (%.3f, %.3f, %.3f) (%zu 장) → 팔을 겨눈다 (servo)", category.c_str(), target->x, target->y, target->z, samples.size());
+      if (const auto next = solve(*target)) q = *next;
+      aimed = target;  // 못 겨눠도 — move_m 넘게 바뀔 때까지 다시 풀지 않는다 (aim_joints 가 무겁다)
+    }
+    return;
+  }
   while (alive(handle, generation)) {
     // 서 있는 hold_s 동안 본 것만 모은다 (팔이 움직이던 때 영상은 버린다 — 검출이 늦게 온다)
     int seq;
@@ -2962,53 +3066,23 @@ void MissionManager::track(Handle& handle, int generation) {
       seq = seen_seq_;
       view = seen_view_;
       gripper = seen_gripper_;
-      if (!target) continue;
-      // 같은 물체: 3D 로 쫓던 자리에서 match_m 안이거나, 화면에서 + 에서 near_px 안 (겨눈 뒤에는 + 에 있어야 한다 — 먼 캔은 깊이가 시점마다 10 cm 넘게 달랐다).
-      //   그중 + 에 가장 가까운 것
-      if (!gripper) continue;
-      const std::array<double, 2> cross{(*gripper)[0] + aim_offset_px_[0], (*gripper)[1] + aim_offset_px_[1]};
-      const SeenObject* best = nullptr;
-      double best_d = 1e9;
-      for (const auto& o : view) {
-        if (!o.has_base || o.category == "obstacle" || o.category == "bin") continue;
-        const double px = std::hypot(o.cx - cross[0], o.cy - cross[1]);
-        if ((std::hypot(o.base.x - target->x, o.base.y - target->y) < tp.match_m || px < tp.near_px) && px < best_d) best = &o, best_d = px;
-      }
-      if (best) samples.push_back(best->base);
+      if (!target || !gripper) continue;
+      if (const auto* best = match(view, cross_of(*gripper))) samples.push_back(best->base);
     }
     if (!alive(handle, generation)) break;
     if (!target) {
-      // 처음 (또는 놓친 뒤): 화면에서 + 에 가장 가까운 상자 중 3D 가 잡힌 것 (acquire_px 안)
       if (!gripper) {
         if (!warned) logger().warn("MissionManager: [트래킹] 검출기가 그리퍼 화면 자리를 안 준다 — 기다린다");
         warned = true;
         continue;
       }
-      const std::array<double, 2> cross{(*gripper)[0] + aim_offset_px_[0], (*gripper)[1] + aim_offset_px_[1]};
-      const SeenObject* best = nullptr;
-      double best_d = tp.acquire_px;
-      for (const auto& o : view) {
-        const double d = std::hypot(o.cx - cross[0], o.cy - cross[1]);
-        if (o.has_base && o.category != "obstacle" && o.category != "bin" && d < best_d) best = &o, best_d = d;
-      }
-      if (!best) continue;
-      target = best->base, category = best->category, aimed.reset();
-      logger().info("MissionManager: [트래킹] %s 를 잡았다 — 화면 (%.0f, %.0f) · + 에서 %.0f px · 3D (%.3f, %.3f, %.3f)", category.c_str(), best->cx, best->cy, best_d,
-                    target->x, target->y, target->z);
+      if (!acquire(view, cross_of(*gripper))) continue;
     } else if (samples.empty()) {
       logger().info("MissionManager: [트래킹] %.1f 초 동안 %s 를 못 봤다 — 놓고 그 자리에서 + 에 가까운 것을 다시 고른다", tp.hold_s, category.c_str());
       target.reset();
       continue;
     } else {
-      // 가운데값 (깊이가 튄 장은 버린다)
-      const auto median = [&](auto get) {
-        std::vector<double> v;
-        for (const auto& s : samples) v.push_back(get(s));
-        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-        return v[v.size() / 2];
-      };
-      target = srf::msgs::Point{median([](const srf::msgs::Point& s) { return s.x; }), median([](const srf::msgs::Point& s) { return s.y; }),
-                                median([](const srf::msgs::Point& s) { return s.z; })};
+      target = median(samples);
     }
     if (aimed && std::hypot(target->x - aimed->x, target->y - aimed->y, target->z - aimed->z) < tp.move_m) continue;  // 그대로 — 안 움직인다
     logger().info("MissionManager: [트래킹] %s 3D (%.3f, %.3f, %.3f) (%zu 장) → 팔을 겨눈다", category.c_str(), target->x, target->y, target->z, samples.size());

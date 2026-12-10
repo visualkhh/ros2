@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "hardwares/realsense/d435_depth.hpp"
 #include "hardwares/realsense/frame_encode.hpp"
 #include "world/recycling_world.hpp"
 
@@ -17,15 +18,6 @@ namespace srf_recycling_ws::sim {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-
-constexpr double kPi = 3.14159265358979323846;
-constexpr double kHorizontalFov = 69.0 * kPi / 180.0;  // D435 color (69.4° × 42.5°)
-constexpr double kDepthHorizontalFov = 87.0 * kPi / 180.0;  // D435 depth (87° × 58°) — 왼쪽 IR 센서 기준
-// 깊이 최소 거리 (Min-Z): 848x480 에서 약 16.8 cm, 가로 해상도에 비례 (Intel D4xx 튜닝 가이드) → 424x240 약 8.4 cm. 그보다 가까우면 0 (값 없음)
-constexpr double kDepthMinZ = 0.168 * 424.0 / 848.0;
-constexpr double kDepthMaxZ = 10.0;
-
-constexpr std::uint32_t kDepthWidth = 424, kDepthHeight = 240;  // 실기 D435 depth 스트림과 같은 크기 (color 는 렌더 크기 그대로)
 
 double seconds_since(Clock::time_point time) {
   return std::chrono::duration<double>(Clock::now() - time).count();
@@ -109,12 +101,9 @@ void SimulatorRealSense::render(double time) {
   Job job;
   job.camera.width = static_cast<int>(width_);
   job.camera.height = static_cast<int>(height_);
-  job.camera.set_fov(kHorizontalFov);
+  job.camera.set_fov(d435::kColorHorizontalFov);
   job.camera.world_from_optical = robot_mesh_->link_pose("camera_color_optical_frame", robot_.pose, joints);
-  job.depth_camera.width = static_cast<int>(kDepthWidth);
-  job.depth_camera.height = static_cast<int>(kDepthHeight);
-  job.depth_camera.set_fov(kDepthHorizontalFov);
-  job.depth_camera.world_from_optical = robot_mesh_->link_pose("camera_depth_optical_frame", robot_.pose, joints);
+  job.depth_camera = d435::depth_camera(robot_mesh_->link_pose("camera_depth_optical_frame", robot_.pose, joints));
   job.stamp = time;  // 이 자세로 찍은 시각 (시뮬레이션 시각) — 영상에 붙여 TF 와 맞춘다
   job.instances = std::move(instances_);
   job.lighting = lighting_;
@@ -158,27 +147,17 @@ void SimulatorRealSense::worker_loop() {
     color.step = width_ * 3;
     color.data = frame.rgb;
     color.stamp = job.stamp;
-    // depth: 왼쪽 IR 자리·화각으로 따로 그린다 (424x240 그대로). Min-Z 보다 가깝거나 너무 멀면 0
-    render::Frame depth_frame;
-    render::RenderOptions depth_options = job.options;
-    depth_options.supersample = 1;
-    depth_options.noise = 0.0F;
-    render::render_camera(job.depth_camera, job.instances, job.lighting, depth_frame, depth_options);
+    // depth: 왼쪽 IR 자리·화각으로 따로 그린다 (640x360, d435_depth.hpp — dataset 도구와 같다)
+    const auto depth_mm = d435::render_depth(job.depth_camera, job.instances, job.lighting, job.options, noisy_ ? &rng_ : nullptr, depth_sigma_);
     RealSenseImage depth;
-    depth.width = kDepthWidth;
-    depth.height = kDepthHeight;
+    depth.width = d435::kDepthWidth;
+    depth.height = d435::kDepthHeight;
     depth.encoding = "16UC1";
-    depth.step = kDepthWidth * 2;
+    depth.step = d435::kDepthWidth * 2;
     depth.stamp = job.stamp;
-    depth.data.resize(depth_frame.depth_mm.size() * 2);
-    std::normal_distribution<double> normal(0.0, 1.0);
-    for (std::size_t i = 0; i < depth_frame.depth_mm.size(); ++i) {
-      double millimeters = depth_frame.depth_mm[i];
-      if (millimeters < kDepthMinZ * 1000.0 || millimeters > kDepthMaxZ * 1000.0) millimeters = 0.0;
-      if (millimeters > 0.0 && noisy_) {
-        millimeters = std::clamp(millimeters + normal(rng_) * depth_sigma_ * 1000.0, 1.0, 65535.0);
-      }
-      const auto mm = static_cast<std::uint16_t>(millimeters);
+    depth.data.resize(depth_mm.size() * 2);
+    for (std::size_t i = 0; i < depth_mm.size(); ++i) {
+      const auto mm = depth_mm[i];
       depth.data[i * 2 + 0] = static_cast<std::uint8_t>(mm & 0xFFu);  // 16UC1 little-endian
       depth.data[i * 2 + 1] = static_cast<std::uint8_t>((mm >> 8) & 0xFFu);
     }

@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "hardwares/realsense/d435_depth.hpp"
 #include "hardwares/realsense/realsense_camera.hpp"
 #include "render/scene_renderer.hpp"
 #include "robot/waffle_pi_arm.hpp"
@@ -28,7 +29,7 @@ using Bytes = std::vector<std::uint8_t>;
 class SimulatorRealSense final : public RealSenseCamera {
  public:
   SimulatorRealSense(WafflePiArm& robot, const std::string& urdf_path, bool noisy = true,
-                     std::uint32_t seed = 42, std::uint32_t width = 424, std::uint32_t height = 240);
+                     std::uint32_t seed = 42, std::uint32_t width = 640, std::uint32_t height = 360);
   ~SimulatorRealSense() override;
 
   SimulatorRealSense(const SimulatorRealSense&) = delete;
@@ -93,7 +94,7 @@ class SimulatorRealSense final : public RealSenseCamera {
   std::chrono::steady_clock::time_point color_time_{};
   std::chrono::steady_clock::time_point depth_time_{};
 
-  double depth_sigma_ = 0.005;
+  double depth_sigma_ = d435::kDepthSigma;
 
   std::unique_ptr<render::RobotMesh> robot_mesh_;
   std::vector<render::Instance> instances_;

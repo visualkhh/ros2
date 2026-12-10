@@ -47,6 +47,8 @@ struct MissionPolicy {
     double standoff_m = 0.12;            // 손끝 (그리퍼 사이) 을 물체에서 이만큼 떨어뜨린다
     double pitch_deg = 60.0;             // 손목이 내려다보는 각 (0 수평 · 90 바로 아래) — 물체를 + 에 놓는 자세 중 이에 가까운 것
     double speed = 0.5;                  // 팔 속도 (MoveIt 비율)
+    bool servo = true;                   // MoveIt 으로 서고 가기 대신 arm_servo 로 쉬지 않고 따라간다
+    double window_s = 0.6;               // servo: 최근 이만큼 본 3D 가운데값으로 겨눈다
   } track;
   struct Head {
     std::array<double, 4> look_pose{0.0, -1.0, 0.3, 0.7};  // 다닐 때 팔 자세 (joint1~4)
@@ -207,6 +209,8 @@ void visit_policy(P& p, F&& f) {
   f("track.standoff_m", p.track.standoff_m);
   f("track.pitch_deg", p.track.pitch_deg);
   f("track.speed", p.track.speed);
+  f("track.servo", p.track.servo);
+  f("track.window_s", p.track.window_s);
   f("head.look_pose", p.head.look_pose);
   f("head.stow_pose", p.head.stow_pose);
   f("head.pan_limit_rad", p.head.pan_limit_rad);

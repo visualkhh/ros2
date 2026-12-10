@@ -706,8 +706,21 @@ export function init(host) {
     const key = `${pitchDeg.toFixed(1)}|${q1.toFixed(2)}`;
     if (key === workspaceKey) return;
     workspaceKey = key;
-    workspacePoints = host.urdfWorkspace ? host.urdfWorkspace(pitchDeg * Math.PI / 180, q1, 18) : [];
+    // 공간은 joint1 축으로 돌리기만 하면 같다 — pitch 마다 joint1=0 에서 한 번 (URDF FK 19³ 번) 구하고, 드래그 중에는 돌리기만 한다 (매번 구하면 버벅였다)
+    const pitchKey = pitchDeg.toFixed(1);
+    if (pitchKey !== workspaceBaseKey) {
+      workspaceBaseKey = pitchKey;
+      workspaceBase = host.urdfWorkspace ? host.urdfWorkspace(pitchDeg * Math.PI / 180, 0, 18) : [];
+    }
+    const yaw = Math.max(-2.8274, Math.min(2.8274, q1));  // joint1 한계 (±162°)
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    workspacePoints = workspaceBase.map(([px, py, pz]) => {
+      const dx = px - armOrigin.x, dy = py - armOrigin.y;
+      return [armOrigin.x + c * dx - s * dy, armOrigin.y + s * dx + c * dy, pz];
+    });
   }
+  let workspaceBase = [];
+  let workspaceBaseKey = '';
 
   let updating = false;
   let targetInitialized = false;

@@ -38,6 +38,7 @@ class Detector:
         meta = json.loads((Path(folder) / "classes.json").read_text())
         self.classes, self.width, self.height = meta["classes"], int(meta["width"]), int(meta["height"])
         self.format = meta.get("format", "centernet")  # "yolo-obb": ml/yolo-obb/train.py 의 best.onnx (출력 1×(4+클래스+1)×N: cx·cy·w·h 픽셀, 점수, 회전 rad)
+        # "yolo-seg": ml/yolo-seg/train.py (출력 1×(4+클래스+32)×N: cx·cy·w·h 픽셀, 점수, 마스크 계수 · 1×32×H/4×W/4 프로토)
         self.threshold = threshold
         # 기본은 전 코어를 써서 2 Hz 요청에도 CPU 가 가득 찬다 → 스레드를 줄이고 일이 없을 때 스핀 대기를 끈다
         options = devices.session_options(int(os.environ.get("SRF_RECYCLING_WS_DETECTOR_THREADS", "2")), spin=False)
@@ -89,6 +90,8 @@ class Detector:
     def answer(self, image):
         if self.format == "yolo-obb":
             return self._answer_obb(image)
+        if self.format == "yolo-seg":
+            return json.dumps(self._answer_seg(image), separators=(",", ":"))
         x = np.asarray(image.resize((self.width, self.height), Image.BILINEAR), dtype=np.float32).transpose(2, 0, 1)[None] / 255.0
         outputs = self._worker.submit(self._run, x).result()
         heat, size, offset = outputs[:3]
@@ -120,14 +123,18 @@ class Detector:
         found.sort(key=lambda o: o["bbox"][0])
         return json.dumps(found, separators=(",", ":"))
 
-    def _answer_obb(self, image):
-        """ultralytics 처럼 letterbox (비율 유지 + 회색 띠) → 회전 상자. 답은 CenterNet 과 같은 꼴: 바깥 bbox(0~1000) + 긴 축 각."""
+    def _letterbox(self, image):
+        """ultralytics 처럼 letterbox (비율 유지 + 회색 띠) → 입력 텐서, 축척, 왼쪽·위 띠 (입력 px)"""
         scale = min(self.width / image.width, self.height / image.height)
         w, h = round(image.width * scale), round(image.height * scale)
         left, top = (self.width - w) // 2, (self.height - h) // 2
         canvas = Image.new("RGB", (self.width, self.height), (114, 114, 114))
         canvas.paste(image.resize((w, h), Image.BILINEAR), (left, top))
-        x = np.asarray(canvas, dtype=np.float32).transpose(2, 0, 1)[None] / 255.0
+        return np.asarray(canvas, dtype=np.float32).transpose(2, 0, 1)[None] / 255.0, scale, left, top
+
+    def _answer_obb(self, image):
+        """letterbox → 회전 상자. 답은 CenterNet 과 같은 꼴: 바깥 bbox(0~1000) + 긴 축 각."""
+        x, scale, left, top = self._letterbox(image)
         out = self._worker.submit(self._run, x).result()[0].T  # (N, 4+C+1)
         scores = out[:, 4:-1]
         best, cls = scores.max(1), scores.argmax(1)
@@ -156,6 +163,70 @@ class Detector:
         return json.dumps(found, separators=(",", ":"))
 
 
+    def _answer_seg(self, image):
+        x, scale, left, top = self._letterbox(image)
+        out, protos = self._worker.submit(self._run, x).result()[:2]
+        return self._decode_seg(out, protos, image.width, image.height, scale, left, top)
+
+    def _decode_seg(self, out, protos, width, height, scale, left, top):
+        """YOLO-seg 출력 → [{"category","label","score","bbox"(0~1000),"polygon"[[x,y]](원본 px),"angle_deg","angle","angle_confidence"}].
+        마스크는 상자 안 프로토 칸만 계수와 곱해 (프로토 해상도) 입력 px 로 키운 뒤 바깥 윤곽 → 점 40 개 이하로 줄인다."""
+        import cv2
+        nc = len(self.classes)
+        out = out.T  # (N, 4+C+32)
+        scores = out[:, 4:4 + nc]
+        best, cls = scores.max(1), scores.argmax(1)
+        keep = np.where(best >= self.threshold)[0]
+        if not len(keep):
+            return []
+        xywh = out[keep, :4]
+        rects = np.concatenate([xywh[:, :2] - xywh[:, 2:] / 2, xywh[:, 2:]], 1)
+        picked = cv2.dnn.NMSBoxesBatched(rects.tolist(), best[keep].tolist(), cls[keep].tolist(), self.threshold, 0.5)  # 같은 클래스끼리 IoU 0.5, 점수 순
+        picked = keep[np.asarray(picked, dtype=int).reshape(-1)[:20]]
+        ph, pw = protos.shape[1:]
+        cell = self.width / pw  # 프로토 한 칸 = 입력 4 px
+        found = []
+        for i in picked:
+            cx, cy, bw, bh = (float(v) for v in out[i, :4])
+            bx0, by0 = max(0.0, cx - bw / 2), max(0.0, cy - bh / 2)
+            bx1, by1 = min(float(self.width), cx + bw / 2), min(float(self.height), cy + bh / 2)
+            gx0, gy0 = int(bx0 / cell), int(by0 / cell)
+            gx1, gy1 = min(pw, math.ceil(bx1 / cell)), min(ph, math.ceil(by1 / cell))
+            if gx1 <= gx0 or gy1 <= gy0:
+                continue
+            logit = (out[i, 4 + nc:] @ protos[:, gy0:gy1, gx0:gx1].reshape(len(protos), -1)).reshape(gy1 - gy0, gx1 - gx0)
+            up = cv2.resize(logit, (round((gx1 - gx0) * cell), round((gy1 - gy0) * cell)), interpolation=cv2.INTER_LINEAR)
+            ox, oy = gx0 * cell, gy0 * cell  # up 의 (0,0) = 입력 px
+            ix0, iy0 = int(bx0 - ox), int(by0 - oy)
+            mask = (up[iy0:max(iy0, math.ceil(by1 - oy)), ix0:max(ix0, math.ceil(bx1 - ox))] > 0).astype(np.uint8)  # 상자 밖은 자른다 (ultralytics 와 같다)
+            contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+            category, label = self.classes[int(cls[i])].split("/", 1)
+            box = [max(0.0, (bx0 - left) / scale / width), max(0.0, (by0 - top) / scale / height),
+                   min(1.0, (bx1 - left) / scale / width), min(1.0, (by1 - top) / scale / height)]
+            item = {"category": category, "label": label, "score": round(float(best[i]), 3),
+                    "bbox": [int(math.floor(v * 1000 + 0.5)) for v in box], "polygon": None}
+            if contours:
+                contour = max(contours, key=cv2.contourArea)
+                eps = max(1.0, 0.005 * cv2.arcLength(contour, True))
+                poly = cv2.approxPolyDP(contour, eps, True)
+                while len(poly) > 40:
+                    eps *= 1.5
+                    poly = cv2.approxPolyDP(contour, eps, True)
+                pts = (poly.reshape(-1, 2).astype(np.float32) + (ox + ix0 - left, oy + iy0 - top)) / scale  # → 원본 px
+                pts = np.clip(pts, 0, (width - 1, height - 1)).astype(np.float32)  # minAreaRect 는 float32
+                item["polygon"] = np.rint(pts).astype(int).tolist()
+                if len(pts) >= 3:
+                    corners = cv2.boxPoints(cv2.minAreaRect(pts))
+                    e1, e2 = corners[1] - corners[0], corners[2] - corners[1]
+                    long, short = (e1, e2) if np.hypot(*e1) >= np.hypot(*e2) else (e2, e1)
+                    angle = (math.degrees(math.atan2(float(long[1]), float(long[0]))) + 90.0) % 180.0 - 90.0  # 화면 x 축에서 (아래로 +), 긴 축
+                    item["angle_deg"] = item["angle"] = round(angle, 1)  # "angle" · "angle_confidence": 엔진이 읽는 이름 (yolo-obb 와 같은 뜻)
+                    item["angle_confidence"] = round(min(1.0, float(np.hypot(*long)) / max(1e-6, float(np.hypot(*short))) - 1.0), 2)
+            found.append(item)
+        found.sort(key=lambda o: o["bbox"][0])
+        return found
+
+
 def _iou(a, b):
     ix, iy = max(0.0, min(a[2], b[2]) - max(a[0], b[0])), max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
     inter = ix * iy
@@ -168,6 +239,52 @@ MODELS_ROOT = ROOT / "artifacts" / "models" / "detector"
 def list_models():
     """artifacts/models/detector 아래 detector.onnx 를 가진 폴더 이름 (이름순)."""
     return sorted(d.name for d in MODELS_ROOT.iterdir() if (d / "detector.onnx").exists()) if MODELS_ROOT.exists() else []
+
+
+# /models 의 "api": 호출하는 쪽이 코드로 읽는 요청 · 응답 명세 (형식마다 물체 필드가 다르다)
+_REQUEST = {
+    "method": "POST", "path": "/detect/{model}",
+    "content_types": ["multipart/form-data (info: JSON 글자, image: 영상 바이트)", "application/json (info 필드 + image_b64)"],
+    "fields": [
+        {"name": "image", "type": "bytes", "required": True, "description": "영상 바이트 (multipart). JSON 이면 image_b64 (base64 글자)"},
+        {"name": "encoding", "type": "string", "required": False, "default": "jpeg", "enum": ["jpeg", "jpg", "png", "rgb8", "bgr8"], "description": "영상 형식. rgb8 · bgr8 이면 width · height 필요"},
+        {"name": "width", "type": "int", "required": False, "description": "raw (rgb8 · bgr8) 영상 가로 픽셀"},
+        {"name": "height", "type": "int", "required": False, "description": "raw (rgb8 · bgr8) 영상 세로 픽셀"},
+        {"name": "hfov_deg", "type": "number", "required": False, "description": "카메라 수평 화각 (°) — 주면 AprilTag pose 를 낸다"},
+        {"name": "tag_size", "type": "number", "required": False, "description": "AprilTag 검은 테두리 한 변 (m) — hfov_deg 와 같이"},
+        {"name": "meta", "type": "any", "required": False, "description": "그대로 돌려준다 (요청 짝 맞추기)"},
+    ],
+}
+_OBJECT = [
+    {"name": "category", "type": "string", "description": "can · pet · paper · obstacle · bin · tag …"},
+    {"name": "label", "type": "string", "description": "세부 클래스 (예: coca_cola_250ml)"},
+    {"name": "bbox", "type": "int[4]", "description": "[x0, y0, x1, y1] 영상 크기를 0~1000 으로 (축 정렬 상자)"},
+]
+_OBJECT_BY_FORMAT = {
+    "centernet": [],
+    "yolo-obb": [
+        {"name": "angle", "type": "number", "description": "화면 속 긴 축 각도 (°, -90~90, 화면 x 축에서 아래로 +)"},
+        {"name": "angle_confidence", "type": "number", "description": "0~1 — 길쭉할수록 크다 (둥근 것은 각도가 뜻이 없다)"},
+    ],
+    "yolo-seg": [
+        {"name": "score", "type": "number", "description": "검출 점수 0~1"},
+        {"name": "polygon", "type": "int[][2] | null", "description": "물체 윤곽 (원본 영상 픽셀 [x, y], 바깥 테두리 · 40 점 이하)"},
+        {"name": "angle_deg", "type": "number", "description": "윤곽의 최소 회전 상자 긴 축 각도 (°, -90~90, 화면 x 축에서 아래로 +)"},
+        {"name": "angle", "type": "number", "description": "angle_deg 와 같다 (yolo-obb 와 같은 이름)"},
+        {"name": "angle_confidence", "type": "number", "description": "0~1 — 길쭉할수록 크다"},
+    ],
+}
+_RESPONSE = [
+    {"name": "ok", "type": "bool"}, {"name": "model", "type": "string"},
+    {"name": "objects", "type": "object[]", "description": "물체마다 아래 object 필드"},
+    {"name": "tags", "type": "object[]", "description": "AprilTag [{id, center, bbox(0~1000), pose?{t, n}}]"},
+    {"name": "meta", "type": "any", "description": "요청의 meta 그대로"},
+    {"name": "error", "type": "string", "description": "ok=false 일 때"},
+]
+
+
+def api_spec(fmt):
+    return {"request": _REQUEST, "response": _RESPONSE, "object": _OBJECT + _OBJECT_BY_FORMAT.get(fmt, [])}
 
 
 def model_info(name):
@@ -188,7 +305,7 @@ def model_info(name):
     return {"name": name,
             "description": meta.get("description") or f"{fmt} · 입력 {meta.get('width')}x{meta.get('height')} · 클래스 {len(classes)}개",
             "format": fmt, "input": [meta.get("width"), meta.get("height")], "classes": classes,
-            "metrics": metrics, "source": meta.get("source", ""),
+            "metrics": metrics, "source": meta.get("source", ""), "api": api_spec(fmt),
             "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime((folder / "detector.onnx").stat().st_mtime))}
 
 

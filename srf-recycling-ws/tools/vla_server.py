@@ -58,7 +58,7 @@ def depth_grid(payload, size=(32, 24)):
     rows = np.frombuffer(raw, dtype="<u2").reshape(height, step // 2)[:, :width]
     depth = rows.astype(np.float32) / 1000.0
     depth[depth <= 0] = 3.0
-    if width >= 320:  # 시뮬레이터는 424x240 그대로 보낸다 — 실기 엔진(decimation 2)과 같은 212x120 으로 맞춘다
+    if width >= 320:  # 큰 depth (640x360 등) 는 반으로 — shortcut: VLA 는 212x120 depth 로 학습했다, 640x360 으로 다시 학습할 때 맞춘다
         depth, height, width = depth[::2, ::2], depth.shape[0] // 2 + depth.shape[0] % 2, depth.shape[1] // 2 + depth.shape[1] % 2
     gw, gh = size
     depth = depth[: height - height % gh, : width - width % gw].reshape(gh, height // gh, gw, width // gw).min(axis=(1, 3))

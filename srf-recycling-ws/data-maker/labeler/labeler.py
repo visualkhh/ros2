@@ -12,7 +12,8 @@
     {"image":"01_forward/rs_color/0001.jpg","width":640,"height":480,
      "objects":[{"category":"can","variant":"can/coca_cola_250ml","bbox":[x0,y0,x1,y1],
                  "visible":true,"visible_ratio":1.0,"score":0.42,
-                 "lying":true,"axis_deg":30.0}]}
+                 "lying":true,"axis_deg":30.0,"polygon":[[x,y],...]}]}
+  polygon = 보이는 윤곽 (원본 px, 선택) — 시뮬 라벨은 처음부터 있고, 손 라벨은 상자를 그리면 SAM 마스크로 채운다. 없으면 bbox 만 (yolo-seg 는 bbox 네 꼭짓점)
   lying = 바닥에 누움(방향이 뜻이 있다) / axis_deg = 화면 속 긴 축, 화면 +x 에서 +y(아래)로 도, (-90, 90]. 서 있거나 모르면 null.
 
 모델은 처음 사용할 때 내려받는다. 장치는 CUDA → MPS → CPU 순서로 내려간다.
@@ -488,6 +489,35 @@ def mask_axis(mask) -> dict | None:
     return {"lying": True, "axis_deg": norm_axis(np.degrees(np.arctan2(vy, vx))), "elongation": round(elongation, 2)}
 
 
+def mask_polygon(mask, max_points: int = 80) -> list[list[float]] | None:
+    """SAM 마스크의 바깥 윤곽 (가장 큰 덩어리) → [[x,y],...] 원본 px, 점 max_points 개 이하. 없으면 None.
+    tools/detector.py yolo-seg 와 같은 방식이지만 라벨이라 더 촘촘히 (eps 0.7 px~, 모양이 상자처럼 뭉개지지 않게)."""
+    import cv2
+    import numpy as np
+    contours = cv2.findContours((np.asarray(mask) > 0.5).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+    if not contours:
+        return None
+    contour = max(contours, key=cv2.contourArea)
+    eps = max(0.7, 0.002 * cv2.arcLength(contour, True))
+    poly = cv2.approxPolyDP(contour, eps, True)
+    while len(poly) > max_points:
+        eps *= 1.5
+        poly = cv2.approxPolyDP(contour, eps, True)
+    return [[float(x), float(y)] for x, y in poly.reshape(-1, 2)] if len(poly) >= 3 else None
+
+
+def clamp_polygon(points, width: int, height: int):
+    """[[x,y],...] (3 점 이상, 유한한 수) → 화면 안으로 자른 다각형 (소수 1 자리). 아니면 None."""
+    if not isinstance(points, list) or len(points) < 3:
+        return None
+    out = []
+    for p in points:
+        if not (isinstance(p, (list, tuple)) and len(p) == 2 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in p)):
+            return None
+        out.append([round(max(0.0, min(float(width), float(p[0]))), 1), round(max(0.0, min(float(height), float(p[1]))), 1)])
+    return out
+
+
 def normalize_objects(objects, classes: list[str], width: int, height: int) -> list[dict]:
     out = []
     for item in objects if isinstance(objects, list) else []:
@@ -523,6 +553,7 @@ def normalize_objects(objects, classes: list[str], width: int, height: int) -> l
             for axis in ("front", "left", "top")
         ):
             manual["face_vec"] = {axis: [float(face_vec[axis][0]), float(face_vec[axis][1])] for axis in ("front", "left", "top")}
+        polygon = clamp_polygon(item.get("polygon"), width, height)  # 보이는 윤곽 (시뮬 dataset.cpp · SAM) — ml/yolo-seg/convert.py 가 쓴다
         out.append(
             {
                 "category": variant.split("/", 1)[0],
@@ -533,6 +564,7 @@ def normalize_objects(objects, classes: list[str], width: int, height: int) -> l
                 **({"score": round(float(item["score"]), 4)} if isinstance(item.get("score"), (int, float)) else {}),
                 "lying": lying,
                 "axis_deg": axis,
+                **({"polygon": polygon} if polygon else {}),
                 **({"direction": direction} if direction else {}),
                 **manual,
             }
@@ -971,7 +1003,7 @@ class SamRefiner:
         self.checkpoint = checkpoint
         self.error = ""
 
-    def refine(self, image: Image.Image, bbox: list[float]) -> tuple[list[float], float, dict | None]:
+    def refine(self, image: Image.Image, bbox: list[float]) -> tuple[list[float], float, dict | None, list | None]:
         import numpy as np
         with self.lock:
             try:
@@ -994,7 +1026,7 @@ class SamRefiner:
             )
             if refined is None:
                 raise RuntimeError("SAM 마스크가 너무 작다")
-            return refined, float(scores[0] if len(scores) else 0.0), mask_axis(mask)
+            return refined, float(scores[0] if len(scores) else 0.0), mask_axis(mask), mask_polygon(mask)
 
 
 class LabelerModels:
@@ -1301,7 +1333,7 @@ class Handler(BaseHTTPRequestHandler):
                 started = time.time()
                 with Image.open(image_path) as image:
                     rgb = image.convert("RGB")
-                    refined, score, axis = self.server.models.sam.refine(rgb, [float(v) for v in bbox])
+                    refined, score, axis, polygon = self.server.models.sam.refine(rgb, [float(v) for v in bbox])
                     width, height = image.size
                 self._send_json(
                     {
@@ -1312,6 +1344,7 @@ class Handler(BaseHTTPRequestHandler):
                         "height": height,
                         "kind": self.server.models.sam.kind,
                         **(axis or {}),  # lying·axis_deg·elongation (마스크 PCA). 없으면 UI 가 방향을 건드리지 않는다
+                        "polygon": polygon,  # 마스크 바깥 윤곽 [[x,y],...] 원본 px (없으면 null)
                         "elapsed_ms": round((time.time() - started) * 1000.0),
                     }
                 )

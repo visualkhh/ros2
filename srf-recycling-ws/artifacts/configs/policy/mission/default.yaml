@@ -30,6 +30,8 @@ track:  # 단계 1: 매니퓰레이터 오브젝트 tracking — 노란 + (그�
   standoff_m: 0.12  # 손끝 (그리퍼 사이) 을 물체에서 이만큼 떨어뜨린다
   pitch_deg: 60.0  # 내려다보는 각 (0 수평 · 90 바로 아래) — 닿는 것 중 이에 가까운 것
   speed: 0.5  # 팔 속도 (MoveIt 비율)
+  servo: true  # MoveIt 으로 서고 가기 대신 arm_servo 로 쉬지 않고 따라간다
+  window_s: 0.6  # servo: 최근 이만큼 본 3D 가운데값으로 겨눈다
 
 head:  # 고개 (손목 카메라 joint1 · joint4)
   look_pose: [0.0, -1.0, 0.3, 0.7]  # 다닐 때 팔 자세 (joint1~4) — joint1 0 = 앞

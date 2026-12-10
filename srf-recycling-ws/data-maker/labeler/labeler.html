@@ -156,6 +156,7 @@
       <label title="D435 손목 카메라 아래 그립퍼를 obstacle/gripper 박스로 추가한다"><input id="gripperDetect" type="checkbox" checked> 그립퍼 검출 (D435)</label>
       <label title="포함/제외 필터에 걸린 검출을 회색 점선으로 보여 준다 (저장 안 함). 오른쪽 클릭으로 쓰거나 포함에 추가"><input id="showDropped" type="checkbox" checked> 걸러진 것 회색</label>
       <label title="물체 로컬 면을 색·풀네임으로 보여 준다: front(빨강) back(파랑) left(초록) right(노랑) top(자홍) bottom(청록). 시뮬 세션(3D 자세가 있는 라벨)만. 선택한 박스에만 글자를 쓴다."><input id="showFaces" type="checkbox" checked> 면 front/back/left/right/top/bottom</label>
+      <label title="보이는 윤곽(polygon, 세그먼테이션 학습용)을 그린다. 켜 두면 새 박스를 그릴 때 SAM 마스크로 윤곽을 채운다. 선택한 박스의 흰 점을 끌어 옮기고, Alt(또는 Shift)+클릭으로 지운다"><input id="showPoly" type="checkbox" checked> 윤곽 polygon</label>
       <label title="자동 라벨·새 박스·SAM 때 긴 축 기준으로 front/top 기본값을 채운다. 로고 쪽(front)은 손으로 수정"><input id="autoDir" type="checkbox" checked> 방향도 자동</label>
       <button id="excludeSelected" title="선택한 박스를 제외 목록에 추가">선택 제외</button>
       <button id="autoDirBtn" title="이 사진의 박스들에 긴 축 기준 기본 방향(front/top)을 채운다 — 손으로 수정 가능">방향 자동</button>
@@ -324,6 +325,7 @@ async function boot() {
     if (!$("backendSel").value) $("backendSel").value = "grounding-dino";
     $("onLoadSel").value = storageGet("labeler.onLoad.v1", "auto");
     $("showDropped").checked = storageGet("labeler.showDropped", "1") === "1";
+    $("showPoly").checked = storageGet("labeler.showPoly", "1") === "1";
     $("include").value = storageGet("labeler.include.v4", health.include || "");
     $("exclude").value = storageGet("labeler.exclude.v5", health.exclude || "");
     $("nested").checked = storageGet("labeler.nested", "1") === "1";
@@ -555,6 +557,29 @@ function resizeCanvas() {
   canvas.width = Math.round(width * state.dpr);
   canvas.height = Math.round(height * state.dpr);
   ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+}
+
+// 보이는 윤곽 (polygon, 원본 px [[x,y],...]): 선택한 박스는 흰 점을 끌어 옮기고 Alt/Shift+클릭으로 지운다
+function viewPoint([x, y]) { const k = state.scale * state.zoom; return [(x - state.panX) * k, (y - state.panY) * k]; }
+function drawPolygon(box, color, selected) {
+  const pts = box.polygon.map(viewPoint);
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
+  ctx.globalAlpha = selected ? 0.5 : 0.38; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1.0;  // 마스크처럼 채운다
+  ctx.strokeStyle = color; ctx.lineWidth = selected ? 2.2 : 1.6; ctx.stroke();
+  if (selected) { ctx.fillStyle = "#ffffff"; for (const [x, y] of pts) ctx.fillRect(x - 3, y - 3, 6, 6); }
+}
+function vertexAt(p, index) {
+  const box = state.boxes[index];
+  if (!box || !box.polygon || !$("showPoly").checked) return -1;
+  return box.polygon.findIndex((q) => { const [x, y] = viewPoint(q); return Math.hypot(p.x - x, p.y - y) <= 6; });
+}
+// 박스를 옮기거나 크기를 바꾸면 윤곽도 같이 (원래 박스 → 새 박스로 늘이고 옮긴다)
+function fitPolygon(polygon, from, to) {
+  if (!polygon) return polygon;
+  const sx = (to[2] - to[0]) / Math.max(1e-6, from[2] - from[0]), sy = (to[3] - to[1]) / Math.max(1e-6, from[3] - from[1]);
+  return polygon.map(([x, y]) => [r1(to[0] + (x - from[0]) * sx), r1(to[1] + (y - from[1]) * sy)]);
 }
 
 function viewBox(box) {
@@ -813,13 +838,24 @@ function draw(panel = true) {
     const [x0, y0, x1, y1] = viewBox(box.bbox);
     const selected = index === state.selected;
     const color = selected ? "#ffd166" : colorFor(box.variant);
+    const masked = $("showPoly").checked && box.polygon;  // 윤곽이 있으면 상자는 옅은 점선 (윤곽이 주인공)
     ctx.lineWidth = selected ? 2.5 : 1.6;
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
-    ctx.globalAlpha = selected ? 0.18 : 0.10;
-    ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
-    ctx.globalAlpha = 1.0;
-    ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+    if (masked) {
+      ctx.globalAlpha = selected ? 0.6 : 0.3;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1.0;
+      drawPolygon(box, color, selected);
+    } else {
+      ctx.globalAlpha = selected ? 0.18 : 0.10;
+      ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+      ctx.globalAlpha = 1.0;
+      ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+    }
     const lowScore = typeof box.score === "number" && box.score < 0.4;
     if (box.visible_ratio != null && box.visible_ratio < 0.3) {  // 학습에서 빠지는 박스
       ctx.setLineDash([3, 3]); ctx.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)); ctx.setLineDash([]);
@@ -963,7 +999,21 @@ canvas.addEventListener("mousedown", (event) => {
     const handle = handleAt(p, state.selected);
     if (handle >= 0) {
       pushUndo();
-      state.drag = { mode: "resize", handle, start: imagePoint, original: state.boxes[state.selected].bbox.slice() };
+      state.drag = { mode: "resize", handle, start: imagePoint, original: state.boxes[state.selected].bbox.slice(), polygon: state.boxes[state.selected].polygon };
+      return;
+    }
+    const vertex = vertexAt(p, state.selected);
+    if (vertex >= 0) {
+      const box = state.boxes[state.selected];
+      pushUndo();
+      if (event.altKey || event.shiftKey) {  // 점 지우기 (3 점은 남긴다)
+        if (box.polygon.length > 3) box.polygon.splice(vertex, 1);
+        markDirty();
+        draw();
+        showStatus(`윤곽 점 ${box.polygon.length}개`);
+        return;
+      }
+      state.drag = { mode: "vertex", vertex };
       return;
     }
   }
@@ -971,7 +1021,7 @@ canvas.addEventListener("mousedown", (event) => {
   if (hit >= 0) {
     state.selected = hit;
     pushUndo();
-    state.drag = { mode: "move", start: imagePoint, original: state.boxes[hit].bbox.slice() };
+    state.drag = { mode: "move", start: imagePoint, original: state.boxes[hit].bbox.slice(), polygon: state.boxes[hit].polygon };
     updateClassSelect();
     draw();
     return;
@@ -1004,7 +1054,13 @@ canvas.addEventListener("mousemove", (event) => {
     const [x0, y0, x1, y1] = state.drag.original;
     const dx = imagePoint.x - state.drag.start.x;
     const dy = imagePoint.y - state.drag.start.y;
-    state.boxes[state.selected].bbox = clampBBox([x0 + dx, y0 + dy, x1 + dx, y1 + dy]);
+    const box = state.boxes[state.selected];
+    box.bbox = clampBBox([x0 + dx, y0 + dy, x1 + dx, y1 + dy]);
+    if (state.drag.polygon) box.polygon = fitPolygon(state.drag.polygon, state.drag.original, [box.bbox[0], box.bbox[1], box.bbox[0] + x1 - x0, box.bbox[1] + y1 - y0]);
+    markDirty();
+    draw(false);
+  } else if (state.drag.mode === "vertex") {
+    state.boxes[state.selected].polygon[state.drag.vertex] = [r1(imagePoint.x), r1(imagePoint.y)];
     markDirty();
     draw(false);
   } else if (state.drag.mode === "face") {
@@ -1038,6 +1094,7 @@ canvas.addEventListener("mousemove", (event) => {
     else if (state.drag.handle === 2) next = [imagePoint.x, y0, x1, imagePoint.y];
     else next = [x0, y0, imagePoint.x, imagePoint.y];
     state.boxes[state.selected].bbox = clampBBox(next);
+    if (state.drag.polygon) state.boxes[state.selected].polygon = fitPolygon(state.drag.polygon, state.drag.original, state.boxes[state.selected].bbox);
     markDirty();
     draw(false);
   }
@@ -1046,6 +1103,7 @@ canvas.addEventListener("mousemove", (event) => {
 function finishDrag() {
   if (!state.drag) return;
   const suppressMenu = state.drag.mode === "pan" && state.drag.moved;
+  let segment = false;
   if (state.drag.mode === "new") {
     const start = state.drag.start;
     const end = state.drag.current || start;
@@ -1056,12 +1114,14 @@ function finishDrag() {
       applyAutoDir([state.boxes[state.boxes.length - 1]]);
       state.selected = state.boxes.length - 1;
       markDirty();
+      segment = $("showPoly").checked && state.samAvailable;  // 새 박스 → SAM 마스크로 윤곽 (저장이 끝난 뒤)
     }
   }
   state.drag = null;
   if (suppressMenu) state.suppressContextMenu = true;  // 오른쪽 드래그로 옮겼으면 메뉴를 열지 않는다
   if (state.dirty) flushSave();  // 옮기기·크기 조절은 놓는 순간 저장
   draw();
+  if (segment) state.saveChain = state.saveChain.then(() => refineSelected()).catch(fail);
 }
 canvas.addEventListener("mouseup", finishDrag);
 
@@ -1182,6 +1242,7 @@ async function saveLabel(silent = false, reviewed = statusOf(state.currentKey) =
     axis_deg: box.axis_deg != null ? box.axis_deg : null,  // 박스(장애물)도 저장 때 잃지 않는다
     ...(hasManualFace(box) ? { face_vec: box.face_vec, face_hidden: box.face_hidden || [] } : {}),
     ...(box.axis_len_px != null ? { axis_len_px: box.axis_len_px } : {}),
+    ...(box.polygon ? { polygon: box.polygon } : {}),
   }));
   const data = await api("/api/label", {
     method: "POST",
@@ -1293,10 +1354,11 @@ async function refineSelected() {
     box.bbox = data.bbox;
     if (typeof data.score === "number") box.score = data.score;
     if (typeof data.lying === "boolean") { box.lying = data.lying; box.axis_deg = data.axis_deg; }  // 마스크가 없으면 방향은 그대로
+    if (data.polygon) box.polygon = data.polygon; else delete box.polygon;  // 마스크 윤곽 (박스도 마스크에 맞춰졌다)
     applyAutoDir([box]);
     markDirty();
     draw();
-    showStatus(`SAM ${data.kind} · ${data.elapsed_ms}ms · ${data.bbox.map((v) => Math.round(v)).join(",")}` +
+    showStatus(`SAM ${data.kind} · ${data.elapsed_ms}ms · ${data.bbox.map((v) => Math.round(v)).join(",")}` + (data.polygon ? ` · 윤곽 ${data.polygon.length}점` : "") +
       (typeof data.lying === "boolean" ? ` · ${data.lying ? `누움 ${data.axis_deg}°` : "서 있음"} (길쭉함 ${data.elongation})` : ""), "good");
   } catch (error) { fail(error); }
   finally { setBusy(false); }
@@ -1478,6 +1540,7 @@ $("cameraSel").addEventListener("change", () => { applyFilters(); if (state.fram
 $("phaseSel").addEventListener("change", () => { applyFilters(); if (state.frames.length) selectFrame(0, true); });
 $("viewSel").addEventListener("change", applyFilters);
 $("showDropped").addEventListener("change", () => { storageSet("labeler.showDropped", $("showDropped").checked ? "1" : "0"); draw(); });
+$("showPoly").addEventListener("change", () => { storageSet("labeler.showPoly", $("showPoly").checked ? "1" : "0"); draw(); });
 $("copyPrevBtn").addEventListener("click", () => copyPrev(false).catch(fail));
 $("undoBtn").addEventListener("click", undo);
 $("doneBtn").addEventListener("click", doneAndNext);

@@ -124,9 +124,9 @@ void usage() {
                "  --no-announce: UDP 9099로 위치를 알리지 않는다 (srf discover / --robot auto에 안 보임)\n"
                "  --camera-rate: 새 프레임 확인 주기 (기본 60Hz, color 는 새 프레임마다 발행 — fps 는 --camera-fps)\n"
                "  --camera-depth-rate: depth Image 발행 상한 (기본 30Hz)\n"
-               "  --camera-width/height: D435 depth stream 크기 (기본 424x240), --camera-color-width/height: color stream 크기 (기본 640x360), --camera-fps: 두 stream 공통 (기본 30. 424x240 은 6/15/30/60/90)\n"
+               "  --camera-width/height: D435 depth stream 크기 (기본 640x360 — color 와 같은 16:9), --camera-color-width/height: color stream 크기 (기본 640x360), --camera-fps: 두 stream 공통 (기본 30)\n"
                "  --camera-color-decimation: color 를 더 줄이는 배율 (기본 1: 640x360 그대로 JPEG)\n"
-               "  --camera-depth-decimation: depth 축소 배율 (기본 1: 424x240 그대로)\n"
+               "  --camera-depth-decimation: depth 축소 배율 (기본 1: 640x360 그대로)\n"
                "env: OPENCR_PORT (/dev/opencr), LIDAR_PORT (auto), SRF_RECYCLING_WS_SERVER_PORT (9000), SRF_RECYCLING_WS_MAPS_DIR,\n"
                "     SRF_RECYCLING_WS_SCAN_TOPIC (scan), SRF_RECYCLING_WS_IMU_TOPIC (imu), SRF_RECYCLING_WS_CAMERA (1), SRF_RECYCLING_WS_CAMERA_SERIAL,\n"
                "     SRF_RECYCLING_WS_CAMERA_RATE (5), SRF_RECYCLING_WS_CAMERA_DEPTH_RATE (2), SRF_RECYCLING_WS_EXECUTOR_THREADS (10),\n"
@@ -189,14 +189,14 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   double imu_rate = 50.0;
   double camera_rate = 60.0;  // 새 프레임 확인 주기 (Hz) — 스트림보다 빨라야 안 놓친다. color 발행 fps 는 --camera-fps
   double camera_depth_rate = 30.0;
-  int camera_width = 424;
-  int camera_height = 240;
+  int camera_width = 640;  // depth 도 color 와 같은 640x360 (사용자 2026-12-10) — Min-Z 는 424x240 의 ~8.4 cm 에서 ~12.7 cm 로 는다
+  int camera_height = 360;
   int camera_color_width = 640;  // 분리수거: 검출기는 color 640x360 (16:9)
   int camera_color_height = 360;
-  int camera_fps = 30;  // D435 color 640x360 · depth 424x240 모두 6/15/30/60/90 Hz 가 있다. 발행도 30 Hz
+  int camera_fps = 30;  // D435 color · depth 640x360 모두 30 Hz 가 있다. 발행도 30 Hz
   [[maybe_unused]] int camera_quality = 70;
   int camera_color_decimation = 1;
-  int camera_depth_decimation = 1;  // depth 424x240 그대로: 낮은 해상도라 가까이(min-Z ~10 cm)까지 잰다. 손목 카메라가 물체 바로 위로 간다
+  int camera_depth_decimation = 1;  // depth 640x360 그대로 (color 와 같은 크기 — 그래도 렌즈 자리가 달라 정렬은 따로 한다)
   int executor_threads = 10;
   try {
     opencr_port = args.get("--opencr", srf::env::get("OPENCR_PORT", "/dev/opencr"));
