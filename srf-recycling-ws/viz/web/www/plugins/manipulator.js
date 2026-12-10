@@ -221,6 +221,7 @@ export function init(host) {
     recordBox.value = `# 팔 녹화 ${new Date().toLocaleString()} — 시각(s) · joint1~4 (도) · 그리퍼 (mm)\n`;
     recordBox.style.display = '';
     recordState.textContent = '● 녹화 중 0 줄';
+    host.beep(2000, 150);  // 로봇이 삑 — 손으로 움직이기 시작하라는 신호 (사용자 2026-12-10)
   };
   const stopRecording = () => {
     if (countdown) clearInterval(countdown.timer);
