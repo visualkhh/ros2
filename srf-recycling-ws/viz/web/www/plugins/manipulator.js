@@ -10,6 +10,15 @@ export function init(host) {
   const openNumber = numberDialog(body);  // 값 숫자를 누르면 정확한 값을 넣는다 (사용자 2026-12-10)
   const status = row(body, 'arm');
   status.classList.add('nowrap');
+  // 지금 값 (복사용, 사용자 2026-12-10): 도 · rad (manipulator.json joints 꼴) · 그리퍼 — 누르고 있는 동안은 안 바꾼다
+  const nowRow = buttonRow(body);
+  const nowText = document.createElement('input');
+  nowText.type = 'text';
+  nowText.readOnly = true;
+  nowText.style.cssText = 'flex:1;min-width:0;font:11px monospace';
+  nowText.addEventListener('focus', () => nowText.select());
+  nowRow.append(nowText);
+  button(nowRow, '복사', () => { nowText.select(); navigator.clipboard?.writeText(nowText.value).catch(() => document.execCommand('copy')); });
 
   const actions = buttonRow(body);
   let torqueOn = true;  // 하나라도 켜져 있다
@@ -333,6 +342,9 @@ export function init(host) {
       gripperValue.textContent = `${(grip * 1000).toFixed(1)} mm${loadText(NAMES[4])}`;
       gripperValue.style.color = loadColor(NAMES[4]);
       updating = false;
+    }
+    if (document.activeElement !== nowText) {
+      nowText.value = `deg ${measured.map((v) => (v * DEG).toFixed(1)).join(', ')} | rad [${measured.map((v) => v.toFixed(4)).join(', ')}] | grip ${Number.isFinite(grip) ? (grip * 1000).toFixed(1) : '-'} mm`;
     }
     const angle = (value) => `${Math.round(value * DEG)}`.padStart(4, ' ');
     const gripText = `${(output[4] * 1000).toFixed(1)}`.padStart(5, ' ');
