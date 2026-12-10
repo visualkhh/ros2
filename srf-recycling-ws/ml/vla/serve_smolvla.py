@@ -5,12 +5,13 @@
         --model artifacts/ml/vla/runs/smolvla-v10/checkpoints/last/pretrained_model --port 8766
 
 POST /act  multipart/form-data
-  info      JSON {"task": "pick up the can", "state": [13 개 — to_lerobot.STATE_NAMES 순서],
+  모델 꼴은 행동 길이로 안다 (to_lerobot.FORMATS: 8 = v10, 6 = pick). GET /health 의 "format" · "state" 가 지금 모델이 받는 것
+  info      JSON {"task": "pick up the can", "state": [그 꼴의 state 순서 — v10 13 개 · pick 9 개 (j1-4 · grip · cur_grip · target xyz base_link)],
                   "realsense": {"encoding": "jpeg"|"rgb8", "width", "height"}, "pi": {...}, "depth": {"encoding": "16UC1"|"jpeg", ...}}
   realsense 손목 RealSense color (640x360)
-  pi        차체 Pi 카메라 (400x300, jpeg)
-  depth     RealSense depth (424x240: 16UC1 mm, 또는 엔진이 to_lerobot 과 같게 칠해 보낸 jpeg)
-→ {"actions": [[v, w, j1, j2, j3, j4, grip, done], …] (chunk 50 개, 10 Hz), "ms": 추론 시간}
+  pi        차체 Pi 카메라 (400x300, jpeg) — v10 만
+  depth     RealSense depth: v10 = 424x240 (raw), pick = color 에 맞춘 640x360 (16UC1 mm, 또는 to_lerobot 과 같게 칠한 jpeg)
+→ {"actions": [[v, w, j1, j2, j3, j4, grip, done], …] (chunk 50 개, 10 Hz — pick 모델도 같은 8 칸, v · w = 0), "ms": 추론 시간}
 GET /health → {"ok": true, "model": 경로, "name": "<run>/<step>", "models": [고를 수 있는 체크포인트], "loading": 불러오는 이름|null, "error": 마지막 불러오기 오류}
 POST /model {"name": "<run>/<step>"} → 뒤에서 불러와 바꾼다 (바로 {"ok": true, "loading": 이름}). 다 되면 /health 의 name 이 바뀐다
   — 엔진 vla_pilot 노드가 부른다 (viz 분리수거 탭 "VLA 모델" → service vla_pilot/model)
@@ -29,7 +30,7 @@ import torch
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from to_lerobot import CAMERAS, DEPTH_FAR_MM, STATE_NAMES  # 학습 데이터와 같은 크기 · 깊이 칠하기
+from to_lerobot import DEPTH_FAR_MM, FORMATS  # 학습 데이터와 같은 크기 · 깊이 칠하기
 
 RUNS = Path(__file__).resolve().parents[2] / "artifacts" / "ml" / "vla" / "runs"
 
@@ -45,9 +46,12 @@ def list_models(runs: Path) -> list[str]:
     return sorted(model_id(p) for p in found)
 
 
-RENAME = {"observation.images.realsense": "observation.images.camera1",
-          "observation.images.pi": "observation.images.camera2",
-          "observation.images.depth": "observation.images.camera3"}
+# 카메라 이름 → smolvla_base 의 camera1~3 (train-smolvla.sh 와 같게)
+RENAMES = {"v10": {"observation.images.realsense": "observation.images.camera1",
+                   "observation.images.pi": "observation.images.camera2",
+                   "observation.images.depth": "observation.images.camera3"},
+           "pick": {"observation.images.realsense": "observation.images.camera1",
+                    "observation.images.depth": "observation.images.camera2"}}
 
 
 def parse_multipart(body: bytes, content_type: str) -> dict[str, bytes]:
@@ -90,10 +94,13 @@ class Model:
         self.path = path
         self.name = model_id(path)
         self.policy = SmolVLAPolicy.from_pretrained(path).to(device).eval()
+        actions = self.policy.config.output_features["action"].shape[0]
+        self.format = next(name for name, f in FORMATS.items() if len(f["action"]) == actions)
+        self.spec = FORMATS[self.format]
         self.pre, self.post = make_pre_post_processors(
             self.policy.config, pretrained_path=path,
             preprocessor_overrides={"device_processor": {"device": device},
-                                    "rename_observations_processor": {"rename_map": RENAME}})
+                                    "rename_observations_processor": {"rename_map": RENAMES[self.format]}})
         self.lock = threading.Lock()  # GPU 하나 — 요청을 한 줄로
 
     def act(self, task: str, state, images: dict[str, np.ndarray]) -> np.ndarray:
@@ -106,7 +113,10 @@ class Model:
             batch = self.pre(obs)
             chunk = self.policy.predict_action_chunk(batch)  # [1, chunk, 8] (정규화된 값)
             chunk = self.post(chunk)
-        return chunk.squeeze(0).float().cpu().numpy()
+        out = chunk.squeeze(0).float().cpu().numpy()
+        if self.format == "pick":  # 엔진은 늘 8 칸 [v, w, j1-4, grip, done] 을 읽는다 — 몸은 서 있다
+            out = np.concatenate([np.zeros((len(out), 2), out.dtype), out], axis=1)
+        return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -146,6 +156,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/health"):
             return self.reply(200, {"ok": True, "model": self.model.path, "name": self.model.name, "models": list_models(self.runs),
+                                    "format": self.model.format, "state": self.model.spec["state"],
                                     "loading": self.loading, "error": self.load_error})
         self.reply(404, {"error": "not found"})
 
@@ -170,9 +181,10 @@ class Handler(BaseHTTPRequestHandler):
             parts = parse_multipart(body, self.headers.get("Content-Type", ""))
             info = json.loads(parts["info"])
             state = [float(x) for x in info["state"]]
-            if len(state) != len(STATE_NAMES):
-                raise ValueError(f"state 는 {len(STATE_NAMES)} 개 ({', '.join(STATE_NAMES)}) — {len(state)} 개 왔다")
-            images = {name: to_rgb(parts[name], info.get(name, {}), shape) for name, shape in CAMERAS.items()}
+            spec = self.model.spec
+            if len(state) != len(spec["state"]):
+                raise ValueError(f"{self.model.format} 모델의 state 는 {len(spec['state'])} 개 ({', '.join(spec['state'])}) — {len(state)} 개 왔다")
+            images = {name: to_rgb(parts[name], info.get(name, {}), shape) for name, shape in spec["cameras"].items()}
             t0 = time.perf_counter()
             actions = self.model.act(info.get("task", "pick up the can"), state, images)
             if self.dump:  # 디버그: 받은 입력과 낸 행동을 그대로 남긴다 (학습 프레임과 비교)

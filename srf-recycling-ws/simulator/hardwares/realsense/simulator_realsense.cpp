@@ -102,8 +102,10 @@ void SimulatorRealSense::render(double time) {
   job.camera.width = static_cast<int>(width_);
   job.camera.height = static_cast<int>(height_);
   job.camera.set_fov(d435::kColorHorizontalFov);
-  job.camera.world_from_optical = robot_mesh_->link_pose("camera_color_optical_frame", robot_.pose, joints);
-  job.depth_camera = d435::depth_camera(robot_mesh_->link_pose("camera_depth_optical_frame", robot_.pose, joints));
+  const render::Pose color_pose = robot_mesh_->link_pose("camera_color_optical_frame", robot_.pose, joints);
+  job.camera.world_from_optical = color_pose * mount_;
+  job.depth_camera = d435::depth_camera(job.camera.world_from_optical * color_pose.inverse() *
+                                        robot_mesh_->link_pose("camera_depth_optical_frame", robot_.pose, joints));
   job.stamp = time;  // 이 자세로 찍은 시각 (시뮬레이션 시각) — 영상에 붙여 TF 와 맞춘다
   job.instances = std::move(instances_);
   job.lighting = lighting_;

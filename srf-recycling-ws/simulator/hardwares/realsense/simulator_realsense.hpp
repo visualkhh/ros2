@@ -51,6 +51,9 @@ class SimulatorRealSense final : public RealSenseCamera {
   [[nodiscard]] std::string noise_summary() const;
   // 진실 화면이 같은 로봇 메시를 쓴다 (한 번만 읽는다).
   [[nodiscard]] const render::RobotMesh& robot_mesh() const { return *robot_mesh_; }
+  // 손목 카메라 장착 오차 흉내 (color 광학 프레임 기준 · depth 도 같이 옮겨 둘 사이는 그대로). URDF 는 그대로, 렌더만 — vla_demos 가 회차마다.
+  //   render() 와 같은 시뮬레이션 스레드에서 부른다
+  void set_mount_offset(const render::Pose& color_from_mounted) { mount_ = color_from_mounted; }
 
  private:
   struct Job {
@@ -99,6 +102,7 @@ class SimulatorRealSense final : public RealSenseCamera {
   std::unique_ptr<render::RobotMesh> robot_mesh_;
   std::vector<render::Instance> instances_;
   render::Lighting lighting_;
+  render::Pose mount_;  // 기본 = 그대로
 };
 
 }  // namespace srf_recycling_ws::sim
