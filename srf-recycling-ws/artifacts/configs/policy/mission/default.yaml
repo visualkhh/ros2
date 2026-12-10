@@ -70,6 +70,7 @@ drive:  # 주행 (Nav2) 감시 · 갇힘 · 막힘
   wall_backoff_m: 0.12
   cell_edge_margin_m: 0.08  # cell 가장자리 이 안이면 벽
   near_goal_m: 0.35
+  aim_self_m: 0.5  # 집으러 가는 대상 둘레 마커는 몸 앞 막은 것으로 안 본다
   corridor_halfwidth_m: 0.15  # 몸 앞 통로 반폭
   stop_x_m: 0.33  # 이보다 가까이 막으면 세우고 치운다
 
@@ -157,6 +158,7 @@ pick:  # 집기
   realign_off_rad: 0.35
   align_len_m: 0.12  # 누운 것 길이를 못 쟀을 때
   align_over_rad: 0.09  # 먼 끝 바깥 (5°) 에서 밀기 시작
+  align_wrist_deg: 45.0  # 밀 때 손목 (이쪽부터 닿는 각을 찾는다)
   angle_confidence_min: 0.5
   standing_top_m: 0.08
   standing_grip_below_m: 0.04

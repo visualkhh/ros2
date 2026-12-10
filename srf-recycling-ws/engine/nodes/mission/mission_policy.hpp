@@ -90,6 +90,7 @@ struct MissionPolicy {
     double wall_backoff_m = 0.12;
     double cell_edge_margin_m = 0.08;    // cell 가장자리 이 안이면 벽
     double near_goal_m = 0.35;
+    double aim_self_m = 0.5;  // 집으러 가는 대상 (aim) 둘레 이 안의 마커는 몸 앞을 막은 것으로 안 본다
     double corridor_halfwidth_m = 0.15;  // 몸 앞 통로 반폭
     double stop_x_m = 0.33;              // 이보다 가까이 막으면 세우고 치운다
   } drive;
@@ -158,7 +159,7 @@ struct MissionPolicy {
     bool lying_realign = true;           // 누운 것은 긴 축 끝으로 다시 붙는다
     int realign_max = 3;
     double realign_off_rad = 0.35;
-    double align_len_m = 0.12, align_over_rad = 0.09;  // 누운 것 정렬: 길이를 못 쟀을 때 · 먼 끝 바깥 몇 rad 에서 밀기 시작
+    double align_len_m = 0.12, align_over_rad = 0.09, align_wrist_deg = 45.0;  // 누운 것 정렬: 길이를 못 쟀을 때 · 먼 끝 바깥 몇 rad 에서 밀기 시작
     double angle_confidence_min = 0.5;
     double standing_top_m = 0.08, standing_grip_below_m = 0.04, standing_max_z_m = 0.12;
     double lie_z_min_m = 0.008, lie_z_max_m = 0.03;
@@ -252,6 +253,7 @@ void visit_policy(P& p, F&& f) {
   f("drive.wall_backoff_m", p.drive.wall_backoff_m);
   f("drive.cell_edge_margin_m", p.drive.cell_edge_margin_m);
   f("drive.near_goal_m", p.drive.near_goal_m);
+  f("drive.aim_self_m", p.drive.aim_self_m);
   f("drive.corridor_halfwidth_m", p.drive.corridor_halfwidth_m);
   f("drive.stop_x_m", p.drive.stop_x_m);
   f("clear.sweep_x_m", p.clear.sweep_x_m);
@@ -331,6 +333,7 @@ void visit_policy(P& p, F&& f) {
   f("pick.realign_off_rad", p.pick.realign_off_rad);
   f("pick.align_len_m", p.pick.align_len_m);
   f("pick.align_over_rad", p.pick.align_over_rad);
+  f("pick.align_wrist_deg", p.pick.align_wrist_deg);
   f("pick.angle_confidence_min", p.pick.angle_confidence_min);
   f("pick.standing_top_m", p.pick.standing_top_m);
   f("pick.standing_grip_below_m", p.pick.standing_grip_below_m);

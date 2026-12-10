@@ -250,6 +250,10 @@ properties:
         default: 0.35
         minimum: 0
         maximum: 3
+      aim_self_m:
+        type: number
+        default: 0.5
+        minimum: 0
       corridor_halfwidth_m:
         type: number
         default: 0.15
@@ -665,6 +669,7 @@ properties:
         type: number
         default: 0.35
         minimum: 0
+        maximum: 3.15
       align_len_m:
         type: number
         default: 0.12
@@ -673,7 +678,11 @@ properties:
         type: number
         default: 0.09
         minimum: 0
-        maximum: 3.15
+      align_wrist_deg:
+        type: number
+        default: 45.0
+        minimum: -60
+        maximum: 90
       angle_confidence_min:
         type: number
         default: 0.5

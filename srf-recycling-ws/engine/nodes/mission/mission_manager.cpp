@@ -1221,6 +1221,9 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
           // 넘긴 것 (lock on 에서 눈에 안 보였다) 은 길을 막은 것으로 안 본다 — 실기 (2026-12-08): 몸 앞 0.22 m 에 넘긴 pet 마커가 붙어 있어
           //   다른 대상으로 돌다 서고 다시 돌기를 되풀이했다 (사용자: "회전을 왜 자꾸 하냐")
           if (skipped_.count(m.name)) continue;
+          // 지금 일부러 그 물체 앞으로 가는 중이면 (aim) 그 마커는 막은 것이 아니다 — 실기 (2026-12-10): 마커는 몸 앞 0.3 m, 눈 (depth) 은 0.9 m 로 재
+          //   lock on 이 "멀다 → cell 경로" 를 내면 여기서 바로 Found 로 서서 4번 제자리였다
+          if (aim && std::hypot(m.pose.position.x - aim->x, m.pose.position.y - aim->y) < pol_.drive.aim_self_m) continue;
           const auto e = srf::tfmath::apply(base_from_map, m.pose.position);
           if (e.x < 0.15 || e.x > 0.40 || std::abs(e.y) > 0.17) continue;
           logger().info("MissionManager: [주행] 몸 앞 (%.2f, %.2f) 에 %s — 밀고 가지 않게 서서 집는다", e.x, e.y, m.name.c_str());
@@ -1750,10 +1753,12 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
     logger().info("MissionManager: [정렬] %s 먼 끝을 밀어 세로로 — 반지름 %.3f m, joint1 %.0f° → %.0f°, 높이 %.3f", t.name.c_str(), r, a0 * 180.0 / kPi, a1 * 180.0 / kPi, hook_z);
     publish_status("running", "recycle", t.name + " 정렬 (비틀어짐 " + std::to_string(static_cast<int>(std::abs(rel) * 180.0 / kPi)) + "°)");
     std::string why;
-    const bool pushed = arm_to(handle, generation, at(a0, hook_z + 0.06), pol_.pick.grip_closed, pol_.pick.arm_fast, why, 88.0) &&
-                        arm_to(handle, generation, at(a0, hook_z), -1.0, pol_.pick.arm_sweep, why, 88.0) &&
-                        arm_to(handle, generation, at(a1, hook_z), -1.0, pol_.pick.arm_sweep, why, 88.0) &&
-                        arm_to(handle, generation, at(a1, hook_z + 0.08), -1.0, pol_.pick.arm_fast, why, 88.0);
+    // 손목 45° 쪽부터 (실기 2026-12-10: 88° (수직) 로는 0.37 m 바닥에 IK 가 안 나와 세 번 다 못 밀었다)
+    const double wrist = pol_.pick.align_wrist_deg;
+    const bool pushed = arm_to(handle, generation, at(a0, hook_z + 0.06), pol_.pick.grip_closed, pol_.pick.arm_fast, why, wrist) &&
+                        arm_to(handle, generation, at(a0, hook_z), -1.0, pol_.pick.arm_sweep, why, wrist) &&
+                        arm_to(handle, generation, at(a1, hook_z), -1.0, pol_.pick.arm_sweep, why, wrist) &&
+                        arm_to(handle, generation, at(a1, hook_z + 0.08), -1.0, pol_.pick.arm_fast, why, wrist);
     if (!pushed) logger().warn("MissionManager: [정렬] 다 못 밀었다 (%s) — 다시 잰다", why.c_str());
     if (!alive(handle, generation)) return error = "중지", false;
     if (!approach_to(handle, generation, t, p, error)) return false;  // 다시 붙들고 잰다 (팔은 주행 자세, joint1 만)
