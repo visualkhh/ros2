@@ -48,26 +48,101 @@ function btn(parent, label, onClick, className = '') {
 }
 
 export function init(host) {
-  // 미션 패널: 단계 버튼 (사용자 2026-12-09 — 플랜을 처음부터 하나씩 다시 짠다). 명령은 recycle/start 로 mission_manager 에 (중지는 recycle/stop)
+  // 미션 패널: 스킬 (사용자 2026-12-10 — 모든 기능은 스킬). mission_manager 가 skills/status 로 스킬 목록 · 상태 · 자원을 알린다
+  //   ① 지금 상태: 스킬마다 한 줄 (상태 불 · 진행 글 · 결과 펼치기 · [중지]) + 자원 (누가 팔 · 바퀴를 쥐었나)
+  //   ② 실행: 엔진이 알려 준 스킬마다 버튼 (새 스킬은 viz 수정 없이 생긴다) — 사용중이면 눌린 모양, 자원이 겹치면 흐리게 + 툴팁 이유. 자세 스킬은 자세마다
+  //   시작은 recycle/start {skill, …} · 스킬 하나 중지는 skills/stop · [모두 중지] 는 recycle/stop
   const panel = host.addPanel('미션');
   const steps = element('div');
   steps.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:6px';
+  const heading = (text) => { const h = element('div', 'muted', text); h.style.cssText = 'font-size:11px;letter-spacing:0.04em;margin-top:4px'; return h; };
+  const stateBox = element('div');
+  stateBox.style.cssText = 'display:flex;flex-direction:column;gap:4px';
+  const resources = element('div', 'muted', '자원: -');
+  resources.style.fontSize = '11px';
+  const runBox = element('div');
+  runBox.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px';
   const stepStatus = element('div');
-  const send = async (text) => {
-    setLevel(stepStatus, `보내는 중: ${text}`, 'warn');
-    const r = await host.rpc('recycle/start', { text }).catch((error) => ({ accepted: false, error: error.message }));
-    setLevel(stepStatus, r.accepted ? `시작: ${text}` : `거부: ${r.error || '알 수 없음'}`, r.accepted ? 'ok' : 'bad');
-  };
-  // 1단계: 검출기를 켜고, 몸은 그대로 — 화면의 그리퍼 사이 (노란 +) 에 가장 가까운 상자를 매니퓰레이터 (joint1 · joint4) 로 따라간다
-  btn(steps, '1. 매니퓰레이터 오브젝트 tracking', () => void send('트래킹'), 'primary').title = '검출을 켜고 노란 + 에 가장 가까운 물체를 그리퍼가 바라본다 (3D, 몸은 안 움직인다). 중지로 끝낸다';
-  // 2단계: 몸 앞 (0.6 m 안) 라이다로 막은 것에 붙어, 손목 depth 로 높이·폭·방향을 재고 팔로 옆으로 쓴다
-  btn(steps, '2. 앞 막은 것 치우기', () => void send('치우기'), 'primary').title = '몸 앞 0.6 m 안을 막은 것 (라이다) 에 17 cm 까지 붙고, 손목 카메라 depth 로 높이·폭·방향을 한 번 잰 뒤 팔로 옆으로 쓴다 (못 재면 라이다 폭 · 정책 높이). 한 번 하고 끝난다';
-  btn(steps, '중지', async () => {
-    const r = await host.rpc('recycle/stop', {}).catch((error) => ({ success: false, message: error.message }));
-    setLevel(stepStatus, r.success ? '중지 요청' : `중지: ${r.message}`, r.success ? 'warn' : 'bad');
-  }, 'danger');
-  steps.append(stepStatus);
+  steps.append(heading('스킬 (지금 상태)'), stateBox, resources, heading('스킬 실행'), runBox, stepStatus);
   panel.append(steps);
+  const LAMP = { 대기: '#5b6473', 사용중: '#4ade80', 완료: '#5cc8ff', 실패: '#ff6b6b', 중지: '#ffb84d' };
+  let skills = new Map();  // 이름 → 마지막 skills/status 의 스킬
+  const start = async (goal, label) => {
+    setLevel(stepStatus, `보내는 중: ${label}`, 'warn');
+    const r = await host.rpc('recycle/start', goal).catch((error) => ({ accepted: false, error: error.message }));
+    setLevel(stepStatus, r.accepted ? `시작: ${label}` : `거부: ${skills.get(goal.skill)?.blocked || r.error || '알 수 없음'}`, r.accepted ? 'ok' : 'bad');
+  };
+  const stop = async (skill) => {
+    const r = await host.rpc('skills/stop', { skill: skill.name }).catch((error) => ({ ok: false, message: error.message }));
+    setLevel(stepStatus, r.message || '중지', r.ok ? 'warn' : 'bad');
+  };
+  const rows = new Map();     // 스킬 이름 → 상태 줄 (한 번 만들고 고친다 — 1 초마다 새로 그리면 누르던 버튼이 사라진다)
+  const buttons = new Map();  // 버튼 키 → 실행 버튼
+  const stateRow = (skill) => {
+    if (rows.has(skill.name)) return rows.get(skill.name);
+    const row = element('div');
+    row.style.cssText = 'display:flex;flex-direction:column;gap:2px;border-left:3px solid #253042;padding-left:6px';
+    const line = element('div');
+    line.style.cssText = 'display:flex;align-items:center;gap:6px';
+    const lamp = element('span');
+    lamp.style.cssText = 'display:inline-block;width:10px;height:10px;border-radius:50%;flex:none';
+    const text = element('span');
+    text.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    const result = element('pre');
+    result.style.cssText = 'display:none;margin:0;font-size:11px;white-space:pre-wrap;max-height:160px;overflow:auto';
+    const more = btn(line, '결과', () => { result.style.display = result.style.display === 'none' ? 'block' : 'none'; });
+    const halt = btn(line, '중지', () => void stop(skills.get(skill.name)), 'danger');
+    line.prepend(lamp, text);
+    row.append(line, result);
+    stateBox.append(row);
+    const r = { row, lamp, text, result, more, halt };
+    rows.set(skill.name, r);
+    return r;
+  };
+  const runButton = (key, label, goal) => {
+    if (buttons.has(key)) return buttons.get(key);
+    const b = btn(runBox, label, () => void start(goal, label), 'primary');
+    buttons.set(key, b);
+    return b;
+  };
+  const render = (s) => {
+    skills = new Map((s.skills || []).map((k) => [k.name, k]));
+    for (const k of s.skills || []) {
+      const r = stateRow(k);
+      r.lamp.style.background = LAMP[k.state] || '#5b6473';
+      const took = k.state === '사용중' && Number.isFinite(s.now - k.since) ? ` ${Math.max(0, s.now - k.since).toFixed(0)} s` : '';
+      r.text.textContent = `${k.title} · ${k.state}${took}${k.detail ? ` — ${k.detail}` : ''}`;
+      r.text.title = `${k.name} · 자원 ${(k.uses || []).join(' · ') || '없음'}${k.continuous ? ' · 계속 도는 스킬' : ''}${k.detail ? `\n${k.detail}` : ''}`;
+      const hasResult = k.result && Object.keys(k.result).length > 0;
+      r.more.style.display = hasResult ? '' : 'none';
+      if (hasResult) r.result.textContent = JSON.stringify(k.result, null, 2);
+      r.halt.style.display = k.state === '사용중' ? '' : 'none';
+      // 실행 버튼: 자세 스킬은 자세마다 (엔진이 알려 준 poses)
+      const goals = k.name === 'pose'
+        ? (s.poses || []).map((p) => [`pose:${p.name}`, `자세 · ${p.title}`, { skill: 'pose', name: p.name }])
+        : [[k.name, k.title, { skill: k.name }]];
+      for (const [key, label, goal] of goals) {
+        const b = runButton(key, label, goal);
+        const busy = k.state === '사용중';
+        b.style.boxShadow = busy ? 'inset 0 2px 6px rgba(0,0,0,0.6)' : '';
+        b.style.filter = busy ? 'brightness(0.8)' : '';
+        b.style.opacity = !busy && k.blocked ? '0.45' : '';
+        b.title = busy ? `${k.title}: 사용중 — 중지는 위 [중지]` : k.blocked ? `못 쓴다: ${k.blocked}` : `${k.title} (${(k.uses || []).join(' · ') || '자원 없음'})`;
+      }
+    }
+    const held = Object.entries(s.resources || {});
+    resources.textContent = `자원: ${held.length ? held.map(([r, who]) => `${r} ← ${who}`).join(' · ') : '모두 비었다'}`;
+  };
+  btn(steps, '모두 중지', async () => {
+    const r = await host.rpc('recycle/stop', {}).catch((error) => ({ success: false, message: error.message }));
+    setLevel(stepStatus, r.success ? '모두 중지 요청' : `중지: ${r.message}`, r.success ? 'warn' : 'bad');
+  }, 'danger');
+  host.registerTopic({ name: 'skills/status', kind: 2, qos: 'latched', source: '미션' }).catch(() => {});
+  host.onTopic('skills/status', (message) => {
+    let s;
+    try { s = JSON.parse(message.data); } catch { return; }
+    render(s);
+  }, { kind: 2, qos: 'latched' });
 
   const view = host.addView({ id: 'mission_marker', title: '미션-마커' });
   // 탭 패널 자체에 display 를 주면 (인라인) 다른 탭에서도 보인다 → 안에 감싸는 상자를 둔다

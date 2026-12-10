@@ -21,6 +21,10 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/engine.cpp
   engine/nodes/status/robot_status.cpp
   engine/nodes/mission/mission_manager.cpp
+  engine/nodes/mission/skills/skills.cpp
+  engine/nodes/mission/skills/track.cpp
+  engine/nodes/mission/skills/clear.cpp
+  engine/nodes/mission/skills/pose.cpp
   engine/nodes/mission/mission_policy.cpp
   engine/nodes/vla/vla_pilot.cpp
   engine/nodes/detect/object_detector.cpp
@@ -251,6 +255,10 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/engine.cpp
     engine/nodes/status/robot_status.cpp
     engine/nodes/mission/mission_manager.cpp
+    engine/nodes/mission/skills/skills.cpp
+    engine/nodes/mission/skills/track.cpp
+    engine/nodes/mission/skills/clear.cpp
+    engine/nodes/mission/skills/pose.cpp
     engine/nodes/mission/mission_policy.cpp
     engine/nodes/vla/vla_pilot.cpp
     engine/nodes/detect/object_detector.cpp
@@ -314,6 +322,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_mission_manager.cpp
     tests/test_object_marks.cpp
     tests/test_mission_policy.cpp
+    tests/test_skills.cpp
     tests/test_vla_pilot.cpp
     tests/test_opencr.cpp
     tests/test_align_depth.cpp
@@ -322,6 +331,10 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     engine/nodes/detect/object_marks.cpp
     engine/nodes/detect/gripper_mask.cpp
     engine/nodes/mission/mission_manager.cpp
+    engine/nodes/mission/skills/skills.cpp
+    engine/nodes/mission/skills/track.cpp
+    engine/nodes/mission/skills/clear.cpp
+    engine/nodes/mission/skills/pose.cpp
     engine/nodes/mission/mission_policy.cpp
     engine/nodes/vla/vla_pilot.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests/test_main.cpp
@@ -333,6 +346,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
   )
   target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core ZLIB::ZLIB)
   target_compile_definitions(srf_recycling_ws_tests PRIVATE SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/policy/mission"
+    SRF_RECYCLING_WS_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs"
     SRF_RECYCLING_WS_GRIPPER_MASK="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/calibration/object_detect/real_realsense_gripper_ignore_mask.json")
   target_compile_options(srf_recycling_ws_tests PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME srf_recycling_ws_tests COMMAND srf_recycling_ws_tests)

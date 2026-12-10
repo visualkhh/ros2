@@ -171,8 +171,8 @@ void register_arm_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
 }
 
 // 분리수거 탭: mission_manager 노드 (engine/nodes/mission/mission_manager.hpp).
-//   recycle/start {text}  명령 문장 → action recycle 에 goal (진행·결과는 recycle/status 토픽)
-//   recycle/stop          하던 미션 중지
+//   recycle/start {text} | {skill, …}  명령 문장 또는 스킬 → action recycle 에 goal (진행·결과는 recycle/status · skills/status 토픽)
+//   recycle/stop          하던 미션 (스킬 전부) 중지 · skills/stop {skill} 그 스킬만
 using RecycleClient = srf::ActionClient<srf::msgs::String, srf::msgs::String, srf::msgs::String>;
 
 void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
@@ -181,10 +181,10 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
   rpc.add("recycle/start", [client](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
     srf::Json result = srf::Json::object();
     try {
-      const auto handle = client->send_goal(srf::msgs::String{params["text"].as_string()});
+      const auto handle = client->send_goal(srf::msgs::String{params["skill"].is_string() ? params.dump() : params["text"].as_string()});
       result["accepted"] = handle->status() != srf::GoalStatus::Rejected;
       result["goal_id"] = handle->goal_id();
-      if (!result["accepted"].as_bool()) result["error"] = "이미 미션을 하고 있다";
+      if (!result["accepted"].as_bool()) result["error"] = "거부 — 같은 자원을 다른 스킬이 쓰는 중 (skills/status 의 rejected)";
     } catch (const std::exception& error) {
       result["accepted"] = false;
       result["error"] = std::string("mission 없음: ") + error.what();
@@ -192,7 +192,7 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
     return result;
   });
   // 셀 이동 (nav_cell_planner): {x, y, yaw?} → {ok, cells, gates, waypoints, accepted?} · 미션 정책 목록 (recycle/policies)
-  for (const char* service : {"nav_cell/plan", "nav_cell/goto", "nav_cell/preview", "nav_cell/cancel", "recycle/policies", "object_detector/model", "vla_pilot/model"}) {
+  for (const char* service : {"nav_cell/plan", "nav_cell/goto", "nav_cell/preview", "nav_cell/cancel", "recycle/policies", "skills/stop", "object_detector/model", "vla_pilot/model"}) {
     rpc.add(service, [&context, service](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
       try {
         const auto response = context.services().call<srf::msgs::String, srf::msgs::String>(service, srf::msgs::String{params.dump()});

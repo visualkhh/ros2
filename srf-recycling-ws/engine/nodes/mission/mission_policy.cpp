@@ -59,11 +59,6 @@ std::string assign(std::vector<double>& out, const srf::Json& j) {
   for (const auto& v : j.as_array()) out.push_back(v.as_double());
   return "";
 }
-std::string assign(std::array<double, 4>& out, const srf::Json& j) {
-  if (!numbers(j, 4)) return "숫자 4 개 목록이어야 한다";
-  for (std::size_t i = 0; i < 4; ++i) out[i] = j.as_array()[i].as_double();
-  return "";
-}
 std::string assign(Table& out, const srf::Json& j) {
   if (!j.is_array()) return "목록의 목록이어야 한다";
   Table t;

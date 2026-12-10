@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <stdexcept>
 #include <thread>
 
 #include "srf/qos.hpp"
@@ -36,9 +37,21 @@ std::optional<std::string> parse_command(const std::string& text) {
   // 종류는 나누지 않는다: 보이는 것을 다 집어 종류대로 회수통에 넣는다
   if (has("트래킹") || has("tracking")) return "track";  // 단계 버튼: 매니퓰레이터 오브젝트 tracking
   if (has("치우") || has("clear")) return "clear";        // 단계 버튼: 앞 막은 것 치우기
+  if (has("감지") || has("detect")) return "detect";      // 검출 켜기 (중지할 때까지)
   if (has("분리수거") || has("recycle")) return "recycle";
   return std::nullopt;
 }
+
+namespace {
+// goal 글 → 스킬 이름: JSON {"skill": 이름, …인자} (args 에 담는다) 또는 명령 문장 (parse_command). 모르면 ""
+std::string skill_of(const std::string& text, srf::Json& args) {
+  if (const auto json = text.rfind('{', 0) == 0 ? srf::Json::parse(text) : std::nullopt; json && json->is_object()) {
+    args = *json;
+    return args["skill"].as_string();
+  }
+  return parse_command(text).value_or("");
+}
+}  // namespace
 
 std::vector<srf::msgs::Pose2D> search_route(const srf::msgs::MapMarkers& markers) {
   std::vector<std::pair<int, srf::msgs::Pose2D>> found;
@@ -67,7 +80,6 @@ double head_tilt_for(double r, const Table& k) {  // k = 정책 head.tilt_table 
     if (r <= k[i][0]) return k[i - 1][1] + (k[i][1] - k[i - 1][1]) * (r - k[i - 1][0]) / (k[i][0] - k[i - 1][0]);
   return k.back()[1];
 }
-constexpr double kArmYawX = 0.08;    // joint1 축이 base_link 뒤 0.08 m
 // joint1 = 0 이 보는 쪽 (base_link yaw) — URDF joint1 origin rpy yaw. 0 = 앞 (뒤 ±18° 는 못 간다). 2026-12-10 사용자: 뒤 영점에서 되돌림
 constexpr double kJoint1Zero = 0.0;
 // base_link 에서 본 방향 yaw → 그쪽을 보는 joint1 값
@@ -81,6 +93,8 @@ std::string prop(const M& m, const std::string& key) {
   return {};
 }
 
+}  // namespace
+
 // OpenMANIPULATOR-X 기하 (v1 arm_reaches, simulator/robot/arm_ik.hpp 와 같다): 손끝 (base_link) 을 그 pitch (rad, 아래로 +) 로 둘 수 있나
 bool arm_reaches(const srf::msgs::Point& tcp, double pitch, double footprint_z) {
   const double X = std::hypot(tcp.y, tcp.x + 0.080), Z = tcp.z - footprint_z - 0.1775;
@@ -93,8 +107,6 @@ bool arm_reaches(const srf::msgs::Point& tcp, double pitch, double footprint_z) 
   const double q2 = e0 - alpha, q3 = gamma - e0, q4 = pitch - q2 - q3;
   return q2 >= -kPi * 0.57 && q2 <= kPi * 0.5 && q3 >= -kPi * 0.3 && q3 <= kPi * 0.44 && q4 >= -kPi * 0.57 && q4 <= kPi * 0.65;
 }
-
-}  // namespace
 
 std::array<srf::msgs::Point, 2> arm_camera_tcp(const std::array<double, 4>& q, const srf::msgs::Point& cam, double footprint_z) {
   // URDF (turtlebot3_manipulation.urdf): joint2 는 base_link (-0.080, 0, 0.1775 + footprint_z), 위팔 (0.024, 0.128) · 아래팔 0.124 · 손끝 link5 에서 0.126
@@ -111,7 +123,7 @@ std::array<srf::msgs::Point, 2> arm_camera_tcp(const std::array<double, 4>& q, c
 }
 
 std::optional<std::array<double, 4>> aim_joints(const srf::msgs::Point& at, const srf::msgs::Point& cam, double footprint_z, double standoff, double pitch_deg, double j1_min,
-                                               double j1_max) {
+                                               double j1_max, bool camera_first) {
   // 그리퍼 축 (손목 → 손끝) 이 at 을 지나게 (자석처럼 그리퍼가 물체를 바라본다), 손끝은 at 에서 standoff 쯤 (더 가깝지는 않게),
   //   손목은 pitch_deg 쪽으로 내려다보고, at 이 카메라 화면 안 (광축에서 0.35 rad 안 — 세로 반화각 ~0.37) 에 든다.
   //   (카메라 → + 선을 맞추던 앞 판은 카메라가 그리퍼 위 6 cm · 옆 3 cm 라 먼 물체에 손목을 -23° 로 들고 joint1 을 옆으로 틀었다 — 실기 2026-12-09)
@@ -137,7 +149,7 @@ std::optional<std::array<double, 4>> aim_joints(const srf::msgs::Point& at, cons
   const double yaw = joint1_of(std::atan2(at.y, at.x + kArmYawX));
   std::array<double, 4> best{};
   double best_cost = 1e9, angle = 0.0;
-  for (const bool mode : {false, true}) {
+  for (const bool mode : {camera_first, !camera_first}) {
     camera_mode = mode;
     for (double j1 = std::max(j1_min, yaw - (mode ? 0.1 : 0.0)); j1 <= std::min(j1_max, yaw + (mode ? 0.1 : 0.0)) + 1e-9; j1 += 0.01)
       for (double j2 = -1.0; j2 <= 1.0 + 1e-9; j2 += 0.05)
@@ -207,6 +219,7 @@ std::vector<SeenObject> parse_seen(const srf::Json& seen, bool with_boxes) {
     SeenObject s;
     s.category = o["category"].as_string();
     s.has_base = has_base;
+    if (o["track"].is_object()) s.track_id = o["track"]["id"].as_int(-1);
     if (has_base) s.base = {base.as_array()[0].as_double(), base.as_array()[1].as_double(), base.as_array()[2].as_double()};
     if (o["axis_yaw"].is_number()) s.axis_yaw = o["axis_yaw"].as_double() * kPi / 180.0, s.elongation = o["elongation"].as_double();
     if (o["angle"].is_number()) s.image_angle = o["angle"].as_double(), s.image_angle_confidence = o["angle_confidence"].as_double(1.0);
@@ -295,6 +308,7 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
     }
     std::lock_guard<std::mutex> lock(mutex_);
     joints_ = q;
+    joints_at_ = std::chrono::steady_clock::now();
     grip_current_ = current;
   });
   markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
@@ -314,12 +328,27 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
     seen_gripper_ = gripper;
     ++seen_seq_;
   });
+  {
+    std::string why;
+    poses_ = load_arm_poses(why);
+    if (!why.empty()) logger().warn("MissionManager: [자세] %s", why.c_str());
+  }
   server_ = std::make_unique<Server>(
       context, "recycle", [this](Handle& handle) { return run(handle); },
       [this](const srf::msgs::String& goal) {
-        // 한 번에 하나. 단 "처음위치로" 는 하던 미션을 멈추게 하고 받는다 (run 이 generation 을 올린다)
-        return parse_command(goal.data) == "home" || active_.load() == 0;
-      });
+        // 같은 자원 (팔 · 바퀴 · 그리퍼) 을 쓰는 스킬이 돌면 거부 — 이유는 skills/status 의 rejected.
+        //   "처음위치로" 는 하던 것을 멈추게 하고 받는다 (run 이 generation 을 올린다). 모르는 명령은 run 이 실패로 알린다
+        srf::Json args;
+        const std::string name = skill_of(goal.data, args);
+        if (!find_skill(name) || name == "home") return true;
+        const auto why = skills_.check(name);
+        if (why.empty()) return true;
+        logger().warn("MissionManager: [스킬] %s 거부: %s", find_skill(name)->title.c_str(), why.c_str());
+        skills_.reject(name, why, now());
+        publish_skills();
+        return false;
+      },
+      4);  // 감지 (카메라만) 는 팔 · 바퀴 스킬과 같이 돈다 + 켜질 때 수납
   // 정책 파일 목록 (viz 분리수거 탭의 선택 상자): {"default": 시작 정책, "policies": [{name, vla, url, fallback, warnings}]}
   create_service<srf::msgs::String, srf::msgs::String>("recycle/policies", [](const srf::msgs::String&) {
     const std::string dir = srf::env::get("SRF_RECYCLING_WS_POLICY_DIR", SRF_RECYCLING_WS_POLICY_DIR);
@@ -349,35 +378,63 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
     return srf::msgs::String{out.dump()};
   });
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("recycle/stop", [this](const srf::msgs::TriggerRequest&) {
-    if (active_.load() == 0) return srf::msgs::TriggerResponse{false, "하던 미션이 없다"};
-    ++generation_;
+    if (active_.load() == 0 && !skills_.running("detect")) return srf::msgs::TriggerResponse{false, "하던 미션이 없다"};
+    ++generation_;  // 스킬 전부 (모두 중지)
+    detect_stop_ = true;
     return srf::msgs::TriggerResponse{true, "중지"};
   });
-  // 켜지면 팔을 접는다 (stow) — move_group 이 뜨고 관절 값이 올 때까지 기다렸다가 한 번
+  // 스킬 하나 중지: {"skill": 이름} (또는 이름만)
+  create_service<srf::msgs::String, srf::msgs::String>("skills/stop", [this](const srf::msgs::String& request) {
+    const auto json = srf::Json::parse(request.data);
+    const std::string name = json && json->is_object() ? (*json)["skill"].as_string() : request.data;
+    srf::Json out = srf::Json::object();
+    const Skill* skill = find_skill(name);
+    out["ok"] = skill && skills_.running(name);
+    if (!skill) {
+      out["message"] = "모르는 스킬: " + name;
+    } else if (!out["ok"].as_bool()) {
+      out["message"] = skill->title + ": 사용중이 아니다";
+    } else {
+      // shortcut: 팔 · 바퀴 스킬은 모두 팔을 써서 한 번에 하나뿐 — generation 하나로 멈춘다. 자원이 안 겹치는 구동 스킬이 같이 돌게 되면 스킬마다 generation 으로
+      if (name == "detect") detect_stop_ = true;
+      else ++generation_;
+      out["message"] = "중지: " + skill->title;
+    }
+    return srf::msgs::String{out.dump()};
+  });
+  skills_timer_ = create_timer(1.0, [this] { publish_skills(); });
+  // 켜질 때 · OpenCR 가 다시 켜질 때 (joint_states 가 5 s 넘게 끊겼다 다시 온다) 팔을 수납 — 자세 스킬 stow, 실패하면 3 s 뒤 다시 (5번)
   boot_ = std::thread([this] {
-    for (int k = 0; k < 600 && !closing_; ++k) {
-      bool joints = false;
+    bool need = true;
+    while (!closing_) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      std::chrono::steady_clock::time_point at;
       {
         std::lock_guard<std::mutex> lock(mutex_);
-        joints = joints_.has_value();
+        at = joints_at_;
       }
-      if (joints) {
-        try {
-          srf::msgs::moveit::MoveGroupGoal stow;
-          const auto& q = pol_.head.stow_pose;
-          stow.joint_goal = {q[0], q[1], q[2], q[3]};
-          stow.grip = pol_.pick.grip_open;
-          stow.speed = pol_.pick.arm_fast;
-          stow.cartesian = false;
-          auto h = move_->send_goal(stow);
-          while (!closing_ && h->result(0.1).status == srf::GoalStatus::Accepted) {
-          }
-          logger().info("MissionManager: 켜짐 → 팔 stow");
-          return;
-        } catch (const std::exception&) {
+      if (at == std::chrono::steady_clock::time_point{}) continue;  // 관절 값이 아직 안 왔다
+      const double age = std::chrono::duration<double>(std::chrono::steady_clock::now() - at).count();
+      // 5 s: 시뮬 10배속 · 무거울 때 2~3 s 끊김이 있었다 (OpenCR 다시 켜짐은 그보다 길다). shortcut: 끊긴 시간만 본다 — OpenCR 이 켜짐을 알리면 그것으로
+      if (age > 5.0) {
+        if (!need) logger().warn("MissionManager: [자세] joint_states 가 %.0f s 끊겼다 (OpenCR 꺼짐?) — 다시 오면 수납한다", age);
+        need = true;
+        continue;
+      }
+      if (!need) continue;
+      need = false;
+      if (!skills_.holder("팔").empty()) continue;  // 다른 스킬이 팔을 쓰는 중 — 그 스킬에 맡긴다
+      for (int k = 1; k <= 5 && !closing_; ++k) {
+        Handle handle("boot_stow", srf::msgs::String{R"({"skill":"pose","name":"stow"})"}, {});
+        const auto r = srf::Json::parse(run(handle).data).value_or(srf::Json::object());
+        if (r["ok"].as_bool()) {
+          logger().info("MissionManager: 켜짐 → 팔 수납 (%d번째)", k);
+          break;
         }
+        logger().warn("MissionManager: 켜짐 → 팔 수납 실패 (%d/5): %s", k, r["error"].as_string().c_str());
+        if (r["state"].as_string() == "rejected") break;  // 다른 스킬이 팔을 쓴다 — 그 스킬에 맡긴다
+        for (int w = 0; w < 30 && !closing_; ++w) std::this_thread::sleep_for(std::chrono::milliseconds(100));
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
   });
   logger().info("MissionManager: ready (action=recycle, service=recycle/stop, topic=recycle/status)");
@@ -385,19 +442,20 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
 
 MissionManager::~MissionManager() {
   closing_ = true;
+  ++generation_;  // 수납 중이면 멈춘다
   if (boot_.joinable()) boot_.join();
 }
 
 bool MissionManager::arm_pose(Handle& handle, int generation, const std::array<double, 4>& q, const std::string& preset, std::string& error) {
   srf::msgs::moveit::MoveGroupGoal goal;
-  if (preset == "stow") {  // 접은 자세는 정책 (head.stow_pose) — 그리퍼 다 벌림
-    const auto& s = pol_.head.stow_pose;
-    goal.joint_goal = {s[0], s[1], s[2], s[3]};
-    goal.grip = pol_.pick.grip_open;
-  } else if (preset.empty()) {
+  if (preset.empty()) {
     goal.joint_goal = {q[0], q[1], q[2], q[3]};
-  } else {
-    goal.preset = preset;
+  } else {  // 자세 이름 (poses_) — 그리퍼도 그 자세대로 (open · close, 없으면 그대로)
+    const ArmPose* p = find_pose(poses_, preset);
+    if (!p) return error = pose_missing(poses_, preset), false;
+    goal.joint_goal = {p->joints[0], p->joints[1], p->joints[2], p->joints[3]};
+    if (p->grip == "open") goal.grip = pol_.pick.grip_open;
+    else if (p->grip == "close") goal.grip = pol_.pick.grip_closed;
   }
   goal.speed = pol_.pick.arm_fast;
   goal.cartesian = false;
@@ -406,29 +464,133 @@ bool MissionManager::arm_pose(Handle& handle, int generation, const std::array<d
 
 srf::msgs::String MissionManager::run(Handle& handle) {
   const std::string text = handle.goal().data;
-  const auto command = parse_command(text);
+  srf::Json args;
+  const std::string name = skill_of(text, args);
+  const Skill* skill = find_skill(name);
   srf::Json result = srf::Json::object();
-  result["command"] = command.value_or("");
+  result["command"] = name;
+  result["ok"] = false;
+  if (!skill) {
+    result["state"] = "failed";
+    result["error"] = "모르는 명령: \"" + text + "\" (분리수거해 · 트래킹 · 치우기 · 감지 · 중지하고 처음위치로 · {\"skill\": 이름}, 중지는 recycle/stop)";
+    if (skills_.holder("팔").empty()) publish_status("failed", "", result["error"].as_string());
+    return srf::msgs::String{result.dump()};
+  }
+  if (name == "detect") return detect(handle);
+  if (name == "home") {  // 처음 위치로: 하던 것을 멈추게 하고 (팔 · 바퀴가 풀릴 때까지 10 s) 받는다
+    ++generation_;
+    for (int k = 0; k < 100 && !skills_.check(name).empty(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  if (const auto why = skills_.start(name, now()); !why.empty()) {
+    logger().warn("MissionManager: [스킬] %s 거부: %s", skill->title.c_str(), why.c_str());
+    skills_.reject(name, why, now());
+    publish_skills();
+    result["state"] = "rejected";
+    result["error"] = "거부: " + why;
+    return srf::msgs::String{result.dump()};
+  }
+  logger().info("MissionManager: [스킬] %s 시작", skill->title.c_str());
+  publish_skills();
+  srf::msgs::String out;
+  try {
+    out = run_skill(handle, name, text, args);
+  } catch (const std::exception& e) {  // 자세 없음 · 그 밖 — 상태판이 사용중으로 남지 않게
+    set_phase("");
+    publish_status("failed", name, e.what());
+    result["state"] = "failed";
+    result["error"] = std::string(e.what());
+    out = srf::msgs::String{result.dump()};
+  }
+  result = srf::Json::parse(out.data).value_or(result);
+  const std::string state = result["state"].as_string();
+  const std::string korean = state == "done" ? "완료" : state == "stopped" ? "중지" : "실패";
+  const double took = skills_.finish(name, korean, result, now());
+  const std::string why = result[state == "done" ? "detail" : "error"].as_string();
+  logger().info("MissionManager: [스킬] %s 시작 → %s (%.1f s)%s%s", skill->title.c_str(), korean.c_str(), took, why.empty() ? "" : " — ", why.c_str());
+  publish_skills();
+  return out;
+}
+
+srf::msgs::String MissionManager::detect(Handle& handle) {
+  srf::Json result = srf::Json::object();
+  result["command"] = "detect";
+  if (const auto why = skills_.start("detect", now()); !why.empty()) {
+    skills_.reject("detect", why, now());
+    publish_skills();
+    result["ok"] = false;
+    result["state"] = "rejected";
+    result["error"] = "거부: " + why;
+    return srf::msgs::String{result.dump()};
+  }
+  logger().info("MissionManager: [스킬] 감지 시작");
+  detect_stop_ = false;
+  set_watch(true);
+  skills_.detail("detect", "검출 켜짐 (object_detector/set_watch)");
+  publish_skills();
+  while (!detect_stop_ && !handle.is_cancel_requested() && !closing_) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  result["ok"] = true;
+  result["state"] = "stopped";
+  result["detail"] = "감지: 중지";
+  const double took = skills_.finish("detect", "중지", result, now());
+  if (!skills_.camera_busy("detect")) set_watch(false);  // 트래킹 · 분리수거가 쓰는 중이면 켜 둔다
+  logger().info("MissionManager: [스킬] 감지 시작 → 중지 (%.1f s)", took);
+  publish_skills();
+  return srf::msgs::String{result.dump()};
+}
+
+const std::array<double, 4>& MissionManager::pose(const std::string& name) const {
+  if (const ArmPose* p = find_pose(poses_, name)) return p->joints;
+  throw std::runtime_error(pose_missing(poses_, name));
+}
+
+void MissionManager::publish_skills() {
+  auto out = skills_.json(now());
+  auto list = srf::Json::array();  // 팔 자세 (viz Manipulator 버튼 · 미션 패널 자세 스킬)
+  {
+    std::lock_guard<std::mutex> lock(poses_mutex_);
+    for (const auto& p : poses_) {
+      srf::Json j = srf::Json::object();
+      j["name"] = p.name;
+      j["title"] = p.title;
+      list.push(j);
+    }
+  }
+  out["poses"] = list;
+  publish<srf::msgs::String>("skills/status", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);
+}
+
+srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& command, const std::string& text, const srf::Json& args) {
+  srf::Json result = srf::Json::object();
+  result["command"] = command;
   const auto finish = [&](const std::string& state, const std::string& detail) {
     set_phase("");
-    if (command && *command == "recycle") beep(state == "done" ? "mission_done" : "mission_fail");
-    publish_status(state, command.value_or(""), detail);
+    if (command == "recycle") beep(state == "done" ? "mission_done" : "mission_fail");
+    publish_status(state, command, detail);
     result["ok"] = state == "done";
+    result["state"] = state;
     result[state == "done" ? "detail" : "error"] = detail;
     return srf::msgs::String{result.dump()};
   };
-  if (!command) return finish("failed", "모르는 명령: \"" + text + "\" (분리수거해 · 트래킹 · 치우기 · 중지하고 처음위치로, 중지는 recycle/stop)");
   const int generation = ++generation_;  // 하던 run 은 이걸 보고 멈춘다
   ++active_;
   struct Leave {
     std::atomic<int>& n;
     ~Leave() { --n; }
   } leave{active_};
-  logger().info("MissionManager: 명령 %s (\"%s\")", command->c_str(), text.c_str());
+  logger().info("MissionManager: 명령 %s (\"%s\")", command.c_str(), text.c_str());
+  {
+    std::string why;  // 팔 자세: 명령마다 다시 읽는다
+    auto poses = load_arm_poses(why);
+    if (!why.empty()) logger().warn("MissionManager: [자세] %s", why.c_str());
+    std::lock_guard<std::mutex> lock(poses_mutex_);
+    poses_ = std::move(poses);
+  }
+  if (command != "pose") (void)pose("cruise"), (void)pose("stow");  // 없으면 움직이기 전에 실패 ("자세 없음: …")
   {
     // 정책: 명령마다 다시 읽는다 — "분리수거해 policy=이름" 이 SRF_MISSION_POLICY (기본 default) 보다 앞. 못 읽으면 코드 기본값으로 계속
     //   "fallback=on|off" 는 그 정책의 pick.vla.fallback 을 덮어쓴다 (viz 분리수거 탭의 "VLA 실패 시")
     const auto arg = [&](const std::string& key) -> std::optional<std::string> {
+      if (args.is_object() && args[key].is_string()) return args[key].as_string();  // {"skill":…, "policy":…}
       const auto at = text.find(key + "=");
       if (at == std::string::npos) return std::nullopt;
       const auto from = at + key.size() + 1, end = text.find(' ', from);
@@ -474,14 +636,18 @@ srf::msgs::String MissionManager::run(Handle& handle) {
     return finish(d == Drive::Stopped ? "stopped" : "failed", what + (d == Drive::Stopped ? ": 중지" : ": " + error));
   };
 
-  if (*command == "home") {
+  if (command == "pose") {
+    const auto e = skill_pose(handle, generation, args["name"].as_string(), result);
+    return finish(e.state, e.detail);
+  }
+  if (command == "home") {
     set_watch(false);
     const auto home = std::find_if(markers.markers.begin(), markers.markers.end(), [](const auto& m) {
       return m.name == "robot_home" ||
              std::any_of(m.properties.begin(), m.properties.end(), [](const auto& kv) { return kv.key == "role" && kv.value == "start"; });
     });
     if (home == markers.markers.end()) return finish("failed", "처음 위치 (robot_home) 마커가 없다");
-    publish_status("running", *command, "처음 위치로");
+    publish_status("running", command, "처음 위치로");
     const srf::msgs::Pose2D goal{home->pose.position.x, home->pose.position.y, srf::tfmath::yaw_of(home->pose.orientation)};
     const auto d = drive(handle, generation, {goal}, false, error);
     if (d != Drive::Arrived) return ended(d, "처음 위치로");
@@ -490,27 +656,14 @@ srf::msgs::String MissionManager::run(Handle& handle) {
     return finish("done", "처음 위치에 왔다");
   }
 
-  // 사용자 2026-12-09: 플랜을 처음부터 다시 짠다 — 단계 버튼으로 하나씩. 분리수거 (탐색 · 접근 · lock on · 집기 · 넣기) 는 지금 부르지 않는다
-  if (*command == "track") {
-    publish_status("running", *command, "매니퓰레이터 오브젝트 tracking");
-    set_phase("트래킹");
-    set_watch(true);  // 검출기를 켠다 — 안 켜면 영상 검출이 오지 않는다
-    track(handle, generation);
-    set_watch(false);
-    return finish("stopped", "트래킹: 중지");
+  // 사용자 2026-12-09: 플랜을 처음부터 다시 짠다 — 단계 버튼으로 하나씩 (skills/track.cpp · skills/clear.cpp)
+  if (command == "track") {
+    const auto e = skill_track(handle, generation, args["target"].is_number() ? std::to_string(args["target"].as_int()) : args["target"].as_string());
+    return finish(e.state, e.detail);
   }
-  // 2단계 스킬: 몸 앞을 막은 것 (라이다) 에 붙어 depth 로 재고 팔로 옆으로 쓴다 — clear_aside 한 번
-  if (*command == "clear") {
-    publish_status("running", *command, "앞 막은 것 치우기");
-    set_phase("치우기");
-    const auto blocked = blocker(pol_.clear.skill_range_m);  // 단독이라 주행 중 문턱 (drive.stop_x_m) 보다 멀리까지 본다
-    if (!blocked) return finish("failed", "앞에 막은 것이 없다");
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      pushed_at_.clear();
-    }
-    if (!clear_aside(handle, generation, *blocked, error)) return finish(alive(handle, generation) ? "failed" : "stopped", "치우기: " + error);
-    return finish("done", "앞 막은 것을 치웠다");
+  if (command == "clear") {
+    const auto e = skill_clear(handle, generation);
+    return finish(e.state, e.detail);
   }
 
   // 분리수거해 — 켜진 직후면 지도 마커 (탐색 점) 가 아직 안 왔을 수 있다: 20 s 까지 기다린다
@@ -534,8 +687,8 @@ srf::msgs::String MissionManager::run(Handle& handle) {
   beep("mission_start");
   set_watch(true);  // 처음부터 켠다 — 가는 길의 물체도 마커가 돼야 길을 막으면 팔로 치운다 (1번까지는 찾아도 안 멈춘다: look=false)
   std::this_thread::sleep_for(std::chrono::duration<double>(pol_.search.first_detect_wait_s));  // shortcut: 첫 검출 (왕복 ~0.6 s) 이 마커를 올릴 시간 — 검출기는 벽시계로 돈다 (배속과 무관)
-  publish_status("running", *command, "탐색 경로 1번으로");
-  if (!arm_pose(handle, generation, pol_.head.look_pose, "", error)) return finish(alive(handle, generation) ? "failed" : "stopped", "팔을 보는 자세로: " + error);  // 다니는 동안은 높이 보는 자세 (v1 kSearchPose)
+  publish_status("running", command, "탐색 경로 1번으로");
+  if (!arm_pose(handle, generation, {}, "cruise", error)) return finish(alive(handle, generation) ? "failed" : "stopped", "팔을 보는 자세로: " + error);  // 다니는 동안은 높이 보는 자세 (v1 kSearchPose)
   // 탐색 점마다: 가서 (가는 동안도 본다) → 둘러본다. 찾으면 집어 회수통에 넣고 → 그 탐색 점으로 돌아와 다시 둘러본다
   int collected = 0, failed_in_row = 0, pass = 0, detours = 0;  // detours: 잇달아 "가는 길 몸 앞에" 로 미룬 횟수
   bool here = false;  // route[i] 에 와 있다
@@ -564,7 +717,7 @@ srf::msgs::String MissionManager::run(Handle& handle) {
         d = Drive::Found;
       } else if (!here) {
         set_phase(first ? "search 이동" : "탐색", "search_" + std::to_string(i + 1));  // 첫 길은 가기만, 그 뒤는 가며 찾는다
-        publish_status("running", *command, "탐색 중: " + n + "번으로");
+        publish_status("running", command, "탐색 중: " + n + "번으로");
         d = drive(handle, generation, {route[i]}, !first, error);
         first = false;
       }
@@ -601,7 +754,7 @@ srf::msgs::String MissionManager::run(Handle& handle) {
           logger().info("MissionManager: %s 를 넣었다 — 세 종류를 다 넣었다 → 처음 자리로", t.name.c_str());
           set_watch(false);
           set_phase("귀환");
-          publish_status("running", *command, "다 넣었다 → 처음 자리로");
+          publish_status("running", command, "다 넣었다 → 처음 자리로");
           if (const auto home = std::find_if(markers.markers.begin(), markers.markers.end(), [](const auto& m) { return m.name == "robot_home"; });
               home != markers.markers.end()) {
             std::string ignore;
@@ -748,7 +901,7 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
     // 고개 (사용자 2026-12-08): 대상에 가는 동안은 그 마커 쪽을 보고, 탐색 중에는 멀리 (수평) ~ 발밑 (1.0 rad 아래) 을 8 s 에 한 번 천천히 훑는다
     //   (보는 자세 그대로면 수평만 봐서 몸 앞 바닥의 물품을 못 봤다)
     if (look || aim) {
-      std::array<double, 4> q{0.0, pol_.head.look_pose[1], pol_.head.look_pose[2], pol_.head.look_pose[3]};
+      std::array<double, 4> q{0.0, pose("cruise")[1], pose("cruise")[2], pose("cruise")[3]};
       if (aim) {
         try {
           const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;
@@ -802,7 +955,7 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
         // 점수 0 = 보통 속도, + 면 1/(1+gain·점수) 로 느리게 (머문다), - 면 최대 2 배 빠르게
         const double speed = view_score >= 0.0 ? 1.0 / (1.0 + pol_.head.dwell_gain * view_score) : std::min(2.0, 1.0 - 0.5 * pol_.head.dwell_gain * view_score);
         sweep_phase += 2.0 * kPi * dt / std::max(pol_.head.search_sweep_period_s, 0.1) * speed;
-        q[3] = !pol_.head.search_tilt_sweep ? pol_.head.look_pose[3] : 0.5 * (pol_.head.search_tilt_low + pol_.head.search_tilt_high) - 0.5 * (pol_.head.search_tilt_high - pol_.head.search_tilt_low) * std::cos(sweep_phase);  // 0.7 (수평) → 1.7 (발밑) → 0.7
+        q[3] = !pol_.head.search_tilt_sweep ? pose("cruise")[3] : 0.5 * (pol_.head.search_tilt_low + pol_.head.search_tilt_high) - 0.5 * (pol_.head.search_tilt_high - pol_.head.search_tilt_low) * std::cos(sweep_phase);  // 0.7 (수평) → 1.7 (발밑) → 0.7
       }
       srf::msgs::JointState head;
       head.name = {"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"};
@@ -862,12 +1015,6 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
           stall_since = now();
           continue;
         }
-        if (pol_.rear.enabled) {  // 팔로 앞을 못 쓴다 — 물러나 돌 자리를 낸다
-          logger().warn("MissionManager: [주행] 마커 없는 것이 앞 %.2f m 를 막고 섰다 → 물러나 돌아간다 (견인차식: 앞은 팔로 못 쓴다)", f->x);
-          back_out(handle, generation, pol_.drive.wall_backoff_m);
-          stall_since = now();
-          continue;
-        }
         logger().warn("MissionManager: [주행] 마커 없는 것이 앞 %.2f m 를 막고 섰다 → 박스로 보고 쓴다", f->x);
         if (clear_aside(handle, generation, Blocker{"앞을 막은 것", "obstacle", *f, *f, at, yaw, {0.2, 0.2, pol_.clear.box_height_m}}, error)) {
           stall_since = now();
@@ -884,7 +1031,7 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
         logger().warn("MissionManager: [주행] 라이다에 안 걸리는 낮은 것에 걸려 섰다 → 20 cm 물러나 앞을 본다");
         back_out(handle, generation, pol_.drive.low_obstacle_backoff_m);
         std::string ignore;
-        (void)arm_pose(handle, generation, pol_.head.look_pose, "", ignore);
+        (void)arm_pose(handle, generation, {}, "cruise", ignore);
         for (int k = 0; k < 10 && alive(handle, generation); ++k) {
           base(0.0);
           sim_sleep(0.1);
@@ -973,14 +1120,12 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
           return Drive::Found;
         }
       }
-      if (!pol_.rear.enabled) {  // 견인차식은 팔이 뒤를 본다 — 앞은 팔로 못 쓴다: 길은 cell nav 가 돌아간다
-        if (!clear_aside(handle, generation, *blocked, error)) {
-          (void)nav->cancel();
-          base(0.0);
-          return alive(handle, generation) ? Drive::Failed : Drive::Stopped;
-        }
-        stall_since = now();  // 치우는 동안은 제자리여도 된다
+      if (!clear_aside(handle, generation, *blocked, error)) {
+        (void)nav->cancel();
+        base(0.0);
+        return alive(handle, generation) ? Drive::Failed : Drive::Stopped;
       }
+      stall_since = now();  // 치우는 동안은 제자리여도 된다
     }
   }
 }
@@ -1040,7 +1185,7 @@ MissionManager::Drive MissionManager::look_around(Handle& handle, int generation
   logger().info("MissionManager: [둘러보기] 한 바퀴 다 봤다 (%.1f s 벽시계) — 고른 것 없음",
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
   srf::msgs::moveit::MoveGroupGoal back;
-  back.joint_goal = {pol_.head.look_pose[0], pol_.head.look_pose[1], pol_.head.look_pose[2], pol_.head.look_pose[3]};
+  back.joint_goal = {pose("cruise")[0], pose("cruise")[1], pose("cruise")[2], pose("cruise")[3]};
   back.speed = pol_.pick.arm_fast;
   back.cartesian = false;
   if (!arm(handle, generation, back, error)) return alive(handle, generation) ? Drive::Failed : Drive::Stopped;
@@ -1214,14 +1359,14 @@ bool MissionManager::collect(Handle& handle, int generation, const Target& t, st
   } clear_aim{*this};
   publish_status("running", "recycle", "찾았다: " + t.name + " → 집으러 간다");
   eyed_category_.clear();
-  if (!(pol_.rear.enabled ? pick_rear(handle, generation, t, error) : pick(handle, generation, t, error))) {
+  if (!pick(handle, generation, t, error)) {
     std::string ignore;
     (void)release(handle, generation, ignore);  // 쥐다 만 것을 놓고 팔을 든다
     return false;
   }
   beep("mission_grab");
   // 벽·통 앞에서 집었으면 앞이 붙어 있다 — 그대로 Nav2 에 맡기면 제자리에서 돌지도 못하고 충돌 감시에 섰다 (rE: "들고 가다 앞 0.07~0.12 m" 121번)
-  if (const auto f = front(); !pol_.rear.enabled && f && f->x < pol_.drive.stop_x_m + 0.05) {
+  if (const auto f = front(); f && f->x < pol_.drive.stop_x_m + 0.05) {
     logger().info("MissionManager: [넣기] 집은 자리 앞 %.2f m 가 붙었다 → 25 cm 물러나서 간다", f->x);
     back_out(handle, generation, 0.25);
   }
@@ -1234,18 +1379,13 @@ bool MissionManager::collect(Handle& handle, int generation, const Target& t, st
   delivered_category_ = category;
   set_phase("picked", t.name);
   publish_status("running", "recycle", t.name + " 를 쥐었다 → " + category + " 회수통으로");
-  const auto put = [&]() { return pol_.rear.enabled ? deliver_rear(handle, generation, category, error) : deliver(handle, generation, category, error); };
+  const auto put = [&]() { return deliver(handle, generation, category, error); };
   bool ok = put();
   // 통 앞까지 와서 못 넣었다 (칸에 비스듬히 들어가 칸막이에 걸려 통 앞면까지 못 붙었다 · seed 5) → 물러나 한 번 더
   if (!ok && alive(handle, generation) && error.find("떨어뜨렸다") == std::string::npos) {
     logger().warn("MissionManager: [넣기] %s 못 넣었다 (%s) → 30 cm 물러나 한 번 더", t.name.c_str(), error.c_str());
     error.clear();
-    if (pol_.rear.enabled) {  // 뒤를 대고 넣는다 — 앞으로 30 cm 나와 다시
-      for (int k = 0; k < 50 && alive(handle, generation); ++k) base(0.06), sim_sleep(0.1);
-      base(0.0);
-    } else {
-      back_out(handle, generation, 0.30);
-    }
+    back_out(handle, generation, 0.30);
     ok = put();
   }
   if (!ok) {
@@ -1256,7 +1396,7 @@ bool MissionManager::collect(Handle& handle, int generation, const Target& t, st
       floor_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
     } catch (const std::exception&) {
     }
-    if (alive(handle, generation)) (void)arm_to(handle, generation, {pol_.rear.enabled ? -0.34 : 0.24, 0.0, floor_z + 0.05}, -1.0, pol_.pick.arm_fast, ignore);
+    if (alive(handle, generation)) (void)arm_to(handle, generation, {0.24, 0.0, floor_z + 0.05}, -1.0, pol_.pick.arm_fast, ignore);
     (void)release(handle, generation, ignore);  // shortcut: 못 넣으면 그 자리 바닥에 놓는다 — 다음 탐색이 다시 찾는다
     return false;
   }
@@ -1415,7 +1555,7 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
                 arm_to(handle, generation, {a.x - pol_.pick.scrape_pull_m * ux, a.y - pol_.pick.scrape_pull_m * uy, hook_z}, -1.0, 1.0, why, 88.0) &&
                 arm_to(handle, generation, {a.x - pol_.pick.scrape_pull_m * ux, a.y - pol_.pick.scrape_pull_m * uy, hook_z + 0.08}, -1.0, pol_.pick.arm_fast, why, 88.0);
       if (!ok) logger().warn("MissionManager: [벽 긁기] 다 못 했다 (%s) — 그대로 집어 본다", why.c_str());
-      (void)arm_pose(handle, generation, pol_.head.look_pose, "", why);
+      (void)arm_pose(handle, generation, {}, "cruise", why);
       if (!alive(handle, generation)) return error = "중지", false;
       if (!lock_on(handle, generation, t, p, error)) return false;
     }
@@ -1481,7 +1621,7 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
     logger().warn("MissionManager: [VLA] %s 못 집었다 (%s) → 스크립트 집기", t.name.c_str(), error.c_str());
     std::string ignore;
     (void)release(handle, generation, ignore);
-    (void)arm_pose(handle, generation, pol_.head.look_pose, "", ignore);
+    (void)arm_pose(handle, generation, {}, "cruise", ignore);
     error.clear();
     if (!lock_on(handle, generation, t, p, error)) return false;  // VLA 가 몸 · 팔을 움직였다 — 물체 자리 (p) 를 다시 잰다
   }
@@ -1587,7 +1727,7 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
   // 쥔 손목 각 그대로 든다 — 기본 60° 로 들면 서 있는 것 (88° 로 쥠) 을 쥔 채 손목을 비틀어 손가락 사이에서 빠졌다 (SIM_DEBUG_GRASP, 2026-12-09)
   if (!arm_to(handle, generation, {p.x, p.y, z + pol_.pick.pre_grasp_m}, -1.0, pol_.pick.arm_sweep, error, prefer)) return false;
   srf::msgs::moveit::MoveGroupGoal carry;
-  carry.joint_goal = {pol_.head.look_pose[0], pol_.head.look_pose[1], pol_.head.look_pose[2], pol_.head.look_pose[3]};
+  carry.joint_goal = {pose("cruise")[0], pose("cruise")[1], pose("cruise")[2], pose("cruise")[3]};
   carry.speed = pol_.pick.arm_sweep;  // 쥔 채로는 덜 빠르게 (빠지지 않게)
   carry.cartesian = false;
   if (!arm(handle, generation, carry, error)) return false;
@@ -1614,226 +1754,6 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
   return true;
 }
 
-// ── 견인차식 (사용자 2026-12-09) — 팔은 몸 뒤를 본다 (joint1 0 = 뒤) ──────────────────────────────
-std::optional<srf::msgs::Point> MissionManager::rear_target(const Target& t) {
-  try {
-    const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;
-    std::optional<srf::msgs::Point> mark;
-    srf::msgs::Point at = t.map;
-    if (const auto r = refresh(t, 0.15)) at = r->map;
-    mark = srf::tfmath::apply(srf::tfmath::inverse(tf), at);
-    // 눈 (손목 RealSense) 이 지금 보는 같은 종류 중 마커 자리 20 cm 안의 가장 가까운 것 — 마커보다 새롭다
-    std::lock_guard<std::mutex> lock(mutex_);
-    std::optional<srf::msgs::Point> eye;
-    double best = 0.20;
-    for (const auto& o : seen_) {
-      if (o.category != t.category) continue;
-      const double d = std::hypot(o.base.x - mark->x, o.base.y - mark->y);
-      if (d < best) best = d, eye = o.base;
-    }
-    return eye ? eye : mark;
-  } catch (const std::exception&) {
-    return std::nullopt;
-  }
-}
-
-double MissionManager::rear_gap() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  double rear = 10.0;
-  if (!scan_ || scan_->angle_increment == 0.0) return rear;
-  for (std::size_t i = 0; i < scan_->ranges.size(); ++i) {
-    const double a = scan_->angle_min + static_cast<double>(i) * scan_->angle_increment, r = scan_->ranges[i];
-    const double x = r * std::cos(a), y = r * std::sin(a);
-    if (x < 0.0 && std::abs(y) < 0.15 && std::isfinite(r) && r > scan_->range_min) rear = std::min(rear, -x);
-  }
-  return rear;
-}
-
-bool MissionManager::pick_rear(Handle& handle, int generation, const Target& t, std::string& error) {
-  // 1) 설 자리: 물체에서 rear.standoff_m 떨어져 몸 뒤가 물체를 보게 (cell nav 로 앞으로 가서 그 방향으로 선다)
-  srf::msgs::Pose2D robot;
-  try {
-    const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;
-    robot = {tf.translation.x, tf.translation.y, srf::tfmath::yaw_of(tf.rotation)};
-  } catch (const std::exception& e) {
-    return error = std::string("로봇 위치가 없다: ") + e.what(), false;
-  }
-  double heading = std::atan2(t.map.y - robot.y, t.map.x - robot.x);  // 로봇 → 물체
-  // 누운 긴 것은 긴 축을 따라 선다 (그리퍼가 폭을 가로질러 쥔다 — 길이 방향으로 쥐면 미끄러졌다) — 두 끝 중 로봇에서 가까운 쪽
-  const double length = std::max(t.size.x, t.size.y), width = std::min(t.size.x, t.size.y);
-  if (t.size.z < pol_.pick.lying_height_m && width > 0.0 && length / width >= pol_.pick.lying_elongation) {
-    const double axis = t.size.x >= t.size.y ? t.yaw : t.yaw + kPi / 2.0;
-    const auto off = [&](double a) { return std::hypot(t.map.x - pol_.rear.standoff_m * std::cos(a) - robot.x, t.map.y - pol_.rear.standoff_m * std::sin(a) - robot.y); };
-    heading = off(axis) <= off(axis + kPi) ? axis : axis + kPi;
-    logger().info("MissionManager: [뒤 집기] %s 누운 긴 것 — 긴 축 %.0f° 로 선다", t.name.c_str(), heading * 180.0 / kPi);
-  }
-  set_phase("대상 이동", t.name);
-  bool placed = false;
-  for (const double turn : {0.0, kPi / 4.0, -kPi / 4.0, kPi / 2.0, -kPi / 2.0, kPi}) {
-    const double h = heading + turn;
-    const srf::msgs::Pose2D spot{t.map.x - pol_.rear.standoff_m * std::cos(h), t.map.y - pol_.rear.standoff_m * std::sin(h), h + kPi};  // 뒤가 물체 쪽
-    if (std::hypot(spot.x - robot.x, spot.y - robot.y) <= pol_.approach.arrived_m) {
-      placed = true;
-      break;
-    }
-    publish_status("running", "recycle", t.name + " 앞으로 가서 뒤를 댄다");
-    error.clear();
-    const auto d = drive(handle, generation, {spot}, false, error, &t.map);
-    if (d == Drive::Arrived) {
-      placed = true;
-      break;
-    }
-    if (d == Drive::Found) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (found_ && found_->name != t.name) return error = "가는 길 몸 앞에 " + found_->name + " — 그것부터", false;
-      placed = true;
-      break;
-    }
-    if (!alive(handle, generation) || error.find("셀 밖") == std::string::npos) {
-      if (error.empty()) error = "집을 자리로 못 갔다";
-      return false;
-    }
-    logger().info("MissionManager: [뒤 집기] %s 설 자리 (%.2f, %.2f) 가 셀 밖 → 다른 방향", t.name.c_str(), spot.x, spot.y);
-  }
-  if (!placed) return error = t.name + " 둘레에 설 자리가 없다", false;
-  // 2) 후진으로 붙는다: 물체가 몸 뒤 가운데 (각 rear.aim_deg 안) 에 오게 돌고, base_link x = -rear.pick_dist_m 까지 물러난다
-  set_phase("후진 접근", t.name);
-  std::string ignore;
-  (void)arm_pose(handle, generation, pol_.head.look_pose, "", ignore);  // 뒤를 보는 자세
-  holding_base_ = true;
-  struct Hold {
-    std::atomic<bool>& flag;
-    ~Hold() { flag = false; }
-  } hold{holding_base_};
-  std::optional<srf::msgs::Point> p;
-  bool close = false;
-  for (int k = 0; k < 900 && alive(handle, generation); ++k) {
-    p = rear_target(t);
-    if (!p) break;
-    const double ang = std::atan2(-p->y, -p->x);  // 0 = 몸 바로 뒤
-    const double left = -p->x - pol_.rear.pick_dist_m;  // 더 물러날 거리
-    if (std::abs(ang) > pol_.rear.aim_deg * kPi / 180.0) {
-      base(0.0, std::clamp(1.5 * ang, -0.4, 0.4));
-    } else if (left > 0.01) {
-      if (rear_gap() <= 0.24) break;  // 뒤가 막혔다 — 붙은 데까지
-      base(-std::min(pol_.rear.back_speed, left + 0.01), std::clamp(1.0 * ang, -0.2, 0.2));
-    } else {
-      close = true;
-      break;
-    }
-    sim_sleep(0.1);
-  }
-  base(0.0);
-  if (!alive(handle, generation)) return error = "중지", false;
-  if (!p) return error = t.name + " 자리를 모른다 (마커가 지워졌다)", false;
-  sim_sleep(0.5);  // 멈춘 뒤 다시 본다
-  if (!close) return error = t.name + " 에 후진으로 못 붙었다 (뒤가 막혔다)", false;
-  if (const auto q = rear_target(t)) p = q;
-  logger().info("MissionManager: [뒤 집기] %s 몸 뒤 (%.3f, %.3f, %.3f)%s", t.name.c_str(), p->x, p->y, p->z, close ? "" : " — 다 못 붙었다 (뒤가 막혔다)");
-  // 3) 쥔다: 위로 열고 → 내려가 → 닫고 → 든다 (높이는 depth 로 잰 가운데 높이 p.z — pick() 과 같은 식)
-  set_phase("집기", t.name);
-  const double top = 2.0 * std::max(p->z, 0.0);
-  const bool standing = top > pol_.pick.standing_top_m;
-  const double z = standing ? std::min(pol_.pick.standing_max_z_m, std::max(p->z, top - pol_.pick.standing_grip_below_m))
-                            : std::clamp(p->z - 0.005, pol_.pick.lie_z_min_m, pol_.pick.lie_z_max_m);
-  const double prefer = standing ? pol_.pick.wrist_standing_deg : pol_.pick.wrist_lying_deg;
-  publish_status("running", "recycle", t.name + " 를 뒤에서 집는다");
-  logger().info("MissionManager: [뒤 집기] %s %s → 손끝 (%.3f, %.3f, %.3f) 손목 %.0f°", t.name.c_str(), standing ? "서 있다" : "누웠다", p->x, p->y, z, prefer);
-  if (!arm_to(handle, generation, {p->x, p->y, z + pol_.pick.pre_grasp_m}, pol_.pick.grip_open, pol_.pick.arm_fast, error, prefer)) return false;
-  if (!arm_to(handle, generation, {p->x, p->y, z}, -1.0, pol_.pick.arm_sweep, error, prefer)) return false;
-  std::optional<std::array<double, 5>> q;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    q = joints_;
-  }
-  if (!q) return error = "팔 관절 (joint_states) 을 모른다", false;
-  srf::msgs::moveit::MoveGroupGoal grab;
-  grab.joint_goal = {(*q)[0], (*q)[1], (*q)[2], (*q)[3]};
-  grab.grip = pol_.pick.grip_closed;
-  grab.speed = pol_.pick.arm_fast;
-  grab.cartesian = false;
-  if (!arm(handle, generation, grab, error)) return false;
-  // 쥔 손목 각 그대로 몸 뒤에서 든다 — 보는 자세 (look_pose) 로 옮기면 들고 가다 떨어뜨렸다 (시뮬 seed 42, 2026-12-09)
-  if (!arm_to(handle, generation, {p->x, p->y, z + 0.12}, -1.0, pol_.pick.arm_sweep, error, prefer)) return false;
-  std::string grip_why;
-  const auto held = holding(grip_why);
-  srf::msgs::Point spot = t.map;
-  try {
-    spot = srf::tfmath::apply(tf_buffer_.lookup_transform("map", "base_link").transform, srf::msgs::Point{p->x, p->y, 0.0});
-  } catch (const std::exception&) {
-  }
-  const bool empty = held ? !*held : still_on_floor(t.category, spot);
-  logger().info("MissionManager: [뒤 집기] 든 뒤 %s → %s", grip_why.c_str(), empty ? "빈손" : "쥐었다");
-  if (empty) return error = t.name + " 를 못 쥐었다", false;
-  return true;
-}
-
-bool MissionManager::deliver_rear(Handle& handle, int generation, const std::string& category, std::string& error) {
-  // 1) 그 종류 회수통 approach 마커 (통을 보고 선 자리) 에 반대로 선다 — 뒤가 통 쪽
-  std::optional<srf::msgs::Pose2D> approach;
-  std::string approach_name;
-  std::optional<srf::msgs::MapZone> bin;
-  double bin_height = pol_.deliver.default_bin_height_m;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& m : markers_.markers)
-      if (prop(m, "role") == "bin_approach" && prop(m, "category") == category)
-        approach = srf::msgs::Pose2D{m.pose.position.x, m.pose.position.y, srf::tfmath::yaw_of(m.pose.orientation) + kPi}, approach_name = m.name;
-    for (const auto& z : markers_.zones)
-      if (z.kind == "bin" && prop(z, "category") == category && z.size.z > 0.0) bin_height = z.size.z, bin = z;
-  }
-  if (!approach) return error = category + " 회수통 approach 마커가 없다 (미션-마커)", false;
-  publish_status("running", "recycle", category + " 회수통 앞으로 (뒤를 댄다)");
-  carrying_ = true;
-  struct Carry {
-    std::atomic<bool>& flag;
-    ~Carry() { flag = false; }
-  } carry{carrying_};
-  set_phase("bin 이동", approach_name);
-  if (drive(handle, generation, {*approach}, false, error) != Drive::Arrived) {
-    if (error.empty()) error = category + " 회수통 앞으로 못 갔다";
-    return false;
-  }
-  // 2) 통 앞면이 몸 뒤 rear.bin_stop_m 이 될 때까지 후진 (뒤 라이다)
-  set_phase("bin 접근", approach_name);
-  holding_base_ = true;
-  struct Hold {
-    std::atomic<bool>& flag;
-    ~Hold() { flag = false; }
-  } hold{holding_base_};
-  for (int k = 0; k < 150 && alive(handle, generation) && rear_gap() > pol_.rear.bin_stop_m; ++k) base(-0.03), sim_sleep(0.1);
-  base(0.0);
-  if (!alive(handle, generation)) return error = "중지", false;
-  const double gap = rear_gap();
-  if (gap > pol_.rear.bin_stop_m + 0.10) return error = category + " 회수통 앞면을 뒤 라이다로 못 찾았다 (" + std::to_string(gap).substr(0, 4) + " m)", false;
-  // 3) 통 위로 (마커 가운데 — 몸 뒤) → 놓는다 → 앞으로 조금
-  set_phase("place", approach_name);
-  double floor_z = 0.0;
-  try {
-    floor_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
-  } catch (const std::exception&) {
-  }
-  srf::msgs::Point over{-(gap + pol_.deliver.over_margin_m), 0.0, floor_z + bin_height + pol_.deliver.over_margin_m};
-  if (bin) {
-    try {
-      over = srf::tfmath::apply(tf_buffer_.lookup_transform("base_link", "map").transform, srf::msgs::Point{bin->pose.position.x, bin->pose.position.y, over.z});
-    } catch (const std::exception&) {
-    }
-  }
-  over.x = std::max(over.x, -(gap + 0.12));  // 팔이 닿게: 통 앞면에서 12 cm 안쪽까지만
-  logger().info("MissionManager: [뒤 넣기] %s 통 위 몸 뒤 (%.3f, %.3f, %.3f), 뒤 앞면 %.3f", category.c_str(), over.x, over.y, over.z, gap);
-  bool reached = false;
-  for (int k = 0; k < 4 && !reached && alive(handle, generation); ++k, over.x += 0.03) {
-    error.clear();
-    reached = arm_to(handle, generation, over, -1.0, pol_.pick.arm_sweep, error);
-  }
-  if (!reached) return false;
-  if (!release(handle, generation, error)) return false;
-  for (int k = 0; k < 30 && alive(handle, generation); ++k) base(0.06), sim_sleep(0.1);  // 앞으로 18 cm
-  base(0.0);
-  return true;
-}
-
 // 떨어뜨린 물체가 차체 위에 얹혔을 수 있다: 라이다 (x -0.024) 뒤 차체 윗면 (base_link z 0.094) 을 가운데 → 바깥으로 좌우 두 줄씩 그어 바닥으로 쳐낸다
 void MissionManager::clear_deck(Handle& handle, int generation) {
   constexpr double kDeckZ = 0.094 + 0.035;
@@ -1853,7 +1773,7 @@ void MissionManager::clear_deck(Handle& handle, int generation) {
   }
   logger().info("MissionManager: [차체 쳐내기] 4줄 중 %d줄 그었다", done);
   std::string why;
-  (void)arm_pose(handle, generation, pol_.head.look_pose, "", why);
+  (void)arm_pose(handle, generation, {}, "cruise", why);
 }
 
 // 회수통 칸에서 나올 때도 직각으로: 칸 앞 빈 자리 (kSquareBack) 만큼 똑바로 뒤로 (9 cm 만 물러나 칸 안에서 돌다가 칸막이에 걸려 바퀴가 헛돌고 방향 추정이 43° 틀어졌다)
@@ -2006,7 +1926,7 @@ bool MissionManager::release(Handle& handle, int generation, std::string& error)
   open.cartesian = false;
   if (!arm(handle, generation, open, error)) return false;
   srf::msgs::moveit::MoveGroupGoal up;
-  up.joint_goal = {pol_.head.look_pose[0], pol_.head.look_pose[1], pol_.head.look_pose[2], pol_.head.look_pose[3]};
+  up.joint_goal = {pose("cruise")[0], pose("cruise")[1], pose("cruise")[2], pose("cruise")[3]};
   up.grip = pol_.pick.grip_open;
   up.speed = pol_.pick.arm_fast;
   up.cartesian = false;
@@ -2047,292 +1967,6 @@ std::optional<MissionManager::Blocker> MissionManager::blocker(double stop_x) {
   } catch (const std::exception&) {
     return std::nullopt;
   }
-}
-
-bool MissionManager::clear_aside(Handle& handle, int generation, const Blocker& b, std::string& error) {
-  holding_base_ = true;
-  struct Release {
-    std::atomic<bool>& flag;
-    ~Release() { flag = false; }
-  } release{holding_base_};
-  std::optional<std::array<double, 5>> before;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    before = joints_;
-  }
-  const auto base_xy = [&]() -> std::optional<srf::msgs::Point> {
-    try {
-      const auto t = tf_buffer_.lookup_transform("map", "base_link").transform.translation;
-      return srf::msgs::Point{t.x, t.y, 0.0};
-    } catch (const std::exception&) {
-      return std::nullopt;
-    }
-  };
-  std::optional<srf::msgs::Point> still_from;
-  int still_k = 0;
-  bool stuck = false;
-  // 1) 막은 점이 pol_.clear.sweep_x_m 가 되게 붙거나 물러난다 (cmd_vel_recycle 3 cm/s — 충돌 감시가 대상 앞에서 세우지 않게). 물러나는 것은 15 cm 까지.
-  //    거리는 라이다 앞 점으로 잰다 — 가까이 가면 라이다가 물체의 다른 면을 봐서 마커와 짝이 안 맞을 때가 있다 (그때 "비었다" 로 보고 3번 만에 실패했다)
-  for (int k = 0; k < 200; ++k) {  // 3 cm/s 로 20 s — 치우기 스킬은 0.6 m 에서 붙는다 (~14 s)
-    if (!alive(handle, generation)) {
-      base(0.0);
-      error = "중지";
-      return false;
-    }
-    const auto f = front();
-    if (!f || f->x > std::max(pol_.drive.stop_x_m, b.front.x) + 0.10) break;  // 앞이 비었다 (밀렸다·옆면이었다). 치우기 스킬은 더 멀리서 붙는다
-    const double gap = f->x - pol_.clear.sweep_x_m;
-    if (std::abs(gap) <= 0.015 || (gap < 0.0 && k >= 50)) break;
-    // 붙는데 몸이 1 s 동안 1 cm 도 안 움직였다 — 든 물건 · 팔이 먼저 박스에 닿았다 (헛바퀴, 2026-12-09) → 이 자리에서 쓴다
-    if (const auto here = base_xy()) {
-      if (!still_from || std::hypot(here->x - still_from->x, here->y - still_from->y) > 0.01) still_from = here, still_k = k;
-      else if (gap > 0.0 && k - still_k >= 10) {
-        stuck = true;
-        logger().warn("MissionManager: %s — 앞 %.2f m 까지 붙다가 몸이 막혔다 (팔 · 든 것이 닿았다) → 이 자리에서 쓴다", b.name.c_str(), f->x);
-        break;
-      }
-    }
-    base(gap > 0.0 ? 0.03 : -0.03);
-    sim_sleep(0.1);
-  }
-  base(0.0);
-  const auto close_point = front();
-  if (!close_point || (!stuck && close_point->x > pol_.clear.sweep_x_m + 0.10)) {
-    logger().info("MissionManager: %s — 붙고 보니 앞이 비었다, 그냥 간다", b.name.c_str());
-    return true;  // 쓸지 않았으니 횟수로 세지 않는다
-  }
-  auto now_blocked = blocker(pol_.clear.sweep_x_m + 0.10);
-  if (!now_blocked) {  // 마커와 짝이 안 맞아도 붙기 시작한 물체로 본다 (크기·방향은 처음 본 마커)
-    now_blocked = b;
-    now_blocked->front = *close_point;
-  }
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto known = std::find_if(pushed_at_.begin(), pushed_at_.end(),
-                              [&](const auto& p) { return std::hypot(p.first.x - now_blocked->map.x, p.first.y - now_blocked->map.y) < pol_.clear.push_spot_m; });
-    if (known != pushed_at_.end() && known->second >= pol_.clear.max_same_spot) {
-      error = now_blocked->name + " 를 " + std::to_string(known->second) + "번 쓸었는데 그대로 막는다";
-      return false;
-    }
-    if (known == pushed_at_.end()) pushed_at_.emplace_back(now_blocked->map, 1);
-    else ++known->second;
-  }
-  // 2) 쓸 자리: 위치는 라이다 (막은 점 — 마커 가운데는 몇 cm 어긋난다), 크기·방향·높이는 depth 로 잰 마커 (scale · yaw · z)
-  //    → 몸에서 본 물체 폭 w 를 막은 점 둘레로 놓고, 그 옆 끝 바깥에서 들어가 물체가 몸 통로 (±pol_.drive.corridor_halfwidth_m) 밖으로 나갈 때까지 joint1 호로 쓴다
-  const srf::msgs::Point front_at = now_blocked->front;
-  double rel = 0.0, w = 0.10, h = 0.05;
-  try {
-    const double robot_yaw = srf::tfmath::yaw_of(tf_buffer_.lookup_transform("map", "base_link").transform.rotation);
-    rel = now_blocked->yaw - robot_yaw;
-    w = std::abs(now_blocked->size.x * std::sin(rel)) + std::abs(now_blocked->size.y * std::cos(rel));  // 몸 옆 (y) 으로 본 폭
-    h = now_blocked->size.z;
-  } catch (const std::exception&) {
-  }
-  if (!(w > 0.02)) w = now_blocked->category == "obstacle" ? 0.30 : 0.08;
-  if (!(h > 0.01)) h = now_blocked->category == "obstacle" ? pol_.clear.box_height_m : 0.05;
-  // 물체 옆 끝은 라이다 (깊이) 로 잰다: 앞 점 둘레로 이어진 가까운 점들 — 깊이가 멀리 튀는 곳이 끝 (마커 크기는 박스 폭을 0.08 로 잘못 잰 적이 있다)
-  double y_lo = front_at.y - w / 2.0, y_hi = front_at.y + w / 2.0;
-  bool lidar_ends = false;  // 라이다로 옆 끝을 쟀나 (못 쟀으면 위 폭 짐작)
-  {
-    std::optional<srf::msgs::LaserScan> scan;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      scan = scan_;
-    }
-    try {
-      if (scan) {
-        if (const auto e = front_extent(*scan, tf_buffer_.lookup_transform("base_link", scan->header.frame_id).transform, front_at)) {
-          y_lo = e->first, y_hi = e->second;
-          w = y_hi - y_lo;
-          lidar_ends = true;
-        }
-      }
-    } catch (const std::exception&) {
-    }
-  }
-  // 붙은 뒤 쓸기 직전 손목 카메라 depth 로 한 번 잰다 (사용자 2026-12-10): 높이 · 몸 옆 양 끝 · 방향.
-  //   팔을 앞면 위를 내려다보는 자세 (트래킹과 같은 aim_joints) 로 두고, 라이다로 잰 상자 (앞 x ~ +15 cm, y_lo ~ y_hi, 바닥 ~ 0.45 m) 를 화면 bbox 로 project 해
-  //   object_detector 와 같은 locate_shape 로 덩어리를 잡는다. 못 재면 (점 부족 · 너무 가깝다 · 화면 밖) 위 라이다 값 (front_extent + box_height_m) 그대로
-  std::string measured_by = "라이다", why;
-  bool looked = false;  // 팔을 내려다보는 자세로 옮겼다 — 잰 뒤 쓸기 전 자세 (before) 로 되돌린다 (쓸기 시작 길은 그대로)
-  const auto depth_measure = [&]() -> std::optional<detector::FoundObject> {
-    double footprint_z = 0.0;
-    srf::msgs::Point cam;
-    try {
-      footprint_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
-      const auto v = tf_buffer_.lookup_transform("link5", "camera_color_optical_frame").transform.translation;
-      cam = {v.x, v.y, v.z};
-    } catch (const std::exception& e) {
-      why = std::string("TF: ") + e.what();
-      return std::nullopt;
-    }
-    const srf::msgs::Point at{front_at.x + 0.05, (y_lo + y_hi) / 2.0, footprint_z + h / 2.0};
-    const auto q = aim_joints(at, cam, footprint_z, pol_.clear.look_standoff_m, pol_.clear.look_pitch_deg, -2.82, 2.82);
-    if (!q) {
-      why = "내려다볼 팔 자세가 없다";
-      return std::nullopt;
-    }
-    srf::msgs::moveit::MoveGroupGoal look;
-    look.joint_goal = {(*q)[0], (*q)[1], (*q)[2], (*q)[3]};
-    look.grip = -1.0;  // 그리퍼 그대로 (들고 가는 것을 놓지 않게)
-    look.speed = pol_.pick.arm_fast;
-    look.cartesian = false;
-    if (!arm(handle, generation, look, why)) return std::nullopt;
-    looked = true;
-    const double still = now();  // 팔이 선 뒤 찍은 color · depth 한 쌍 (3 s 까지 기다린다)
-    detector::Frame frame;
-    for (int k = 0; k < 30 && frame.color.width == 0 && alive(handle, generation); ++k) {
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (color_.header.stamp > still && depth_.header.stamp > still) frame.color = color_, frame.depth = depth_;
-      }
-      if (frame.color.width == 0) sim_sleep(0.1);
-    }
-    if (frame.color.width == 0) {
-      why = "팔이 선 뒤 영상이 안 왔다";
-      return std::nullopt;
-    }
-    frame.model = camera_;
-    try {  // object_detector::look 과 같게: 영상 시각의 TF (없으면 가장 최근)
-      const auto tf_at = [&](const std::string& child) {
-        try {
-          return tf_buffer_.lookup_transform("base_link", child, frame.color.header.stamp).transform;
-        } catch (const std::exception&) {
-          return tf_buffer_.lookup_transform("base_link", child).transform;
-        }
-      };
-      frame.base_from_camera = tf_at("camera_color_optical_frame");
-      frame.base_from_depth = tf_at("camera_depth_optical_frame");
-      frame.gripper_z = tf_at("end_effector_link").translation.z;
-    } catch (const std::exception& e) {
-      why = std::string("카메라 TF: ") + e.what();
-      return std::nullopt;
-    }
-    std::array<double, 4> bbox{1e9, 1e9, -1e9, -1e9};
-    for (const double x : {front_at.x, front_at.x + 0.15})
-      for (const double y : {y_lo, y_hi})
-        for (const double z : {footprint_z, 0.45})
-          if (const auto p = detector::project(frame, srf::msgs::Vector3{x, y, z}))
-            bbox = {std::min(bbox[0], (*p)[0]), std::min(bbox[1], (*p)[1]), std::max(bbox[2], (*p)[0]), std::max(bbox[3], (*p)[1])};
-    for (auto& v : bbox) v = std::clamp(v, 0.0, 1000.0);
-    if (bbox[2] - bbox[0] < 5.0 || bbox[3] - bbox[1] < 5.0) {
-      why = "라이다 상자가 화면 밖";
-      return std::nullopt;
-    }
-    auto found = detector::locate_shape(frame, bbox, 0.0, 0.45);
-    if (!found || found->pixels < 100) {  // pixels 0 = 덩어리를 못 잡고 가까운 면만 (크기 없음)
-      why = found ? "depth 점 부족 (" + std::to_string(found->pixels) + " 화소)" : "depth 없음 (너무 가깝다 · 화면 밖)";
-      return std::nullopt;
-    }
-    return found;
-  };
-  const auto m = depth_measure();
-  if (looked && before) {  // 쓸기는 재기 전과 같은 자세에서 시작한다 (쓸기 동작은 그대로)
-    srf::msgs::moveit::MoveGroupGoal back;
-    back.joint_goal = {(*before)[0], (*before)[1], (*before)[2], (*before)[3]};
-    back.grip = -1.0;
-    back.speed = pol_.pick.arm_fast;
-    back.cartesian = false;
-    std::string ignore;
-    if (!arm(handle, generation, back, ignore)) logger().warn("MissionManager: [치우기] 재고 나서 팔을 되돌리지 못했다: %s", ignore.c_str());
-  }
-  if (m) {
-    double floor_z = 0.0;  // find_object 의 center.z = (윗면 + 바닥) / 2
-    try {
-      floor_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
-    } catch (const std::exception&) {
-    }
-    const double dh = 2.0 * (m->center.z - floor_z);
-    const double dw = std::abs(m->footprint[1] * std::sin(m->axis_yaw)) + std::abs(m->footprint[0] * std::cos(m->axis_yaw));  // 몸 옆 (y) 으로 본 폭
-    const double lidar_mid = (y_lo + y_hi) / 2.0;
-    logger().info("MissionManager: [치우기] depth 로 잰 것: 가운데 (%.3f, %.3f) · 높이 %.3f · 발자국 %.3f x %.3f · 옆 폭 %.3f · 긴 축 %.0f° (길쭉함 %.1f) · %d 화소 | 라이다 y %.3f ~ %.3f",
-                  m->center.x, m->center.y, dh, m->footprint[0], m->footprint[1], dw, m->axis_yaw * 180.0 / kPi, m->elongation, m->pixels, y_lo, y_hi);
-    if (dh > 0.02 && dh <= 0.45 && dw > 0.02 && dw < 0.6 && std::abs(m->center.y - lidar_mid) < 0.15) {
-      // 옆 끝: depth 발자국 폭은 보이는 면만이라 비스듬하면 좁게 나온다 (시뮬 45° 박스 0.14 vs 진실 0.19) — 라이다로 잰 끝이 더 바깥이면 그쪽 (손이 물체 위로 들어가지 않게)
-      const double lo = m->center.y - dw / 2.0, hi = m->center.y + dw / 2.0;
-      y_lo = lidar_ends ? std::min(y_lo, lo) : lo, y_hi = lidar_ends ? std::max(y_hi, hi) : hi;
-      h = dh, w = y_hi - y_lo, measured_by = "depth";
-      const double off = std::abs(std::remainder(m->axis_yaw, kPi / 2.0));  // 몸 축 (0° · 90°) 에서 벗어난 만큼
-      if (m->elongation > 1.5 && off > 15.0 * kPi / 180.0) logger().info("MissionManager: [치우기] 비스듬하다 (긴 축 %.0f°) — 쓸기는 그대로", m->axis_yaw * 180.0 / kPi);
-    } else {
-      why = "잰 값이 말이 안 된다";
-    }
-  }
-  if (measured_by != "depth") logger().warn("MissionManager: [치우기] depth 로 못 쟀다 (%s) — 라이다 폭 · 높이 %.3f 로", why.c_str(), h);
-  // 가까운 점이 많은 쪽 (물체 몸통이 있는 쪽) 으로 민다 — 덜 밀어도 통로가 빈다. 손은 반대쪽 끝 (깊이가 먼 쪽) 바깥에서 들어간다
-  const double mid = (y_lo + y_hi) / 2.0;
-  const double side = mid < -0.02 ? -1.0 : (mid > 0.02 ? 1.0 : (side_room(true) >= side_room(false) ? 1.0 : -1.0));
-  double floor_z = 0.0;  // 바닥 높이 (base_link) — base_footprint
-  try {
-    floor_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
-  } catch (const std::exception&) {
-  }
-  const double y_from = side > 0.0 ? y_lo - 0.04 : y_hi + 0.04;  // 미는 쪽 반대편 끝 바깥 (깊이가 먼 쪽)
-  const double y_to = side * (pol_.drive.corridor_halfwidth_m + 0.03);                // 손끝이 여기까지 = 물체 안쪽 끝이 통로 밖
-  // 손끝 거리 (joint1 축에서) · 높이: 앞면 3 cm 안쪽 · 물체 높이 가운데가 먼저, 팔이 못 닿으면 (바닥 가까이는 0.30 m 가 안 닿았다) 가깝게 · 조금 높게 줄여 간다
-  double reach = std::clamp(front_at.x + kArmYawX + (now_blocked->category == "obstacle" ? 0.06 : 0.03), 0.22, 0.30);  // 박스는 깊게 (앞 모서리만 치면 돌기만 했다)
-  double z = floor_z + std::clamp(h * 0.5, 0.015, 0.10);
-  const auto angle = [&](double y) { return std::clamp(std::asin(std::clamp(y / reach, -0.99, 0.99)), -pol_.head.pan_limit_rad, pol_.head.pan_limit_rad); };
-  const auto reachable = [&](double r, double height) {
-    const auto ok = [&](double yaw) {
-      const srf::msgs::Point p{r * std::cos(yaw) - kArmYawX, r * std::sin(yaw), height};
-      for (double pitch = -60.0; pitch <= 90.0; pitch += 5.0)
-        if (arm_reaches(p, pitch * kPi / 180.0, floor_z)) return true;
-      return false;
-    };
-    const double save = reach;
-    reach = r;
-    const bool both = ok(angle(y_from)) && ok(angle(y_to));
-    reach = save;
-    return both;
-  };
-  [&] {
-    for (double dz = 0.0; dz <= 0.0301; dz += 0.01)
-      for (double r = reach; r >= 0.199; r -= 0.02)
-        if (reachable(r, z + dz)) {
-          reach = r, z += dz;
-          return;
-        }
-  }();
-  const double from = angle(y_from), to = angle(y_to);
-  const auto tip = [&](double yaw, double height) { return srf::msgs::Point{reach * std::cos(yaw) - kArmYawX, reach * std::sin(yaw), height}; };
-  logger().info("MissionManager: %s (%s) 가 길을 막았다 (앞 %.2f m, 폭 %.2f · 높이 %.2f — %s) → 팔로 %s 으로 쓴다 (joint1 %.2f → %.2f rad, 손끝 거리 %.2f · 높이 %.2f)",
-                b.name.c_str(), b.category.c_str(), front_at.x, w, h, measured_by.c_str(), side > 0 ? "왼쪽" : "오른쪽", from, to, reach, z);
-  publish_status("running", "recycle", b.name + " 이 길을 막았다 → 팔로 " + (side > 0 ? "왼쪽" : "오른쪽") + "으로 쓴다");
-  if (!arm_to(handle, generation, tip(from, z + 0.10), pol_.pick.grip_closed, pol_.pick.arm_fast, error)) return false;  // 위에서 들어간다 (몸 쪽으로 접히지 않게)
-  if (!arm_to(handle, generation, tip(from, z), -1.0, pol_.pick.arm_fast, error)) return false;
-  std::optional<std::array<double, 5>> low;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    low = joints_;
-  }
-  if (!low) {
-    error = "팔 관절 (joint_states) 을 모른다";
-    return false;
-  }
-  srf::msgs::moveit::MoveGroupGoal sweep;
-  sweep.joint_goal = {to, (*low)[1], (*low)[2], (*low)[3]};
-  sweep.speed = pol_.pick.arm_sweep;
-  sweep.cartesian = false;
-  if (!arm(handle, generation, sweep, error)) return false;
-  sweep.joint_goal = {to, (*low)[1] - 0.4, (*low)[2], (*low)[3]};  // 든다 (어깨를 뒤로)
-  sweep.speed = pol_.pick.arm_fast;
-  if (!arm(handle, generation, sweep, error)) return false;
-  // 3) 팔을 쓸기 전 자세로 (모르면 home)
-  srf::msgs::moveit::MoveGroupGoal back;
-  if (before) {
-    back.joint_goal = {(*before)[0], (*before)[1], (*before)[2], (*before)[3]};
-    back.grip = std::max((*before)[4], 0.0);
-  } else {
-    back.preset = "home";
-    back.grip = pol_.pick.grip_open;
-  }
-  if (carrying_) back.grip = pol_.pick.grip_closed;  // 들고 있는 것을 쓸고 나서 놓지 않게
-  back.cartesian = false;
-  back.speed = pol_.pick.arm_fast;
-  if (!arm(handle, generation, back, error)) return false;
-  publish_status("running", "recycle", b.name + " 을 치웠다 → 다시 간다");
-  return true;
 }
 
 bool MissionManager::fit_reach(Handle& handle, int generation, srf::msgs::Point& tcp, const std::vector<double>& heights, std::string& error) {
@@ -2413,7 +2047,7 @@ bool MissionManager::lock_on(Handle& handle, int generation, const Target& t, sr
       self.publish<srf::msgs::String>("object_detector/lock", srf::msgs::String{""});
     }
   } release{*this};
-  std::array<double, 4> q{pol_.head.look_pose[0], pol_.head.look_pose[1], pol_.head.look_pose[2], pol_.head.look_pose[3]};
+  std::array<double, 4> q{pose("cruise")[0], pose("cruise")[1], pose("cruise")[2], pose("cruise")[3]};
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (joints_) q = {(*joints_)[0], (*joints_)[1], (*joints_)[2], (*joints_)[3]};
@@ -2443,9 +2077,9 @@ bool MissionManager::lock_on(Handle& handle, int generation, const Target& t, sr
   const auto lower_for = [&](double r) {
     if (pol_.lockon.lower_far_m <= pol_.lockon.pick_x_m) return 0.0;  // 끔: 팔은 지금 자세 그대로
     const double s = std::clamp((pol_.lockon.lower_far_m - r) / (pol_.lockon.lower_far_m - pol_.lockon.pick_x_m), 0.0, 1.0);
-    q[1] = pol_.head.look_pose[1] + s * (pol_.lockon.lower_j2 - pol_.head.look_pose[1]);
-    q[2] = pol_.head.look_pose[2] + s * (pol_.lockon.lower_j3 - pol_.head.look_pose[2]);
-    return (pol_.head.look_pose[1] + pol_.head.look_pose[2]) - (q[1] + q[2]);
+    q[1] = pose("cruise")[1] + s * (pol_.lockon.lower_j2 - pose("cruise")[1]);
+    q[2] = pose("cruise")[2] + s * (pol_.lockon.lower_j3 - pose("cruise")[2]);
+    return (pose("cruise")[1] + pose("cruise")[2]) - (q[1] + q[2]);
   };
   const auto tilt_for = [&](double r) { return head_tilt_for(r, pol_.head.tilt_table) + lower_for(r); };
   q[3] = tilt_for(marker_r);  // 마커 자리가 화면 세로 가운데에 오게 (전에는 1.1 로 숙여 0.4 m 앞 마커가 화면 위로 빠졌다)
@@ -2848,7 +2482,7 @@ void MissionManager::align_between_fingers(Handle& handle, int generation, const
 bool MissionManager::vla_pick(Handle& handle, int generation, const Target& t, std::string& error) {
   // 시범은 둘러보는 자세 (look_pose = teacher.json ready_pose) · 그리퍼 연 채로 시작했다
   srf::msgs::moveit::MoveGroupGoal ready;
-  ready.joint_goal = {pol_.head.look_pose[0], pol_.head.look_pose[1], pol_.head.look_pose[2], pol_.head.look_pose[3]};
+  ready.joint_goal = {pose("cruise")[0], pose("cruise")[1], pose("cruise")[2], pose("cruise")[3]};
   ready.grip = pol_.pick.grip_open;
   ready.speed = pol_.pick.arm_fast;
   ready.cartesian = false;
@@ -3019,209 +2653,11 @@ void MissionManager::base(double vx, double wz) {
 }
 
 void MissionManager::set_watch(bool on) {
+  if (!on && skills_.running("detect")) return;  // 감지 스킬이 켜 둔 것은 끄지 않는다
   try {
     (void)call_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_watch", srf::msgs::SetBoolRequest{on});
   } catch (const std::exception& e) {
     logger().warn("MissionManager: 검출 %s 실패: %s", on ? "켜기" : "끄기", e.what());  // 카메라 없는 실행 (enable_camera=false)
-  }
-}
-
-void MissionManager::track(Handle& handle, int generation) {
-  // 1단계 트래킹 (사용자 2026-12-09, 방식 A — 3D 로 조준): 몸은 그대로.
-  //   처음에는 화면에서 노란 + (그리퍼 사이) 에 가장 가까운 상자 (깊이로 3D 가 잡힌 것) 를 고른다. 그 뒤로는 화면이 아니라 3D 자리 (base_link) 로 같은 물체를 찾는다.
-  //   팔은 MoveIt 으로 한 번에 "그리퍼 축이 물체를 지나는 자세" (물체에서 standoff_m 떨어져 pitch_deg 로 내려다봄) 로 가고,
-  //   서 있는 hold_s 동안 본 3D 자리 평균이 move_m 넘게 달라졌을 때만 다시 간다.
-  //   (화면 차이로 joint 를 끄는 방식은 영상이 늦어 출렁였고, 팔을 내밀면 상자가 커져 다시 내미는 고리가 돌았다)
-  const auto& tp = pol_.track;  // 수치는 정책 파일 track: (명령마다 다시 읽는다)
-  // joint1 은 한계 (±2.82, 뒤 ±18° 는 못 간다) 안에서
-  constexpr double j1_min = -2.82, j1_max = 2.82;
-  std::string error;
-  if (!arm_pose(handle, generation, pol_.head.look_pose, "", error)) {
-    if (alive(handle, generation)) logger().warn("MissionManager: [트래킹] 보는 자세로 못 간다: %s", error.c_str());
-    return;
-  }
-  double footprint_z = 0.0;
-  try {
-    footprint_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
-  } catch (const std::exception&) {
-  }
-  // 카메라 · 손끝 · 물체가 한 줄이 되게 (물체가 노란 + 에 비친다) 팔을 보낸다 — 카메라 자리는 link5 에서 TF 로 (고정)
-  srf::msgs::Point cam{0.0, 0.0, 0.0};
-  try {
-    const auto v = tf_buffer_.lookup_transform("link5", "camera_color_optical_frame").transform.translation;
-    cam = {v.x, v.y, v.z};
-  } catch (const std::exception& e) {
-    logger().warn("MissionManager: [트래킹] 카메라 TF (link5 → camera_color_optical_frame) 없음: %s", e.what());
-    return;
-  }
-  // at 을 바라보는 팔 자세 (없으면 로그)
-  const auto solve = [&](const srf::msgs::Point& at) -> std::optional<std::array<double, 4>> {
-    const auto t0 = std::chrono::steady_clock::now();
-    const auto q = aim_joints(at, cam, footprint_z, tp.standoff_m, tp.pitch_deg, j1_min, j1_max);
-    if (!q) {
-      logger().warn("MissionManager: [트래킹] (%.2f, %.2f, %.2f) 를 바라보는 팔 자세가 없다 (joint1 %.2f ~ %.2f 밖 — 몸을 돌려야 한다 · 화면 밖 · 너무 가깝다)", at.x, at.y,
-                    at.z, j1_min, j1_max);
-      return std::nullopt;
-    }
-    const auto tcp = arm_camera_tcp(*q, cam, footprint_z)[1];
-    logger().info("MissionManager: [트래킹] 그리퍼가 물체를 바라본다: 팔 (%.2f, %.2f, %.2f, %.2f) 손끝 (%.3f, %.3f, %.3f) · 물체까지 %.2f m · 내려다봄 %.0f° (계산 %.0f ms)", (*q)[0], (*q)[1], (*q)[2], (*q)[3],
-                  tcp.x, tcp.y, tcp.z, std::hypot(at.x - tcp.x, at.y - tcp.y, at.z - tcp.z), ((*q)[1] + (*q)[2] + (*q)[3]) * 180.0 / kPi,
-                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-    return q;
-  };
-  const auto aim = [&](const srf::msgs::Point& at) {
-    const auto q = solve(at);
-    if (!q) return false;
-    srf::msgs::moveit::MoveGroupGoal goal;
-    goal.joint_goal = {(*q)[0], (*q)[1], (*q)[2], (*q)[3]};
-    goal.grip = pol_.pick.grip_open;
-    goal.speed = tp.speed;
-    goal.cartesian = false;
-    if (!arm(handle, generation, goal, error)) {
-      if (alive(handle, generation)) logger().warn("MissionManager: [트래킹] 팔이 못 간다: %s", error.c_str());
-      return false;
-    }
-    return true;
-  };
-  std::optional<srf::msgs::Point> target, aimed;  // 쫓는 물체 3D 자리 (base_link) · 마지막으로 팔을 보낸 자리
-  std::string category;
-  bool warned = false;
-  // 처음 (또는 놓친 뒤): 화면에서 + 에 가장 가까운 상자 중 3D 가 잡힌 것 (acquire_px 안)
-  const auto acquire = [&](const std::vector<SeenObject>& view, const std::array<double, 2>& cross) {
-    const SeenObject* best = nullptr;
-    double best_d = tp.acquire_px;
-    for (const auto& o : view) {
-      const double d = std::hypot(o.cx - cross[0], o.cy - cross[1]);
-      if (o.has_base && o.category != "obstacle" && o.category != "bin" && d < best_d) best = &o, best_d = d;
-    }
-    if (!best) return false;
-    target = best->base, category = best->category, aimed.reset();
-    logger().info("MissionManager: [트래킹] %s 를 잡았다 — 화면 (%.0f, %.0f) · + 에서 %.0f px · 3D (%.3f, %.3f, %.3f)", category.c_str(), best->cx, best->cy, best_d,
-                  target->x, target->y, target->z);
-    return true;
-  };
-  // 같은 물체: 3D 로 쫓던 자리에서 match_m 안이거나, 화면에서 + 에서 near_px 안 (겨눈 뒤에는 + 에 있어야 한다 — 먼 캔은 깊이가 시점마다 10 cm 넘게 달랐다).
-  //   그중 + 에 가장 가까운 것
-  const auto match = [&](const std::vector<SeenObject>& view, const std::array<double, 2>& cross) {
-    const SeenObject* best = nullptr;
-    double best_d = 1e9;
-    for (const auto& o : view) {
-      if (!o.has_base || o.category == "obstacle" || o.category == "bin") continue;
-      const double px = std::hypot(o.cx - cross[0], o.cy - cross[1]);
-      if ((std::hypot(o.base.x - target->x, o.base.y - target->y) < tp.match_m || px < tp.near_px) && px < best_d) best = &o, best_d = px;
-    }
-    return best;
-  };
-  // 가운데값 (깊이가 튄 장은 버린다)
-  const auto median = [](const std::vector<srf::msgs::Point>& samples) {
-    const auto mid = [&](auto get) {
-      std::vector<double> v;
-      for (const auto& s : samples) v.push_back(get(s));
-      std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-      return v[v.size() / 2];
-    };
-    return srf::msgs::Point{mid([](const srf::msgs::Point& s) { return s.x; }), mid([](const srf::msgs::Point& s) { return s.y; }),
-                            mid([](const srf::msgs::Point& s) { return s.z; })};
-  };
-  const auto cross_of = [&](const std::array<double, 2>& gripper) { return std::array<double, 2>{gripper[0] + aim_offset_px_[0], gripper[1] + aim_offset_px_[1]}; };
-  if (tp.servo) {
-    // track.servo: MoveIt 으로 서고 가기 대신 arm_servo 로 따라간다 — 팔이 움직이는 동안의 영상도 쓴다 (3D 는 base_link 라).
-    //   새 영상마다 최근 window_s 의 3D 가운데값, 그게 마지막으로 겨눈 자리에서 move_m 넘게 바뀌면 다시 겨눈다.
-    //   목표 관절은 20 Hz 로 늘 낸다 (input_timeout 전에) — 놓쳐도 마지막 자세를 지킨다. 그만두면 안 내고, arm_servo 가 서고 놓는다 (mux 가 MoveIt 으로)
-    using Clock = std::chrono::steady_clock;
-    std::array<double, 4> q = pol_.head.look_pose;
-    std::deque<std::pair<Clock::time_point, srf::msgs::Point>> window;
-    auto last_seen = Clock::now();
-    int seq;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      seq = seen_seq_;
-    }
-    while (alive(handle, generation)) {
-      srf::msgs::JointState command;
-      command.name = {"joint1", "joint2", "joint3", "joint4"};  // 그리퍼는 arm_servo 가 마지막 명령값을 지킨다
-      command.position = {q[0], q[1], q[2], q[3]};
-      publish<srf::msgs::JointState>("arm_servo/joint_target", command, srf::QOS_COMMAND);  // arm_servo → joint_state_mux (40)
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      const auto now = Clock::now();
-      if (target && now - last_seen > std::chrono::duration<double>(tp.hold_s)) {
-        logger().info("MissionManager: [트래킹] %.1f 초 동안 %s 를 못 봤다 — 놓고 그 자리에서 + 에 가까운 것을 다시 고른다", tp.hold_s, category.c_str());
-        target.reset();
-      }
-      std::vector<SeenObject> view;
-      std::optional<std::array<double, 2>> gripper;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (seen_seq_ == seq) continue;
-        seq = seen_seq_;
-        view = seen_view_;
-        gripper = seen_gripper_;
-      }
-      if (!gripper) {
-        if (!warned) logger().warn("MissionManager: [트래킹] 검출기가 그리퍼 화면 자리를 안 준다 — 기다린다");
-        warned = true;
-        continue;
-      }
-      if (!target) {
-        if (!acquire(view, cross_of(*gripper))) continue;
-        window.clear();
-      } else if (const auto* best = match(view, cross_of(*gripper))) {
-        window.emplace_back(now, best->base);
-      } else {
-        continue;
-      }
-      last_seen = now;
-      if (window.empty()) window.emplace_back(now, *target);
-      while (now - window.front().first > std::chrono::duration<double>(tp.window_s)) window.pop_front();
-      std::vector<srf::msgs::Point> samples;
-      for (const auto& w : window) samples.push_back(w.second);
-      target = median(samples);
-      if (aimed && std::hypot(target->x - aimed->x, target->y - aimed->y, target->z - aimed->z) < tp.move_m) continue;
-      logger().info("MissionManager: [트래킹] %s 3D (%.3f, %.3f, %.3f) (%zu 장) → 팔을 겨눈다 (servo)", category.c_str(), target->x, target->y, target->z, samples.size());
-      if (const auto next = solve(*target)) q = *next;
-      aimed = target;  // 못 겨눠도 — move_m 넘게 바뀔 때까지 다시 풀지 않는다 (aim_joints 가 무겁다)
-    }
-    return;
-  }
-  while (alive(handle, generation)) {
-    // 서 있는 hold_s 동안 본 것만 모은다 (팔이 움직이던 때 영상은 버린다 — 검출이 늦게 온다)
-    int seq;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      seq = seen_seq_;
-    }
-    std::vector<srf::msgs::Point> samples;
-    std::optional<std::array<double, 2>> gripper;
-    std::vector<SeenObject> view;
-    const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(tp.hold_s);
-    while (alive(handle, generation) && std::chrono::steady_clock::now() < until) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (seen_seq_ == seq) continue;
-      seq = seen_seq_;
-      view = seen_view_;
-      gripper = seen_gripper_;
-      if (!target || !gripper) continue;
-      if (const auto* best = match(view, cross_of(*gripper))) samples.push_back(best->base);
-    }
-    if (!alive(handle, generation)) break;
-    if (!target) {
-      if (!gripper) {
-        if (!warned) logger().warn("MissionManager: [트래킹] 검출기가 그리퍼 화면 자리를 안 준다 — 기다린다");
-        warned = true;
-        continue;
-      }
-      if (!acquire(view, cross_of(*gripper))) continue;
-    } else if (samples.empty()) {
-      logger().info("MissionManager: [트래킹] %.1f 초 동안 %s 를 못 봤다 — 놓고 그 자리에서 + 에 가까운 것을 다시 고른다", tp.hold_s, category.c_str());
-      target.reset();
-      continue;
-    } else {
-      target = median(samples);
-    }
-    if (aimed && std::hypot(target->x - aimed->x, target->y - aimed->y, target->z - aimed->z) < tp.move_m) continue;  // 그대로 — 안 움직인다
-    logger().info("MissionManager: [트래킹] %s 3D (%.3f, %.3f, %.3f) (%zu 장) → 팔을 겨눈다", category.c_str(), target->x, target->y, target->z, samples.size());
-    if (aim(*target)) aimed = target;
   }
 }
 
@@ -3328,6 +2764,8 @@ void MissionManager::publish_status(const std::string& state, const std::string&
   out["phase"] = phase_;
   out["target"] = phase_target_;
   publish<srf::msgs::String>("recycle/status", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);
+  if (state == "running") skills_.detail(skills_.holder("팔"), phase_.empty() ? detail : "[" + phase_ + "] " + detail);  // 팔 · 바퀴 스킬은 한 번에 하나 — 그 스킬의 진행 글
+  publish_skills();
 }
 
 }  // namespace srf_recycling_ws

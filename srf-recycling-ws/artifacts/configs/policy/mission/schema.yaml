@@ -95,12 +95,12 @@ properties:
     type: object
     description: "단계 1: 매니퓰레이터 오브젝트 tracking — 노란 + (그리퍼 사이) 에 가장 가까운 물체를 3D 로 겨눈다"
     properties:
-      acquire_px: {type: number, default: 1500.0, minimum: 0, maximum: 1500, description: "처음 고를 때 + 에서 이 안의 상자만 (화면 1000 기준)"}
+      acquire_px: {type: number, default: 400.0, minimum: 0, maximum: 1500, description: "처음 고를 때 + 에서 이 안의 상자만 (화면 1000 기준)"}
       near_px: {type: number, default: 250.0, minimum: 0, maximum: 1500, description: "또는 화면에서 + 에서 이 안이면 같은 물체 (겨눈 뒤에는 + 에 있다)"}
       match_m: {type: number, default: 0.15, minimum: 0.01, maximum: 1, description: "이 안의 3D 자리면 같은 물체"}
       hold_s: {type: number, default: 2.0, minimum: 0.2, maximum: 60, description: "팔이 선 뒤 이만큼 보고 (3D 평균) 다시 겨눈다 — 이 동안 못 보면 놓는다"}
       move_m: {type: number, default: 0.02, minimum: 0, maximum: 1, description: "3D 자리가 이보다 덜 바뀌면 팔을 그대로 둔다"}
-      standoff_m: {type: number, default: 0.12, minimum: 0, maximum: 0.4, description: "손끝 (그리퍼 사이) 을 물체에서 이만큼 떨어뜨린다"}
+      standoff_m: {type: number, default: 0.30, minimum: 0.1, maximum: 0.6, description: "카메라 (손목 D435) 를 물체에서 이만큼 — 손끝은 카메라 → 손끝 거리만큼 덜"}
       pitch_deg: {type: number, default: 60.0, minimum: -30, maximum: 90, description: "내려다보는 각 (0 수평 · 90 바로 아래) — 닿는 것 중 이에 가까운 것"}
       speed: {type: number, default: 0.5, minimum: 0.05, maximum: 1, description: "팔 속도 (MoveIt 비율)"}
       servo: {type: boolean, default: true, description: "MoveIt 으로 서고 가기 대신 arm_servo 로 쉬지 않고 따라간다"}
@@ -109,20 +109,6 @@ properties:
     type: object
     description: "고개 (손목 카메라 joint1 · joint4)"
     properties:
-      look_pose:
-        type: array
-        items: {type: number}
-        minItems: 4
-        maxItems: 4
-        default: [0.0, -1.0, 0.3, 0.7]
-        description: "다닐 때 팔 자세 (joint1~4)"
-      stow_pose:
-        type: array
-        items: {type: number}
-        minItems: 4
-        maxItems: 4
-        default: [-0.0614, -2.0747, 1.5248, 0.6427]
-        description: "접은 자세 (joint1~4) — 켜질 때 · 처음 자리, 그리퍼는 pick.grip_open"
       pan_limit_rad:
         type: number
         default: 1.4
@@ -847,41 +833,3 @@ properties:
         default: 0.25
         minimum: 0
         maximum: 3
-  rear:
-    type: object
-    description: "견인차식 — 앞으로 가서 뒤를 대고 후진으로 붙어 뒤에서 집고 · 넣는다"
-    properties:
-      enabled:
-        type: boolean
-        default: false
-        description: "켜면 집기 · 넣기를 몸 뒤로"
-      standoff_m:
-        type: number
-        default: 0.55
-        minimum: 0.2
-        maximum: 2
-        description: "물체 가운데에서 뒤를 대고 설 거리"
-      pick_dist_m:
-        type: number
-        default: 0.3
-        minimum: 0.2
-        maximum: 0.5
-        description: "후진으로 붙어 물체가 base_link 뒤 이만큼에 오게"
-      back_speed:
-        type: number
-        default: 0.05
-        minimum: 0.01
-        maximum: 0.2
-        description: "후진 m/s"
-      aim_deg:
-        type: number
-        default: 5
-        minimum: 1
-        maximum: 30
-        description: "몸 뒤로 정렬 허용 각"
-      bin_stop_m:
-        type: number
-        default: 0.24
-        minimum: 0.2
-        maximum: 0.6
-        description: "회수통 앞면이 base_link 뒤 이만큼이 될 때까지 후진"

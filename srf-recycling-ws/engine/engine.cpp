@@ -222,7 +222,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   }
 
   if (options_.enable_moveit) {
-    const std::map<std::string, srf::ParamValue> moveit_parameters{
+    std::map<std::string, srf::ParamValue> moveit_parameters{
         {"base_link", std::string("base_link")},
         {"tip_link", std::string("end_effector_link")},
         {"joint_names", std::vector<std::string>{"joint1", "joint2", "joint3", "joint4"}},
@@ -241,6 +241,16 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
         {"controller_manager.action",
          std::string("joint_trajectory_controller/follow_joint_trajectory")},
         {"controller_manager.manual_controller", std::string("")}};  // 손 조작 컨트롤러를 끄지 않는다 (joint_state_mux 가 고른다)
+    {  // 이름 붙은 팔 자세 (stow · cruise · home …) — artifacts/configs/poses/manipulator.json 을 moveit_planner 에 (preset 이름으로 찾는다)
+      std::string error;
+      std::vector<std::string> names;
+      for (const auto& pose : load_arm_poses(error)) {
+        names.push_back(pose.name);
+        moveit_parameters["poses." + pose.name] = std::vector<double>(pose.joints.begin(), pose.joints.end());
+      }
+      if (!error.empty()) std::fprintf(stderr, "[engine] 팔 자세: %s\n", error.c_str());
+      moveit_parameters["pose_names"] = names;
+    }
     // nav2처럼 planning(planner)과 실행(executor)을 별도 노드로 나눈다.
     moveit_planner_ = std::make_unique<srf::moveit::MoveItPlanner>(
         context_, "moveit_planner", moveit_parameters);

@@ -39,20 +39,18 @@ struct MissionPolicy {
     double body_turn_speed = 0.5;        // rad/s
   } search;
   struct Track {  // 단계 1: 매니퓰레이터 오브젝트 tracking — 노란 + (그리퍼 사이) 에 가장 가까운 물체를 3D 로 겨눈다
-    double acquire_px = 1500.0;           // 처음 고를 때 + 에서 이 안의 상자만 (화면 1000 기준)
+    double acquire_px = 400.0;            // 처음 고를 때 + 에서 이 안의 상자만 (화면 1000 기준) — 화면 전체면 놓칠 때마다 먼 물체로 팔이 튀었다
     double match_m = 0.15;               // 이 안의 3D 자리면 같은 물체
     double near_px = 250.0;              // 또는 화면에서 + 에서 이 안이면 같은 물체 (겨눈 뒤에는 + 에 있다)
     double hold_s = 2.0;                 // 팔이 선 뒤 이만큼 보고 (3D 평균) 다시 겨눈다 — 이 동안 못 보면 놓는다
     double move_m = 0.02;                // 3D 자리가 이보다 덜 바뀌면 팔을 그대로 둔다
-    double standoff_m = 0.12;            // 손끝 (그리퍼 사이) 을 물체에서 이만큼 떨어뜨린다
+    double standoff_m = 0.30;            // 카메라 (손목 D435) 를 물체에서 이만큼 — 손끝은 카메라 → 손끝 거리만큼 덜 (depth 최소거리 · 화면 안)
     double pitch_deg = 60.0;             // 손목이 내려다보는 각 (0 수평 · 90 바로 아래) — 물체를 + 에 놓는 자세 중 이에 가까운 것
     double speed = 0.5;                  // 팔 속도 (MoveIt 비율)
     bool servo = true;                   // MoveIt 으로 서고 가기 대신 arm_servo 로 쉬지 않고 따라간다
     double window_s = 0.6;               // servo: 최근 이만큼 본 3D 가운데값으로 겨눈다
   } track;
   struct Head {
-    std::array<double, 4> look_pose{0.0, -1.0, 0.3, 0.7};  // 다닐 때 팔 자세 (joint1~4)
-    std::array<double, 4> stow_pose{-0.0614, -2.0747, 1.5248, 0.6427};  // 접은 자세 (joint1~4) — 그리퍼는 pick.grip_open (다 벌림)
     double pan_limit_rad = 1.4;
     Table tilt_table{{0.22, 1.18}, {0.27, 1.06}, {0.32, 0.97}, {0.37, 0.91}, {0.42, 0.84}, {0.52, 0.75}, {0.62, 0.67}, {0.82, 0.58}};  // [거리 m, joint4]
     double tilt_min = 0.5, tilt_max = 1.7;
@@ -177,14 +175,6 @@ struct MissionPolicy {
     double backoff_m = 0.30;
     double default_bin_height_m = 0.25;
   } deliver;
-  struct Rear {  // 견인차식 (사용자 2026-12-09): 팔이 몸 뒤를 본다 — 앞으로 가서 뒤를 대고 후진으로 붙어 뒤에서 집고 · 넣는다
-    bool enabled = false;
-    double standoff_m = 0.55;   // 물체 가운데에서 뒤를 대고 설 거리 (cell nav)
-    double pick_dist_m = 0.30;  // 후진으로 붙어 물체가 base_link 뒤 이만큼 (x = -이 값) 에 오게
-    double back_speed = 0.05;   // 후진 m/s
-    double aim_deg = 5.0;       // 몸 뒤로 정렬 허용 각
-    double bin_stop_m = 0.24;   // 회수통 앞면이 base_link 뒤 이만큼이 될 때까지 후진
-  } rear;
 };
 
 // 필드마다 f(경로, 값&) — 읽기 · 기본값 맞춰 보기 · 로그가 같은 목록을 쓴다
@@ -214,8 +204,6 @@ void visit_policy(P& p, F&& f) {
   f("track.speed", p.track.speed);
   f("track.servo", p.track.servo);
   f("track.window_s", p.track.window_s);
-  f("head.look_pose", p.head.look_pose);
-  f("head.stow_pose", p.head.stow_pose);
   f("head.pan_limit_rad", p.head.pan_limit_rad);
   f("head.tilt_table", p.head.tilt_table);
   f("head.tilt_min", p.head.tilt_min);
@@ -351,12 +339,6 @@ void visit_policy(P& p, F&& f) {
   f("deliver.inside_margin_m", p.deliver.inside_margin_m);
   f("deliver.backoff_m", p.deliver.backoff_m);
   f("deliver.default_bin_height_m", p.deliver.default_bin_height_m);
-  f("rear.enabled", p.rear.enabled);
-  f("rear.standoff_m", p.rear.standoff_m);
-  f("rear.pick_dist_m", p.rear.pick_dist_m);
-  f("rear.back_speed", p.rear.back_speed);
-  f("rear.aim_deg", p.rear.aim_deg);
-  f("rear.bin_stop_m", p.rear.bin_stop_m);
 }
 
 struct PolicyLoad {

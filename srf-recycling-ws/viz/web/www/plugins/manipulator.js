@@ -40,20 +40,32 @@ export function init(host) {
       });
       moving = false;
       setLevel(status, response.accepted
-        ? `${mode.toUpperCase()} → MoveIt 실행`
+        ? `${mode} → MoveIt 실행`
         : `MoveIt 거부: ${response.error || 'busy'}`,
         response.accepted ? '' : 'warn');
     } catch (error) {
       setLevel(status, `MoveIt 실패: ${error.message}`, 'bad');
     }
   };
-  button(actions, 'STOW', () => preset('stow'), 'primary');
-  button(actions, 'HOME', () => preset('home'));
-  button(actions, 'E-STOP', () => {
+  const estop = button(actions, 'E-STOP', () => {
     moving = false;
     host.stopArm();
     setLevel(status, 'E-STOP: 현재 자세 유지', 'warn');
   }, 'danger');
+  // 자세 버튼: 엔진이 알려 준 자세 목록 (skills/status 의 poses — artifacts/configs/poses/manipulator.json) 마다 하나. 자세가 늘면 viz 수정 없이 생긴다
+  const poseButtons = new Map();
+  host.registerTopic({ name: 'skills/status', kind: 2, qos: 'latched', source: 'Manipulator' }).catch(() => {});
+  host.onTopic('skills/status', (message) => {
+    let s;
+    try { s = JSON.parse(message.data); } catch { return; }
+    for (const p of Array.isArray(s.poses) ? s.poses : []) {
+      if (poseButtons.has(p.name)) continue;
+      const b = button(actions, p.title || p.name, () => preset(p.name), poseButtons.size === 0 ? 'primary' : '');
+      b.title = `${p.name} 자세 (MoveIt preset)`;
+      actions.insertBefore(b, estop);
+      poseButtons.set(p.name, b);
+    }
+  }, { kind: 2, qos: 'latched' });
 
   const resetRow = document.createElement('div');
   resetRow.className = 'field';
