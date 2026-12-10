@@ -1,0 +1,8 @@
+# 집기를 pick 모델 (smolvla-pick-*, 몸은 서 있고 팔로만 — vla_demos --pick-only 시범) 로. "분리수거해 policy=vla-pick"
+#   다가가기 · lock on 은 스크립트 그대로 lockon.pick_x_m (어깨에서 ~0.30 m — 시범 0.26~0.37 m 안) 에 서서 넘긴다. 모델 꼴은 vla_pilot 이 서버 /health format 으로 안다
+extends: default
+name: vla-pick
+pick:
+  vla:
+    enabled: true
+    start_m: 0.0  # 0 = lockon.pick_x_m (pick 모델은 집는 자리에서 시작한 시범으로 배웠다 — v10 의 0.55 m 가 아니다)
