@@ -1766,10 +1766,13 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
   if (!fit_reach(handle, generation, p, {z, z + pol_.pick.pre_grasp_m}, error)) return false;  // IK 가 안 나오면 몸을 앞뒤로 옮겨 닿게
   // 집기 준비 자세 (사용자 2026-12-10, manipulator.json): joint2~4 는 사용자가 맞춘 값, joint1 은 물건 쪽 (arm_to 와 같은 식). 없거나 못 가면 그대로 집는다
   if (const char* ready = standing ? "pick_standing_ready" : "pick_lying_ready"; const ArmPose* rp = find_pose(poses_, ready)) {
-    std::array<double, 4> q = rp->joints;
-    q[0] = std::atan2(p.y, p.x + kArmYawX);
+    srf::msgs::moveit::MoveGroupGoal ready_goal;  // 그리퍼도 준비 자세에서 연다 (사용자: 준비 자세 = 열림)
+    ready_goal.joint_goal = {std::atan2(p.y, p.x + kArmYawX), rp->joints[1], rp->joints[2], rp->joints[3]};
+    ready_goal.grip = pol_.pick.grip_open;
+    ready_goal.speed = pol_.pick.arm_fast;
+    ready_goal.cartesian = false;
     std::string why;
-    if (!arm_pose(handle, generation, q, "", why)) {
+    if (!arm(handle, generation, ready_goal, why)) {
       if (!alive(handle, generation)) return error = "중지", false;
       logger().warn("MissionManager: [집기] %s 자세로 못 갔다 (%s) — 그대로 집는다", ready, why.c_str());
     }
