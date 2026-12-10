@@ -21,12 +21,10 @@
 // 물체 검출 노드: 손목 RealSense 영상을 검출기 서버 (tools/detect_server.py, pa200) 에 보내고 결과를 낸다.
 //   service object_detector/watch (Trigger): 검출 보기 켜기/끄기 토글 (viz 분리수거 탭)
 //           object_detector/set_watch (SetBool): 켜기/끄기를 정해서 (mission)
-//           object_detector/set_depth (SetBool): 검출 요청에 depth 를 싣나 (기본 켬 — 끄면 서버가 depth 로 보정하지 않는다, viz Object Detector 패널)
 //   topic   object_detector/seen (String JSON): 영상마다
 //             {"camera": "realsense", "stamp", "objects": [{"category","label","bbox":[x0,y0,x1,y1] (0~1000),
 //              "angle" (화면 속 긴 축, 도 — 기울기), "angle_confidence", "locked"?,
 //              "base": [x,y,z] (base_link m, RealSense 깊이로), "axis_yaw" (바닥 위 긴 축, 도), "elongation", "size": [w,h] m,
-//              "depth3d"? (검출기 서버가 depth 로 잰 3D — depth_every 장마다, tools/depth3d.py)}],
 //              "tags": [{"id","bbox"}], "gripper": [u,v] (그리퍼 끝이 비친 자리, RealSense),
 //           object_detector/status (String JSON, 래치): {"watching", "error", "detect_url", "rate": {"realsense"} 장/s, "round_ms": {…} 검출기 왕복, "last": {"realsense": {"at" epoch ms, "ms", "body" 응답 원문}} 마지막 요청,
 //                    "stats": {"realsense": {"requests", "responses", "mean_ms", "sent_kb"}} 켜진 뒤 누계,
@@ -60,7 +58,6 @@ class ObjectDetector final : public srf::Node {
     std::string ignore_path_realsense;
     std::string gripper_mask_path;  // 손목 RealSense 그리퍼 무시 영역 (gripper_mask.hpp) — 비면 거르지 않는다
     double tag_size = 0.08;     // 회수통 AprilTag 검은 테두리 한 변 (m) — 검출기가 태그 자세를 푼다
-    int depth_every = 1;        // N 장마다 raw depth + 카메라 스펙을 검출 요청에 싣는다 (서버가 정렬해 물체마다 depth3d) — 0 = 안 싣는다
     detector::CameraModel camera;
     detector::TrackRules track;  // 트랙 (지도 마커) 확정 · 삭제 규칙 (object_marks.hpp)
   };
@@ -123,8 +120,6 @@ class ObjectDetector final : public srf::Node {
   detector::GripperMask gripper_mask_;
   detector::DetectIgnore ignore_realsense_;  // ignore_path_realsense 에서 (클래스별 넓이 · 버림, 마스크 덮임)
   std::atomic<bool> watching_{false};
-  std::atomic<long> depth_count_{0};  // depth_every 세기
-  std::atomic<bool> send_depth_{true};  // object_detector/set_depth (viz Object Detector 패널 depth 체크) — 끄면 검출 요청에 depth 를 안 싣는다
   std::vector<std::thread> watchers_;
   std::thread health_;                 // 3 s 마다 검출기 서버 /health → status "server"
   std::atomic<bool> closing_{false};

@@ -205,19 +205,6 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
       }
     });
   }
-  rpc.add("object_detector/set_depth", [&context](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {  // Object Detector 패널 depth 체크
-    srf::Json result = srf::Json::object();
-    try {
-      const auto response = context.services().call<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>(
-          "object_detector/set_depth", srf::msgs::SetBoolRequest{params["on"].as_bool()});
-      result["success"] = response.success;
-      result["message"] = response.message;
-    } catch (const std::exception& error) {
-      result["success"] = false;
-      result["message"] = error.what();
-    }
-    return result;
-  });
   for (const char* service : {"recycle/stop", "object_detector/watch"}) {  // watch: 검출 보기 켜기/끄기 (object_detector)
   rpc.add(service, [&context, service](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
     srf::Json result = srf::Json::object();

@@ -25,7 +25,6 @@ struct Detection {
   std::optional<double> image_angle_deg;
   double image_angle_confidence = 0.0;
   std::array<double, 2> size{};
-  srf::Json depth3d;  // 검출기 서버가 depth 로 잰 3D (요청에 depth 를 실었을 때만, 아니면 null) — seen 에 그대로
   std::vector<std::array<double, 2>> polygon;  // 윤곽 (yolo-seg) 0~1000 — object_detector 가 raw 의 px 를 영상 크기로 바꿔 채운다
   srf::Json raw;      // 검출기 서버가 낸 물체 그대로 (polygon · score · 앞으로 늘 필드) — seen 에 다 싣는다 (사용자 2026-12-10: "모든 건 다 들어가야지")
   bool detected = false;  // 마지막 영상에서 검출됨 (아니면 움직인 만큼 예측한 상자)
@@ -61,10 +60,8 @@ struct DetectRequest {
 };
 // 영상은 바이트 그대로 (base64 로 부풀리지 않는다): 부분 "info" (JSON: encoding·width·height·meta) + "image" (원본 바이트)
 // hfov_deg·tag_size (검은 테두리 한 변, m) 를 주면 검출기가 태그 자세도 푼다
-// depth 를 주면 부분 "depth" (raw depth 16 비트 PNG) + info color_camera · depth_camera · color_from_depth · camera_pose — 서버가 정렬해 물체마다 depth3d
-struct DetectDepth;
 DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<srf::msgs::Transform>& odom_from_base = std::nullopt,
-                             double hfov_deg = 0.0, double tag_size = 0.0, const DetectDepth* depth = nullptr, const srf::Json* meta = nullptr);
+                             double hfov_deg = 0.0, double tag_size = 0.0, const srf::Json* meta = nullptr);
 // /detect 답 → Seen. 형식이 틀리면 nullopt + error
 std::optional<Seen> parse_detect_reply(const std::string& body, std::string& error);
 
@@ -78,15 +75,6 @@ struct DepthCamera {
   double fx = 0.0, fy = 0.0, cx = 0.0, cy = 0.0;
   int width = 0, height = 0;
 };
-// 검출 요청에 실을 depth (tools/depth3d.py): raw depth (16UC1 mm, 정렬 안 함) + 두 카메라 내부값 (px) + 광학 좌표끼리 자세 (m)
-struct DetectDepth {
-  srf::msgs::Image depth;
-  DepthCamera color, depth_camera;
-  srf::msgs::Transform color_from_depth;  // p_color = color_from_depth · p_depth
-  srf::msgs::Transform base_from_color;   // base_link ← color 광학
-};
-// 16UC1 (little-endian) → 16 비트 흑백 PNG (zlib, Sub 필터)
-std::string encode_png16(const srf::msgs::Image& depth);
 struct FoundObject {
   srf::msgs::Vector3 center;  // base_link (m): x 앞 · z 중심 높이
   int pixels = 0;             // 덩어리 크기 (깊이 화소)
@@ -126,9 +114,6 @@ struct Frame {
   std::optional<srf::msgs::Transform> map_from_base;
   std::optional<srf::msgs::Vector3> tcp;  // base_link ← end_effector_link
 };
-
-// frame 의 depth + 화각으로 만든 내부값 (px) + TF (base_from_depth 가 없으면 color 와 같은 자리) → 검출 요청에 실을 depth. depth 가 16UC1 이 아니면 nullopt
-std::optional<DetectDepth> detect_depth(const Frame& frame);
 
 // 바닥의 물체: bbox(0~1000) → 깊이 덩어리 중심 (base_link). 못 잡으면 bbox 안 가까운 면(20 백분위) + 반지름
 std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::array<double, 4>& bbox, double radius);

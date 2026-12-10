@@ -130,7 +130,6 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     detector.min_latency = options_.detect_min_latency;
     detector.item_drop_rate = options_.detect_item_drop_rate;
     detector.item_flip_rate = options_.detect_item_flip_rate;
-    detector.depth_every = options_.detect_depth_every;
     detector.color_topic = options_.camera_color_topic;
     detector.depth_topic = options_.camera_depth_topic;
     detector.camera_frame = options_.camera_color_frame;

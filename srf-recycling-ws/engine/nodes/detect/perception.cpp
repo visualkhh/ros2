@@ -1,6 +1,5 @@
 #include "perception.hpp"
 
-#include <zlib.h>
 
 #include <algorithm>
 #include <cmath>
@@ -73,83 +72,10 @@ srf::msgs::Vector3 ray_point(const Frame& frame, const Pinhole& p, double u, dou
   return srf::tfmath::apply(frame.base_from_camera, optical);
 }
 
-// 검출 요청의 카메라 내부값 · 자세 (tools/depth3d.py 가 읽는 꼴): r 은 사원수 [x,y,z,w]
-srf::Json camera_json(const DepthCamera& k) {
-  srf::Json c = srf::Json::object();
-  c["width"] = static_cast<std::int64_t>(k.width);
-  c["height"] = static_cast<std::int64_t>(k.height);
-  c["fx"] = k.fx;
-  c["fy"] = k.fy;
-  c["cx"] = k.cx;
-  c["cy"] = k.cy;
-  return c;
-}
-
-srf::Json pose_json(const srf::msgs::Transform& t) {
-  srf::Json p = srf::Json::object();
-  srf::Json translation = srf::Json::array(), rotation = srf::Json::array();
-  for (const double v : {t.translation.x, t.translation.y, t.translation.z}) translation.push(v);
-  for (const double v : {t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w}) rotation.push(v);
-  p["t"] = translation;
-  p["r"] = rotation;
-  return p;
-}
-
 }  // namespace
 
-std::string encode_png16(const srf::msgs::Image& depth) {
-  const std::size_t w = depth.width, h = depth.height, step = depth.step > 0 ? depth.step : w * 2, line = 1 + w * 2;
-  std::vector<Bytef> raw(h * line);
-  for (std::size_t y = 0; y < h; ++y) {
-    Bytef* row = &raw[y * line];
-    row[0] = 1;  // Sub 필터: 바이트마다 한 픽셀 (2 바이트) 앞과의 차 — depth 는 이웃이 비슷해 잘 줄어든다
-    for (std::size_t x = 0; x < w; ++x) {
-      const std::size_t at = y * step + x * 2;
-      const unsigned prev_lo = x > 0 ? depth.data[at - 2] : 0U, prev_hi = x > 0 ? depth.data[at - 1] : 0U;
-      row[1 + x * 2] = static_cast<Bytef>(depth.data[at + 1] - prev_hi);  // PNG 는 big-endian
-      row[2 + x * 2] = static_cast<Bytef>(depth.data[at] - prev_lo);
-    }
-  }
-  uLongf size = compressBound(static_cast<uLong>(raw.size()));
-  std::string idat(size, '\0');
-  if (compress2(reinterpret_cast<Bytef*>(idat.data()), &size, raw.data(), static_cast<uLong>(raw.size()), Z_BEST_SPEED) != Z_OK) return {};
-  idat.resize(size);
-  const auto be32 = [](std::string& s, std::uint32_t v) {
-    for (int k = 24; k >= 0; k -= 8) s.push_back(static_cast<char>((v >> k) & 0xFFU));
-  };
-  std::string png("\x89PNG\r\n\x1a\n", 8);
-  const auto chunk = [&](const char* type, const std::string& data) {
-    be32(png, static_cast<std::uint32_t>(data.size()));
-    const std::size_t start = png.size();
-    png.append(type, 4);
-    png += data;
-    be32(png, static_cast<std::uint32_t>(crc32(0L, reinterpret_cast<const Bytef*>(png.data() + start), static_cast<uInt>(png.size() - start))));
-  };
-  std::string ihdr;
-  be32(ihdr, static_cast<std::uint32_t>(w));
-  be32(ihdr, static_cast<std::uint32_t>(h));
-  ihdr.append("\x10\x00\x00\x00\x00", 5);  // 16 비트 · 흑백 · deflate · 필터 방식 0 · 비월 없음
-  chunk("IHDR", ihdr);
-  chunk("IDAT", idat);
-  chunk("IEND", "");
-  return png;
-}
-
-std::optional<DetectDepth> detect_depth(const Frame& frame) {
-  const auto p = pinhole(frame);
-  if (!p || frame.depth.data.size() < static_cast<std::size_t>(p->step) * static_cast<std::size_t>(p->dh)) return std::nullopt;
-  DetectDepth out;
-  out.depth = frame.depth;
-  // pinhole() 과 같은 내부값: color 는 정사각 픽셀 (fy = fx), 가운데가 광축
-  out.color = {p->c_fx, p->c_fx, p->cw * 0.5, p->ch * 0.5, static_cast<int>(p->cw), static_cast<int>(p->ch)};
-  out.depth_camera = {p->d_fx, p->d_fy, p->dw * 0.5, p->dh * 0.5, p->dw, p->dh};
-  out.color_from_depth = srf::tfmath::compose(srf::tfmath::inverse(frame.base_from_camera), frame.base_from_depth.value_or(frame.base_from_camera));
-  out.base_from_color = frame.base_from_camera;
-  return out;
-}
-
 DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<srf::msgs::Transform>& odom_from_base, double hfov_deg, double tag_size,
-                             const DetectDepth* depth, const srf::Json* meta) {
+                             const srf::Json* meta) {
   srf::Json info = srf::Json::object();
   info["encoding"] = image.encoding;
   info["width"] = static_cast<std::int64_t>(image.width);
@@ -171,23 +97,12 @@ DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<
     info["meta"] = meta;
   }
   if (meta) info["meta"] = *meta;  // 서버는 그대로 돌려준다 (찍은 때 TF 묶음 — object_detector)
-  std::string png;
-  if (depth != nullptr) {
-    png = encode_png16(depth->depth);
-    info["color_camera"] = camera_json(depth->color);
-    info["depth_camera"] = camera_json(depth->depth_camera);
-    info["color_from_depth"] = pose_json(depth->color_from_depth);
-    srf::Json pose = pose_json(depth->base_from_color);
-    pose["floor_z"] = kFloorZ;
-    info["camera_pose"] = pose;
-  }
   const std::string boundary = "srfdetect7f3a9c";
   DetectRequest request;
   request.content_type = "multipart/form-data; boundary=" + boundary;
   request.body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"info\"\r\nContent-Type: application/json\r\n\r\n" + info.dump() +
                  "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"image\"\r\nContent-Type: application/octet-stream\r\n\r\n";
   request.body.append(reinterpret_cast<const char*>(image.data.data()), image.data.size());
-  if (!png.empty()) request.body += "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"depth\"\r\nContent-Type: image/png\r\n\r\n" + png;
   request.body += "\r\n--" + boundary + "--\r\n";
   return request;
 }
@@ -222,7 +137,6 @@ std::optional<Seen> parse_detect_reply(const std::string& body, std::string& err
       d.image_angle_deg = o["angle"].as_double();
       d.image_angle_confidence = o["angle_confidence"].as_double(1.0);
     }
-    if (o["depth3d"].is_object()) d.depth3d = o["depth3d"];
     d.raw = o;
     if (d.width() <= 0.0 || d.height() <= 0.0) continue;
     seen.objects.push_back(std::move(d));

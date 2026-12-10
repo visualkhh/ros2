@@ -130,8 +130,7 @@ void usage() {
                "env: OPENCR_PORT (/dev/opencr), LIDAR_PORT (auto), SRF_RECYCLING_WS_SERVER_PORT (9000), SRF_RECYCLING_WS_MAPS_DIR,\n"
                "     SRF_RECYCLING_WS_SCAN_TOPIC (scan), SRF_RECYCLING_WS_IMU_TOPIC (imu), SRF_RECYCLING_WS_CAMERA (1), SRF_RECYCLING_WS_CAMERA_SERIAL,\n"
                "     SRF_RECYCLING_WS_CAMERA_RATE (5), SRF_RECYCLING_WS_CAMERA_DEPTH_RATE (2), SRF_RECYCLING_WS_EXECUTOR_THREADS (10),\n"
-               "     SRF_RECYCLING_WS_DETECT_URL (http://127.0.0.1:8768/detect/<모델>, 검출기 서버: 물체·회수통 bbox + AprilTag — 모델 없으면 viz 에서 고른다)\n"
-               "     SRF_RECYCLING_WS_DETECT_DEPTH_EVERY (1, N 장마다 raw depth + 카메라 스펙을 검출 요청에 싣는다 → 서버가 물체마다 depth3d)\n";
+               "     SRF_RECYCLING_WS_DETECT_URL (http://127.0.0.1:8768/detect/<모델>, 검출기 서버: 물체·회수통 bbox + AprilTag — 모델 없으면 viz 에서 고른다)\n";
 }
 
 }  // namespace
@@ -393,7 +392,6 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   engine_options.camera_depth_period = 1.0 / camera_depth_rate;
   // 검출기 서버는 Pi 밖(PC)에서 돌릴 수 있다.
   engine_options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", engine_options.detect_url);
-  engine_options.detect_depth_every = srf::env::get("SRF_RECYCLING_WS_DETECT_DEPTH_EVERY", 1);
   if (data_maker) {
     // data-maker/engines/engine-pi: 엔진 라이브러리의 노드 조합만 바꾼다.
     engine_options.enable_moveit = false;

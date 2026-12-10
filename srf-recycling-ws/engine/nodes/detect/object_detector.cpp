@@ -93,11 +93,6 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
     set_watch(r.data);
     return srf::msgs::SetBoolResponse{true, r.data ? "검출 보기 켬" : "검출 보기 끔"};
   });
-  create_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_depth", [this](const srf::msgs::SetBoolRequest& r) {
-    send_depth_.store(r.data);
-    publish_status(std::nullopt);
-    return srf::msgs::SetBoolResponse{true, r.data ? "검출 요청에 depth 싣기 켬" : "검출 요청에 depth 싣기 끔"};
-  });
   // 모델은 노드가 고른다 (서버에 기본 모델이 없다): 그 뒤 요청은 POST <서버>/detect/<모델>
   create_service<srf::msgs::String, srf::msgs::String>("object_detector/model", [this](const srf::msgs::String& r) {
     const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
@@ -239,7 +234,6 @@ void ObjectDetector::set_lock(std::optional<std::string> category) {
 void ObjectDetector::publish_status(std::optional<std::string> error) {
   srf::Json out = srf::Json::object();
   out["watching"] = watching_.load();
-  out["depth"] = send_depth_.load();
   {
     std::lock_guard<std::mutex> lock(mutex_);
     out["detect_url"] = options_.detect_url;
@@ -348,9 +342,6 @@ bool ObjectDetector::look(std::string& error) {
   } catch (const std::exception&) {
     has_tf = false;  // TF 가 없으면 3D 없이 상자만 낸다
   }
-  // depth_every 장마다 raw depth + 스펙을 싣는다 (WiFi 로 ~0.15 MB 더 — 시뮬 640x360 PNG) — color←depth 를 TF 로 알아야 한다
-  std::optional<detector::DetectDepth> depth;
-  if (has_tf && send_depth_.load() && options_.depth_every > 0 && depth_count_.fetch_add(1) % options_.depth_every == 0) depth = detector::detect_depth(frame);
   // 찍은 때 TF 묶음 → 요청 meta (서버가 그대로 돌려준다). 답이 오면 frame 에 든 이 값으로 마커를 찍는다
   if (has_tf) {
     try {
@@ -373,7 +364,7 @@ bool ObjectDetector::look(std::string& error) {
     if (frame.tcp) tf["base_link<-end_effector_link"] = pose(srf::msgs::Transform{*frame.tcp, {0.0, 0.0, 0.0, 1.0}});
     meta["tf"] = tf;
   }
-  const auto request = detector::detect_request(frame.color, std::nullopt, 0.0, 0.0, depth ? &*depth : nullptr, &meta);
+  const auto request = detector::detect_request(frame.color, std::nullopt, 0.0, 0.0, &meta);
   const auto sent = std::chrono::steady_clock::now();
   const double sent_at_ms = std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
   const std::string url = detect_url();
@@ -513,7 +504,6 @@ bool ObjectDetector::look(std::string& error) {
       o["angle"] = *d.image_angle_deg;
       o["angle_confidence"] = d.image_angle_confidence;
     }
-    if (!d.depth3d.is_null()) o["depth3d"] = d.depth3d;
     const bool item = d.category == "can" || d.category == "pet" || d.category == "paper";
     // 깊이로 3D (RealSense 물품): 바닥 위 덩어리의 중심 · 긴 축 · 크기
     if (has_tf && item) {
