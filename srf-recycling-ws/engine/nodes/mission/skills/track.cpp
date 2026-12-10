@@ -292,6 +292,22 @@ void MissionManager::track_see(Tracker& tr) {
 
 bool MissionManager::track_tick(Tracker& tr) {
   track_see(tr);
+  if (tr.joint1_only) {  // 주행 자세 (joint2~4) 그대로 joint1 만 — 주행 트래킹과 같은 흔들림 줄이기 (drive_track 정책)
+    const auto& cruise = pose("cruise");
+    const auto& dp = pol_.drive_track;
+    const double pan = pol_.head.pan_limit_rad;
+    const auto where = track_where(tr);
+    const std::array<double, 4> q4{tr.q[0], cruise[1], cruise[2], cruise[3]};
+    const double want = where ? std::clamp(joint1_aim(q4, tr.link5_camera, *where, track_ray(tr.cross), tr.footprint_z), -pan, pan) : tr.aim1;
+    const auto [next, aim] = joint1_follow(tr.q[0], tr.aim1, want, dp.deadband_deg * kPi / 180.0, dp.smooth, dp.max_joint_speed * 0.05);  // 틱 50 ms
+    tr.aim1 = aim;
+    tr.q = {next, cruise[1], cruise[2], cruise[3]};
+    srf::msgs::JointState command;
+    command.name = {"joint1", "joint2", "joint3", "joint4"};
+    command.position = {tr.q[0], tr.q[1], tr.q[2], tr.q[3]};
+    publish<srf::msgs::JointState>("arm_servo/joint_target", command, srf::QOS_COMMAND);
+    return tr.has;
+  }
   const auto& tp = pol_.track;
   // 관절 한 걸음: 물체 (지금 base_link) 를 + 시선 위 standoff 에. 없으면 주행 자세 쪽으로
   const auto prev = tr.q;

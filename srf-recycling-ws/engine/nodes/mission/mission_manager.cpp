@@ -811,7 +811,6 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
   // 탐색 점마다: 가서 (가는 동안도 본다) → 둘러본다. 찾으면 집어 회수통에 넣고 → 그 탐색 점으로 돌아와 다시 둘러본다
   int collected = 0, failed_in_row = 0, pass = 0, detours = 0;  // detours: 잇달아 "가는 길 몸 앞에" 로 미룬 횟수
   bool here = false;  // route[i] 에 와 있다
-  bool first = true;  // 탐색 1번으로 처음 가는 길은 찾지 않는다 (막은 것만 치운다)
   for (std::size_t i = 0; i < route.size();) {
     const std::string n = std::to_string(i + 1) + "/" + std::to_string(route.size());
     auto d = Drive::Arrived;
@@ -822,9 +821,9 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
         const auto at = tf_buffer_.lookup_transform("map", "base_link").transform.translation;
         std::lock_guard<std::mutex> lock(mutex_);
         skip_ghosts();
-        // 탐색 1번으로 가는 첫 길은 아무것도 집지 않고 간다 (사용자 2026-12-09) — 길을 막은 박스만 치운다 (drive_once)
         // 지도에 찍힌 찾는 물체가 있으면 그것부터 cell 경로로 (사용자 2026-12-09) — 다 치우면 가려던 탐색 점으로 다시
-        if (const auto* m = !first ? pick_target(markers_, wanted_, skipped_, at.x, at.y, pol_.search.known_first_m) : nullptr)
+        //   처음부터 (사용자 2026-12-10: "처음부터 search 를 가는 플랜은 폐기") — 마커가 없을 때만 탐색 점을 돈다
+        if (const auto* m = pick_target(markers_, wanted_, skipped_, at.x, at.y, pol_.search.known_first_m))
           known = Target{m->name, prop(*m, "category"), m->pose.position, srf::tfmath::yaw_of(m->pose.orientation), m->scale};
       } catch (const std::exception&) {
       }
@@ -835,10 +834,9 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
         found_ = known;
         d = Drive::Found;
       } else if (!here) {
-        set_phase(first ? "search 이동" : "탐색", "search_" + std::to_string(i + 1));  // 첫 길은 가기만, 그 뒤는 가며 찾는다
+        set_phase("탐색", "search_" + std::to_string(i + 1));  // 가며 찾는다
         publish_status("running", command, "탐색 중: " + n + "번으로");
-        d = drive(handle, generation, {route[i]}, !first, error);
-        first = false;
+        d = drive(handle, generation, {route[i]}, true, error);
       }
     }
     here = true;

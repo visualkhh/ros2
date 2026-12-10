@@ -203,6 +203,8 @@ class MissionManager final : public srf::Node {
     int frames = 0, hits = 0, in_cross = 0, lost = 0, jumps = 0;  // 시험 숫자 (track_stats)
     double max_speed = 0.0, speed = 0.0;  // 실제 관절 속도 최대 · 이번 틱 (rad/s)
     bool still = false;                  // 이번 본 장: 물체 · 몸이 서 있었다
+    bool joint1_only = false;            // 주행 자세 그대로 joint1 만 (다가가기 — 사용자 2026-12-10: lock on 때 팔이 막 움직인다)
+    double aim1 = 0.0;                   // joint1_only: 저역 통과한 joint1 목표
   };
   bool track_begin(Tracker& tr, std::string& error);
   bool track_tick(Tracker& tr);  // 50 ms 기다리고 한 틱 (track_see + 팔 네 관절 화면 서보). 겨눌 자리가 없으면 false (주행 자세 쪽으로)

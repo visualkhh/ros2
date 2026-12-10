@@ -1,5 +1,5 @@
 // 다가가기 스킬 (끝이 있는 것, 팔 · 바퀴 · 카메라): {"skill":"approach", "target": 트랙 id · 마커 이름 · "" (+ 에 가장 가까운 것), "standoff_m": 몸 정면 거리 (기본 lockon.pick_x_m)}
-//   화면 서보 (track.cpp Tracker) 로 물체를 노란 + 에 붙든 채 바퀴로 다가가 물체가 몸 정면 standoff 에 오면 선다.
+//   팔은 주행 자세 그대로 joint1 만 물체 쪽 (Tracker joint1_only — 주행 트래킹과 같은 흔들림 줄이기) 으로 붙든 채 바퀴로 다가가 물체가 몸 정면 standoff 에 오면 선다.
 //   누운 것은 긴 축을 가로질러 쥐게 (손목 회전이 없어 몸 방향이 쥐는 방향) 긴 축이 몸 앞 방향과 pick.realign_off_rad 안이 되게 선다
 //   (조교 시험: 긴 축이 몸 방사 방향과 60~90° 면 0 %). 많이 어긋나면 긴 축 끝으로 cell 경로 (Nav2) 로 돌아가 다시 붙는다.
 //   approach_to 는 집기 (pick) 의 접근 — 예전 lock_on (마커 자리를 보고 고개 tilt 표 · 화면 차이를 쌓아 붙기) 을 바꾼 것
@@ -30,8 +30,13 @@ bool MissionManager::approach_to(Handle& handle, int generation, const Target& t
   // 서는 거리: VLA 로 집을 때는 학습 데모가 시작한 거리 (pick.vla.start_m), 다가가기 스킬은 standoff_m
   const double stand_x = lock_stand_x_ > 0.0 ? lock_stand_x_ : lp.pick_x_m;
   publish_status("running", "recycle", t.name + " lock on — 손목 카메라 + 에 붙들고 다가간다");
+  {  // 팔은 주행 자세로 두고 joint1 만 쓴다 (사용자 2026-12-10: "lockon 되면 매니퓰레이터 막 움직이면서 그러지")
+    std::string why;
+    if (!arm_pose(handle, generation, {}, "cruise", why)) return error = "주행 자세로 못 간다: " + why, false;
+  }
   holding_base_ = true;
   Tracker tr;
+  tr.joint1_only = true;
   struct Release {
     MissionManager& self;
     Tracker& tr;
@@ -47,6 +52,7 @@ bool MissionManager::approach_to(Handle& handle, int generation, const Target& t
   if (track_id >= 0) tr.wanted = std::to_string(track_id);
   tr.standoff = pol_.track.standoff_m;
   if (!track_begin(tr, error)) return false;
+  tr.aim1 = tr.q[0];
   // 마커로 고른 것만 "마커가 지워졌으면 거기 없다" 를 본다 — 다가가기 스킬이 화면에서 고른 것 (트랙) 은 마커가 아직 없을 수 있다
   const bool has_marker = refresh(t, lp.marker_refresh_m).has_value();
   std::map<std::string, int> near_votes;  // 집는 자리 near_vote_m 안에서 눈으로 본 종류
