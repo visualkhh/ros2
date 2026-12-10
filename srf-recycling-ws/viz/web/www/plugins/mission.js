@@ -99,9 +99,28 @@ export function init(host) {
     rows.set(skill.name, r);
     return r;
   };
+  // 이동 스킬 목표: "x, y[, yaw°]" 또는 지도 마커 이름 (목록에서 고른다). 비우면 미션-마커 탭 [목표 찍기] 자리
+  const gotoInput = element('input');
+  gotoInput.placeholder = 'x, y[, yaw°] 또는 마커';
+  gotoInput.title = '이동 스킬 목표 — 비우면 미션-마커 탭 [목표 찍기] 자리';
+  gotoInput.style.width = '150px';
+  gotoInput.setAttribute('list', 'mission-goto-markers');
+  const gotoList = document.createElement('datalist');
+  gotoList.id = 'mission-goto-markers';
+  gotoInput.addEventListener('focus', () => gotoList.replaceChildren(...markers.map((m) => Object.assign(document.createElement('option'), { value: m.name }))));
+  const gotoGoal = () => {
+    const text = gotoInput.value.trim();
+    if (!text && cellTarget) return { skill: 'goto', ...cellTarget };
+    const n = text.split(/[\s,]+/).map(Number);
+    if (n.length >= 2 && n.length <= 3 && n.every(Number.isFinite)) return { skill: 'goto', x: n[0], y: n[1], ...(n.length === 3 ? { yaw: n[2] * Math.PI / 180 } : {}) };
+    if (markers.some((m) => m.name === text)) return { skill: 'goto', marker: text };
+    setLevel(stepStatus, '이동: "x, y" 또는 지도 마커 이름을 넣는다 (또는 미션-마커 탭 [목표 찍기])', 'bad');
+    return null;
+  };
   const runButton = (key, label, goal) => {
     if (buttons.has(key)) return buttons.get(key);
-    const b = btn(runBox, label, () => void start(goal, label), 'primary');
+    const b = btn(runBox, label, () => { const g = typeof goal === 'function' ? goal() : goal; if (g) void start(g, label); }, 'primary');
+    if (key === 'goto') b.after(gotoInput, gotoList);
     buttons.set(key, b);
     return b;
   };
@@ -120,7 +139,7 @@ export function init(host) {
       // 실행 버튼: 자세 스킬은 자세마다 (엔진이 알려 준 poses)
       const goals = k.name === 'pose'
         ? (s.poses || []).map((p) => [`pose:${p.name}`, `자세 · ${p.title}`, { skill: 'pose', name: p.name }])
-        : [[k.name, k.title, { skill: k.name }]];
+        : [[k.name, k.title, k.name === 'goto' ? gotoGoal : { skill: k.name }]];
       for (const [key, label, goal] of goals) {
         const b = runButton(key, label, goal);
         const busy = k.state === '사용중';

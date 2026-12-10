@@ -1,6 +1,9 @@
 // 스킬 틀: 자원 겹치면 거부 · 상태 전이 · 계속 도는 스킬 중지 · 팔 자세 파일
 #include "nodes/mission/skills/skills.hpp"
+#include "nodes/mission/mission_manager.hpp"
 #include "test_framework.hpp"
+
+#include <cmath>
 
 SRF_TEST(skills_resource_reject_and_states) {
   using namespace srf_recycling_ws;
@@ -66,4 +69,49 @@ SRF_TEST(skills_arm_poses_file) {
   error.clear();
   CHECK(parse_arm_poses(R"({"poses":{"bad":{"joints":[0,0]}}})", error).empty());
   CHECK(!error.empty());
+}
+
+SRF_TEST(skills_goto_goal_and_conflicts) {
+  using namespace srf_recycling_ws;
+  srf::msgs::MapMarkers markers;
+  srf::msgs::MapMarker home;
+  home.name = "robot_home";
+  home.pose.position = {1.0, 2.0, 0.0};
+  home.pose.orientation = {0.0, 0.0, std::sin(0.25), std::cos(0.25)};  // yaw 0.5
+  markers.markers.push_back(home);
+  const srf::msgs::Pose2D from{0.0, 0.0, 0.0};
+  std::string error;
+  auto g = goto_goal(*srf::Json::parse(R"({"skill":"goto","marker":"robot_home"})"), markers, from, error);
+  CHECK(g.has_value());
+  CHECK_NEAR(1.0, g->x, 1e-9);
+  CHECK_NEAR(0.5, g->theta, 1e-9);
+  g = goto_goal(*srf::Json::parse(R"({"x":0,"y":2})"), markers, from, error);  // 방향 없으면 가는 쪽 (+y = 90°)
+  CHECK(g.has_value());
+  CHECK_NEAR(1.5707963, g->theta, 1e-6);
+  g = goto_goal(*srf::Json::parse(R"({"x":0,"y":2,"yaw":-1})"), markers, from, error);
+  CHECK_NEAR(-1.0, g->theta, 1e-9);
+  CHECK(!goto_goal(*srf::Json::parse(R"({"marker":"nope"})"), markers, from, error));
+  CHECK_EQ(std::string("마커 없음: nope"), error);
+  CHECK(!goto_goal(*srf::Json::parse(R"({"x":1})"), markers, from, error));
+  // 이동은 바퀴 · 팔 (drive 가 막은 것을 팔로 치운다) — 트래킹 · 둘러보기와 같이 못 돈다, 감지와는 돈다
+  SkillBoard b;
+  CHECK(b.start("goto", 0.0).empty());
+  CHECK_EQ(std::string("팔을 이동이 쓰는 중"), b.start("look_around", 0.0));
+  CHECK(!b.start("track", 0.0).empty());
+  CHECK(b.start("detect", 0.0).empty());
+}
+
+SRF_TEST(skills_look_around_new_markers) {
+  using namespace srf_recycling_ws;
+  srf::msgs::MapMarkers before, after;
+  srf::msgs::MapMarker a, b, c, d;
+  a.name = "can_1", a.owner = "object_detector";
+  b.name = "pet_2", b.owner = "object_detector", b.pose.position = {1.0, 0.0, 0.0};
+  c.name = "search_1";  // 사람이 찍은 것은 안 센다
+  d.name = "pet_5", d.owner = "object_detector", d.pose.position = {0.05, 0.05, 0.0};  // can_1 자리에 새 이름 — 같은 물체
+  before.markers = {a};
+  after.markers = {b, c, d};
+  const auto fresh = new_markers(before, after);
+  CHECK_EQ(std::size_t{1}, fresh.size());
+  CHECK_EQ(std::string("pet_2"), fresh[0].name);
 }

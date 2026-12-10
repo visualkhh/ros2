@@ -21,6 +21,8 @@ const std::vector<Skill>& skill_table() {
       {"clear", "치우기", {"팔", "바퀴", "그리퍼", "카메라"}, false},
       {"pose", "자세", {"팔", "그리퍼"}, false},
       {"home", "처음 위치로", {"팔", "바퀴", "그리퍼"}, false},
+      {"goto", "이동", {"팔", "바퀴", "그리퍼"}, false},  // drive() 가 길 막은 것을 팔로 치운다 — 그래서 팔 · 그리퍼도
+      {"look_around", "둘러보기", {"팔", "바퀴", "그리퍼", "카메라"}, false},
       {"detect", "감지", {"카메라"}, true},
   };
   return table;

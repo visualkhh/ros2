@@ -114,6 +114,10 @@ std::optional<srf::msgs::Point> front_point(const srf::msgs::LaserScan& scan, co
 std::optional<std::pair<double, double>> front_extent(const srf::msgs::LaserScan& scan, const srf::msgs::Transform& base_from_scan,
                                                      const srf::msgs::Point& front);
 const srf::msgs::MapMarker* object_at(const srf::msgs::MapMarkers& markers, double x, double y, double margin);
+// 이동 스킬 목표: {"marker": 이름} (그 마커 자리 · 방향) 또는 {"x","y"} (방향은 from 에서 가는 쪽). "yaw" (rad) 를 주면 그 방향. 못 정하면 nullopt (error)
+std::optional<srf::msgs::Pose2D> goto_goal(const srf::Json& args, const srf::msgs::MapMarkers& markers, const srf::msgs::Pose2D& from, std::string& error);
+// 둘러보기 스킬: after 에 새로 생긴 object_detector 마커 — before 에 같은 이름이나 same_m 안 마커가 있던 것은 뺀다
+std::vector<srf::msgs::MapMarker> new_markers(const srf::msgs::MapMarkers& before, const srf::msgs::MapMarkers& after, double same_m = 0.15);
 
 class MissionManager final : public srf::Node {
  public:
@@ -158,6 +162,8 @@ class MissionManager final : public srf::Node {
   SkillEnd skill_track(Handle& handle, int generation, const std::string& target);  // skills/track.cpp — target: 트랙 id · 마커 이름 ("" = + 에 가장 가까운 것)
   SkillEnd skill_clear(Handle& handle, int generation);  // skills/clear.cpp
   SkillEnd skill_pose(Handle& handle, int generation, const std::string& name, srf::Json& result);  // skills/pose.cpp
+  SkillEnd skill_goto(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/goto.cpp
+  SkillEnd skill_look_around(Handle& handle, int generation, srf::Json& result);  // skills/look_around.cpp
   const std::array<double, 4>& pose(const std::string& name) const;  // poses_ 의 관절 — 없으면 예외 "자세 없음: …"
   void publish_skills();
   // 셀 이동: 지금 자리 → 자리들 (goals) 을 차례로. look 이면 가는 동안 wanted 가 보이면 멈춘다 (Found, found_ 에 종류)
