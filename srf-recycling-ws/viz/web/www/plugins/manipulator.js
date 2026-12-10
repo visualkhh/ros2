@@ -52,28 +52,24 @@ export function init(host) {
     host.stopArm();
     setLevel(status, 'E-STOP: 현재 자세 유지', 'warn');
   }, 'danger');
-  // 녹화 (사용자 2026-12-10): 토크를 풀고 손으로 움직인 팔을 0.1 s 마다 모아 JSON 으로 내려받는다 (브라우저 다운로드 폴더) — 그걸 보고 자세 · 행동을 만든다
-  let recording = null;  // {start, last, frames: [{t, q: [joint1~4 rad], grip}]}
+  // 녹화 (사용자 2026-12-10): 토크를 풀고 손으로 움직인 팔을 0.1 s 마다 아래 글 상자에 한 줄씩 (도 단위) — 복사해서 자세 · 행동으로 쓴다
+  let recording = null;  // {start, last, lines}
+  const fmt = (v) => `${(v * DEG).toFixed(1)}`.padStart(6, ' ');
   const recordButton = button(actions, '● 녹화', () => {
     if (!recording) {
-      recording = { start: Date.now(), last: 0, frames: [] };
-      recordButton.textContent = '■ 녹화 저장 (0)';
+      recording = { start: Date.now(), last: 0, lines: [] };
+      recordBox.value = `# 팔 녹화 ${new Date().toLocaleString()} — 시각(s) · joint1~4 (도) · 그리퍼 (mm)\n`;
+      recordWrap.style.display = '';
+      recordButton.textContent = '■ 녹화 멈춤 (0)';
       recordButton.className = 'danger';
       return;
     }
-    const { start, frames } = recording;
+    recordBox.value += `# 끝 — ${recording.lines.length} 줄 (${((Date.now() - recording.start) / 1000).toFixed(1)} s)\n`;
     recording = null;
     recordButton.textContent = '● 녹화';
     recordButton.className = '';
-    const name = `manipulator-rec-${new Date(start).toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`;
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(new Blob([JSON.stringify({ recorded_at: new Date(start).toISOString(), joints: NAMES.slice(0, 4), unit: 'rad', frames })], { type: 'application/json' }));
-    link.download = name;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    recordButton.title = `마지막 녹화: ${name} (${frames.length} 장)`;
   });
-  recordButton.title = '누르면 녹화 시작, 다시 누르면 JSON 으로 내려받는다 (토크를 끄고 손으로 움직여도 된다)';
+  recordButton.title = '누르면 녹화 시작, 다시 누르면 멈춘다 — 아래 글 상자에 쌓인다 (토크를 끄고 손으로 움직여도 된다)';
   // 자세 버튼: 엔진이 알려 준 자세 목록 (skills/status 의 poses — artifacts/configs/poses/manipulator.json) 마다 하나. 자세가 늘면 viz 수정 없이 생긴다
   const poseButtons = new Map();
   host.registerTopic({ name: 'skills/status', kind: 2, qos: 'latched', source: 'Manipulator' }).catch(() => {});
@@ -88,6 +84,18 @@ export function init(host) {
       poseButtons.set(p.name, b);
     }
   }, { kind: 2, qos: 'latched' });
+
+  const recordWrap = document.createElement('div');
+  recordWrap.style.display = 'none';
+  const recordBox = document.createElement('textarea');
+  recordBox.rows = 10;
+  recordBox.spellcheck = false;
+  recordBox.style.cssText = 'width:100%;box-sizing:border-box;font:11px monospace;white-space:pre';
+  const recordCopy = buttonRow(recordWrap);
+  button(recordCopy, '복사', () => { recordBox.select(); navigator.clipboard?.writeText(recordBox.value).catch(() => document.execCommand('copy')); });
+  button(recordCopy, '지우기', () => { if (!recording) { recordBox.value = ''; recordWrap.style.display = 'none'; } });
+  recordWrap.prepend(recordBox);
+  body.append(recordWrap);
 
   const resetRow = document.createElement('div');
   resetRow.className = 'field';
@@ -229,8 +237,11 @@ export function init(host) {
     if (recording && Date.now() - recording.last >= 100) {
       recording.last = Date.now();
       const grip = values.get(NAMES[4]);
-      recording.frames.push({ t: (recording.last - recording.start) / 1000, q: measured.map((v) => Math.round(v * 10000) / 10000), grip: Number.isFinite(grip) ? grip : null });
-      recordButton.textContent = `■ 녹화 저장 (${recording.frames.length})`;
+      const line = `${((recording.last - recording.start) / 1000).toFixed(1).padStart(5, ' ')}s  j1 ${fmt(measured[0])}  j2 ${fmt(measured[1])}  j3 ${fmt(measured[2])}  j4 ${fmt(measured[3])}  grip ${Number.isFinite(grip) ? (grip * 1000).toFixed(1) : '-'}mm`;
+      recording.lines.push(line);
+      recordBox.value += line + '\n';
+      recordBox.scrollTop = recordBox.scrollHeight;
+      recordButton.textContent = `■ 녹화 멈춤 (${recording.lines.length})`;
     }
     if (moving || Date.now() < servoUntil) return;
     for (let index = 0; index < 4; ++index) {
