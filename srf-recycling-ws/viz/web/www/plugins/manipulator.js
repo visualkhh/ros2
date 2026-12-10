@@ -234,11 +234,12 @@ export function init(host) {
     if (recording || countdown) return stopRecording();
     if (!seconds) return startRecording();
     countdown = { left: seconds, timer: setInterval(() => {
-      if (--countdown.left > 0) { recordState.textContent = `${countdown.left} 초 뒤 녹화`; return; }
+      if (--countdown.left > 0) { recordState.textContent = `${countdown.left} 초 뒤 녹화`; host.beep(1000, 80); return; }  // 1 초마다 띵 (낮고 짧게)
       clearInterval(countdown.timer);
       startRecording();
     }, 1000) };
     recordState.textContent = `${seconds} 초 뒤 녹화`;
+    host.beep(1000, 80);
   };
   button(recordRow, '● 바로 녹화', () => arm(0), 'primary');
   button(recordRow, '5 초 뒤', () => arm(5));
