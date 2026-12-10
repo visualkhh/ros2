@@ -29,4 +29,4 @@ fi
 ip="$( (hostname -I 2>/dev/null || ipconfig getifaddr en0 2>/dev/null) | awk '{print $1}')"
 echo
 echo "로봇(Pi)에서:"
-echo "  export SRF_RECYCLING_WS_DETECT_URL=http://${ip:-<PC-IP>}:$port/detect"
+echo "  export SRF_RECYCLING_WS_DETECT_URL=http://${ip:-<PC-IP>}:$port/detect/<모델>   # 모델은 GET /models (안 주면 viz 분리수거 탭에서 고른다)"

@@ -18,10 +18,10 @@
 #include "../detect/object_marks.hpp"
 
 #ifndef SRF_RECYCLING_WS_CALIBRATION_DIR
-#define SRF_RECYCLING_WS_CALIBRATION_DIR "artifacts/calibration"
+#define SRF_RECYCLING_WS_CALIBRATION_DIR "artifacts/configs/calibration"
 #endif
 #ifndef SRF_RECYCLING_WS_POLICY_DIR
-#define SRF_RECYCLING_WS_POLICY_DIR "artifacts/policy/mission"
+#define SRF_RECYCLING_WS_POLICY_DIR "artifacts/configs/policy/mission"
 #endif
 
 namespace srf_recycling_ws {
@@ -56,7 +56,7 @@ std::vector<srf::msgs::Pose2D> search_route(const srf::msgs::MapMarkers& markers
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-// 판단 문턱 · 시간 · 속도 · 거리 · 기능 켜고 끄기는 정책 파일 (pol_, artifacts/policy/mission/) — 여기는 로봇 사양만
+// 판단 문턱 · 시간 · 속도 · 거리 · 기능 켜고 끄기는 정책 파일 (pol_, artifacts/configs/policy/mission/) — 여기는 로봇 사양만
 // 손목 카메라 화면 세로 가운데에 r (base_link) 앞 바닥 물체가 오는 고개 (joint4, 보는 자세 joint2·3) — 시뮬 눈 검출 1,800 장의 가운데값 (2026-12-07)
 double head_tilt_for(double r, const Table& k) {  // k = 정책 head.tilt_table [[거리, joint4], …] (거리 오름차순)
   if (k.empty()) return 0.9;
@@ -66,8 +66,8 @@ double head_tilt_for(double r, const Table& k) {  // k = 정책 head.tilt_table 
   return k.back()[1];
 }
 constexpr double kArmYawX = 0.08;    // joint1 축이 base_link 뒤 0.08 m
-// joint1 = 0 이 보는 쪽 (base_link yaw) — URDF joint1 origin rpy yaw. 2026-12-09 사용자: 뒤 (180°) 를 0 으로, 왼쪽 +162° · 오른쪽 -162° (앞 ±18° 는 못 간다)
-constexpr double kJoint1Zero = 3.14159265358979323846;
+// joint1 = 0 이 보는 쪽 (base_link yaw) — URDF joint1 origin rpy yaw. 0 = 앞 (뒤 ±18° 는 못 간다). 2026-12-10 사용자: 뒤 영점에서 되돌림
+constexpr double kJoint1Zero = 0.0;
 // base_link 에서 본 방향 yaw → 그쪽을 보는 joint1 값
 double joint1_of(double yaw) { return std::atan2(std::sin(yaw - kJoint1Zero), std::cos(yaw - kJoint1Zero)); }
 
@@ -2897,7 +2897,7 @@ void MissionManager::track(Handle& handle, int generation) {
   //   서 있는 hold_s 동안 본 3D 자리 평균이 move_m 넘게 달라졌을 때만 다시 간다.
   //   (화면 차이로 joint 를 끄는 방식은 영상이 늦어 출렁였고, 팔을 내밀면 상자가 커져 다시 내미는 고리가 돌았다)
   const auto& tp = pol_.track;  // 수치는 정책 파일 track: (명령마다 다시 읽는다)
-  // 팔은 뒤를 본다 (joint1 = 0 이 몸 뒤 — kJoint1Zero). joint1 은 한계 (±2.82, 앞 ±18° 는 못 간다) 안에서
+  // joint1 은 한계 (±2.82, 뒤 ±18° 는 못 간다) 안에서
   constexpr double j1_min = -2.82, j1_max = 2.82;
   std::string error;
   if (!arm_pose(handle, generation, pol_.head.look_pose, "", error)) {

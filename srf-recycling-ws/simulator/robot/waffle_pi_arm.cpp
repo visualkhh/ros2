@@ -270,10 +270,27 @@ void WafflePiArm::tick(double time, double dt) {
     };
     set("wheel_left", left_target);
     set("wheel_right", right_target);
-    set("joint1", arm_target[0]);
-    set("joint2", arm_target[1]);
-    set("joint3", arm_target[2]);
-    set("joint4", arm_target[3]);
+    // 팔: 실기 XM430 처럼 목표로 바로 뛰지 않고 프로파일 (최대 속도·가속) 로 간 목표를 모터에 준다
+    const char* joints[4] = {"joint1", "joint2", "joint3", "joint4"};
+    for (std::size_t i = 0; i < 4; ++i) {
+      if (!profiled_) {
+        const int j = physics->joint(joints[i]);
+        profile_q_[i] = j >= 0 ? d->qpos[physics->model()->jnt_qposadr[j]] : arm_target[i];
+        profile_v_[i] = 0.0;
+      }
+      const double error = arm_target[i] - profile_q_[i];
+      const double want = std::clamp(std::copysign(std::sqrt(2.0 * kArmProfileAccel * std::abs(error)), error),
+                                     -kArmProfileVelocity, kArmProfileVelocity);  // 이 속도면 감속해서 딱 선다
+      profile_v_[i] += std::clamp(want - profile_v_[i], -kArmProfileAccel * dt, kArmProfileAccel * dt);
+      if (profile_v_[i] * error >= 0.0 && std::abs(error) <= std::abs(profile_v_[i]) * dt) {
+        profile_q_[i] = arm_target[i];  // 이번 step 에 닿는다
+        profile_v_[i] = 0.0;
+      } else {
+        profile_q_[i] += profile_v_[i] * dt;
+      }
+      set(joints[i], profile_q_[i]);
+    }
+    profiled_ = true;
     set("gripper_left", arm_target[4]);
     set("gripper_right", arm_target[4]);
   }

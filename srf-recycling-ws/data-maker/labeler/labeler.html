@@ -361,13 +361,16 @@ async function loadSessions() {
       $("sessionMeta").textContent = "세션 없음";
       return;
     }
-    select.value = state.sessions[0].path;
-    await loadSession(state.sessions[0].path);
+    const last = storageGet("labeler.session.v1", "");
+    const path = state.sessions.some((s) => s.path === last) ? last : state.sessions[0].path;  // 새로고침해도 고르던 세션 유지
+    select.value = path;
+    await loadSession(path);
   } catch (error) { fail(error); }
 }
 
 async function loadSession(path) {
   try {
+    storageSet("labeler.session.v1", path);
     showStatus("세션 불러오는 중...");
     const data = await api(`/api/session?path=${encodeURIComponent(path)}`);
     state.session = data;
@@ -1549,7 +1552,10 @@ async function runImport() {
     $("sessionSel").value = data.path;
     await loadSession(data.path);
     showStatus(`가져옴: ${data.name} (원본은 그대로)`, "good");
-  } catch (error) { $("importResult").textContent = "실패: " + (error.message || error); }
+  } catch (error) {
+    $("importResult").textContent = "실패: " + (error.message || error);
+    showStatus("가져오기 실패: " + (error.message || error), "error");  // 대화창 작은 글씨만으로는 놓친다
+  }
   finally { $("importGo").disabled = false; }
 }
 $("importBtn").addEventListener("click", openImport);

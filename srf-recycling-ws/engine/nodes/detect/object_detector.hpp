@@ -28,7 +28,8 @@
 //           object_detector/status (String JSON, 래치): {"watching", "error", "detect_url", "rate": {"realsense"} 장/s, "round_ms": {…} 검출기 왕복, "last": {"realsense": {"at" epoch ms, "ms", "body" 응답 원문}} 마지막 요청,
 //                    "stats": {"realsense": {"requests", "responses", "mean_ms"}} 켜진 뒤 누계,
 //                    "server": 검출기 서버 /health (노드가 3 s 마다 — nodes/server_health.hpp)}
-//   service object_detector/model (String JSON {"name"}): 검출기 서버의 모델을 바꾼다 (POST /model) — viz 분리수거 탭
+//   service object_detector/model (String JSON {"name"}): 쓸 검출기 모델을 고른다 → 검출 요청이 POST <서버>/detect/<name> — viz 분리수거 탭
+//           (서버에 기본 모델이 없다: detect_url 이 /detect/<모델> 로 끝나야 검출된다. status "model" 이 지금 고른 것)
 //           camera/fov (String JSON, 래치): 카메라 화각 (viz 가 부채꼴·사각뿔로 그린다)
 //   지도 마커: 물품 (item_<종류>_<번호>) · 박스 (box_<번호>) 를 map_marker 에 바로 올린다 (휘발성, kind=dynamic, owner=object_detector).
 //           다시 보이면 자리 평균, 보일 자리인데 연달아 3번 안 보이면 지운다 (object_marks.hpp). 회수통 구역 안 · 몸 위 · 그리퍼 둘레는 뺀다
@@ -38,7 +39,7 @@ namespace srf_recycling_ws {
 class ObjectDetector final : public srf::Node {
  public:
   struct Options {
-    std::string detect_url = "http://127.0.0.1:8768/detect";
+    std::string detect_url = "http://127.0.0.1:8768/detect";  // 끝에 /<모델> (예: …/detect/sim_v3) — 없으면 viz 에서 고를 때까지 검출 안 됨
     double detect_timeout = 5.0;
     // 시뮬레이터가 실기에 맞추려고 쓴다 (실기는 0): 렌더 영상 + 가까운 검출기는 실기보다 빠르고 잘 본다
     double min_latency = 0.0;     // s — 영상을 맡은 뒤 이만큼 지나서야 답을 쓴다 (실기 WiFi 왕복)
@@ -48,7 +49,7 @@ class ObjectDetector final : public srf::Node {
     std::string depth_topic = "camera/depth/image_rect_raw";
     std::string camera_frame = "camera_color_optical_frame";
     std::string depth_frame = "camera_depth_optical_frame";  // D435 depth = 왼쪽 IR (RGB 에서 15 mm 옆)
-    // 거르기 (artifacts/calibration/object_detect/<real|sim>_realsense_ignore.json, detect_ignore.hpp) — 없으면 거르지 않는다 (마스크 덮임만 0.6)
+    // 거르기 (artifacts/configs/calibration/object_detect/<real|sim>_realsense_ignore.json, detect_ignore.hpp) — 없으면 거르지 않는다 (마스크 덮임만 0.6)
     std::string ignore_path_realsense;
     std::string gripper_mask_path;  // 손목 RealSense 그리퍼 무시 영역 (gripper_mask.hpp) — 비면 거르지 않는다
     double tag_size = 0.08;     // 회수통 AprilTag 검은 테두리 한 변 (m) — 검출기가 태그 자세를 푼다
@@ -94,6 +95,10 @@ class ObjectDetector final : public srf::Node {
   srf::Subscription<srf::msgs::Image> color_subscription_;
   srf::Subscription<srf::msgs::Image> depth_subscription_;
   std::mutex mutex_;
+  std::string detect_url() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return options_.detect_url;  // object_detector/model 이 바꾼다
+  }
   srf::msgs::Image color_, depth_;
   bool color_seen_ = false, depth_seen_ = false;
   std::optional<std::string> lock_;

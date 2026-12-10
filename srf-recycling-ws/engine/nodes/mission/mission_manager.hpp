@@ -107,7 +107,7 @@ const srf::msgs::MapMarker* object_at(const srf::msgs::MapMarkers& markers, doub
 
 class MissionManager final : public srf::Node {
  public:
-  // aim_offset: artifacts/calibration/ 아래 그리퍼 조준 offset 파일 (시뮬레이터는 sim_ 것)
+  // aim_offset: artifacts/configs/calibration/ 아래 그리퍼 조준 offset 파일 (시뮬레이터는 sim_ 것)
   explicit MissionManager(srf::Context& context, std::string aim_offset = "offset/real_vla_gripper_offset.json");
   ~MissionManager() override;
 
@@ -198,8 +198,8 @@ class MissionManager final : public srf::Node {
   std::atomic<bool> holding_base_{false};  // 치우는 중: 팔이 움직이는 동안도 cmd_vel_recycle 로 세워 둔다
   bool head_held_ = false;  // 미션이 고개를 직접 쥐었다 (arm_joint_command_mission) — 다음 MoveIt 동작 전에 mux timeout (0.5 s) 만큼 놓는다
   std::string aim_offset_file_;
-  std::array<double, 2> aim_offset_px_{0.0, 0.0};  // artifacts/calibration/<aim_offset_file_> (명령마다 다시 읽는다)
-  MissionPolicy pol_;      // 지금 명령의 정책 (run() 이 명령마다 artifacts/policy/mission/<이름>.yaml 에서 다시 읽는다)
+  std::array<double, 2> aim_offset_px_{0.0, 0.0};  // artifacts/configs/calibration/<aim_offset_file_> (명령마다 다시 읽는다)
+  MissionPolicy pol_;      // 지금 명령의 정책 (run() 이 명령마다 artifacts/configs/policy/mission/<이름>.yaml 에서 다시 읽는다)
   std::vector<std::pair<srf::msgs::Point, int>> pushed_at_;  // 쓸어 본 자리 (map) · 횟수 — 같은 자리가 또 막히면 그만
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;

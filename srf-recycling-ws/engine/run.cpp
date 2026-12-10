@@ -130,7 +130,7 @@ void usage() {
                "env: OPENCR_PORT (/dev/opencr), LIDAR_PORT (auto), SRF_RECYCLING_WS_SERVER_PORT (9000), SRF_RECYCLING_WS_MAPS_DIR,\n"
                "     SRF_RECYCLING_WS_SCAN_TOPIC (scan), SRF_RECYCLING_WS_IMU_TOPIC (imu), SRF_RECYCLING_WS_CAMERA (1), SRF_RECYCLING_WS_CAMERA_SERIAL,\n"
                "     SRF_RECYCLING_WS_CAMERA_RATE (5), SRF_RECYCLING_WS_CAMERA_DEPTH_RATE (2), SRF_RECYCLING_WS_EXECUTOR_THREADS (10),\n"
-               "     SRF_RECYCLING_WS_DETECT_URL (http://127.0.0.1:8768/detect, 검출기 서버: 물체·회수통 bbox + AprilTag)\n";
+               "     SRF_RECYCLING_WS_DETECT_URL (http://127.0.0.1:8768/detect/<모델>, 검출기 서버: 물체·회수통 bbox + AprilTag — 모델 없으면 viz 에서 고른다)\n";
 }
 
 }  // namespace

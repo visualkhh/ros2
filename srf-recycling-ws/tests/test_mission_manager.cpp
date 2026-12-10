@@ -115,7 +115,7 @@ SRF_TEST(mission_front_extent) {
 SRF_TEST(mission_aim_joints_gripper_faces_object) {
   using namespace srf_recycling_ws;
   const srf::msgs::Point cam{0.048, 0.0325, 0.0636};  // URDF link5 → camera_color_optical_frame
-  for (const auto& at : {srf::msgs::Point{-0.41, -0.05, 0.03}, srf::msgs::Point{-1.01, 0.05, 0.08}}) {  // 몸 뒤 (joint1 = 0 쪽) 가까이 · 멀리
+  for (const auto& at : {srf::msgs::Point{0.25, 0.05, 0.03}, srf::msgs::Point{0.85, -0.05, 0.08}}) {  // 몸 앞 (joint1 = 0 쪽) 가까이 · 멀리
     const auto q = aim_joints(at, cam, -0.01, 0.12, 60.0);
     CHECK(q.has_value());
     const auto t = arm_camera_tcp(*q, cam, -0.01)[1];
@@ -133,10 +133,10 @@ SRF_TEST(mission_aim_joints_gripper_faces_object) {
       CHECK(angle(c, look, at) < 0.02);
     }
   }
-  // joint1 = 0 은 몸 뒤: 바로 뒤 물체는 joint1 ~0, 바로 앞 (앞 ±18° 는 joint1 한계 밖) 은 그리퍼로 못 바라본다
-  const auto back = aim_joints(srf::msgs::Point{-0.40, 0.0, 0.03}, cam, -0.01, 0.12, 60.0);
-  CHECK(back.has_value() && std::abs((*back)[0]) < 0.05);
-  CHECK(!aim_joints(srf::msgs::Point{0.30, 0.0, 0.03}, cam, -0.01, 0.12, 60.0).has_value());
+  // joint1 = 0 은 몸 앞: 바로 앞 물체는 joint1 ~0, 바로 뒤 (뒤 ±18° 는 joint1 한계 밖) 는 그리퍼로 못 바라본다
+  const auto front = aim_joints(srf::msgs::Point{0.24, 0.0, 0.03}, cam, -0.01, 0.12, 60.0);
+  CHECK(front.has_value() && std::abs((*front)[0]) < 0.05);
+  CHECK(!aim_joints(srf::msgs::Point{-0.46, 0.0, 0.03}, cam, -0.01, 0.12, 60.0).has_value());
 }
 
 SRF_TEST(mission_parse_seen) {

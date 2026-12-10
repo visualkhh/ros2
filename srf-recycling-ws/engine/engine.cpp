@@ -19,7 +19,7 @@
 #include "srf/control/control_manager.hpp"
 #include "srf/util/env.hpp"
 #ifndef SRF_RECYCLING_WS_CALIBRATION_DIR
-#define SRF_RECYCLING_WS_CALIBRATION_DIR "artifacts/calibration"
+#define SRF_RECYCLING_WS_CALIBRATION_DIR "artifacts/configs/calibration"
 #endif
 #include "srf/control/controller_manager.hpp"
 #include "srf/nodes/cartographer.hpp"
@@ -41,6 +41,7 @@
 #include "srf/nodes/robot_state_publisher.hpp"
 #include "srf/nodes/twist_mux.hpp"
 #include "srf/nodes/joint_state_mux.hpp"
+#include "srf/nodes/arm_servo.hpp"
 #include "srf/nodes/velocity_smoother.hpp"
 #include "srf/msgs.hpp"
 #include "srf/qos.hpp"
@@ -188,7 +189,15 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     controller_params.erase("arm_command_controller.command_topic");
     controller_params.erase("arm_command_controller.auto_activate");
   }
-  if (options_.enable_arm) joint_mux_ = std::make_unique<srf::nodes::JointStateMux>(context_, "joint_state_mux");  // 기본: moveit 10 · teleop 100 → arm_joint_command
+  // 팔 관절 한계 (MoveIt 과 arm_servo 가 같이 쓴다)
+  const std::vector<double> arm_lower_limits{-2.827433388230814, -1.790707812546182, -0.9424777960769379, -1.790707812546182};
+  const std::vector<double> arm_upper_limits{2.827433388230814, 1.5707963267948966, 1.382300767579509, 2.0420352248333655};
+  if (options_.enable_arm) {
+    joint_mux_ = std::make_unique<srf::nodes::JointStateMux>(context_, "joint_state_mux");  // 기본: moveit 10 · servo 40 · mission 50 · teleop 100 → arm_joint_command
+    arm_servo_ = std::make_unique<srf::nodes::ArmServo>(
+        context_, "arm_servo",
+        std::map<std::string, srf::ParamValue>{{"lower_limits", arm_lower_limits}, {"upper_limits", arm_upper_limits}});
+  }
   controller_manager_ = std::make_unique<srf::control::ControllerManager>(
       context_, "controller_manager", controller_params, *control_);
 
@@ -215,8 +224,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
         {"base_link", std::string("base_link")},
         {"tip_link", std::string("end_effector_link")},
         {"joint_names", std::vector<std::string>{"joint1", "joint2", "joint3", "joint4"}},
-        {"lower_limits", std::vector<double>{-2.827433388230814, -1.790707812546182, -0.9424777960769379, -1.790707812546182}},
-        {"upper_limits", std::vector<double>{2.827433388230814, 1.5707963267948966, 1.382300767579509, 2.0420352248333655}},
+        {"lower_limits", arm_lower_limits},
+        {"upper_limits", arm_upper_limits},
         {"gripper_limits", std::vector<double>{-0.010, 0.019}},
         {"min_tcp_z", -0.005},  // base_link 기준 — base_link 가 바닥 위 1 cm 라 기본 0.02 는 바닥 위 3 cm 아래 (바닥 물체 쓸기·집기) 를 거부했다. 바닥 위 5 mm 까지  // URDF gripper_left_joint 범위 (-0.010 = 끝까지 닫기)
         {"max_joint_speed", 0.35},

@@ -1,5 +1,5 @@
 #pragma once
-// 검출 거르기 — 카메라마다 한 파일: artifacts/calibration/object_detect/<real|sim>_<realsense|picam>_ignore.json (다시 학습하지 않고 헛 검출을 줄인다)
+// 검출 거르기 — 카메라마다 한 파일: artifacts/configs/calibration/object_detect/<real|sim>_<realsense|picam>_ignore.json (다시 학습하지 않고 헛 검출을 줄인다)
 //   클래스 = 모델 classes.json 의 "종류/이름" (예 "pet/monster_ball_soda_220ml"). 찾는 순서: 그 클래스 → 종류 전체 ("pet") → default
 #include <map>
 #include <string>

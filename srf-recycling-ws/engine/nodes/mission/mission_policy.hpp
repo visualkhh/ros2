@@ -3,8 +3,8 @@
 // 미션 정책: 판단에 쓰는 문턱 · 시간 · 속도 · 거리 · 기능 켜고 끄기를 코드 밖 YAML 로 (사용자 지시 2026-12-08:
 //   "정책을 바꿀 때마다 소스 코드를 고치지 말고 정책 파일을 읽어 처리하게"). 로봇 사양 (팔 링크 · 관절 한계 · 카메라 화각) 은 코드에 둔다.
 //
-//   artifacts/policy/mission/schema.yaml  — 항목 · 형 · 기본값 · 범위 · 설명 (JSON Schema 방식)
-//   artifacts/policy/mission/<이름>.yaml   — 값. "extends: 다른이름" (또는 [a, b]) 으로 부모를 먼저 읽고 깊이 덮어쓴다
+//   artifacts/configs/policy/mission/schema.yaml  — 항목 · 형 · 기본값 · 범위 · 설명 (JSON Schema 방식)
+//   artifacts/configs/policy/mission/<이름>.yaml   — 값. "extends: 다른이름" (또는 [a, b]) 으로 부모를 먼저 읽고 깊이 덮어쓴다
 //
 // 분리수거 명령마다 다시 읽는다 (빌드 · 배포 없이 파일만 고치고 다시 시작). 읽은 정책 이름 · 이어진 파일 · 기본값과 다른 값을 로그에 남긴다.
 
@@ -50,7 +50,7 @@ struct MissionPolicy {
   } track;
   struct Head {
     std::array<double, 4> look_pose{0.0, -1.0, 0.3, 0.7};  // 다닐 때 팔 자세 (joint1~4)
-    std::array<double, 4> stow_pose{0.0, 0.9265, 0.6903, -1.6245};  // 접은 자세 (joint1~4) — 그리퍼는 pick.grip_open (다 벌림)
+    std::array<double, 4> stow_pose{-0.0614, -2.0747, 1.5248, 0.6427};  // 접은 자세 (joint1~4) — 그리퍼는 pick.grip_open (다 벌림)
     double pan_limit_rad = 1.4;
     Table tilt_table{{0.22, 1.18}, {0.27, 1.06}, {0.32, 0.97}, {0.37, 0.91}, {0.42, 0.84}, {0.52, 0.75}, {0.62, 0.67}, {0.82, 0.58}};  // [거리 m, joint4]
     double tilt_min = 0.5, tilt_max = 1.7;
@@ -173,7 +173,7 @@ struct MissionPolicy {
     double default_bin_height_m = 0.25;
   } deliver;
   struct Rear {  // 견인차식 (사용자 2026-12-09): 팔이 몸 뒤를 본다 — 앞으로 가서 뒤를 대고 후진으로 붙어 뒤에서 집고 · 넣는다
-    bool enabled = true;
+    bool enabled = false;
     double standoff_m = 0.55;   // 물체 가운데에서 뒤를 대고 설 거리 (cell nav)
     double pick_dist_m = 0.30;  // 후진으로 붙어 물체가 base_link 뒤 이만큼 (x = -이 값) 에 오게
     double back_speed = 0.05;   // 후진 m/s

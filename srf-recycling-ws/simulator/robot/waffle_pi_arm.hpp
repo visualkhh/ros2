@@ -75,6 +75,10 @@ class WafflePiArm final : public srf::simulator::SimulatorRobot {
   static constexpr double kWheelStallTorque = 3.0;  // N·m
   static constexpr double kArmStallTorque = 4.1;    // N·m
   static constexpr double kArmKp = 30.0, kArmKv = 1.0;  // 위치 제어 (N·m/rad, N·m·s/rad)
+  // 팔 관절 프로파일 (firmware/opencr/turtlebot_opencr/arm_config.h ARM_PROFILE_VELOCITY 60 · ARM_PROFILE_ACCELERATION 20):
+  //   모터가 목표까지 사다리꼴 속도로 간다 — 60 × 0.229 rpm, 20 × 214.577 rev/min²
+  static constexpr double kArmProfileVelocity = 60 * 0.229 * 2.0 * 3.14159265358979323846 / 60.0;        // ≈ 1.439 rad/s
+  static constexpr double kArmProfileAccel = 20 * 214.577 * 2.0 * 3.14159265358979323846 / 3600.0;      // ≈ 7.490 rad/s²
   static constexpr double kGripForce = 10.0;        // N — 손가락마다 (닫다가 물체에 닿으면 이 힘으로 누르고 멈춘다)
   static constexpr double kGripKp = 1500.0, kGripKv = 5.0;
   static constexpr double kMaxJawOpening = 0.070;  // 그리퍼 손가락 최대 벌어짐 (m)
@@ -155,6 +159,8 @@ class WafflePiArm final : public srf::simulator::SimulatorRobot {
   std::array<double, 5> controller_target_{};
 
   std::array<double, 5> measured_{};  // 물리에서 잰 관절 (명령 아님)
+  std::array<double, 4> profile_q_{}, profile_v_{};  // joint1~4 프로파일 목표 (모터에 주는 값) · 그 속도 — tick 에서만
+  bool profiled_ = false;  // 처음 물리 tick 에 잰 관절로 시작했나
   std::array<double, 5> effort_{};    // 모터가 낸 힘 (N·m, 그리퍼 N)
   srf::simulator::WorldObject* held_ = nullptr;  // 두 손가락이 다 닿은 물체 (물리 접촉)
   std::string urdf_path_;

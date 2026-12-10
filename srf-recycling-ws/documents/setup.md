@@ -99,7 +99,7 @@ SRF_MISSION_POLICY=vla-local SRF_RECYCLING_WS_DETECT_URL=http://127.0.0.1:8768/d
   build/srf_recycling_ws_simulator --port 9100 --seed 42
 ../srf/build/viz/web/srf_recycling_ws_viz_web --robot 127.0.0.1:9100 --port 8180   # 브라우저 http://127.0.0.1:8180 → 분리수거 탭
 ```
-- 미션 정책: `artifacts/policy/mission/*.yaml` — `default` (스크립트 집기) · `vla` (pa200 의 VLA) · `vla-local` (이 PC 의 VLA). 탭의 "미션 정책" 에서 골라도 된다.
+- 미션 정책: `artifacts/configs/policy/mission/*.yaml` — `default` (스크립트 집기) · `vla` (pa200 의 VLA) · `vla-local` (이 PC 의 VLA). 탭의 "미션 정책" 에서 골라도 된다.
 - 시뮬 검출은 실기처럼 일부러 늦고 (최소 0.55 초) 가끔 놓친다 — `SRF_SIM_DETECT_LATENCY` · `SRF_SIM_DETECT_DROP` · `SRF_SIM_DETECT_FLIP`.
 
 ## 7. pak (로봇) 배포 — PC 에서

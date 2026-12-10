@@ -30,11 +30,11 @@ export function init(host) {
   }));
   watchButton.title = '카메라 영상을 검출기에 보내 상자·기울기·lock on 을 카메라 탭에 그린다 (로봇은 움직이지 않는다)';
 
-  // 미션 정책 (artifacts/policy/mission/*.yaml — 로봇이 recycle/policies 로 알려 준다) · VLA 실패 시 (pick.vla.fallback 덮어쓰기)
+  // 미션 정책 (artifacts/configs/policy/mission/*.yaml — 로봇이 recycle/policies 로 알려 준다) · VLA 실패 시 (pick.vla.fallback 덮어쓰기)
   //   명령 문장에 " policy=이름 fallback=on|off" 를 붙인다 (mission_manager run)
   const policySelect = select(row(body, '미션 정책'));
   const fallbackSelect = select(row(body, 'VLA 실패 시'), [{ value: 'policy', label: '정책대로' }, { value: 'on', label: '스크립트 집기로 (fallback)' }, { value: 'off', label: '넘긴다' }]);
-  policySelect.title = '분리수거 명령에 쓸 미션 정책 파일 (artifacts/policy/mission/<이름>.yaml)';
+  policySelect.title = '분리수거 명령에 쓸 미션 정책 파일 (artifacts/configs/policy/mission/<이름>.yaml)';
   fallbackSelect.title = 'VLA 로 못 집었을 때: 스크립트 집기 (lock on 부터) 로 다시 하거나 그 물체를 넘긴다';
   fallbackSelect.value = 'policy';  // 열 때마다 정책대로 (브라우저에 기억하지 않는다 — 사용자 2026-12-09)
   let policies = [];
@@ -78,15 +78,15 @@ export function init(host) {
   const ago = (at, ms) => (at > 0 ? `${new Date(at).toLocaleTimeString('ko-KR', { hour12: false })} · 응답 ${Math.round(ms)} ms` : '-');
 
   // 검출기 서버 상태 · 모델 목록은 object_detector 노드가 3 s 마다 /health 로 잰 것 (object_detector/status "server"). 브라우저는 서버에 직접 붙지 않는다
-  const showServer = (row, h) => {
+  const showServer = (row, h, model) => {
     if (!h || typeof h !== 'object') return setLevel(row, '-');
     const host = String(h.url || '').replace(/^https?:\/\//, '');
     const at = h.at > 0 ? ` · ${new Date(h.at).toLocaleTimeString('ko-KR', { hour12: false })} ${Math.round(h.ms)} ms` : '';
-    setLevel(row, h.ok ? `연결됨 · ${h.name || h.model || '-'} @ ${host}${at}` : `끊김 · ${host} (${h.error || '?'})${at}`, h.ok ? 'ok' : 'bad');
+    setLevel(row, h.ok ? `연결됨 · ${model === undefined ? (h.name || h.model || '-') : (model || '모델 안 고름')} @ ${host}${at}` : `끊김 · ${host} (${h.error || '?'})${at}`, h.ok ? 'ok' : 'bad');
   };
   detectModel.addEventListener('change', async () => {
     try {
-      const r = await host.rpc('object_detector/model', { name: detectModel.value });  // 노드가 검출기 서버에 POST /model
+      const r = await host.rpc('object_detector/model', { name: detectModel.value });  // 노드가 그 뒤로 POST <서버>/detect/<모델>
       host.toast?.(r.ok ? `Detect 모델 → ${r.name}` : `Detect 모델 실패: ${r.error || '?'}`);
     } catch (error) {
       host.toast?.(`Detect 모델 실패: ${error.message}`);
@@ -189,11 +189,13 @@ export function init(host) {
     let s;
     try { s = JSON.parse(message.data); } catch { return; }
     watchButton.textContent = s.watching ? '검출 보기 끄기' : '검출 보기 켜기';
-    showServer(serverRow, s.server);
-    const names = Array.isArray(s.server?.models) ? s.server.models : [];
-    if (names.length && document.activeElement !== detectModel && (detectModel.options.length !== names.length || detectModel.value !== s.server.name)) {
-      detectModel.replaceChildren(...names.map((name) => new Option(name, name)));
-      detectModel.value = s.server.name;
+    showServer(serverRow, s.server, s.model || '');
+    // 모델은 로봇 (노드) 이 고른다 — 서버에 기본 모델이 없다. 안 골랐으면 맨 위 "고르세요"
+    const names = ['', ...(Array.isArray(s.server?.models) ? s.server.models : [])];
+    const model = s.model || '';
+    if (names.length > 1 && document.activeElement !== detectModel && (detectModel.options.length !== names.length || detectModel.value !== model)) {
+      detectModel.replaceChildren(...names.map((name) => new Option(name || '— 모델을 고르세요 —', name)));
+      detectModel.value = model;
     }
     if (s.stats) setLevel(detectStatsRow, `RealSense ${stats(s.stats.realsense)}`);
     if (s.last) detectBody.value = `// RealSense\n${pretty(s.last.realsense?.body)}`;

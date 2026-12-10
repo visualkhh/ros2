@@ -11,6 +11,7 @@
 #include <set>
 
 #include "nodes/mission/mission_policy.hpp"
+#include "nodes/model_config.hpp"
 #include "nodes/server_health.hpp"
 #include "srf/util/env.hpp"
 #include "srf/util/http.hpp"
@@ -155,11 +156,15 @@ VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(contex
   });
   server_ = std::make_unique<Server>(context, "vla_pick", [this](Handle& handle) { return run(handle); });
   // 모델 바꾸기: {"url": 그 정책의 서버, "name": "<run>/<step>"} → 서버에 POST /model (서버가 뒤에서 불러온다)
-  create_service<srf::msgs::String, srf::msgs::String>("vla_pilot/model", [](const srf::msgs::String& r) {
+  create_service<srf::msgs::String, srf::msgs::String>("vla_pilot/model", [this](const srf::msgs::String& r) {
     const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
     srf::Json body = srf::Json::object();
     body["name"] = req["name"].as_string();
     const auto response = srf::http::post_json(server_base(req["url"].as_string()) + "/model", body.dump(), 10.0);
+    if (response.ok && srf::Json::parse(response.body).value_or(srf::Json::object())["ok"].as_bool()) {
+      std::string error;  // 다시 켜도 이 모델 (model.json)
+      if (!set_configured_model("vla", req["name"].as_string(), error)) logger().warn("VlaPilot: model.json: %s", error.c_str());
+    }
     if (!response.body.empty()) return srf::msgs::String{response.body};
     srf::Json out = srf::Json::object();
     out["ok"] = false;
@@ -183,9 +188,17 @@ VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(contex
         }
       }
       srf::Json servers = srf::Json::object();
+      const std::string want = configured_model("vla");
       for (const auto& url : urls) {
         auto h = server_health(url);
         const std::string base = h["url"].as_string();
+        // model.json 의 모델이 아니면 서버에 한 번 바꾸라고 보낸다 (서버마다 한 번 — 사람이 서버에서 바꿨으면 그대로 둔다)
+        if (h["ok"].as_bool() && !want.empty() && h["name"].as_string() != want && applied_.insert(base).second) {
+          srf::Json body = srf::Json::object();
+          body["name"] = want;
+          const auto r = srf::http::post_json(base + "/model", body.dump(), 10.0);
+          logger().info("VlaPilot: %s 모델 → %s (model.json): %s", base.c_str(), want.c_str(), r.ok ? "보냄" : r.error.c_str());
+        }
         servers[base] = std::move(h);
       }
       lock.lock();

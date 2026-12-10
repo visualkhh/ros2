@@ -2,6 +2,7 @@
 import base64
 import io
 import json
+import time
 import math
 import os
 import threading
@@ -167,6 +168,28 @@ MODELS_ROOT = ROOT / "artifacts" / "models" / "detector"
 def list_models():
     """artifacts/models/detector 아래 detector.onnx 를 가진 폴더 이름 (이름순)."""
     return sorted(d.name for d in MODELS_ROOT.iterdir() if (d / "detector.onnx").exists()) if MODELS_ROOT.exists() else []
+
+
+def model_info(name):
+    """/models 에 보여 줄 한 모델 정보 — classes.json (description · format · width · height · source) + test.txt (precision · recall …)."""
+    folder = MODELS_ROOT / name
+    meta = json.loads((folder / "classes.json").read_text(encoding="utf-8")) if (folder / "classes.json").exists() else {}
+    metrics = {}
+    if (folder / "test.txt").exists():
+        for line in (folder / "test.txt").read_text(encoding="utf-8").splitlines():
+            key, _, value = line.partition("=")
+            if key and key != "classes":
+                try:
+                    metrics[key.strip()] = float(value)
+                except ValueError:
+                    pass
+    fmt = meta.get("format", "centernet")
+    classes = meta.get("classes", [])
+    return {"name": name,
+            "description": meta.get("description") or f"{fmt} · 입력 {meta.get('width')}x{meta.get('height')} · 클래스 {len(classes)}개",
+            "format": fmt, "input": [meta.get("width"), meta.get("height")], "classes": classes,
+            "metrics": metrics, "source": meta.get("source", ""),
+            "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime((folder / "detector.onnx").stat().st_mtime))}
 
 
 def find_detector(device=None):

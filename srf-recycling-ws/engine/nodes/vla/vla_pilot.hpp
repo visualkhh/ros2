@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -23,7 +24,7 @@
 //     state 13 = ml/vla/to_lerobot.py STATE_NAMES 순서 (관절 5 · 전류 5 · odom v w · 앞 ±20° 라이다 최소 (3 m 까지))
 //   topic vla_pilot/status (String JSON, 래치): {"state": idle|running, "task", "url", "steps", "requests", "mean_ms", "req_at" epoch ms, "req_ms", "res_body" 마지막 요청 · 응답 원문, "last": 마지막 결과, "stats": {"requests", "responses", "mean_ms"} 켜진 뒤 누계,
 //                                                    "servers": {서버 주소: /health (name · models · loading)}
-//   service vla_pilot/model (String JSON {"url", "name"}): 그 서버의 모델을 바꾼다 (POST /model) — 정책 파일 (artifacts/policy/mission) 의 pick.vla.url 마다, 노드가 3 s 마다 잰다} — viz 분리수거 탭
+//   service vla_pilot/model (String JSON {"url", "name"}): 그 서버의 모델을 바꾼다 (POST /model) — 정책 파일 (artifacts/configs/policy/mission) 의 pick.vla.url 마다, 노드가 3 s 마다 잰다} — viz 분리수거 탭
 //   행동: 서버가 한 번에 50 개 (10 Hz 로 5 초치) [v, w, j1~4, grip, done] → hz 로 차례로 실행
 //     v,w → cmd_vel_recycle · j1~4,grip → arm_joint_command_mission (joint_state_mux 50 — MoveIt 보다 앞)
 //     묶음에서 execute_steps 개를 쓰면 그때 관측으로 다시 묻는다. 묻는 동안 남은 행동을 이어 실행하고,
@@ -45,7 +46,7 @@ double vla_front_m(const srf::msgs::LaserScan& scan);
 
 class VlaPilot final : public srf::Node {
  public:
-  // offset_path: artifacts/calibration/offset/<real|sim>_vla_gripper_offset.json — vla_joint_offset_rad (집기마다 다시 읽는다)
+  // offset_path: artifacts/configs/calibration/offset/<real|sim>_vla_gripper_offset.json — vla_joint_offset_rad (집기마다 다시 읽는다)
   explicit VlaPilot(srf::Context& context, std::string offset_path = "");
   ~VlaPilot() override;
 
@@ -71,6 +72,7 @@ class VlaPilot final : public srf::Node {
   void publish_status();
   srf::Json progress_ = srf::Json::object();  // state · task · url · steps · requests · mean_ms (mutex_)
   std::string last_ = "null";                 // 마지막 결과 JSON (mutex_)
+  std::set<std::string> applied_;             // model.json 모델을 보낸 VLA 서버 (health 스레드만)
   std::string servers_ = "{}";                // 정책 파일의 VLA 서버마다 /health (mutex_)
   std::thread health_;                        // 3 s 마다 서버 /health — 브라우저가 아니라 로봇이 닿는지
 

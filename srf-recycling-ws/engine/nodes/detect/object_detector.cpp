@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -15,6 +16,7 @@
 #include "srf/qos.hpp"
 #include "srf/util/http.hpp"
 #include "srf/util/json.hpp"
+#include "nodes/model_config.hpp"
 #include "nodes/server_health.hpp"
 
 namespace srf_recycling_ws {
@@ -39,6 +41,8 @@ srf::Json box_json(const std::array<double, 4>& b) { return numbers({b[0], b[1],
 ObjectDetector::ObjectDetector(srf::Context& context, Options options)
     : Node(context, "object_detector"), options_(std::move(options)), gripper_mask_(options_.gripper_mask_path) {
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
+  // 쓸 모델: model.json 이 있으면 그것 (서버에 기본 모델이 없다 — 주소 끝 /detect/<모델>)
+  if (const auto model = configured_model("detector"); !model.empty()) options_.detect_url = server_base(options_.detect_url) + "/detect/" + model;
   const auto load_ignore = [this](const std::string& path, const char* camera) {
     detector::DetectIgnore d;
     if (path.empty()) return d;
@@ -83,18 +87,31 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
     set_watch(r.data);
     return srf::msgs::SetBoolResponse{true, r.data ? "검출 보기 켬" : "검출 보기 끔"};
   });
+  // 모델은 노드가 고른다 (서버에 기본 모델이 없다): 그 뒤 요청은 POST <서버>/detect/<모델>
   create_service<srf::msgs::String, srf::msgs::String>("object_detector/model", [this](const srf::msgs::String& r) {
-    const auto response = srf::http::post_json(server_base(options_.detect_url) + "/model", r.data, 60.0);
-    if (!response.body.empty()) return srf::msgs::String{response.body};
+    const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
+    const std::string name = req.contains("name") ? req["name"].as_string() : "";
     srf::Json out = srf::Json::object();
-    out["ok"] = false;
-    out["error"] = response.error.empty() ? "http " + std::to_string(response.status) : response.error;
+    const bool valid = !name.empty() && std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-' || c == '.'; });
+    out["ok"] = valid;
+    if (!valid) {
+      out["error"] = "모델 이름이 틀렸다: " + name;
+      return srf::msgs::String{out.dump()};
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      options_.detect_url = server_base(options_.detect_url) + "/detect/" + name;
+    }
+    std::string error;
+    if (!set_configured_model("detector", name, error)) logger().warn("ObjectDetector: model.json: %s", error.c_str());  // 이번 실행에는 바뀌었다
+    out["name"] = name;
+    publish_status(std::nullopt);
     return srf::msgs::String{out.dump()};
   });
   publish_status("");
   health_ = std::thread([this] {
     while (!closing_.load()) {
-      const auto health = server_health(options_.detect_url).dump();
+      const auto health = server_health(detect_url()).dump();
       {
         std::lock_guard<std::mutex> lock(mutex_);
         server_ = health;
@@ -154,9 +171,11 @@ void ObjectDetector::set_lock(std::optional<std::string> category) {
 void ObjectDetector::publish_status(std::optional<std::string> error) {
   srf::Json out = srf::Json::object();
   out["watching"] = watching_.load();
-  out["detect_url"] = options_.detect_url;  // viz 분리수거 탭이 그 서버의 /health · 모델 바꾸기를 직접 부른다
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    out["detect_url"] = options_.detect_url;
+    const auto at = options_.detect_url.find("/detect/");
+    out["model"] = at == std::string::npos ? "" : options_.detect_url.substr(at + 8);  // 고른 검출기 모델 (없으면 "" — 검출 요청이 400)
     if (error) status_error_ = *error;
     out["error"] = status_error_;
     out["server"] = srf::Json::parse(server_).value_or(srf::Json());
@@ -253,7 +272,8 @@ bool ObjectDetector::look(std::string& error) {
   const auto request = detector::detect_request(frame.color);
   const auto sent = std::chrono::steady_clock::now();
   const double sent_at_ms = std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
-  const auto response = srf::http::post(options_.detect_url, request.content_type, request.body, options_.detect_timeout);
+  const std::string url = detect_url();
+  const auto response = srf::http::post(url, request.content_type, request.body, options_.detect_timeout);
   {
     std::lock_guard<std::mutex> lock(mutex_);
     auto& r = rate_rs_;
@@ -263,7 +283,7 @@ bool ObjectDetector::look(std::string& error) {
     if (response.ok) ++r.responses, r.response_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sent).count();
   }
   if (!response.ok) {
-    error = "검출기 서버(" + options_.detect_url + "): " + (response.error.empty() ? "http " + std::to_string(response.status) : response.error);
+    error = "검출기 서버(" + url + "): " + (response.error.empty() ? "http " + std::to_string(response.status) : response.error);
     return false;
   }
   auto seen = detector::parse_detect_reply(response.body, error);
