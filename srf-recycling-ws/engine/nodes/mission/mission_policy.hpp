@@ -19,6 +19,11 @@ namespace srf_recycling_ws {
 
 using Table = std::vector<std::vector<double>>;
 
+// 팔 관절 한계 joint1~4 (rad, 정책이 아닌 로봇 사양 — 미션 · vla_pilot · engine.cpp 가 다 include 해서 여기 하나만): 넷 다 ±180°
+//   (사용자 2026-12-10 "다 풀어봐" — 주행 자세 joint2 -118.6° 가 옛 한계 -1.79 에 잘렸다). joint1 은 펌웨어 ARM_WRAP_LIMIT_RAD (±162°) 가 따로 자른다
+constexpr std::array<double, 4> kArmLower{-3.141592653589793, -3.141592653589793, -3.141592653589793, -3.141592653589793};
+constexpr std::array<double, 4> kArmUpper{3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793};
+
 // 기본값은 schema.yaml 의 default 와 같아야 한다 (tests/test_mission_policy.cpp 가 맞춰 본다)
 struct MissionPolicy {
   std::string name = "default";
@@ -53,6 +58,13 @@ struct MissionPolicy {
     double max_joint_speed = 0.3;        // 화면 서보: 관절 최고 속도 (rad/s, 1 → 0.3)
     double smooth = 0.25;                // 화면 서보: 새로 본 물체 자리를 이만큼만 섞는다 (깊이가 튀어도 팔이 덜 흔들린다, 0.6 → 0.25)
   } track;
+  struct DriveTrack {  // 주행 트래킹 (skills/drive_track.cpp): 주행 자세 (cruise) 그대로 joint1 만 돌려 물체를 + 에 — 흔들림 최소 (사용자 2026-12-10)
+    double deadband_deg = 2.0;           // + 에서 가로로 이 안이면 joint1 을 안 움직인다
+    double smooth = 0.25;                // 틱 (50 ms) 마다 목표 각을 새 값 쪽으로 이만큼만 (저역 통과, 1 = 바로)
+    double max_joint_speed = 0.5;        // joint1 최고 속도 (rad/s)
+    double center_after_s = 3.0;         // 이만큼 못 보면 가운데 (cruise joint1) 로 — 그 전엔 기억한 자리 (odom) 를 겨눈다
+    double center_speed = 0.2;           // 가운데로 돌아가는 joint1 속도 (rad/s)
+  } drive_track;
   struct Head {
     double pan_limit_rad = 1.4;
     Table tilt_table{{0.22, 1.18}, {0.27, 1.06}, {0.32, 0.97}, {0.37, 0.91}, {0.42, 0.84}, {0.52, 0.75}, {0.62, 0.67}, {0.82, 0.58}};  // [거리 m, joint4]
@@ -210,6 +222,11 @@ void visit_policy(P& p, F&& f) {
   f("track.speed", p.track.speed);
   f("track.servo", p.track.servo);
   f("track.window_s", p.track.window_s);
+  f("drive_track.deadband_deg", p.drive_track.deadband_deg);
+  f("drive_track.smooth", p.drive_track.smooth);
+  f("drive_track.max_joint_speed", p.drive_track.max_joint_speed);
+  f("drive_track.center_after_s", p.drive_track.center_after_s);
+  f("drive_track.center_speed", p.drive_track.center_speed);
   f("head.pan_limit_rad", p.head.pan_limit_rad);
   f("head.tilt_table", p.head.tilt_table);
   f("head.tilt_min", p.head.tilt_min);

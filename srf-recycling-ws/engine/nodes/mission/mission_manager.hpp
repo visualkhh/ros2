@@ -111,6 +111,11 @@ std::optional<std::array<double, 4>> aim_joints(const srf::msgs::Point& at, cons
 //   link5_camera: TF link5 → camera_color_optical_frame
 std::array<double, 3> servo_error(const std::array<double, 4>& q, const srf::msgs::Transform& link5_camera, const srf::msgs::Point& obj,
                                   const std::array<double, 2>& ray, double footprint_z);
+// 주행 트래킹 (skills/drive_track.cpp): 팔 q (joint2~4 는 그대로) 에서 물체 obj 를 + 시선 (ray) 가로에 둘 joint1 — 가로 각 오차를 joint1 로 뉴턴 한 걸음. 못 풀면 q[0]
+double joint1_aim(const std::array<double, 4>& q, const srf::msgs::Transform& link5_camera, const srf::msgs::Point& obj, const std::array<double, 2>& ray, double footprint_z);
+// 흔들림 줄이기 한 틱: 목표 aim 을 want 쪽으로 smooth 만큼 (저역 통과). aim 이 q 에서 deadband (rad) 안이면 그 자리,
+//   밖이면 넘은 만큼만 joint1 을 옮긴다 (한 틱 max_step 까지 — 속도 제한). 돌려줌 {다음 joint1, 다음 aim}
+std::array<double, 2> joint1_follow(double q, double aim, double want, double deadband, double smooth, double max_step);
 // 한 걸음: 물체가 + 시선 위 · 카메라에서 standoff 에 오게 (+ 에 두기가 먼저 — 닿지 않으면 거리는 덜 맞춘다) 남은 오차의 gain 만큼, 관절마다 max_step 까지
 std::array<double, 4> visual_servo_step(const std::array<double, 4>& q, const srf::msgs::Transform& link5_camera, const srf::msgs::Point& obj,
                                         const std::array<double, 2>& ray, double standoff, double pitch_rad, double footprint_z, double gain, double max_step);
@@ -200,7 +205,10 @@ class MissionManager final : public srf::Node {
     bool still = false;                  // 이번 본 장: 물체 · 몸이 서 있었다
   };
   bool track_begin(Tracker& tr, std::string& error);
-  bool track_tick(Tracker& tr);  // 50 ms 기다리고 한 틱. 겨눌 자리가 없으면 false (주행 자세 쪽으로)
+  bool track_tick(Tracker& tr);  // 50 ms 기다리고 한 틱 (track_see + 팔 네 관절 화면 서보). 겨눌 자리가 없으면 false (주행 자세 쪽으로)
+  void track_see(Tracker& tr);   // 50 ms 기다리고 새 검출로 물체 자리 (odom) · 트랙 id 를 잇는다 — 팔은 안 움직인다 (주행 트래킹도 쓴다)
+  std::array<double, 2> track_ray(const std::array<double, 2>& px) const;  // 화면 자리 (0~1000) → 광학 시선 (x/z, y/z)
+  srf::msgs::String drive_track(Handle& handle, const srf::Json& args);  // skills/drive_track.cpp — 주행 트래킹 (계속, 감지처럼 run_skill 밖: goto 와 같이 돈다)
   void track_end(Tracker& tr);
   double track_lost_s(const Tracker& tr) const;  // 마지막 본 뒤 (못 봤으면 시작 뒤) 초
   std::optional<srf::msgs::Point> track_where(const Tracker& tr);  // 지금 base_link 자리 (예측)
@@ -279,6 +287,9 @@ class MissionManager final : public srf::Node {
   SkillBoard skills_;
   srf::Timer skills_timer_;            // skills/status 1 초마다
   std::atomic<bool> detect_stop_{false};
+  std::atomic<bool> drive_track_stop_{false};
+  std::atomic<int> arm_moving_{0};                // arm() (MoveIt) 이 팔을 움직이는 중 — 주행 트래킹이 비켜 준다
+  std::atomic<double> drive_track_sent_{-1e9};    // 주행 트래킹이 arm_servo 에 마지막으로 낸 때 (로봇 시간) — arm() 이 mux 가 풀릴 때까지 기다린다
   std::chrono::steady_clock::time_point joints_at_{};  // 마지막 joint_states (mutex_) — 끊겼다 다시 오면 OpenCR 가 다시 켜진 것 → 수납
   MissionPolicy pol_;      // 지금 명령의 정책 (run() 이 명령마다 artifacts/configs/policy/mission/<이름>.yaml 에서 다시 읽는다)
   std::vector<std::pair<srf::msgs::Point, int>> pushed_at_;  // 쓸어 본 자리 (map) · 횟수 — 같은 자리가 또 막히면 그만
