@@ -227,6 +227,7 @@ export function init(host) {
     if (countdown) clearInterval(countdown.timer);
     if (recording) recordBox.value += `# 끝 — ${recording.lines.length} 줄 (${((Date.now() - recording.start) / 1000).toFixed(1)} s)\n`;
     recordState.textContent = recording ? `멈춤 — ${recording.lines.length} 줄` : '취소';
+    if (recording) { host.beep(1500, 100); setTimeout(() => host.beep(1500, 100), 250); }  // 멈춤은 삑삑 (두 번)
     countdown = null;
     recording = null;
   };
