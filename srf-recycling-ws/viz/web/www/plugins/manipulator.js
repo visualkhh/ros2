@@ -52,24 +52,6 @@ export function init(host) {
     host.stopArm();
     setLevel(status, 'E-STOP: 현재 자세 유지', 'warn');
   }, 'danger');
-  // 녹화 (사용자 2026-12-10): 토크를 풀고 손으로 움직인 팔을 0.1 s 마다 아래 글 상자에 한 줄씩 (도 단위) — 복사해서 자세 · 행동으로 쓴다
-  let recording = null;  // {start, last, lines}
-  const fmt = (v) => `${(v * DEG).toFixed(1)}`.padStart(6, ' ');
-  const recordButton = button(actions, '● 녹화', () => {
-    if (!recording) {
-      recording = { start: Date.now(), last: 0, lines: [] };
-      recordBox.value = `# 팔 녹화 ${new Date().toLocaleString()} — 시각(s) · joint1~4 (도) · 그리퍼 (mm)\n`;
-      recordWrap.style.display = '';
-      recordButton.textContent = '■ 녹화 멈춤 (0)';
-      recordButton.className = 'danger';
-      return;
-    }
-    recordBox.value += `# 끝 — ${recording.lines.length} 줄 (${((Date.now() - recording.start) / 1000).toFixed(1)} s)\n`;
-    recording = null;
-    recordButton.textContent = '● 녹화';
-    recordButton.className = '';
-  });
-  recordButton.title = '누르면 녹화 시작, 다시 누르면 멈춘다 — 아래 글 상자에 쌓인다 (토크를 끄고 손으로 움직여도 된다)';
   // 자세 버튼: 엔진이 알려 준 자세 목록 (skills/status 의 poses — artifacts/configs/poses/manipulator.json) 마다 하나. 자세가 늘면 viz 수정 없이 생긴다
   const poseButtons = new Map();
   host.registerTopic({ name: 'skills/status', kind: 2, qos: 'latched', source: 'Manipulator' }).catch(() => {});
@@ -84,18 +66,6 @@ export function init(host) {
       poseButtons.set(p.name, b);
     }
   }, { kind: 2, qos: 'latched' });
-
-  const recordWrap = document.createElement('div');
-  recordWrap.style.display = 'none';
-  const recordBox = document.createElement('textarea');
-  recordBox.rows = 10;
-  recordBox.spellcheck = false;
-  recordBox.style.cssText = 'width:100%;box-sizing:border-box;font:11px monospace;white-space:pre';
-  const recordCopy = buttonRow(recordWrap);
-  button(recordCopy, '복사', () => { recordBox.select(); navigator.clipboard?.writeText(recordBox.value).catch(() => document.execCommand('copy')); });
-  button(recordCopy, '지우기', () => { if (!recording) { recordBox.value = ''; recordWrap.style.display = 'none'; } });
-  recordWrap.prepend(recordBox);
-  body.append(recordWrap);
 
   const resetRow = document.createElement('div');
   resetRow.className = 'field';
@@ -223,6 +193,60 @@ export function init(host) {
     speedValue.textContent = `${speed.toFixed(2)} rad/s`;
   });
 
+  // 녹화 구역 (사용자 2026-12-10): 토크를 풀고 손으로 움직인 팔을 0.1 s 마다 글 상자에 한 줄씩 (도 단위) — 복사해서 자세 · 행동으로 쓴다
+  //   바로 · 5 초 뒤 · 10 초 뒤 (손을 팔에 가져갈 시간). 녹화 중 · 카운트다운 중 다시 누르면 멈춘다
+  const recordSection = document.createElement('div');
+  recordSection.style.cssText = 'margin-top:8px;padding-top:6px;border-top:1px solid #3a4250';
+  const recordTitle = document.createElement('div');
+  recordTitle.className = 'muted';
+  recordTitle.style.cssText = 'font-size:11px;margin-bottom:4px';
+  recordTitle.textContent = '녹화';
+  const recordRow = buttonRow(recordSection);
+  recordSection.prepend(recordTitle);
+  const recordBox = document.createElement('textarea');
+  recordBox.rows = 10;
+  recordBox.spellcheck = false;
+  recordBox.style.cssText = 'width:100%;box-sizing:border-box;font:11px monospace;white-space:pre;display:none';
+  recordSection.append(recordBox);
+  body.append(recordSection);
+  let recording = null;  // {start, last, lines}
+  let countdown = null;  // {timer, left}
+  const fmt = (v) => `${(v * DEG).toFixed(1)}`.padStart(6, ' ');
+  const recordState = document.createElement('span');
+  recordState.className = 'muted';
+  recordState.style.cssText = 'font-size:11px;align-self:center';
+  const startRecording = () => {
+    countdown = null;
+    recording = { start: Date.now(), last: 0, lines: [] };
+    recordBox.value = `# 팔 녹화 ${new Date().toLocaleString()} — 시각(s) · joint1~4 (도) · 그리퍼 (mm)\n`;
+    recordBox.style.display = '';
+    recordState.textContent = '● 녹화 중 0 줄';
+  };
+  const stopRecording = () => {
+    if (countdown) clearInterval(countdown.timer);
+    if (recording) recordBox.value += `# 끝 — ${recording.lines.length} 줄 (${((Date.now() - recording.start) / 1000).toFixed(1)} s)\n`;
+    recordState.textContent = recording ? `멈춤 — ${recording.lines.length} 줄` : '취소';
+    countdown = null;
+    recording = null;
+  };
+  const arm = (seconds) => {
+    if (recording || countdown) return stopRecording();
+    if (!seconds) return startRecording();
+    countdown = { left: seconds, timer: setInterval(() => {
+      if (--countdown.left > 0) { recordState.textContent = `${countdown.left} 초 뒤 녹화`; return; }
+      clearInterval(countdown.timer);
+      startRecording();
+    }, 1000) };
+    recordState.textContent = `${seconds} 초 뒤 녹화`;
+  };
+  button(recordRow, '● 바로 녹화', () => arm(0), 'primary');
+  button(recordRow, '5 초 뒤', () => arm(5));
+  button(recordRow, '10 초 뒤', () => arm(10));
+  button(recordRow, '■ 멈춤', () => stopRecording(), 'danger');
+  button(recordRow, '복사', () => { recordBox.select(); navigator.clipboard?.writeText(recordBox.value).catch(() => document.execCommand('copy')); });
+  button(recordRow, '지우기', () => { if (!recording) { recordBox.value = ''; recordBox.style.display = 'none'; recordState.textContent = ''; } });
+  recordRow.append(recordState);
+
   function applyJointStates(message) {
     if (!message || !Array.isArray(message.names) || !Array.isArray(message.positions)) return;
     const values = new Map();
@@ -241,7 +265,7 @@ export function init(host) {
       recording.lines.push(line);
       recordBox.value += line + '\n';
       recordBox.scrollTop = recordBox.scrollHeight;
-      recordButton.textContent = `■ 녹화 멈춤 (${recording.lines.length})`;
+      recordState.textContent = `● 녹화 중 ${recording.lines.length} 줄`;
     }
     if (moving || Date.now() < servoUntil) return;
     for (let index = 0; index < 4; ++index) {
