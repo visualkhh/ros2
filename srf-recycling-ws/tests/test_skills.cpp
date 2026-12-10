@@ -93,6 +93,8 @@ SRF_TEST(skills_arm_poses_file) {
   CHECK(find_action(load_arm_actions(error), "push_middle_left") != nullptr);
   CHECK(error.empty());
   CHECK(find_skill("action") != nullptr);
+  CHECK(find_skill("pick") != nullptr);
+  CHECK_EQ(std::size_t(4), find_skill("pick")->uses.size());  // 팔 · 바퀴 · 그리퍼 · 카메라
 }
 
 SRF_TEST(skills_goto_goal_and_conflicts) {

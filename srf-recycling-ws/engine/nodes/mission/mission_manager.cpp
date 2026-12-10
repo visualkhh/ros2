@@ -765,6 +765,10 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
     const auto e = skill_approach(handle, generation, args, result);
     return finish(e.state, e.detail);
   }
+  if (command == "pick") {
+    const auto e = skill_pick(handle, generation, args, result);
+    return finish(e.state, e.detail);
+  }
   if (command == "clear") {
     const auto e = skill_clear(handle, generation);
     return finish(e.state, e.detail);
@@ -1760,6 +1764,18 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
   publish_status("running", "recycle", t.name + " 를 집는다");
   logger().info("MissionManager: %s 집기 — 손끝 (%.2f, %.2f, %.2f)%s", t.name.c_str(), p.x, p.y, z, lying ? ", 누움" : "");
   if (!fit_reach(handle, generation, p, {z, z + pol_.pick.pre_grasp_m}, error)) return false;  // IK 가 안 나오면 몸을 앞뒤로 옮겨 닿게
+  // 집기 준비 자세 (사용자 2026-12-10, manipulator.json): joint2~4 는 사용자가 맞춘 값, joint1 은 물건 쪽 (arm_to 와 같은 식). 없거나 못 가면 그대로 집는다
+  if (const char* ready = standing ? "pick_standing_ready" : "pick_lying_ready"; const ArmPose* rp = find_pose(poses_, ready)) {
+    std::array<double, 4> q = rp->joints;
+    q[0] = std::atan2(p.y, p.x + kArmYawX);
+    std::string why;
+    if (!arm_pose(handle, generation, q, "", why)) {
+      if (!alive(handle, generation)) return error = "중지", false;
+      logger().warn("MissionManager: [집기] %s 자세로 못 갔다 (%s) — 그대로 집는다", ready, why.c_str());
+    }
+  } else {
+    logger().info("MissionManager: [집기] %s 자세가 없다 — 건너뛴다", ready);
+  }
   if (!arm_to(handle, generation, {p.x, p.y, z + pol_.pick.pre_grasp_m}, pol_.pick.grip_open, pol_.pick.arm_fast, error, prefer)) return false;
   if (pol_.pick.align.enabled) align_between_fingers(handle, generation, t, p, z + pol_.pick.pre_grasp_m, prefer);
   if (!arm_to(handle, generation, {p.x, p.y, z}, -1.0, pol_.pick.arm_sweep, error, prefer)) {  // IK 가 안 나왔다: 4 cm 물러나 한 번 더

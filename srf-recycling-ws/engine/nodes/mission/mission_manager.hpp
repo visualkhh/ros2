@@ -169,6 +169,9 @@ class MissionManager final : public srf::Node {
   srf::msgs::String remember(const srf::Json& args);  // 기억: 이름 붙인 위치 마커 넣기 · 지우기 (object_detector/remember · forget)
   SkillEnd skill_track(Handle& handle, int generation, const std::string& target, srf::Json& result);  // skills/track.cpp — target: 트랙 id · 마커 이름 ("" = + 에 가장 가까운 것)
   SkillEnd skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/approach.cpp — {target, standoff_m}
+  // skills/approach.cpp — 스킬 대상 (다가가기 · 줍기): 마커 이름이면 그 마커, 아니면 지금 화면에서 (트랙 id 또는 + 에 가장 가까운 물품, 3 s 까지). id = 트랙 (없으면 -1). 못 찾으면 false (error)
+  bool skill_target(Handle& handle, int generation, const std::string& target, Target& t, std::int64_t& id, std::string& error);
+  SkillEnd skill_pick(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/pick.cpp — {target}: 골라 집고 쥔 채 끝낸다
   // 화면 서보 상태 (skills/track.cpp): 물체 자리는 odom 에 (검출 사이는 TF 로 예측), 틱마다 arm_servo/joint_target
   struct Tracker {
     std::string wanted;                     // 트랙 id (숫자) · 마커 이름 · "" (+ 에 가장 가까운 것)

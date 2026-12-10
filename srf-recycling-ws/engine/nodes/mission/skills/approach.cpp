@@ -207,24 +207,9 @@ bool MissionManager::approach_to(Handle& handle, int generation, const Target& t
   }
 }
 
-MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
-  const std::string target = args["target"].is_number() ? std::to_string(args["target"].as_int()) : args["target"].as_string();
-  const double standoff = args["standoff_m"].as_double(pol_.lockon.pick_x_m);
-  publish_status("running", "approach", "다가가기" + (target.empty() ? std::string() : ": " + target));
-  set_phase("다가가기", target);
-  set_watch(true);
-  struct Leave {
-    MissionManager& self;
-    ~Leave() {
-      self.set_watch(false);
-      self.lock_stand_x_ = 0.0;
-      self.show_target(std::nullopt);
-    }
-  } leave{*this};
-  const double t0 = now();
-  // 대상 → Target: 마커 이름이면 그 마커, 아니면 지금 화면에서 (트랙 id 또는 + 에 가장 가까운 물품, 3 s 까지 기다린다)
-  Target t;
-  std::int64_t id = -1;
+bool MissionManager::skill_target(Handle& handle, int generation, const std::string& target, Target& t, std::int64_t& id, std::string& error) {
+  t = Target{};
+  id = -1;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& m : markers_.markers)
@@ -235,7 +220,7 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
       }
   }
   if (t.name.empty()) {
-    if (!target.empty() && target.find_first_not_of("0123456789") != std::string::npos) return {"failed", "대상 마커가 없다: " + target};
+    if (!target.empty() && target.find_first_not_of("0123456789") != std::string::npos) return error = "대상 마커가 없다: " + target, false;
     if (!target.empty()) id = std::stoll(target);
     for (int k = 0; k < 60 && t.name.empty() && alive(handle, generation); ++k) {  // 트랙 id 가 붙은 것을 3 s 까지 기다리고, 끝내 없으면 트랙 없는 것도
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -254,11 +239,32 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
       }
     }
   }
+  if (t.name.empty()) return error = "물체가 화면에 없다" + (target.empty() ? std::string() : " (" + target + ")"), false;
+  return true;
+}
+
+MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
+  const std::string target = args["target"].is_number() ? std::to_string(args["target"].as_int()) : args["target"].as_string();
+  const double standoff = args["standoff_m"].as_double(pol_.lockon.pick_x_m);
+  publish_status("running", "approach", "다가가기" + (target.empty() ? std::string() : ": " + target));
+  set_phase("다가가기", target);
+  set_watch(true);
+  struct Leave {
+    MissionManager& self;
+    ~Leave() {
+      self.set_watch(false);
+      self.lock_stand_x_ = 0.0;
+      self.show_target(std::nullopt);
+    }
+  } leave{*this};
+  const double t0 = now();
   result["target"] = target;
-  if (t.name.empty()) return {alive(handle, generation) ? "failed" : "stopped", "다가갈 물체가 화면에 없다" + (target.empty() ? std::string() : " (" + target + ")")};
+  Target t;
+  std::int64_t id = -1;
+  std::string error;
+  if (!skill_target(handle, generation, target, t, id, error)) return {alive(handle, generation) ? "failed" : "stopped", error};
   result["category"] = t.category;
   lock_stand_x_ = standoff;
-  std::string error;
   srf::msgs::Point where;
   double axis = std::numeric_limits<double>::quiet_NaN();
   int staged = 0;
