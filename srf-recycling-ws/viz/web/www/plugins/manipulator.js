@@ -1,4 +1,4 @@
-import { button, buttonRow, row, setLevel, select } from './util.js';
+import { button, buttonRow, row, setLevel, select, numberDialog } from './util.js';
 
 const DEG = 180 / Math.PI;
 const RAD = Math.PI / 180;
@@ -7,6 +7,7 @@ const RANGES = [[-180, 180], [-180, 180], [-180, 180], [-180, 180]];  // engine.
 
 export function init(host) {
   const body = host.addPanel('Manipulator');
+  const openNumber = numberDialog(body);  // 값 숫자를 누르면 정확한 값을 넣는다 (사용자 2026-12-10)
   const status = row(body, 'arm');
   status.classList.add('nowrap');
 
@@ -141,10 +142,19 @@ export function init(host) {
     range.type = 'range';
     range.min = String(RANGES[index][0]);
     range.max = String(RANGES[index][1]);
+    range.step = '0.1';
     range.value = '0';
     const value = document.createElement('div');
     value.className = 'value';
     value.textContent = '0.0°';
+    value.style.cursor = 'pointer';
+    value.title = '눌러서 각도 (도) 를 숫자로 넣는다';
+    value.addEventListener('click', async () => {
+      const v = await openNumber(`joint${index + 1} 각도 (도, ${RANGES[index][0]} ~ ${RANGES[index][1]})`, Number(range.value));
+      if (v === null) return;
+      range.value = String(v);  // 범위 밖이면 슬라이더 끝으로
+      range.dispatchEvent(new Event('input'));
+    });
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.style.cssText = 'flex:none;min-width:34px;padding:2px 4px;font-size:11px';
@@ -175,9 +185,18 @@ export function init(host) {
   gripper.min = '0';
   gripper.max = '27';
   gripper.value = '0';
+  gripper.step = '0.1';
   const gripperValue = document.createElement('div');
   gripperValue.className = 'value';
   gripperValue.textContent = '0.0 mm';
+  gripperValue.style.cursor = 'pointer';
+  gripperValue.title = '눌러서 벌림 (mm) 을 숫자로 넣는다';
+  gripperValue.addEventListener('click', async () => {
+    const v = await openNumber('그리퍼 벌림 (mm, 0 ~ 27)', Number(gripper.value));
+    if (v === null) return;
+    gripper.value = String(v);
+    gripper.dispatchEvent(new Event('input'));
+  });
   const gripperToggle = document.createElement('button');
   gripperToggle.type = 'button';
   gripperToggle.style.cssText = 'flex:none;min-width:34px;padding:2px 4px;font-size:11px';
