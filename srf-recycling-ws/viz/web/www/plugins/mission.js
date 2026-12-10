@@ -118,7 +118,7 @@ export function init(host) {
     return null;
   };
   // 실행 버튼 묶음 (사용자 2026-12-10 "카테고리 좀 나눠라") — 스킬 이름 → 묶음. 표에 없는 새 스킬은 "기타"
-  const GROUPS = [['작업', ['recycle', 'clear']], ['팔', ['track', 'approach']], ['자세', ['pose']], ['이동', ['goto', 'home', 'look_around']], ['인식', ['detect', 'remember']], ['기타', []]];
+  const GROUPS = [['작업', ['recycle', 'clear']], ['팔', ['track', 'approach']], ['manipulator 자세', ['pose']], ['자세행동', ['look_around']], ['이동', ['goto', 'home']], ['인식', ['detect', 'remember']], ['기타', []]];
   const groupBoxes = new Map();
   const groupOf = (skill) => {
     const name = (GROUPS.find(([, names]) => names.includes(skill)) || GROUPS[GROUPS.length - 1])[0];
@@ -126,7 +126,7 @@ export function init(host) {
       const row = element('div');
       row.style.cssText = 'display:flex;align-items:flex-start;gap:6px';
       const label = element('div', 'muted', name);
-      label.style.cssText = 'flex:none;width:34px;font-size:11px;padding-top:6px';
+      label.style.cssText = 'flex:none;width:84px;font-size:11px;padding-top:6px';  // 가장 긴 "manipulator 자세" 가 한 줄에 들게
       const box = element('div');
       box.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:0';
       row.append(label, box);
