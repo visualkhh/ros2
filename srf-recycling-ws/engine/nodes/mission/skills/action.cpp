@@ -1,0 +1,45 @@
+// 행동 스킬 (끝이 있는 것, 팔 · 그리퍼 — 바퀴 안 씀): {"skill":"action","name":"push_middle_left"}
+//   manipulator.json 의 actions — 단순 동작 (poses) 을 차례로 부른다 (사용자 2026-12-10: 박스 밀쳐내기 등은 간단한 동작을 불러 쓴다)
+#include <cmath>
+#include <cstdio>
+
+#include "nodes/mission/mission_manager.hpp"
+
+namespace srf_recycling_ws {
+
+MissionManager::SkillEnd MissionManager::skill_action(Handle& handle, int generation, const std::string& name, srf::Json& result) {
+  const ArmAction* a = find_action(actions_, name);
+  if (!a) {
+    std::string have;
+    for (const auto& x : actions_) have += (have.empty() ? "" : ", ") + x.name;
+    return {"failed", "행동 없음: " + name + " (있는 것: " + (have.empty() ? "없음" : have) + ")"};
+  }
+  for (const auto& s : a->steps)  // 움직이기 전에 다 있나 — 중간에 멈춰 팔이 내려간 채로 남지 않게
+    if (!find_pose(poses_, s.pose)) return {"failed", a->title + ": " + pose_missing(poses_, s.pose)};
+  result["action"] = name;
+  const double t0 = now();
+  const auto took = [&] { result["took_s"] = std::round((now() - t0) * 10.0) / 10.0; };
+  for (std::size_t i = 0; i < a->steps.size(); ++i) {
+    const auto& s = a->steps[i];
+    const ArmPose* p = find_pose(poses_, s.pose);
+    char j1[32] = "";
+    if (s.joint1_deg) std::snprintf(j1, sizeof(j1), " · joint1 %+.0f°", *s.joint1_deg);
+    const std::string what = std::to_string(i + 1) + "/" + std::to_string(a->steps.size()) + " " + p->title + j1;
+    publish_status("running", "action", a->title + " — " + what);
+    srf::msgs::moveit::MoveGroupGoal goal;
+    goal.joint_goal = {s.joint1_deg ? *s.joint1_deg * M_PI / 180.0 : p->joints[0], p->joints[1], p->joints[2], p->joints[3]};
+    if (p->grip == "open") goal.grip = pol_.pick.grip_open;
+    else if (p->grip == "close") goal.grip = pol_.pick.grip_closed;
+    goal.speed = s.speed == "sweep" ? pol_.pick.arm_sweep : pol_.pick.arm_fast;
+    goal.cartesian = false;
+    std::string error;
+    if (!arm(handle, generation, goal, error)) {
+      took();
+      return {alive(handle, generation) ? "failed" : "stopped", a->title + " " + what + ": " + error};
+    }
+  }
+  took();
+  return {"done", a->title};
+}
+
+}  // namespace srf_recycling_ws

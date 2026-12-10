@@ -339,6 +339,7 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
   {
     std::string why;
     poses_ = load_arm_poses(why);
+    actions_ = load_arm_actions(why);
     if (!why.empty()) logger().warn("MissionManager: [자세] %s", why.c_str());
   }
   server_ = std::make_unique<Server>(
@@ -638,6 +639,17 @@ void MissionManager::publish_skills() {
     }
   }
   out["poses"] = list;
+  auto actions = srf::Json::array();  // 팔 행동 (미션 패널 manipulator 행동 버튼)
+  {
+    std::lock_guard<std::mutex> lock(poses_mutex_);
+    for (const auto& a : actions_) {
+      srf::Json j = srf::Json::object();
+      j["name"] = a.name;
+      j["title"] = a.title;
+      actions.push(j);
+    }
+  }
+  out["actions"] = actions;
   publish<srf::msgs::String>("skills/status", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);
 }
 
@@ -663,9 +675,11 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
   {
     std::string why;  // 팔 자세: 명령마다 다시 읽는다
     auto poses = load_arm_poses(why);
+    auto actions = load_arm_actions(why);
     if (!why.empty()) logger().warn("MissionManager: [자세] %s", why.c_str());
     std::lock_guard<std::mutex> lock(poses_mutex_);
     poses_ = std::move(poses);
+    actions_ = std::move(actions);
   }
   if (command != "pose") (void)pose("cruise"), (void)pose("stow");  // 없으면 움직이기 전에 실패 ("자세 없음: …")
   {
@@ -720,6 +734,10 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
 
   if (command == "pose") {
     const auto e = skill_pose(handle, generation, args["name"].as_string(), result);
+    return finish(e.state, e.detail);
+  }
+  if (command == "action") {
+    const auto e = skill_action(handle, generation, args["name"].as_string(), result);
     return finish(e.state, e.detail);
   }
   if (command == "home") {

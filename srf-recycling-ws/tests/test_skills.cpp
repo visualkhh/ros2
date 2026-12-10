@@ -73,6 +73,19 @@ SRF_TEST(skills_arm_poses_file) {
   error.clear();
   CHECK(parse_arm_poses(R"({"poses":{"bad":{"joints":[0,0]}}})", error).empty());
   CHECK(!error.empty());
+  // 팔 행동 = 자세를 차례로 (joint1_deg · speed)
+  error.clear();
+  const auto actions = parse_arm_actions(R"({"actions":{"sweep":{"title":"쓸기","steps":[{"pose":"a","joint1_deg":-40},{"pose":"a","joint1_deg":40,"speed":"sweep"}]},"bad":{"steps":[{"pose":"a","speed":"warp"}]}}})", error);
+  CHECK(!error.empty());  // bad 의 speed
+  CHECK_EQ(std::size_t(1), actions.size());
+  CHECK_EQ(std::size_t(2), find_action(actions, "sweep")->steps.size());
+  CHECK_EQ(-40.0, *find_action(actions, "sweep")->steps[0].joint1_deg);
+  CHECK_EQ(std::string("sweep"), find_action(actions, "sweep")->steps[1].speed);
+  CHECK(find_action(actions, "bad") == nullptr);
+  error.clear();
+  CHECK(find_action(load_arm_actions(error), "push_middle_left") != nullptr);
+  CHECK(error.empty());
+  CHECK(find_skill("action") != nullptr);
 }
 
 SRF_TEST(skills_goto_goal_and_conflicts) {

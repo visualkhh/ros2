@@ -3,6 +3,7 @@
 #include <array>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -61,5 +62,20 @@ std::vector<ArmPose> parse_arm_poses(const std::string& text, std::string& error
 std::vector<ArmPose> load_arm_poses(std::string& error);
 const ArmPose* find_pose(const std::vector<ArmPose>& poses, const std::string& name);
 std::string pose_missing(const std::vector<ArmPose>& poses, const std::string& name);  // "자세 없음: <이름> (있는 것: …)"
+
+// 팔 행동 = 단순 동작 (위 자세) 을 차례로 부르는 것 (사용자 2026-12-10: 간단한 동작을 만들어 두고 불러 쓴다) — manipulator.json 의 "actions"
+//   한 걸음: 자세 이름 + joint1_deg (있으면 joint1 만 그 각으로) + speed (fast · sweep)
+struct ArmStep {
+  std::string pose;
+  std::optional<double> joint1_deg;
+  std::string speed = "fast";
+};
+struct ArmAction {
+  std::string name, title;
+  std::vector<ArmStep> steps;
+};
+std::vector<ArmAction> parse_arm_actions(const std::string& text, std::string& error);
+std::vector<ArmAction> load_arm_actions(std::string& error);
+const ArmAction* find_action(const std::vector<ArmAction>& actions, const std::string& name);
 
 }  // namespace srf_recycling_ws

@@ -24,6 +24,7 @@ const std::vector<Skill>& skill_table() {
       {"home", "처음 위치로", {"팔", "바퀴", "그리퍼"}, false},
       {"goto", "이동", {"팔", "바퀴", "그리퍼"}, false},  // drive() 가 길 막은 것을 팔로 치운다 — 그래서 팔 · 그리퍼도
       {"look_around", "둘러보기", {"팔", "바퀴", "그리퍼", "카메라"}, false},
+      {"action", "행동", {"팔", "그리퍼"}, false},  // 팔 행동 (manipulator.json actions) — 바퀴 안 씀
       {"detect", "감지", {"카메라"}, true},
       {"remember", "기억", {}, false},
   };
@@ -182,15 +183,53 @@ std::vector<ArmPose> parse_arm_poses(const std::string& text, std::string& error
   return out;
 }
 
-std::vector<ArmPose> load_arm_poses(std::string& error) {
+namespace {
+template <typename T>
+std::vector<T> load_from_poses_file(std::vector<T> (*parse)(const std::string&, std::string&), std::string& error) {
   const auto path = arm_poses_path();
   std::ifstream in(path);
-  if (!in) return error = path + " 을 못 읽었다", std::vector<ArmPose>{};
+  if (!in) return error = path + " 을 못 읽었다", std::vector<T>{};
   std::stringstream text;
   text << in.rdbuf();
-  auto poses = parse_arm_poses(text.str(), error);
+  auto out = parse(text.str(), error);
   if (!error.empty()) error = path + ": " + error;
-  return poses;
+  return out;
+}
+}  // namespace
+
+std::vector<ArmPose> load_arm_poses(std::string& error) { return load_from_poses_file(parse_arm_poses, error); }
+
+std::vector<ArmAction> parse_arm_actions(const std::string& text, std::string& error) {
+  std::vector<ArmAction> out;
+  const auto json = srf::Json::parse(text);
+  if (!json || !(*json)["actions"].is_object()) return out;  // 행동이 없어도 된다
+  for (const auto& [name, a] : (*json)["actions"].as_object()) {
+    if (!a["steps"].is_array() || a["steps"].as_array().empty()) {
+      error = name + ": steps 가 없다";
+      continue;
+    }
+    ArmAction action{name, a["title"].as_string(name), {}};
+    for (const auto& s : a["steps"].as_array()) {
+      ArmStep step{s["pose"].as_string(), std::nullopt, s["speed"].as_string("fast")};
+      if (s["joint1_deg"].is_number()) step.joint1_deg = s["joint1_deg"].as_double();
+      if (step.pose.empty() || (step.speed != "fast" && step.speed != "sweep")) {
+        error = name + ": 걸음마다 pose (자세 이름) 와 speed (fast · sweep)";
+        action.steps.clear();
+        break;
+      }
+      action.steps.push_back(step);
+    }
+    if (!action.steps.empty()) out.push_back(std::move(action));
+  }
+  return out;
+}
+
+std::vector<ArmAction> load_arm_actions(std::string& error) { return load_from_poses_file(parse_arm_actions, error); }
+
+const ArmAction* find_action(const std::vector<ArmAction>& actions, const std::string& name) {
+  for (const auto& a : actions)
+    if (a.name == name) return &a;
+  return nullptr;
 }
 
 const ArmPose* find_pose(const std::vector<ArmPose>& poses, const std::string& name) {

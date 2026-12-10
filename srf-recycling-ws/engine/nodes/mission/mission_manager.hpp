@@ -206,6 +206,7 @@ class MissionManager final : public srf::Node {
   SkillEnd skill_pose(Handle& handle, int generation, const std::string& name, srf::Json& result);  // skills/pose.cpp
   SkillEnd skill_goto(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/goto.cpp
   SkillEnd skill_look_around(Handle& handle, int generation, srf::Json& result);  // skills/look_around.cpp
+  SkillEnd skill_action(Handle& handle, int generation, const std::string& name, srf::Json& result);  // skills/action.cpp — 팔 행동 (actions_)
   const std::array<double, 4>& pose(const std::string& name) const;  // poses_ 의 관절 — 없으면 예외 "자세 없음: …"
   void publish_skills();
   // 셀 이동: 지금 자리 → 자리들 (goals) 을 차례로. look 이면 가는 동안 wanted 가 보이면 멈춘다 (Found, found_ 에 종류)
@@ -271,6 +272,7 @@ class MissionManager final : public srf::Node {
   std::array<double, 2> aim_offset_px_{0.0, 0.0};  // artifacts/configs/<aim_offset_file_> (명령마다 다시 읽는다)
   std::mutex poses_mutex_;      // poses_ 바꾸기 · skills/status 읽기 (스킬 코드는 그 스킬만 바꾸니 그냥 읽는다)
   std::vector<ArmPose> poses_;  // 팔 자세 (artifacts/configs/poses/manipulator.json — 명령마다 다시 읽는다)
+  std::vector<ArmAction> actions_;  // 팔 행동 (같은 파일의 actions — 자세를 차례로)
   SkillBoard skills_;
   srf::Timer skills_timer_;            // skills/status 1 초마다
   std::atomic<bool> detect_stop_{false};

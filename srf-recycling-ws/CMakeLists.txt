@@ -27,6 +27,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/mission/skills/pose.cpp
   engine/nodes/mission/skills/goto.cpp
   engine/nodes/mission/skills/look_around.cpp
+  engine/nodes/mission/skills/action.cpp
   engine/nodes/mission/mission_policy.cpp
   engine/nodes/vla/vla_pilot.cpp
   engine/nodes/detect/object_detector.cpp
@@ -264,6 +265,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/mission/skills/pose.cpp
     engine/nodes/mission/skills/goto.cpp
     engine/nodes/mission/skills/look_around.cpp
+    engine/nodes/mission/skills/action.cpp
     engine/nodes/mission/mission_policy.cpp
     engine/nodes/vla/vla_pilot.cpp
     engine/nodes/detect/object_detector.cpp
@@ -342,6 +344,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     engine/nodes/mission/skills/pose.cpp
     engine/nodes/mission/skills/goto.cpp
     engine/nodes/mission/skills/look_around.cpp
+    engine/nodes/mission/skills/action.cpp
     engine/nodes/mission/mission_policy.cpp
     engine/nodes/vla/vla_pilot.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests/test_main.cpp
