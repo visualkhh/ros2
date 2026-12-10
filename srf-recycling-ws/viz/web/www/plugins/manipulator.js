@@ -52,6 +52,28 @@ export function init(host) {
     host.stopArm();
     setLevel(status, 'E-STOP: 현재 자세 유지', 'warn');
   }, 'danger');
+  // 녹화 (사용자 2026-12-10): 토크를 풀고 손으로 움직인 팔을 0.1 s 마다 모아 JSON 으로 내려받는다 (브라우저 다운로드 폴더) — 그걸 보고 자세 · 행동을 만든다
+  let recording = null;  // {start, last, frames: [{t, q: [joint1~4 rad], grip}]}
+  const recordButton = button(actions, '● 녹화', () => {
+    if (!recording) {
+      recording = { start: Date.now(), last: 0, frames: [] };
+      recordButton.textContent = '■ 녹화 저장 (0)';
+      recordButton.className = 'danger';
+      return;
+    }
+    const { start, frames } = recording;
+    recording = null;
+    recordButton.textContent = '● 녹화';
+    recordButton.className = '';
+    const name = `manipulator-rec-${new Date(start).toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([JSON.stringify({ recorded_at: new Date(start).toISOString(), joints: NAMES.slice(0, 4), unit: 'rad', frames })], { type: 'application/json' }));
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    recordButton.title = `마지막 녹화: ${name} (${frames.length} 장)`;
+  });
+  recordButton.title = '누르면 녹화 시작, 다시 누르면 JSON 으로 내려받는다 (토크를 끄고 손으로 움직여도 된다)';
   // 자세 버튼: 엔진이 알려 준 자세 목록 (skills/status 의 poses — artifacts/configs/poses/manipulator.json) 마다 하나. 자세가 늘면 viz 수정 없이 생긴다
   const poseButtons = new Map();
   host.registerTopic({ name: 'skills/status', kind: 2, qos: 'latched', source: 'Manipulator' }).catch(() => {});
@@ -204,6 +226,12 @@ export function init(host) {
     const loadText = (name) => (loads.has(name) ? ` · ${Math.abs(loads.get(name)).toFixed(2)} A` : '');
     const loadColor = (name) => (Math.abs(loads.get(name) || 0) >= 1.0 ? '#ff6b6b' : Math.abs(loads.get(name) || 0) >= 0.5 ? '#ffb84d' : '');
     for (let index = 0; index < 4; ++index) if (Number.isFinite(values.get(NAMES[index]))) measured[index] = values.get(NAMES[index]);
+    if (recording && Date.now() - recording.last >= 100) {
+      recording.last = Date.now();
+      const grip = values.get(NAMES[4]);
+      recording.frames.push({ t: (recording.last - recording.start) / 1000, q: measured.map((v) => Math.round(v * 10000) / 10000), grip: Number.isFinite(grip) ? grip : null });
+      recordButton.textContent = `■ 녹화 저장 (${recording.frames.length})`;
+    }
     if (moving || Date.now() < servoUntil) return;
     for (let index = 0; index < 4; ++index) {
       const value = values.get(NAMES[index]);
