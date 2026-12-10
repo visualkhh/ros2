@@ -34,7 +34,7 @@ VERSION=v11 VLA_EPISODES=1000 ./ml/vla/make-data.sh       # 시범 (--pick-only,
 VERSION=v11 ./ml/vla/train-smolvla.sh                     # to_lerobot --format pick → lerobot-train (옛 꼴은 FORMAT=v10)
 ```
 pick 꼴 (`to_lerobot.FORMATS`): 카메라 realsense 640x360 · depth (color 에 맞춘 640x360), state 9 = j1-4 · grip · 그리퍼 전류 · 대상 xyz (base_link, 학습 때 잡음), action 6 = j1-4 · grip · done.
-`serve_smolvla.py` 는 행동 길이로 꼴을 알고 늘 8 칸 (`v, w` = 0) 으로 답한다.
+`vla_server.py` 는 행동 길이로 꼴을 알고 늘 8 칸 (`v, w` = 0) 으로 답한다.
 
 시범 직접 생성: `$SRF_RECYCLING_WS_BUILD_DIR/srf_recycling_ws_vla_demos --out DIR --episodes 200 --seed 1 --dart 0.5 [--teacher ml/vla/teacher.json] [--view]` (`./build.sh simulator` 후).
 학습한 ONNX 는 `artifacts/models/vla/<이름>/` 에 링크하고, 서버는 `SRF_RECYCLING_WS_VLA_NAME=<이름>` 으로 고르거나 viz 패널의 "VLA model" 로 바꾼다. VLM 을 다시 학습했으면 특징을 다시 뽑아 헤드를 다시 학습한다.

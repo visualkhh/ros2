@@ -60,7 +60,7 @@ pa200: 핫스팟 끄기 (`nmcli con down Hotspot`) → 무선을 PA_Group1 에 �
   `192.168.10.6 pak.local pak`, `192.168.10.7 pa200.local pa200`.
   pak 의 /etc/hosts 는 cloud-init 이 부팅마다 다시 쓰므로 `/etc/cloud/templates/hosts.debian.tmpl` 에도 같은 줄을 넣었다
 - 로봇 → 검출기: `SRF_RECYCLING_WS_DETECT_URL` 기본값 `http://pa200.local:8768/detect` (tools/cross/deploy-pi.sh)
-- 로봇 → VLA: 정책 `pick.vla.url` 기본값 `http://pa200.local:8766/act` (ml/vla/serve_smolvla.py)
+- 로봇 → VLA: 정책 `pick.vla.url` 기본값 `http://pa200.local:8766/act` (tools/vla_server.py)
 
 ## 로봇 Pi (pak, Raspberry Pi 4)
 

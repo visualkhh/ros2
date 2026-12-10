@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# VLA sidecar(:8765)만 정지한다.
+# VLA 서버 (:8766, tools/vla_server.py) 만 정지한다.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 ws="$(cd "$here/.." && pwd)"
 run_dir="$ws/artifacts/run"
-port=8765
+port="${SRF_RECYCLING_WS_VLA_PORT:-8766}"
 name=vla
 pid_file="$run_dir/$name.pid"
 pid=""

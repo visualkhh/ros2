@@ -1,329 +1,241 @@
 #!/usr/bin/env python3
-"""VLA sidecar (PC): 엔진 vla 노드(vla/execute)가 4 Hz 로 관측을 보내면 앞으로 8 스텝 행동을 돌려준다.
+"""VLA 추론 서버 (SmolVLA, pa200 GPU) — 엔진 vla_pilot 노드의 VLA 집기가 10 Hz 로 부른다. detect_server.py 와 같은 꼴: 모델은 주소 경로로.
 
-  tools/.venv/bin/python tools/vla_server.py --head artifacts/ml/vla/runs/v1/head.pt \
-      --vlm artifacts/ml/vlm/runs/v1/merged
-  tools/.venv/bin/python tools/vla_server.py --onnx artifacts/models/vla/v3-onnx/vla_head.onnx \
-      --vlm artifacts/ml/vlm/runs/v3/merged
+    HF_HOME=artifacts/ml/hf-cache ml/vla/.venv/bin/python tools/vla_server.py --port 8766 [--preload smolvla-v10/020000]
+    (./tools/run-vla.sh 가 이렇게 띄운다)
 
-  GET  /            모델 선택 페이지 (artifacts/models/vla/* 폴더)
-  GET  /health      {"ok":true,"model":...,"name":...,"models":[...],"vlm":...}
-  GET  /models      {"ok":true,"models":[...],"name":...}
-  POST /act         관측 → action chunk
-  POST /model       {"name":"v3-onnx"} → 그 폴더의 VLA head로 교체 (VLM은 그대로)
+GET  /health → {"ok": true, "models": [고를 수 있는 "<run>/<step>"], "loaded": [{"name","format","state"}], "name": 마지막에 올린 것,
+                "loading": 불러오는 이름|null, "error": 마지막 불러오기 오류}
+POST /load/<run>/<step> → 뒤에서 불러온다 (바로 {"ok": true, "loading": 이름}) — 엔진이 model.json 의 모델을 미리 올린다
+POST /act/<run>/<step>  multipart/form-data — 아직 안 올라왔으면 불러오기를 시작하고 503 {"error", "loading"}
+  모델 꼴은 행동 길이로 안다 (to_lerobot.FORMATS: 8 = v10, 6 = pick). /health 의 loaded[].format · state 가 그 모델이 받는 것
+  info      JSON {"task": "pick up the can", "state": [그 꼴의 state 순서 — v10 13 개 · pick 9 개 (j1-4 · grip · cur_grip · target xyz base_link)],
+                  "realsense": {"encoding": "jpeg"|"rgb8", "width", "height"}, "pi": {...}, "depth": {"encoding": "16UC1"|"jpeg", ...}}
+  realsense 손목 RealSense color (640x360)
+  pi        차체 Pi 카메라 (400x300, jpeg) — v10 만
+  depth     손목 depth (16UC1 mm 또는 jpeg)
+  → {"actions": [[v, w, j1, j2, j3, j4, grip, done] x 묶음], "ms"} — 늘 8 칸 (pick 꼴은 v, w = 0)
 """
 import argparse
-import time
-import base64
 import io
 import json
-import os
 import sys
 import threading
+import time
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import numpy as np
+import torch
 from PIL import Image
 
-import server_log  # noqa: E402  (tools/server_log.py)
+WS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(WS / "ml" / "vla"))
+from to_lerobot import DEPTH_FAR_MM, FORMATS  # noqa: E402  학습 데이터와 같은 크기 · 깊이 칠하기 (ml/vla/to_lerobot.py)
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "ml" / "vla"))  # data.py, features.py, train.py (data.py 가 ml/vlm 을 붙인다)
-import data  # noqa: E402
-import features  # noqa: E402
-import smol  # noqa: E402
-sys.path.append(str(Path(__file__).resolve().parents[1] / "ml" / "common"))
-import devices  # noqa: E402  (ml/common/devices.py)
-import torch  # noqa: E402
-import train  # noqa: E402
-
-MODELS_ROOT = ROOT / "artifacts" / "models" / "vla"
+RUNS = WS / "artifacts" / "ml" / "vla" / "runs"
+KEEP = 2  # shortcut: GPU 에 이만큼까지 올려 둔다 (넘으면 가장 오래 안 쓴 것을 내린다) — 큰 모델이 늘면 메모리로 정한다
 
 
-def rgb_image(payload):
-    raw = base64.b64decode(payload["b64"])
-    encoding = str(payload.get("encoding", "jpeg")).lower()
-    if encoding in ("jpeg", "jpg", "png"):
-        return Image.open(io.BytesIO(raw)).convert("RGB")
-    array = np.frombuffer(raw, dtype=np.uint8).reshape(int(payload["height"]), int(payload["width"]), 3)
-    return Image.fromarray(array[:, :, ::-1] if encoding == "bgr8" else array, "RGB")
+def list_models(runs: Path) -> list[str]:
+    """<runs>/<run>/checkpoints/<step>/pretrained_model → "<run>/<step>"."""
+    return sorted(f"{p.parent.parent.name}/{p.name}" for p in runs.glob("*/checkpoints/*")
+                  if p.name.isdigit() and (p / "pretrained_model" / "model.safetensors").exists())
 
 
-def depth_grid(payload, size=(32, 24)):
-    """16UC1 mm → data.depth_grid 와 같은 격자 (가까운 값, 0~1)."""
-    raw = base64.b64decode(payload["b64"])
-    width, height = int(payload["width"]), int(payload["height"])
-    step = int(payload.get("step") or width * 2)
-    rows = np.frombuffer(raw, dtype="<u2").reshape(height, step // 2)[:, :width]
-    depth = rows.astype(np.float32) / 1000.0
-    depth[depth <= 0] = 3.0
-    if width >= 320:  # 큰 depth (640x360 등) 는 반으로 — shortcut: VLA 는 212x120 depth 로 학습했다, 640x360 으로 다시 학습할 때 맞춘다
-        depth, height, width = depth[::2, ::2], depth.shape[0] // 2 + depth.shape[0] % 2, depth.shape[1] // 2 + depth.shape[1] % 2
-    gw, gh = size
-    depth = depth[: height - height % gh, : width - width % gw].reshape(gh, height // gh, gw, width // gw).min(axis=(1, 3))
-    return np.clip(depth, 0.0, 3.0).reshape(-1) / 3.0
+# 카메라 이름 → smolvla_base 의 camera1~3 (train-smolvla.sh 와 같게)
+RENAMES = {"v10": {"observation.images.realsense": "observation.images.camera1",
+                   "observation.images.pi": "observation.images.camera2",
+                   "observation.images.depth": "observation.images.camera3"},
+           "pick": {"observation.images.realsense": "observation.images.camera1",
+                    "observation.images.depth": "observation.images.camera2"}}
 
 
-def is_head_dir(path):
-    return (Path(path) / "vla_head.onnx").exists()
+def parse_multipart(body: bytes, content_type: str) -> dict[str, bytes]:
+    boundary = content_type.split("boundary=", 1)[1].strip().strip('"').encode()
+    parts = {}
+    for chunk in body.split(b"--" + boundary):
+        if b"\r\n\r\n" not in chunk:
+            continue
+        head, data = chunk.split(b"\r\n\r\n", 1)
+        name = head.split(b'name="', 1)[1].split(b'"', 1)[0].decode() if b'name="' in head else None
+        if name:
+            parts[name] = data[:-2] if data.endswith(b"\r\n") else data
+    return parts
 
 
-def list_models():
-    if not MODELS_ROOT.exists():
-        return []
-    return sorted(p.name for p in MODELS_ROOT.iterdir() if p.is_dir() and is_head_dir(p))
+def to_rgb(data: bytes, meta: dict, shape) -> np.ndarray:
+    enc = meta.get("encoding", "jpeg")
+    if enc in ("jpeg", "jpg"):
+        image = np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))
+    elif enc == "rgb8":
+        image = np.frombuffer(data, np.uint8).reshape(int(meta["height"]), int(meta["width"]), 3)
+    elif enc == "bgr8":
+        image = np.frombuffer(data, np.uint8).reshape(int(meta["height"]), int(meta["width"]), 3)[..., ::-1]
+    elif enc == "16UC1":  # 깊이 mm → to_lerobot.load_depth 와 같은 3채널
+        d = np.frombuffer(data, "<u2").reshape(int(meta["height"]), int(meta["width"])).astype(np.float32)
+        v = np.where(d > 0, np.clip(1.0 - d / DEPTH_FAR_MM, 0.0, 1.0) * 255.0, 0.0).astype(np.uint8)
+        image = np.repeat(v[..., None], 3, axis=2)
+    else:
+        raise ValueError(f"모르는 encoding {enc}")
+    if image.shape[:2] != tuple(shape):  # 학습과 같은 크기로 (보통은 이미 같다)
+        image = np.asarray(Image.fromarray(image).resize((shape[1], shape[0]), Image.BILINEAR))
+    return image
 
 
-class HeadModel:
-    """VLA action head 하나를 들고 있다가 /model 요청에서 교체한다. VLM은 서버 시작 시 고정."""
+class Model:
+    def __init__(self, path: str, device: str):
+        from lerobot.policies.factory import make_pre_post_processors
+        from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
-    def __init__(self, path, vlm_path, device, threads):
-        self.vlm_path = str(Path(vlm_path).resolve()) if Path(vlm_path).exists() else str(vlm_path)
-        self.device = device
-        self.threads = threads
-        self.lock = threading.Lock()
-        self.load_lock = threading.Lock()
-        self.head_onnx = None
-        self.head = None
-        self.label = ""
-        self.name = ""
-        self.load(path)
+        self.path = path
+        self.policy = SmolVLAPolicy.from_pretrained(path).to(device).eval()
+        actions = self.policy.config.output_features["action"].shape[0]
+        self.format = next(name for name, f in FORMATS.items() if len(f["action"]) == actions)
+        self.spec = FORMATS[self.format]
+        self.pre, self.post = make_pre_post_processors(
+            self.policy.config, pretrained_path=path,
+            preprocessor_overrides={"device_processor": {"device": device},
+                                    "rename_observations_processor": {"rename_map": RENAMES[self.format]}})
+        self.lock = threading.Lock()  # GPU 하나 — 요청을 한 줄로
 
-    def _load(self, path):
-        path = Path(path).resolve()
-        if (path.is_dir() and is_head_dir(path)) or (path.is_file() and path.suffix == ".onnx"):
-            import onnxruntime as ort
-            model_file = path / "vla_head.onnx" if path.is_dir() else path
-            providers = devices.ort_providers(self.device)  # cuda → gpu(mps·rocm·directml) → cpu
-            try:
-                session = ort.InferenceSession(str(model_file), providers=providers)
-            except Exception:
-                session = ort.InferenceSession(str(model_file), providers=["CPUExecutionProvider"])
-            return session, None, f"onnx:{model_file} ({session.get_providers()[0]})"
-        saved = torch.load(path, map_location="cpu", weights_only=False)
-        head = train.Head(vlm_dim=saved["vlm_dim"], depth_dim=saved["depth_dim"],
-                          n_act=len(saved.get("config", {}).get("action_names", data.ACTION_NAMES)))
-        head.load_state_dict(saved["state_dict"])
-        head.eval()
-        return None, head, f"head:{path} ({self.device})"
-
-    def load(self, path):
-        head_onnx, head, label = self._load(path)
-        with self.lock:
-            self.head_onnx = head_onnx
-            self.head = head
-            self.label = label
-            self.name = str(Path(path).name if Path(path).is_dir() else Path(path).parent.name)
-        print(f"[vla server] model → {self.label}", flush=True)
-
-    def select(self, name):
-        if not name or Path(name).name != name:
-            raise ValueError("모델 이름이 잘못됐다")
-        path = MODELS_ROOT / name
-        if not path.is_dir() or not is_head_dir(path):
-            raise ValueError(f"VLA ONNX 폴더가 아니다: {path}")
-        meta_path = path / "vla_head.json"
-        if meta_path.exists():
-            meta = json.loads(meta_path.read_text())
-            wanted = str(meta.get("vlm_model", ""))
-            if wanted:
-                have = self.vlm_path
-                same = False
-                try:
-                    same = Path(wanted).resolve() == Path(have).resolve()
-                except Exception:
-                    same = wanted == have
-                if not same:
-                    raise ValueError(f"이 head는 다른 VLM으로 학습됐다: {wanted} (현재 {have})")
-        with self.load_lock:
-            head_onnx, head, label = self._load(path)
-            with self.lock:
-                self.head_onnx = head_onnx
-                self.head = head
-                self.label = label
-                self.name = name
-        print(f"[vla server] selected → {self.label}", flush=True)
-        return label
-
-    def act(self, vlm, state, depth):
-        with self.lock:
-            if self.head_onnx is not None:
-                raw = self.head_onnx.run(None, {"vlm": vlm[None].astype(np.float32),
-                                                "state": state[None].astype(np.float32),
-                                                "depth": depth[None].astype(np.float32)})[0][0]
-                out = []
-                for step in raw:
-                    physical = [float(x) for x in step]
-                    physical[7] = 1.0 if physical[7] > 0.5 else 0.0
-                    if len(physical) > 8:
-                        physical[8] = max(0.05, min(1.2, physical[8]))
-                    out.append([round(x, 5) for x in physical])
-                return out
-            with torch.no_grad():
-                raw = self.head(torch.from_numpy(vlm)[None], torch.from_numpy(state)[None],
-                                torch.from_numpy(depth)[None])[0]
-            out = []
-            for step in raw.numpy():
-                physical = data.physical_action(step)
-                physical[7] = 1.0 if step[7] > 0 else 0.0
-                if len(physical) > 8:
-                    physical[8] = max(0.05, min(1.2, float(physical[8])))
-                out.append([round(float(x), 5) for x in physical])
-            return out
-
-
-def page():
-    return """<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VLA 모델 선택</title>
-<style>
-body{margin:0;padding:24px;background:#141a22;color:#e7edf5;font:14px/1.5 system-ui,sans-serif}
-main{max-width:720px;margin:auto}h1{font-size:20px;margin:0 0 6px}.muted{color:#8fa2b8}
-select,button{font:inherit;padding:8px 10px;border-radius:6px;border:1px solid #33445c;background:#1d2735;color:#e7edf5}
-button{cursor:pointer;background:#2563eb;border-color:#2563eb;margin-left:8px}
-pre{background:#1d2735;border:1px solid #33445c;border-radius:8px;padding:12px;overflow:auto}
-.row{margin:16px 0}
-</style></head><body><main>
-<h1>VLA 모델 선택</h1>
-<div class="muted">artifacts/models/vla 아래 ONNX head 폴더를 고른다. VLM은 서버 시작 시 고정이다.</div>
-<div class="row">
-  <select id="model"></select>
-  <button id="apply">적용</button>
-</div>
-<pre id="status">불러오는 중...</pre>
-<script>
-const sel = document.getElementById('model');
-const status = document.getElementById('status');
-async function refresh() {
-  const r = await fetch('/models');
-  const j = await r.json();
-  sel.replaceChildren(...(j.models || []).map(name => {
-    const o = document.createElement('option');
-    o.value = name; o.textContent = name;
-    if (name === j.name) o.selected = true;
-    return o;
-  }));
-  status.textContent = `현재: ${j.name || '-'}\\n모델: ${(j.models || []).join('\\n') || '(없음)'}`;
-}
-document.getElementById('apply').addEventListener('click', async () => {
-  if (!sel.value) return;
-  status.textContent = `적용 중: ${sel.value}`;
-  const r = await fetch('/model', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                  body: JSON.stringify({name: sel.value})});
-  const j = await r.json();
-  status.textContent = j.ok ? `적용됨: ${j.model}` : `실패: ${j.error}`;
-  refresh();
-});
-refresh().catch(e => { status.textContent = `오류: ${e}`; });
-</script>
-</main></body></html>"""
+    def act(self, task: str, state, images: dict[str, np.ndarray]) -> np.ndarray:
+        obs = {f"observation.images.{name}": torch.from_numpy(np.ascontiguousarray(img)).permute(2, 0, 1).float() / 255.0
+               for name, img in images.items()}
+        obs["observation.state"] = torch.tensor(state, dtype=torch.float32)
+        obs["task"] = task
+        with self.lock, torch.no_grad():
+            self.policy.reset()  # 묶음마다 새로 (엔진이 매번 최신 관측으로 다시 묻는다)
+            batch = self.pre(obs)
+            chunk = self.policy.predict_action_chunk(batch)  # [1, chunk, 8] (정규화된 값)
+            chunk = self.post(chunk)
+        out = chunk.squeeze(0).float().cpu().numpy()
+        if self.format == "pick":  # 엔진은 늘 8 칸 [v, w, j1-4, grip, done] 을 읽는다 — 몸은 서 있다
+            out = np.concatenate([np.zeros((len(out), 2), out.dtype), out], axis=1)
+        return out
 
 
 class Handler(BaseHTTPRequestHandler):
-    state = None
-    vlm = None
-    processor = None
-    net = None
+    protocol_version = "HTTP/1.1"  # keep-alive (엔진 http 클라이언트가 연결을 이어 쓴다)
+    runs: Path = RUNS
+    device = "cuda"
+    models: "OrderedDict[str, Model]" = OrderedDict()  # 이름 → 올린 모델 (오래 안 쓴 것부터)
+    last = ""
+    loading: str | None = None
+    load_error = ""
+    lock = threading.Lock()
+    dump = ""
+    dumped = 0
+
+    @classmethod
+    def start_load(cls, name: str) -> bool:
+        """뒤에서 불러오기 시작 (이미 올라왔거나 다른 것을 불러오는 중이면 False)."""
+        with cls.lock:
+            if name in cls.models or cls.loading:
+                return False
+            cls.loading = name
+        threading.Thread(target=cls.load, args=(name,), daemon=True).start()
+        return True
+
+    @classmethod
+    def load(cls, name: str):
+        try:
+            run, step = name.split("/")
+            model = Model(str(cls.runs / run / "checkpoints" / step / "pretrained_model"), cls.device)
+            with cls.lock:
+                cls.models[name] = model
+                while len(cls.models) > KEEP:
+                    cls.models.popitem(last=False)
+                cls.last, cls.load_error = name, ""
+            torch.cuda.empty_cache()
+            print(f"[vla_server] 올림 {name}", flush=True)
+        except Exception as e:  # noqa: BLE001 — 실패해도 서버는 계속
+            cls.load_error = f"{name}: {type(e).__name__}: {e}"
+            print(f"[vla_server] 못 올림 {cls.load_error}", flush=True)
+        finally:
+            cls.loading = None
 
     def reply(self, status, body):
-        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        data = json.dumps(body, ensure_ascii=False).encode()
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
-        self.wfile.write(payload)
+        self.wfile.write(data)
 
-    def reply_html(self, text):
-        payload = text.encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def do_OPTIONS(self):
-        self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.end_headers()
+    def model_name(self, prefix: str) -> str:
+        return self.path.split("?")[0][len(prefix):].strip("/")
 
     def do_GET(self):
-        if self.path == "/health":
-            self.reply(200, {"ok": True, "model": self.state.label, "name": self.state.name,
-                             "models": list_models(), "vlm": self.state.vlm_path})
-        elif self.path == "/models":
-            self.reply(200, {"ok": True, "models": list_models(), "name": self.state.name})
-        elif self.path in ("/", "/index.html"):
-            self.reply_html(page())
-        else:
-            self.reply(404, {"ok": False, "error": "not found"})
+        if self.path.startswith("/health"):
+            with Handler.lock:
+                loaded = [{"name": n, "format": m.format, "state": m.spec["state"]} for n, m in Handler.models.items()]
+            return self.reply(200, {"ok": True, "models": list_models(self.runs), "loaded": loaded, "name": Handler.last,
+                                    "loading": Handler.loading, "error": Handler.load_error})
+        self.reply(404, {"error": "not found"})
 
     def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path.startswith("/load/"):
+            name = self.model_name("/load/")
+            if name not in list_models(self.runs):
+                return self.reply(400, {"ok": False, "error": f"없는 모델: {name}"})
+            started = Handler.start_load(name)
+            return self.reply(200, {"ok": True, "name": name, "loading": Handler.loading, "loaded": name in Handler.models, "started": started})
+        if not self.path.startswith("/act"):
+            return self.reply(404, {"error": "not found"})
+        name = self.model_name("/act")
+        if not name:
+            return self.reply(400, {"error": "모델을 경로로: POST /act/<run>/<step> (GET /health 의 models)"})
+        with Handler.lock:
+            model = Handler.models.get(name)
+            if model:
+                Handler.models.move_to_end(name)
+        if model is None:
+            if name not in list_models(self.runs):
+                return self.reply(400, {"error": f"없는 모델: {name}"})
+            Handler.start_load(name)
+            return self.reply(503, {"error": f"{name} 불러오는 중 — 잠시 뒤 다시", "loading": Handler.loading})
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            request = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
-            if self.path == "/act":
-                started = time.time()
-                server_log.log("vla_server", "REQUEST", path=self.path, instruction=request.get("instruction", ""),
-                               state=request.get("state"), rgb=request.get("rgb"), depth=request.get("depth"),
-                               model=self.state.name)
-                vlm = features.vlm_feature(self.processor, self.net, rgb_image(request["rgb"]), request["instruction"])
-                depth = depth_grid(request["depth"]).astype(np.float32)
-                state = data.state_vector(request["state"])
-                actions = self.state.act(vlm, state, depth)
-                # 행동 청크 8스텝 = [v, w, j1~j4, gripper, buzzer, arm_speed] (모델 원출력, 어댑터 한계로 자르기 전)
-                server_log.log("vla_server", "RESPONSE", path=self.path, actions=actions, ms=round((time.time() - started) * 1000))
-                self.reply(200, {"ok": True, "actions": actions})
-            elif self.path == "/model":
-                name = str(request.get("name", "")).strip()
-                server_log.log("vla_server", "REQUEST", path=self.path, name=name)
-                label = self.state.select(name)
-                server_log.log("vla_server", "RESPONSE", path=self.path, model=label, name=self.state.name)
-                self.reply(200, {"ok": True, "model": label, "name": self.state.name})
-            else:
-                self.reply(404, {"ok": False, "error": "not found"})
-        except Exception as error:  # noqa: BLE001 - 노드에 그대로 알린다
-            server_log.log("vla_server", "ERROR", path=self.path, error=str(error))
-            self.reply(400, {"ok": False, "error": str(error)})
+            parts = parse_multipart(body, self.headers.get("Content-Type", ""))
+            info = json.loads(parts["info"])
+            state = [float(x) for x in info["state"]]
+            spec = model.spec
+            if len(state) != len(spec["state"]):
+                raise ValueError(f"{model.format} 모델의 state 는 {len(spec['state'])} 개 ({', '.join(spec['state'])}) — {len(state)} 개 왔다")
+            images = {cam: to_rgb(parts[cam], info.get(cam, {}), shape) for cam, shape in spec["cameras"].items()}
+            t0 = time.perf_counter()
+            actions = model.act(info.get("task", "pick up the can"), state, images)
+            if self.dump:  # 디버그: 받은 입력과 낸 행동을 그대로 남긴다 (학습 프레임과 비교)
+                Handler.dumped += 1
+                np.savez_compressed(Path(self.dump) / f"{Handler.dumped:05d}.npz", task=info.get("task", ""), state=np.asarray(state),
+                                    actions=actions, **images)
+            self.reply(200, {"actions": actions.astype(np.float64).round(5).tolist(), "ms": round((time.perf_counter() - t0) * 1000, 1)})
+        except Exception as e:  # 엔진은 오류면 스크립트 집기로 되돌아간다
+            self.reply(400, {"error": f"{type(e).__name__}: {e}"})
 
     def log_message(self, fmt, *args):
-        pass  # 접속 줄은 REQUEST/RESPONSE 가 대신한다
+        pass
 
 
 def main():
-    global MODELS_ROOT
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--head", help="ml/vla/train.py 의 head.pt")
-    parser.add_argument("--onnx", help="vla_head.onnx (또는 그 폴더)")
-    parser.add_argument("--vlm", required=True, help="특징을 만든 VLM (features.py --vlm 과 같은 것)")
-    parser.add_argument("--models-root", default=str(ROOT / "artifacts" / "models" / "vla"),
-                        help="선택 가능한 VLA head 폴더 루트")
-    parser.add_argument("--host", default="0.0.0.0")
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--threads", type=int, default=0)
-    parser.add_argument("--device", default="auto", choices=devices.CHOICES,
-                        help="VLM 특징 추출 장치 (auto: cuda → gpu(mps 등) → cpu 순서로 있는 것을 쓴다)")
-    args = parser.parse_args()
-    if not args.head and not args.onnx:
-        parser.error("--head 또는 --onnx 하나")
-    if args.threads > 0:
-        torch.set_num_threads(args.threads)
-    device = smol.resolve_device("auto" if args.device == "gpu" else args.device)  # torch: cuda → mps → cpu (없는 장치는 cpu 로 내려간다)
-    MODELS_ROOT = Path(args.models_root).resolve()
-    initial = args.onnx or args.head
-    if Path(initial).is_dir():
-        initial = Path(initial) / "vla_head.onnx"
-    state = HeadModel(initial, args.vlm, device, args.threads)
-    processor, net = smol.load(args.vlm, device=device)
-    net.eval()
-    Handler.state = state
-    Handler.processor = processor
-    Handler.net = net
-    print(f"[vla server] {state.label} → http://{args.host}:{args.port}/act  "
-          f"(models: http://{args.host}:{args.port}/)", flush=True)
+    p = argparse.ArgumentParser()
+    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--port", type=int, default=8766)
+    p.add_argument("--device", default="cuda")
+    p.add_argument("--preload", default="", help='켤 때 미리 올릴 모델 "<run>/<step>" (없으면 첫 요청 · 엔진 /load 때)')
+    p.add_argument("--dump", default="", help="디버그: 요청마다 입력 이미지 · state · 행동을 <dump>/NNNNN.npz 로")
+    p.add_argument("--runs", default=str(RUNS), help="고를 수 있는 체크포인트: <runs>/<run>/checkpoints/<step>/pretrained_model")
+    args = p.parse_args()
+    Handler.runs, Handler.device, Handler.dump = Path(args.runs), args.device, args.dump
+    if args.dump:
+        Path(args.dump).mkdir(parents=True, exist_ok=True)
+    if args.preload:
+        Handler.loading = args.preload
+        Handler.load(args.preload)
+    print(f"[vla_server] http://{args.host}:{args.port}/act/<run>/<step> — 모델 {len(list_models(Handler.runs))} 개 ({Handler.runs})", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 
 
