@@ -147,7 +147,7 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 | AI 서버 전부 (PC) | `./run-ai-servers.sh` | `./stop-ai-servers.sh` |
 | LLM 게이트웨이 :8767 (→ Ollama, 기본 gemma3:4b) | `./run-llm-server.sh` | `./stop-llm-server.sh` |
 | VLM :8766 `/query` | `./run-vlm-server.sh` | `./stop-vlm-server.sh` |
-| VLA :8765 `/act` (행동 헤드가 있으면) | `./run-vla-server.sh` | `./stop-vla-server.sh` |
+| VLA :8766 `/act/<run>/<step>` (SmolVLA) | `./run-vla-server.sh` | `./stop-vla-server.sh` |
 | 시뮬레이터 (Qt) · 시뮬레이터 + 웹 viz | `./run-simulator.sh` · `./run-simulator-vizweb.sh` | `./stop-simulator.sh` |
 | 시뮬레이터 + 웹 viz + AI 서버 한 번에 | `./run-simulator-vizweb-ai.sh` | `./stop-simulator-vizweb-ai.sh` |
 | 웹 viz (실기에 붙기) | `./run-viz-web.sh` | `./stop-viz-web.sh` |

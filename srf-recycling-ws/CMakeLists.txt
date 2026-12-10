@@ -23,8 +23,11 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/mission/mission_manager.cpp
   engine/nodes/mission/skills/skills.cpp
   engine/nodes/mission/skills/track.cpp
+  engine/nodes/mission/skills/approach.cpp
   engine/nodes/mission/skills/clear.cpp
   engine/nodes/mission/skills/pose.cpp
+  engine/nodes/mission/skills/goto.cpp
+  engine/nodes/mission/skills/look_around.cpp
   engine/nodes/mission/mission_policy.cpp
   engine/nodes/vla/vla_pilot.cpp
   engine/nodes/detect/object_detector.cpp
@@ -131,7 +134,7 @@ target_compile_definitions(srf_recycling_ws_real PRIVATE
     SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf"
   SRF_RECYCLING_WS_MAPS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/maps"
   SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/policy/mission"
-  SRF_RECYCLING_WS_CALIBRATION_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/calibration"
+  SRF_RECYCLING_WS_CALIBRATION_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs"
   SRF_RECYCLING_WS_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs"
   SRF_RECYCLING_WS_MODELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/models"
 )
@@ -257,8 +260,11 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/mission/mission_manager.cpp
     engine/nodes/mission/skills/skills.cpp
     engine/nodes/mission/skills/track.cpp
+    engine/nodes/mission/skills/approach.cpp
     engine/nodes/mission/skills/clear.cpp
     engine/nodes/mission/skills/pose.cpp
+    engine/nodes/mission/skills/goto.cpp
+    engine/nodes/mission/skills/look_around.cpp
     engine/nodes/mission/mission_policy.cpp
     engine/nodes/vla/vla_pilot.cpp
     engine/nodes/detect/object_detector.cpp
@@ -302,7 +308,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf"
     SRF_RECYCLING_WS_MAPS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/maps"
     SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/policy/mission"
-    SRF_RECYCLING_WS_CALIBRATION_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/calibration"
+    SRF_RECYCLING_WS_CALIBRATION_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs"
   SRF_RECYCLING_WS_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs"
     SRF_RECYCLING_WS_MODELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/models")
   target_compile_options(srf_recycling_ws_simulator PRIVATE -Wall -Wextra -Wpedantic)
@@ -333,8 +339,11 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     engine/nodes/mission/mission_manager.cpp
     engine/nodes/mission/skills/skills.cpp
     engine/nodes/mission/skills/track.cpp
+    engine/nodes/mission/skills/approach.cpp
     engine/nodes/mission/skills/clear.cpp
     engine/nodes/mission/skills/pose.cpp
+    engine/nodes/mission/skills/goto.cpp
+    engine/nodes/mission/skills/look_around.cpp
     engine/nodes/mission/mission_policy.cpp
     engine/nodes/vla/vla_pilot.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests/test_main.cpp
@@ -347,7 +356,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
   target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core ZLIB::ZLIB)
   target_compile_definitions(srf_recycling_ws_tests PRIVATE SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/policy/mission"
     SRF_RECYCLING_WS_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs"
-    SRF_RECYCLING_WS_GRIPPER_MASK="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/calibration/object_detect/real_realsense_gripper_ignore_mask.json")
+    SRF_RECYCLING_WS_GRIPPER_MASK="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/detector/real_realsense_gripper_ignore_mask.json")
   target_compile_options(srf_recycling_ws_tests PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME srf_recycling_ws_tests COMMAND srf_recycling_ws_tests)
 endif()

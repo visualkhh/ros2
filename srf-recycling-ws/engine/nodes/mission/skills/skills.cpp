@@ -14,14 +14,18 @@
 namespace srf_recycling_ws {
 
 const std::vector<Skill>& skill_table() {
-  // "감지" 는 지금은 검출 켜기 (object_detector/set_watch) 만 — 나중에 인식-트랙 관리를 여기로 감싼다
+  // "감지" 는 검출을 켜고 트랙 (object_detector/tracks) 을 결과로 · "기억" 은 이름 붙인 위치 마커 (object_detector/remember · forget) — 자원 없음
   static const std::vector<Skill> table{
       {"recycle", "분리수거", {"팔", "바퀴", "그리퍼", "카메라"}, false},
       {"track", "트래킹", {"팔", "그리퍼", "카메라"}, true},
+      {"approach", "다가가기", {"팔", "바퀴", "카메라"}, false},
       {"clear", "치우기", {"팔", "바퀴", "그리퍼", "카메라"}, false},
       {"pose", "자세", {"팔", "그리퍼"}, false},
       {"home", "처음 위치로", {"팔", "바퀴", "그리퍼"}, false},
+      {"goto", "이동", {"팔", "바퀴", "그리퍼"}, false},  // drive() 가 길 막은 것을 팔로 치운다 — 그래서 팔 · 그리퍼도
+      {"look_around", "둘러보기", {"팔", "바퀴", "그리퍼", "카메라"}, false},
       {"detect", "감지", {"카메라"}, true},
+      {"remember", "기억", {}, false},
   };
   return table;
 }

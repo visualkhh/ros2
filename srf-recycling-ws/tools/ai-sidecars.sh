@@ -23,7 +23,7 @@ case "$command" in
     wants vla && "$here/run-vla.sh"
     ;;
   status)
-    for pair in llm:8767 detect:8768 vlm:8766 vla:8765; do
+    for pair in llm:8767 detect:8768 vlm:8766 vla:8766; do
       name="${pair%%:*}"; port="${pair##*:}"
       wants "$name" || continue
       if curl -fsS --max-time 2 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then

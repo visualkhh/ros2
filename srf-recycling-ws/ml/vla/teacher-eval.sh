@@ -3,7 +3,7 @@
 #   ./ml/vla/teacher-eval.sh                      # 2400 회
 #   N=600 OUT=/tmp/te ./ml/vla/teacher-eval.sh    # teacher=ml/vla/teacher.json (VLA_TEACHER 로 바꾼다)
 #   WALL_RATIO=1 N=960 OUT=/tmp/tw ./ml/vla/teacher-eval.sh   # 벽 옆 회차만 (teacher 의 pick_wall_ratio 를 바꿔 $OUT/teacher.json 으로)
-#   VLA_POLICY=http://127.0.0.1:8767/act N=480 JOBS=8 OUT=/tmp/pe ./ml/vla/teacher-eval.sh   # 조교 대신 pick 모델 (serve_smolvla) — 같은 자리 뽑기 · 같은 표
+#   VLA_POLICY=http://127.0.0.1:8767/act/smolvla-pick-v1/015000 N=480 JOBS=8 OUT=/tmp/pe ./ml/vla/teacher-eval.sh   # 조교 대신 pick 모델 (tools/vla_server.py, 먼저 POST /load/<run>/<step>) — 같은 자리 뽑기 · 같은 표
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source ./paths.sh

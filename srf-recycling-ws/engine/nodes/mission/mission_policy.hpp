@@ -49,6 +49,9 @@ struct MissionPolicy {
     double speed = 0.5;                  // 팔 속도 (MoveIt 비율)
     bool servo = true;                   // MoveIt 으로 서고 가기 대신 arm_servo 로 쉬지 않고 따라간다
     double window_s = 0.6;               // servo: 최근 이만큼 본 3D 가운데값으로 겨눈다
+    double servo_gain = 0.3;             // 화면 서보: 틱 (50 ms) 마다 남은 오차의 이만큼 (사용자 2026-12-10 "너무 터프" — 0.7 → 0.3)
+    double max_joint_speed = 0.3;        // 화면 서보: 관절 최고 속도 (rad/s, 1 → 0.3)
+    double smooth = 0.25;                // 화면 서보: 새로 본 물체 자리를 이만큼만 섞는다 (깊이가 튀어도 팔이 덜 흔들린다, 0.6 → 0.25)
   } track;
   struct Head {
     double pan_limit_rad = 1.4;
@@ -150,7 +153,7 @@ struct MissionPolicy {
     double wrist_standing_deg = 88.0, wrist_lying_deg = 60.0;
     double finger_stuck_m = 0.010;
     std::vector<double> side_steps_m{0.0, 0.015, -0.015, 0.03, -0.03};
-    double floor_check_s = 3.0, floor_match_m = 0.06;
+    double floor_check_s = 3.0, floor_match_m = 0.12;  // 집은 자리 둘레 이 안의 트랙 (트랙 자리는 본 자리 평균)
     struct Align {
       bool enabled = true;               // 그리퍼 사이 시야로 맞춘다
       int max_iters = 6;
@@ -195,6 +198,9 @@ void visit_policy(P& p, F&& f) {
   f("search.body_half_turn", p.search.body_half_turn);
   f("search.body_turn_speed", p.search.body_turn_speed);
   f("track.acquire_px", p.track.acquire_px);
+  f("track.servo_gain", p.track.servo_gain);
+  f("track.max_joint_speed", p.track.max_joint_speed);
+  f("track.smooth", p.track.smooth);
   f("track.match_m", p.track.match_m);
   f("track.near_px", p.track.near_px);
   f("track.hold_s", p.track.hold_s);

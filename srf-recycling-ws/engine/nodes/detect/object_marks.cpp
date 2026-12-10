@@ -119,7 +119,9 @@ MarkChanges merge_marks(std::vector<Mark>& marks, int& next_id, const std::vecto
     auto& m = marks[best];
     out.ids.push_back(m.id);
     m.hits += !hit[best];  // 한 장에 같은 물체 두 번 (상자 둘) 이어도 한 장으로
-    m.at = {0.5 * (m.at.x + s.at.x), 0.5 * (m.at.y + s.at.y), s.at.z};
+    // 본 횟수 가중 평균 (10 번까지 — 밀려 움직인 물체도 따라온다). 0.5 로 섞으면 화면 가장자리에 잘린 한 장에 박스 자리가 끌려갔다 (2026-12-10 시뮬)
+    const double w = std::min(m.seen, 10);
+    m.at = {(w * m.at.x + s.at.x) / (w + 1.0), (w * m.at.y + s.at.y) / (w + 1.0), s.at.z};
     m.label = s.label;
     m.yaw = s.yaw;
     if (s.scale.x > 0.0) m.scale = s.scale;
@@ -194,7 +196,8 @@ MarkChanges merge_marks(std::vector<Mark>& marks, int& next_id, const std::vecto
     if (!got && stamp - m.unseen_from >= rules.forget_s) forget[k] = true;
     if (stamp - m.window_from >= rules.window_s) m.window_from = stamp, m.window_frames = m.window_hits = 0;  // 다음 창
     const std::string state = !m.confirmed ? "tentative" : hit[k] ? "confirmed" : "coasting";
-    if (state != m.state) m.state = state, touched[k] = true;
+    m.state = state;
+    touched[k] = true;  // 보여야 할 자리면 매 장 다시 낸다 — 유지 중 확신도 · 놓친 수도 지도에 (후보는 object_detector 가 지도에 안 올린다)
   }
   for (std::size_t k = marks.size(); k-- > 0;) {
     if (!forget[k]) continue;

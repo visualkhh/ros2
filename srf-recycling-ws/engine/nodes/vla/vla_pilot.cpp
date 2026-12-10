@@ -136,12 +136,10 @@ VlaPilot::VlaPilot(srf::Context& context, std::string offset_path, detector::Cam
     }
   });
   server_ = std::make_unique<Server>(context, "vla_pick", [this](Handle& handle) { return run(handle); });
-  // 모델 바꾸기: {"url": 그 정책의 서버, "name": "<run>/<step>"} → 서버에 POST /model (서버가 뒤에서 불러온다)
+  // 모델 바꾸기: {"url": 그 정책의 서버, "name": "<run>/<step>"} → model.json 에 적고 서버에 POST /load/<name> (서버가 뒤에서 미리 올린다)
   create_service<srf::msgs::String, srf::msgs::String>("vla_pilot/model", [this](const srf::msgs::String& r) {
     const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
-    srf::Json body = srf::Json::object();
-    body["name"] = req["name"].as_string();
-    const auto response = srf::http::post_json(server_base(req["url"].as_string()) + "/model", body.dump(), 10.0);
+    const auto response = srf::http::post_json(server_base(req["url"].as_string()) + "/load/" + req["name"].as_string(), "{}", 10.0);
     if (response.ok && srf::Json::parse(response.body).value_or(srf::Json::object())["ok"].as_bool()) {
       std::string error;  // 다시 켜도 이 모델 (model.json)
       if (!set_configured_model("vla", req["name"].as_string(), error)) logger().warn("VlaPilot: model.json: %s", error.c_str());
@@ -173,12 +171,12 @@ VlaPilot::VlaPilot(srf::Context& context, std::string offset_path, detector::Cam
       for (const auto& url : urls) {
         auto h = server_health(url);
         const std::string base = h["url"].as_string();
-        // model.json 의 모델이 아니면 서버에 한 번 바꾸라고 보낸다 (서버마다 한 번 — 사람이 서버에서 바꿨으면 그대로 둔다)
-        if (h["ok"].as_bool() && !want.empty() && h["name"].as_string() != want && applied_.insert(base).second) {
-          srf::Json body = srf::Json::object();
-          body["name"] = want;
-          const auto r = srf::http::post_json(base + "/model", body.dump(), 10.0);
-          logger().info("VlaPilot: %s 모델 → %s (model.json): %s", base.c_str(), want.c_str(), r.ok ? "보냄" : r.error.c_str());
+        // model.json 의 모델이 서버에 안 올라와 있으면 미리 올리라고 한 번 보낸다 (서버 · 모델마다 한 번 — 첫 집기 요청이 불러오기를 기다리지 않게)
+        bool loaded = false;
+        for (const auto& m : h["loaded"].as_array()) loaded = loaded || m["name"].as_string() == want;
+        if (h["ok"].as_bool() && !want.empty() && !loaded && applied_.insert(base + "|" + want).second) {
+          const auto r = srf::http::post_json(base + "/load/" + want, "{}", 10.0);
+          logger().info("VlaPilot: %s 에 %s 를 올린다 (model.json): %s", base.c_str(), want.c_str(), r.ok ? "보냄" : r.error.c_str());
         }
         servers[base] = std::move(h);
       }
@@ -233,7 +231,9 @@ bool VlaPilot::ask(const std::string& url, const std::string& task, const std::o
     }
     if (!(aligned = vla_aligned_depth(frame))) return error = "depth 가 16UC1 이 아니다: " + depth->encoding, false;
   }
-  Pending p{url, target ? vla_request(task, state, *color, nullptr, *aligned) : vla_request(task, state, *color, pi.get(), *depth), now()};
+  // 모델은 주소 경로로 (tools/vla_server.py — detect_server 와 같은 꼴): <서버>/act/<run>/<step>, 모델은 model.json 의 vla
+  const std::string model = configured_model("vla");
+  Pending p{model.empty() ? url : server_base(url) + "/act/" + model, target ? vla_request(task, state, *color, nullptr, *aligned) : vla_request(task, state, *color, pi.get(), *depth), now()};
   {
     std::lock_guard<std::mutex> lock(mutex_);
     pending_ = std::move(p);
@@ -300,8 +300,16 @@ srf::msgs::String VlaPilot::run(Handle& handle) {
   const double hz = std::clamp(goal["hz"].as_double(10.0), 1.0, 50.0);
   const double period = 1.0 / hz;
   // 모델 꼴: 서버 /health 의 format (pick = 집기만 — 바퀴를 안 쓴다). 못 읽으면 옛 v10 꼴
-  const auto health = server_health(url);
-  const bool pick = health["format"].as_string() == "pick";
+  const std::string model = configured_model("vla");
+  std::string format = vla_model_format(server_health(url), model);
+  if (format.empty() && !model.empty()) {  // 아직 안 올라왔다 → 올리라 하고 (최대 60 s) 기다린다 — 꼴을 알아야 무엇을 보낼지 안다
+    (void)srf::http::post_json(server_base(url) + "/load/" + model, "{}", 10.0);
+    for (int i = 0; i < 60 && format.empty() && !handle.is_cancel_requested(); ++i) {
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+      format = vla_model_format(server_health(url), model);
+    }
+  }
+  const bool pick = format == "pick";
   std::optional<std::array<double, 3>> target;
   if (const auto& xyz = goal["target_xyz"]; pick && xyz.is_array() && xyz.as_array().size() == 3)
     target = std::array<double, 3>{xyz.as_array()[0].as_double(), xyz.as_array()[1].as_double(), xyz.as_array()[2].as_double()};

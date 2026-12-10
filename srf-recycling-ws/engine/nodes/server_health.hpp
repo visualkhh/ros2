@@ -16,7 +16,7 @@ inline std::string server_base(const std::string& url) {
   return url.substr(0, url.find('/', scheme == std::string::npos ? 0 : scheme + 3));
 }
 
-// {"url": 서버 주소, "ok", "at": 잰 시각 (epoch ms), "ms": 왕복, "name"·"model"·"models"·"format"·"state" (서버가 준 것 — VLA 모델 꼴) 또는 "error"}
+// {"url": 서버 주소, "ok", "at": 잰 시각 (epoch ms), "ms": 왕복, "name"·"model"·"models"·"loaded"·"loading"·"format"·"state"·"error" (서버가 준 것) 또는 "error" (닿지 않음)}
 inline srf::Json server_health(const std::string& url, double timeout_s = 2.0) {
   srf::Json out = srf::Json::object();
   const std::string base = server_base(url);
@@ -28,7 +28,7 @@ inline srf::Json server_health(const std::string& url, double timeout_s = 2.0) {
   const auto body = response.ok ? srf::Json::parse(response.body) : std::nullopt;
   out["ok"] = body.has_value() && (*body)["ok"].as_bool();
   if (body) {
-    for (const char* key : {"name", "model", "models", "format", "state"})
+    for (const char* key : {"name", "model", "models", "loaded", "loading", "error", "format", "state"})  // format · state: 옛 serve_smolvla (모델 하나)
       if (body->contains(key)) out[key] = (*body)[key];
   } else {
     out["error"] = response.error.empty() ? "http " + std::to_string(response.status) : response.error;

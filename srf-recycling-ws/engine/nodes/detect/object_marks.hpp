@@ -52,6 +52,7 @@ struct Sighting {
   double yaw = 0.0;
   srf::msgs::Vector3 scale;  // 0 이면 모른다 (Pi: 깊이가 없다) — 있던 크기를 둔다
   int object = -1;           // seen JSON objects 안 번호 (object_detector 가 트랙 id 를 붙인다)
+  bool solid = false;        // 박스: depth 덩어리가 박스만 하다 (물품을 박스로 부른 것이 아니다)
 };
 
 // 트랙 규칙 (object_detector Options.track)

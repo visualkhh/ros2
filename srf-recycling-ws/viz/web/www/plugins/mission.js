@@ -54,14 +54,14 @@ export function init(host) {
   //   시작은 recycle/start {skill, …} · 스킬 하나 중지는 skills/stop · [모두 중지] 는 recycle/stop
   const panel = host.addPanel('미션');
   const steps = element('div');
-  steps.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:6px';
+  steps.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:6px;min-width:0';  // .panel .body 는 grid — min-width:0 없으면 긴 글 폭만큼 패널 밖으로 넓어진다
   const heading = (text) => { const h = element('div', 'muted', text); h.style.cssText = 'font-size:11px;letter-spacing:0.04em;margin-top:4px'; return h; };
   const stateBox = element('div');
   stateBox.style.cssText = 'display:flex;flex-direction:column;gap:4px';
   const resources = element('div', 'muted', '자원: -');
   resources.style.fontSize = '11px';
   const runBox = element('div');
-  runBox.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px';
+  runBox.style.cssText = 'display:flex;flex-direction:column;gap:6px';
   const stepStatus = element('div');
   steps.append(heading('스킬 (지금 상태)'), stateBox, resources, heading('스킬 실행'), runBox, stepStatus);
   panel.append(steps);
@@ -83,11 +83,11 @@ export function init(host) {
     const row = element('div');
     row.style.cssText = 'display:flex;flex-direction:column;gap:2px;border-left:3px solid #253042;padding-left:6px';
     const line = element('div');
-    line.style.cssText = 'display:flex;align-items:center;gap:6px';
+    line.style.cssText = 'display:flex;align-items:flex-start;gap:6px';
     const lamp = element('span');
-    lamp.style.cssText = 'display:inline-block;width:10px;height:10px;border-radius:50%;flex:none';
+    lamp.style.cssText = 'display:inline-block;width:10px;height:10px;border-radius:50%;flex:none;margin-top:5px';
     const text = element('span');
-    text.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    text.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere';  // 긴 진행 글은 줄바꿈 — [결과] [중지] 가 패널 밖으로 밀리지 않게
     const result = element('pre');
     result.style.cssText = 'display:none;margin:0;font-size:11px;white-space:pre-wrap;max-height:160px;overflow:auto';
     const more = btn(line, '결과', () => { result.style.display = result.style.display === 'none' ? 'block' : 'none'; });
@@ -99,9 +99,49 @@ export function init(host) {
     rows.set(skill.name, r);
     return r;
   };
+  // 이동 스킬 목표: "x, y[, yaw°]" 또는 지도 마커 이름 (목록에서 고른다). 비우면 미션-마커 탭 [목표 찍기] 자리
+  const gotoInput = element('input');
+  gotoInput.placeholder = 'x, y[, yaw°] 또는 마커';
+  gotoInput.title = '이동 스킬 목표 — 비우면 미션-마커 탭 [목표 찍기] 자리';
+  gotoInput.style.width = '150px';
+  gotoInput.setAttribute('list', 'mission-goto-markers');
+  const gotoList = document.createElement('datalist');
+  gotoList.id = 'mission-goto-markers';
+  gotoInput.addEventListener('focus', () => gotoList.replaceChildren(...markers.map((m) => Object.assign(document.createElement('option'), { value: m.name }))));
+  const gotoGoal = () => {
+    const text = gotoInput.value.trim();
+    if (!text && cellTarget) return { skill: 'goto', ...cellTarget };
+    const n = text.split(/[\s,]+/).map(Number);
+    if (n.length >= 2 && n.length <= 3 && n.every(Number.isFinite)) return { skill: 'goto', x: n[0], y: n[1], ...(n.length === 3 ? { yaw: n[2] * Math.PI / 180 } : {}) };
+    if (markers.some((m) => m.name === text)) return { skill: 'goto', marker: text };
+    setLevel(stepStatus, '이동: "x, y" 또는 지도 마커 이름을 넣는다 (또는 미션-마커 탭 [목표 찍기])', 'bad');
+    return null;
+  };
+  // 실행 버튼 묶음 (사용자 2026-12-10 "카테고리 좀 나눠라") — 스킬 이름 → 묶음. 표에 없는 새 스킬은 "기타"
+  const GROUPS = [['작업', ['recycle', 'clear']], ['팔', ['track', 'approach']], ['자세', ['pose']], ['이동', ['goto', 'home', 'look_around']], ['인식', ['detect', 'remember']], ['기타', []]];
+  const groupBoxes = new Map();
+  const groupOf = (skill) => {
+    const name = (GROUPS.find(([, names]) => names.includes(skill)) || GROUPS[GROUPS.length - 1])[0];
+    if (!groupBoxes.has(name)) {
+      const row = element('div');
+      row.style.cssText = 'display:flex;align-items:flex-start;gap:6px';
+      const label = element('div', 'muted', name);
+      label.style.cssText = 'flex:none;width:34px;font-size:11px;padding-top:6px';
+      const box = element('div');
+      box.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:0';
+      row.append(label, box);
+      groupBoxes.set(name, { row, box });
+      // 묶음 순서는 GROUPS 순서 (엔진이 스킬을 알려 주는 순서와 상관없이)
+      const order = GROUPS.map(([n]) => n);
+      const next = [...groupBoxes.entries()].filter(([n]) => order.indexOf(n) > order.indexOf(name)).sort(([a], [b]) => order.indexOf(a) - order.indexOf(b))[0];
+      runBox.insertBefore(row, next ? next[1].row : null);
+    }
+    return groupBoxes.get(name).box;
+  };
   const runButton = (key, label, goal) => {
     if (buttons.has(key)) return buttons.get(key);
-    const b = btn(runBox, label, () => void start(goal, label), 'primary');
+    const b = btn(groupOf(key.split(':')[0]), label, () => { const g = typeof goal === 'function' ? goal() : goal; if (g) void start(g, label); }, 'primary');
+    if (key === 'goto') b.after(gotoInput, gotoList);
     buttons.set(key, b);
     return b;
   };
@@ -119,8 +159,8 @@ export function init(host) {
       r.halt.style.display = k.state === '사용중' ? '' : 'none';
       // 실행 버튼: 자세 스킬은 자세마다 (엔진이 알려 준 poses)
       const goals = k.name === 'pose'
-        ? (s.poses || []).map((p) => [`pose:${p.name}`, `자세 · ${p.title}`, { skill: 'pose', name: p.name }])
-        : [[k.name, k.title, { skill: k.name }]];
+        ? (s.poses || []).map((p) => [`pose:${p.name}`, p.title, { skill: 'pose', name: p.name }])  // 자세 묶음 안이라 "자세 ·" 는 뺀다
+        : [[k.name, k.title, k.name === 'goto' ? gotoGoal : { skill: k.name }]];
       for (const [key, label, goal] of goals) {
         const b = runButton(key, label, goal);
         const busy = k.state === '사용중';

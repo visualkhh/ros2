@@ -1,4 +1,4 @@
-# 집기를 VLA 로 (engine/nodes/vla/vla_pilot → pa200 ml/vla/serve_smolvla.py). "분리수거해 policy=vla" 또는 SRF_MISSION_POLICY=vla
+# 집기를 VLA 로 (engine/nodes/vla/vla_pilot → pa200 tools/vla_server.py). "분리수거해 policy=vla" 또는 SRF_MISSION_POLICY=vla
 extends: default
 name: vla
 lockon:

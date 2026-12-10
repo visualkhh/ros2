@@ -274,7 +274,7 @@ int main(int argc, char** argv) {
                  "       [--dart 0.5 (잡음 넣는 회차 비율)] [--max-steps 350]\n"
                  "       [--teacher ml/vla/teacher.json (조교 파라미터)] [--view (카메라 창으로 보기)]\n"
                  "       [--pick-only (몸은 서 있고 팔로만 집기)] [--eval (영상 없이 episodes.jsonl 만 — 조교 시험)]\n"
-                 "       [--policy http://host:port/act (--pick-only: 조교 대신 serve_smolvla pick 모델이 몬다 — 같은 장면 · 자리로 성공률, episodes.jsonl 만)]\n"
+                 "       [--policy http://host:port/act/<run>/<step> (--pick-only: 조교 대신 tools/vla_server.py 의 pick 모델이 몬다 — 먼저 /load — 같은 장면 · 자리로 성공률, episodes.jsonl 만)]\n"
                  "       [--policy-steps 5 (묶음에서 이만큼 쓰고 다시 묻는다 — 엔진 execute_steps)]\n";
     return 0;
   }

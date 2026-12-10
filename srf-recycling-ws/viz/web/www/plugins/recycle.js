@@ -93,7 +93,7 @@ export function init(host) {
     }
   });
 
-  // VLA (engine/nodes/vla/vla_pilot · 서버 ml/vla/serve_smolvla.py): 고른 정책이 VLA 를 쓰나 · 서버 /health (브라우저가 직접, CORS *) · 집는 중 · 마지막 결과
+  // VLA (engine/nodes/vla/vla_pilot · 서버 tools/vla_server.py): 고른 정책이 VLA 를 쓰나 · 서버 /health (브라우저가 직접, CORS *) · 집는 중 · 마지막 결과
   const vlaRow = row(body, 'VLA');
   const vlaServerRow = row(body, 'VLA 서버');
   const vlaModel = select(row(body, 'VLA 모델'));

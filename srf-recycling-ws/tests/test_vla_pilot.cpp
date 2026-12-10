@@ -78,6 +78,16 @@ SRF_TEST(vla_pick_roundtrip) {
   CHECK_NEAR(0.019, (*eight)[0][6], 1e-9);
 }
 
+// 모델 꼴: tools/vla_server.py 는 loaded[] 에 모델마다, 옛 serve_smolvla 는 맨 위 format
+SRF_TEST(vla_model_format_from_health) {
+  using srf_recycling_ws::vla_model_format;
+  const auto h = srf::Json::parse(R"({"ok": true, "loaded": [{"name": "smolvla-v10/020000", "format": "v10"}, {"name": "smolvla-pick-v1/015000", "format": "pick"}]})");
+  CHECK_EQ(std::string("pick"), vla_model_format(*h, "smolvla-pick-v1/015000"));
+  CHECK_EQ(std::string("v10"), vla_model_format(*h, "smolvla-v10/020000"));
+  CHECK_EQ(std::string(""), vla_model_format(*h, "smolvla-pick-v1/002000"));  // 아직 안 올라옴
+  CHECK_EQ(std::string("pick"), vla_model_format(*srf::Json::parse(R"({"ok": true, "format": "pick"})"), ""));
+}
+
 // 지시문: 학습 시범 (vla_demos episodes.jsonl instruction) 과 엔진이 보내는 문장이 글자까지 같다
 SRF_TEST(vla_task_sentences) {
   using srf_recycling_ws::vla_pick_task;

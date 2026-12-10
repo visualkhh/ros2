@@ -2,7 +2,11 @@
 #include "nodes/mission/mission_manager.hpp"
 #include "test_framework.hpp"
 
+#include <chrono>
+#include <cstdio>
 #include <limits>
+
+#include "srf/tf/math.hpp"
 
 SRF_TEST(mission_parse_command) {
   using srf_recycling_ws::parse_command;
@@ -12,6 +16,7 @@ SRF_TEST(mission_parse_command) {
   CHECK_EQ(std::string("recycle"), parse_command("캔 분리수거해").value_or(""));  // 종류는 나누지 않는다
   CHECK_EQ(std::string("clear"), parse_command("치우기").value_or(""));
   CHECK_EQ(std::string("detect"), parse_command("감지").value_or(""));
+  CHECK_EQ(std::string("remember"), parse_command("여기 기억해").value_or(""));
   CHECK(!parse_command("안녕").has_value());
 }
 
@@ -150,4 +155,38 @@ SRF_TEST(mission_parse_seen) {
   CHECK_EQ(std::string("can"), seen[0].category);
   CHECK_NEAR(0.05, seen[0].base.y, 1e-9);
   CHECK_NEAR(300.0, seen[0].cy, 1e-9);
+}
+
+
+// 화면 서보: 물체를 + 시선 위 · 카메라에서 0.30 m 로 끌어오고 (가까운 것), 닿지 않는 먼 것 (0.9 m) 은 거리 대신 + 에 두기를 지킨다 · 걸음이 가볍다
+SRF_TEST(mission_visual_servo_step) {
+  using namespace srf_recycling_ws;
+  constexpr double kPi = 3.14159265358979323846;
+  srf::msgs::Transform cam;  // link5 → camera_color_optical_frame (URDF 대략: 앞 4 cm · 위 7 cm, 30° 숙임)
+  cam.translation = {0.043, 0.0175, 0.071};
+  cam.rotation = srf::tfmath::multiply(srf::tfmath::from_rpy(0.0, kPi / 6.0, 0.0), srf::tfmath::from_rpy(-kPi / 2.0, 0.0, -kPi / 2.0));
+  const std::array<double, 2> ray{0.05, 0.25};  // + 는 화면 가운데보다 조금 오른쪽 아래
+  const double floor_z = -0.01;
+  for (const auto& obj : {srf::msgs::Point{0.40, 0.10, 0.03}, srf::msgs::Point{0.30, -0.25, 0.03}, srf::msgs::Point{0.90, 0.05, 0.03}}) {
+    std::array<double, 4> q{0.0, -1.0, 0.3, 0.7};  // cruise
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int k = 0; k < 200; ++k) q = visual_servo_step(q, cam, obj, ray, 0.30, kPi / 3.0, floor_z, 0.7, 0.05);
+    const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 200.0;
+    const auto e = servo_error(q, cam, obj, ray, floor_z);
+    std::printf("  servo (%.2f, %.2f): 각 오차 %.4f, %.4f rad · 카메라 %.3f m · 팔 %.2f %.2f %.2f %.2f · 걸음 %.1f us\n", obj.x, obj.y, e[0], e[1], e[2], q[0], q[1], q[2], q[3], us);
+    CHECK(std::abs(e[0]) < 0.02 && std::abs(e[1]) < 0.02);  // + 에서 1° 안 (~15 px)
+    if (obj.x < 0.5) CHECK(std::abs(e[2] - 0.30) < 0.03);
+    CHECK(us < 500.0);  // Pi (~8 배 느림) 에서도 틱 (50 ms) 의 몇 %
+  }
+  // 움직이는 물체 (몸이 0.5 rad/s 로 도는 것과 같다): 20 Hz 로 따라가며 + 에서 6° 안
+  std::array<double, 4> q{0.0, -1.0, 0.3, 0.7};
+  double worst = 0.0;
+  for (int k = 0; k < 100; ++k) {
+    const double a = 0.025 * k;  // 0.5 rad/s · 50 ms — 2.5 rad 까지 (joint1 한계 2.82 안)
+    const srf::msgs::Point obj{-0.08 + 0.45 * std::cos(a), 0.45 * std::sin(a), 0.03};
+    q = visual_servo_step(q, cam, obj, ray, 0.30, kPi / 3.0, floor_z, 0.7, 0.05);
+    if (k > 40) worst = std::max(worst, std::abs(servo_error(q, cam, obj, ray, floor_z)[0]));
+  }
+  std::printf("  servo 0.5 rad/s 따라가기: 가로 각 오차 최대 %.3f rad\n", worst);
+  CHECK(worst < 0.10);  // ~6° (+ 250 px 는 ~17°)
 }

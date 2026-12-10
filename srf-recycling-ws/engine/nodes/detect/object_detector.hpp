@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -25,17 +26,20 @@
 //              "angle" (화면 속 긴 축, 도 — 기울기), "angle_confidence", "locked"?,
 //              "base": [x,y,z] (base_link m, RealSense 깊이로), "axis_yaw" (바닥 위 긴 축, 도), "elongation", "size": [w,h] m,
 //              "depth3d"? (검출기 서버가 depth 로 잰 3D — depth_every 장마다, tools/depth3d.py)}],
-//              "tags": [{"id","bbox"}], "gripper": [u,v] (그리퍼 끝이 비친 자리, RealSense)}
+//              "tags": [{"id","bbox"}], "gripper": [u,v] (그리퍼 끝이 비친 자리, RealSense),
 //           object_detector/status (String JSON, 래치): {"watching", "error", "detect_url", "rate": {"realsense"} 장/s, "round_ms": {…} 검출기 왕복, "last": {"realsense": {"at" epoch ms, "ms", "body" 응답 원문}} 마지막 요청,
-//                    "stats": {"realsense": {"requests", "responses", "mean_ms"}} 켜진 뒤 누계,
+//                    "stats": {"realsense": {"requests", "responses", "mean_ms", "sent_kb"}} 켜진 뒤 누계,
 //                    "server": 검출기 서버 /health (노드가 3 s 마다 — nodes/server_health.hpp)}
+//   topic   object_detector/tracks (String JSON, 래치): 트랙 전부 (detector::tracks_json — 기억 마커는 state "memory") — 바뀌면 (0.2 s 에 한 번까지) · 기억 넣고 뺄 때
+//   service object_detector/remember (String JSON {"name", "x", "y", "yaw"?, "category"?}): 기억 마커 (memory_<name>) 넣기 · 고치기 → {"ok", "memory": [...]}
+//           object_detector/forget (String JSON {"name"}): 기억 마커 지우기 → {"ok", "memory": [...]}  — 미션 "기억" 스킬이 부른다
 //   service object_detector/model (String JSON {"name"}): 쓸 검출기 모델을 고른다 → 검출 요청이 POST <서버>/detect/<name> — viz 분리수거 탭
 //           (서버에 기본 모델이 없다: detect_url 이 /detect/<모델> 로 끝나야 검출된다. status "model" 이 지금 고른 것)
 //           camera/fov (String JSON, 래치): 카메라 화각 (viz 가 부채꼴·사각뿔로 그린다)
 //   지도 마커: 물품 (item_<종류>_<번호>) · 박스 (box_<번호>) 를 map_marker 에 바로 올린다 (휘발성, kind=dynamic, owner=object_detector).
 //           마커 = 트랙: 다시 보이면 자리 평균, 후보 → 확정 → 유지, 보일 자리에서 depth 로 빈 자리이거나 오래 못 보면 지운다 (object_marks.hpp).
 //           seen 의 물체마다 "track": {"id", "state" (tentative|confirmed|coasting), "confidence"} — 마커 속성 track · state · confidence 도. 회수통 구역 안 · 몸 위 · 그리퍼 둘레는 뺀다
-//   lock on: set_lock(category) — 그 종류 중 가장 큰 것에 "locked" (미션이 정한다)
+//   lock on: set_lock(트랙 id) — 그 트랙 물체에 "locked" (미션 트래킹이 쥔 것 — viz LOCK)
 namespace srf_recycling_ws {
 
 class ObjectDetector final : public srf::Node {
@@ -51,7 +55,7 @@ class ObjectDetector final : public srf::Node {
     std::string depth_topic = "camera/depth/image_rect_raw";
     std::string camera_frame = "camera_color_optical_frame";
     std::string depth_frame = "camera_depth_optical_frame";  // D435 depth = 왼쪽 IR (RGB 에서 15 mm 옆)
-    // 거르기 (artifacts/configs/calibration/object_detect/<real|sim>_realsense_ignore.json, detect_ignore.hpp) — 없으면 거르지 않는다 (마스크 덮임만 0.6)
+    // 거르기 (artifacts/configs/detector/<real|sim>_realsense_ignore.json, detect_ignore.hpp) — 없으면 거르지 않는다 (마스크 덮임만 0.6)
     std::string ignore_path_realsense;
     std::string gripper_mask_path;  // 손목 RealSense 그리퍼 무시 영역 (gripper_mask.hpp) — 비면 거르지 않는다
     double tag_size = 0.08;     // 회수통 AprilTag 검은 테두리 한 변 (m) — 검출기가 태그 자세를 푼다
@@ -81,6 +85,7 @@ class ObjectDetector final : public srf::Node {
   struct MarkUpdate {
     srf::msgs::MapMarkers upsert;
     std::vector<std::string> removed;
+    std::string tracks;  // object_detector/tracks 로 낼 것 ("" = 이번엔 안 낸다)
   };
   MarkUpdate update_marks(const detector::Frame& frame, std::vector<Sighting> sightings, const std::vector<detector::Polygon>& ignore, std::vector<srf::Json>& objects);
   struct Rate {
@@ -89,6 +94,7 @@ class ObjectDetector final : public srf::Node {
     double shown_rate = 0.0, shown_ms = 0.0;
     double last_at_ms = 0.0, last_ms = 0.0;
     long requests = 0, responses = 0;  // 노드가 켜진 뒤 검출기에 보낸 요청 · 받은 응답 (http ok)
+    double sent_bytes = 0.0;           //   보낸 요청 바이트 합
     double response_ms = 0.0;          // 받은 응답 왕복 합 (ms)
     std::string last_body;             // 마지막 응답 원문 (8 KB 까지, 실패면 오류) — viz 분리수거 탭  // 마지막 요청 시각 (벽시계 epoch ms) · 그 왕복 (ms) — viz 분리수거 탭
     std::chrono::steady_clock::time_point window = std::chrono::steady_clock::now();
@@ -109,19 +115,10 @@ class ObjectDetector final : public srf::Node {
     std::lock_guard<std::mutex> lock(mutex_);
     return options_.detect_url;  // object_detector/model 이 바꾼다
   }
-  srf::msgs::Image color_, depth_;
+  srf::msgs::Image color_;
+  std::deque<srf::msgs::Image> depths_;  // 최근 depth 몇 장 — color 와 시각이 가장 가까운 것을 짝짓는다 (회전 중 최신 depth 를 짝지어 빈 바닥으로 봤다)
   bool color_seen_ = false, depth_seen_ = false;
   std::optional<std::string> lock_;
-  // lock on 추적 (손목 RealSense): 한 번 본 물체는 검출기가 놓친 장에도 깊이 덩어리 (형상) 로 따라간다 — 유도탄처럼 잠근 것을 놓지 않는다
-  //   지난 자리 (map) 를 지금 영상에 투영한 둘레에서 바닥 위로 솟은 덩어리를 다시 잡는다. 3 s 동안 못 잡으면 놓는다
-  struct LockTrack {
-    bool valid = false;
-    std::string category;
-    srf::msgs::Point map;
-    double w = 0.0, h = 0.0;  // 화면 상자 크기 (0~1000)
-    std::chrono::steady_clock::time_point at;
-  };
-  LockTrack track_;  // mutex_
   detector::GripperMask gripper_mask_;
   detector::DetectIgnore ignore_realsense_;  // ignore_path_realsense 에서 (클래스별 넓이 · 버림, 마스크 덮임)
   std::atomic<bool> watching_{false};
@@ -135,12 +132,13 @@ class ObjectDetector final : public srf::Node {
   std::mutex watch_mutex_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
   srf::Subscription<srf::msgs::OccupancyGrid> map_subscription_;
-  srf::Subscription<srf::msgs::String> lock_subscription_;  // object_detector/lock (String: 종류, 빈 문자열 = 끔) — 미션이 lock on 할 때
+  srf::Subscription<srf::msgs::String> lock_subscription_;  // object_detector/lock (String: 트랙 id, 빈 문자열 = 끔) — 미션 트래킹이 쥔 것
   std::optional<srf::msgs::OccupancyGrid> map_;  // 지도 밖 · 벽 속 검출은 버린다 (mutex_)
   srf::msgs::MapMarkers markers_;  // 회수통 구역 (mutex_)
   std::mutex marks_mutex_;
   std::vector<detector::Mark> marks_;  // map_marker 에 올린 것과 같다 (검출 스레드들이 함께 고친다)
   int next_mark_id_ = 0;
+  double tracks_at_ = -1e9;  // object_detector/tracks 를 마지막으로 낸 영상 시각 (marks_mutex_)
 };
 
 }  // namespace srf_recycling_ws

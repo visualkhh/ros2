@@ -1,5 +1,5 @@
 #pragma once
-// VLA 서버 (ml/vla/serve_smolvla.py POST /act) 와 주고받는 꼴 — 엔진 vla_pilot 과 시뮬 vla_demos --policy (닫힌 루프 평가) 가 같이 쓴다 (헤더만)
+// VLA 서버 (tools/vla_server.py POST /act/<run>/<step>) 와 주고받는 꼴 — 엔진 vla_pilot 과 시뮬 vla_demos --policy (닫힌 루프 평가) 가 같이 쓴다 (헤더만)
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -63,6 +63,14 @@ inline std::vector<double> vla_pick_state(const std::array<double, 10>& joints, 
   s.push_back(joints[9]);  // 그리퍼 전류
   s.insert(s.end(), target.begin(), target.end());
   return s;
+}
+
+// 모델 꼴 ("pick" | "v10" | "" 모름): 서버 /health (server_health) 의 loaded[] 에서 그 모델 (tools/vla_server.py), 없으면 맨 위 format (옛 serve_smolvla — 모델 하나)
+inline std::string vla_model_format(const srf::Json& health, const std::string& model) {
+  if (health["loaded"].is_array())
+    for (const auto& m : health["loaded"].as_array())
+      if (m["name"].as_string() == model) return m["format"].as_string();
+  return health["format"].as_string();
 }
 
 // 서버 답 {"actions": [[8 개 v, w, j1~4, grip, done] 또는 6 개 (pick: j1~4, grip, done → v · w 0)], …]} → 행동 묶음. 틀리면 nullopt 와 error
