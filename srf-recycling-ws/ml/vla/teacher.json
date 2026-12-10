@@ -36,6 +36,6 @@
   "descend_dz_lying": 0,
   "grasp_below_top": 0.045,
   "standing_pitch": 0,
-  "lift_pull": 0.05,
+  "lift_pull": 0,
   "pet_lying_shift": 0.023
 }

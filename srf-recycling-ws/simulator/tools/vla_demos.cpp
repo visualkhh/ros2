@@ -152,7 +152,7 @@ struct TeacherConfig {
   double grasp_below_top = 0.045;  // 선 물품: 윗면에서 이만큼 아래를 쥔다 (m)
   double pet_lying_shift = 0.023;  // 누운 PET: 병 가운데에서 바닥 쪽으로 이만큼 (몸통 가운데, m)
   double standing_pitch = 0.0;     // pick-only 선 물품: 위 · 내리기 손목 하향각 (deg) 먼저 — 0 = 안 쓴다 (75° 는 벽 옆이 조금 낫고 PET 은 흔들다 빠져 전체로 손해)
-  double lift_pull = 0.05;         // pick-only: 들 때 몸 쪽으로 당기는 만큼 (m)
+  double lift_pull = 0.0;          // pick-only: 들 때 몸 쪽으로 당기는 만큼 (m) — 0.05 는 벽 옆이 나아지지 않고 선 PET 이 흔들다 더 빠졌다 (5.6 → 11 %)
   double grasp_min_z = 0.0;      // 집는 높이 하한 (base_link, m): 이보다 낮은 곳은 팔이 닿지 않는다
   double align_tol_pos = 0.03;   // 누운 물품: 축 방향 standoff 지점 도착 허용 (m)
   double align_tol_yaw = 0.04;   // 누운 물품: 축 방향 정렬 허용 (rad)
