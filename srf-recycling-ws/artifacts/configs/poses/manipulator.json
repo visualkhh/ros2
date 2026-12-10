@@ -1,7 +1,7 @@
 {
   "poses": {
     "stow": {"title": "수납", "joints": [-0.0614, -2.0747, 1.5248, 0.6427], "grip": "open"},
-    "cruise": {"title": "주행 자세", "joints": [-0.0522, -2.0693, 1.5278, 0.6381]},
+    "cruise": {"title": "주행 자세", "joints": [-0.0522, -2.0693, 1.5278, 0.6381], "grip": "open"},
     "home": {"title": "home", "joints": [0.5, -1.75, 1.35, 0.8]}
   },
   "actions": {
