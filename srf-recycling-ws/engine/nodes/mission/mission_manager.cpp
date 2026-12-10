@@ -326,6 +326,7 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
     seen_ = std::move(objects);
     seen_view_ = std::move(view);
     seen_gripper_ = gripper;
+    seen_stamp_ = (*json)["stamp"].as_double();
     ++seen_seq_;
   });
   {
@@ -658,7 +659,7 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
 
   // 사용자 2026-12-09: 플랜을 처음부터 다시 짠다 — 단계 버튼으로 하나씩 (skills/track.cpp · skills/clear.cpp)
   if (command == "track") {
-    const auto e = skill_track(handle, generation, args["target"].is_number() ? std::to_string(args["target"].as_int()) : args["target"].as_string());
+    const auto e = skill_track(handle, generation, args["target"].is_number() ? std::to_string(args["target"].as_int()) : args["target"].as_string(), result);
     return finish(e.state, e.detail);
   }
   if (command == "clear") {

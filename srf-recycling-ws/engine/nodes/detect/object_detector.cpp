@@ -489,7 +489,13 @@ bool ObjectDetector::look(std::string& error) {
   }
   if (has_tf) {
     try {  // 그리퍼 끝이 화면에 비친 자리 (카메라는 그리퍼 옆에 있다)
-      const auto tcp = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation;
+      // 영상 시각의 손끝 — 지금 TF 로 투영하면 팔이 도는 동안 (트래킹) 화면 밖까지 튀었다 (frame 카메라 자세는 영상 시각)
+      srf::msgs::Vector3 tcp;
+      try {
+        tcp = tf_buffer_.lookup_transform("base_link", "end_effector_link", frame.color.header.stamp).transform.translation;
+      } catch (const std::exception&) {
+        tcp = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation;
+      }
       if (const auto at = detector::project(frame, tcp)) out["gripper"] = numbers({(*at)[0], (*at)[1]}, 0);
     } catch (const std::exception&) {
     }
