@@ -164,7 +164,6 @@ void ObjectDetector::set_watch(bool on) {
 
 void ObjectDetector::set_lock(std::optional<std::string> category) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (category != lock_) track_ = {};
   lock_ = std::move(category);
 }
 
@@ -250,7 +249,7 @@ bool ObjectDetector::look(std::string& error) {
     r.claimed = color_.header.stamp;
     frame.color = color_;
     frame.depth = depth_;
-    lock_on = lock_;
+    lock_on = lock_;  // 트래킹이 쥔 트랙 id
   }
   frame.model = options_.camera;
   bool has_tf = true;
@@ -328,56 +327,6 @@ bool ObjectDetector::look(std::string& error) {
   std::erase_if(seen->objects, [&](const detector::Detection& d) { return ignore_realsense_.drop(d.category, d.label, (d.bbox[2] - d.bbox[0]) * (d.bbox[3] - d.bbox[1])); });
   if (options_.min_latency > 0.0) std::this_thread::sleep_until(claimed_at + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(options_.min_latency)));
 
-  // lock on: 정한 종류 중 (따라가던 것이 있으면 그 자리에 가장 가까운 것, 없으면 가장 큰 것)
-  std::optional<srf::msgs::Transform> map_from_base;
-  if (has_tf && lock_on) {
-    try {
-      map_from_base = tf_buffer_.lookup_transform("map", "base_link", frame.color.header.stamp).transform;
-    } catch (const std::exception&) {
-      try {
-        map_from_base = tf_buffer_.lookup_transform("map", "base_link").transform;
-      } catch (const std::exception&) {
-      }
-    }
-  }
-  LockTrack track;
-  if (map_from_base) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (track_.valid && (track_.category != *lock_on || std::chrono::steady_clock::now() - track_.at > std::chrono::milliseconds(1000))) track_ = {};  // 진짜 검출 뒤 1 s 까지만 (깜빡 놓침 메우기)
-    track = track_;
-  }
-  std::optional<std::array<double, 2>> track_px;  // 따라가던 자리를 지금 화면에 투영
-  if (track.valid) {
-    const auto b = srf::tfmath::apply(srf::tfmath::inverse(*map_from_base), track.map);
-    track_px = detector::project(frame, srf::msgs::Vector3{b.x, b.y, b.z});
-  }
-  const detector::Detection* locked = nullptr;
-  if (lock_on) {
-    const auto score = [&](const detector::Detection& d) { return track_px ? -std::hypot(d.cx() - (*track_px)[0], d.cy() - (*track_px)[1]) : d.area(); };
-    for (const auto& d : seen->objects) {
-      if (d.category == *lock_on && (!locked || score(d) > score(*locked))) locked = &d;
-    }
-    // 검출기가 이 장에서 놓쳤다 (실기 검출은 깜빡인다): 따라가던 자리 둘레 깊이에서 덩어리를 다시 잡아 "본 것" 으로 낸다
-    if (!locked && track_px && (*track_px)[0] > -100.0 && (*track_px)[0] < 1100.0 && (*track_px)[1] > -100.0 && (*track_px)[1] < 1100.0) {
-      const double hw = std::max(40.0, 0.65 * track.w), hh = std::max(40.0, 0.65 * track.h);
-      const std::array<double, 4> window{std::max(0.0, (*track_px)[0] - hw), std::max(0.0, (*track_px)[1] - hh), std::min(1000.0, (*track_px)[0] + hw),
-                                         std::min(1000.0, (*track_px)[1] + hh)};
-      const auto expected = srf::tfmath::apply(srf::tfmath::inverse(*map_from_base), track.map);
-      if (window[2] - window[0] > 10.0 && window[3] - window[1] > 10.0) {
-        if (const auto shape = detector::locate_shape(frame, window, kItemRadius);
-            shape && std::hypot(shape->center.x - expected.x, shape->center.y - expected.y) < 0.08) {
-          if (const auto c = detector::project(frame, shape->center)) {
-            detector::Detection d;
-            d.category = *lock_on;
-            d.label = "tracked";
-            d.bbox = {(*c)[0] - track.w / 2.0, (*c)[1] - track.h / 2.0, (*c)[0] + track.w / 2.0, (*c)[1] + track.h / 2.0};
-            seen->objects.push_back(d);
-            locked = &seen->objects.back();
-          }
-        }
-      }
-    }
-  }
   std::vector<Sighting> sightings;  // 이 영상의 물품·박스 (base_link) → 지도 마커
   std::vector<srf::Json> objects;   // seen 의 objects — 트랙 id 를 붙인 뒤 싣는다
   srf::Json out = srf::Json::object();
@@ -421,26 +370,12 @@ bool ObjectDetector::look(std::string& error) {
       o["angle"] = *d.image_angle_deg;
       o["angle_confidence"] = d.image_angle_confidence;
     }
-    if (&d == locked) o["locked"] = true;
     if (!d.depth3d.is_null()) o["depth3d"] = d.depth3d;
     const bool item = d.category == "can" || d.category == "pet" || d.category == "paper";
     // 깊이로 3D (RealSense 물품): 바닥 위 덩어리의 중심 · 긴 축 · 크기
     if (has_tf && item) {
       if (const auto shape = detector::locate_shape(frame, d.bbox, kItemRadius)) {
         o["base"] = numbers({shape->center.x, shape->center.y, shape->center.z}, 3);
-        // 잠근 것의 자리 · 크기를 기억 — 다음 장에 놓쳐도 여기서 이어 잡는다. 진짜 검출만: 깊이 모양으로 이어 잡은 것 (tracked) 으로 고치면
-        //   빈 바닥 · 기둥으로 한 장씩 흘러가 헛것을 쫓았다 (실기 2026-12-08: 물체가 화면 밖인데 기둥 옆에 "pet LOCK tracked")
-        if (&d == locked && map_from_base && d.label != "tracked") {
-          std::lock_guard<std::mutex> lock(mutex_);
-          if (lock_ == lock_on) {
-            track_.valid = true;
-            track_.category = *lock_on;
-            track_.map = srf::tfmath::apply(*map_from_base, srf::msgs::Point{shape->center.x, shape->center.y, shape->center.z});
-            if (d.label != "tracked") track_.w = d.width(), track_.h = d.height();
-            track_.at = std::chrono::steady_clock::now();
-          }
-        }
-        if (d.label == "tracked") o["tracked"] = true;
         Sighting s{d.category, d.label, shape->center, 0.0, {}, static_cast<int>(objects.size())};
         if (shape->pixels > 0) {
           o["axis_yaw"] = std::round(shape->axis_yaw / kDeg * 10.0) / 10.0;
@@ -509,7 +444,10 @@ bool ObjectDetector::look(std::string& error) {
   MarkUpdate marks;
   if (has_tf) marks = update_marks(frame, sightings, ignore, objects);
   out["objects"] = srf::Json::array();
-  for (auto& o : objects) out["objects"].push(std::move(o));
+  for (auto& o : objects) {
+    if (lock_on && o["track"].is_object() && std::to_string(o["track"]["id"].as_int(-1)) == *lock_on) o["locked"] = true;  // viz LOCK
+    out["objects"].push(std::move(o));
+  }
   publish<srf::msgs::String>("object_detector/seen", srf::msgs::String{out.dump()});
   try {
     if (!marks.upsert.markers.empty()) (void)call_service<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", marks.upsert);

@@ -163,6 +163,7 @@ class MissionManager final : public srf::Node {
   srf::msgs::String run_skill(Handle& handle, const std::string& command, const std::string& text, const srf::Json& args);
   srf::msgs::String detect(Handle& handle);  // 감지: 검출을 켜고 중지할 때까지 (지금은 set_watch 만)
   SkillEnd skill_track(Handle& handle, int generation, const std::string& target, srf::Json& result);  // skills/track.cpp — target: 트랙 id · 마커 이름 ("" = + 에 가장 가까운 것)
+  SkillEnd skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/approach.cpp — {target, standoff_m}
   // 화면 서보 상태 (skills/track.cpp): 물체 자리는 odom 에 (검출 사이는 TF 로 예측), 틱마다 arm_servo/joint_target
   struct Tracker {
     std::string wanted;                     // 트랙 id (숫자) · 마커 이름 · "" (+ 에 가장 가까운 것)
@@ -219,7 +220,10 @@ class MissionManager final : public srf::Node {
   bool vla_pick(Handle& handle, int generation, const Target& t, std::string& error);  // 둘러보는 자세에서 VLA (vla_pick) 로 집고 쥐었나 본다
   // tcp (base_link) 가 heights 높이마다 팔이 닿게: 안 닿으면 몸을 앞뒤로 (15 cm 까지) 옮기고 tcp 를 다시 잰다
   bool fit_reach(Handle& handle, int generation, srf::msgs::Point& tcp, const std::vector<double>& heights, std::string& error);
-  bool lock_on(Handle& handle, int generation, const Target& t, srf::msgs::Point& where, std::string& error);
+  // skills/approach.cpp — 화면 서보로 물체를 붙든 채 바퀴로 몸 정면 stand_x (lock_stand_x_ 또는 lockon.pick_x_m) 까지. where = 몸 앞 물체 (base_link)
+  //   align: 누운 것은 긴 축이 몸 앞 방향과 realign_off_rad 안이 되게 (멀면 실패 + lie_axis (map) — 부른 쪽이 긴 축 끝으로 다시 간다)
+  bool approach_to(Handle& handle, int generation, const Target& t, srf::msgs::Point& where, std::string& error, bool align = false, double* lie_axis = nullptr,
+                   std::int64_t track_id = -1);
   // 그리퍼 사이 시야로 맞춘다: 손 위 (height) 에서 손목 카메라 화면의 물체 상자 가운데를 손끝이 비치는 화면 자리로 오게 p (base_link) 를 고친다
   void align_between_fingers(Handle& handle, int generation, const Target& t, srf::msgs::Point& p, double height, double prefer);  // 눈 lock on 접근 → where = 몸 앞 물체 (base_link)
   bool deliver(Handle& handle, int generation, const std::string& category, std::string& error);
