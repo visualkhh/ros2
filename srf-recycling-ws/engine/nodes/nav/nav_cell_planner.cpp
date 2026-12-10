@@ -183,6 +183,10 @@ NavCellPlanner::NavCellPlanner(srf::Context& context) : Node(context, "nav_cell_
     std::lock_guard<std::mutex> lock(mutex_);
     markers_ = m;
   }, srf::QOS_LATCHED);
+  plan_subscription_ = subscribe<srf::msgs::Path>("plan", [this](const srf::msgs::Path& p) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!previewing_) real_plan_ = p;
+  }, srf::QOS_LATCHED);
   create_service<srf::msgs::String, srf::msgs::String>("nav_cell/plan", [this](const srf::msgs::String& r) { return handle(r, Mode::Plan); });
   create_service<srf::msgs::String, srf::msgs::String>("nav_cell/goto", [this](const srf::msgs::String& r) { return handle(r, Mode::Go); });
   create_service<srf::msgs::String, srf::msgs::String>("nav_cell/preview", [this](const srf::msgs::String& r) { return handle(r, Mode::Preview); });
@@ -260,6 +264,10 @@ srf::msgs::String NavCellPlanner::handle(const srf::msgs::String& request, Mode 
   }
   const auto nav = through_poses_goal(*plan, srf::msgs::Header{now(), "map"});
   if (mode == Mode::Preview) {  // bt_navigator compute_path_through_poses 가 낸 진짜 경로. 구간 (웨이포인트 사이) 마다 물어 막힌 곳을 안다
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      previewing_ = true;
+    }
     out["path"] = srf::Json::array();
     srf::msgs::PoseStamped from;
     from.header = srf::msgs::Header{now(), "map"};
@@ -298,6 +306,16 @@ srf::msgs::String NavCellPlanner::handle(const srf::msgs::String& request, Mode 
       }
       from = nav.poses[i];
     }
+    // 예상 경로는 답 (path) 으로만 준다 — plan 토픽은 preview 전 것으로 되돌린다 (뷰어를 새로 열 때마다 탐색 예상 경로를 뽑아
+    //   마지막 구간이 "Nav2 마지막 경로" 로 남았다, 사용자 2026-12-09)
+    srf::msgs::Path restore;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      previewing_ = false;
+      restore = real_plan_;
+    }
+    if (restore.header.frame_id.empty()) restore.header = srf::msgs::Header{now(), "map"};
+    publish("plan", std::move(restore), srf::QOS_LATCHED);
   }
   if (go) {
     std::lock_guard<std::mutex> lock(mutex_);

@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include "detect_ignore.hpp"
 #include "gripper_mask.hpp"
 #include "object_marks.hpp"
 #include "perception.hpp"
@@ -16,19 +17,19 @@
 #include "srf/tf/tf.hpp"
 #include "srf/tf/tf_ros.hpp"
 
-// 물체 검출 노드: 카메라 영상 (손목 RealSense · 차체 Pi) 을 검출기 서버 (tools/detect_server.py, pa200) 에 보내고 결과를 낸다.
+// 물체 검출 노드: 손목 RealSense 영상을 검출기 서버 (tools/detect_server.py, pa200) 에 보내고 결과를 낸다.
 //   service object_detector/watch (Trigger): 검출 보기 켜기/끄기 토글 (viz 분리수거 탭)
 //           object_detector/set_watch (SetBool): 켜기/끄기를 정해서 (mission)
 //   topic   object_detector/seen (String JSON): 영상마다
-//             {"camera": "realsense"|"pi", "stamp", "objects": [{"category","label","bbox":[x0,y0,x1,y1] (0~1000),
+//             {"camera": "realsense", "stamp", "objects": [{"category","label","bbox":[x0,y0,x1,y1] (0~1000),
 //              "angle" (화면 속 긴 축, 도 — 기울기), "angle_confidence", "locked"?,
 //              "base": [x,y,z] (base_link m, RealSense 깊이로), "axis_yaw" (바닥 위 긴 축, 도), "elongation", "size": [w,h] m}],
 //              "tags": [{"id","bbox"}], "gripper": [u,v] (그리퍼 끝이 비친 자리, RealSense)}
-//           object_detector/status (String JSON, 래치): {"watching", "error", "detect_url", "rate": {"realsense","pi"} 장/s, "round_ms": {…} 검출기 왕복, "last": {"realsense"|"pi": {"at" epoch ms, "ms", "body" 응답 원문}} 마지막 요청,
-//                    "stats": {"realsense"|"pi": {"requests", "responses", "mean_ms"}} 켜진 뒤 누계,
+//           object_detector/status (String JSON, 래치): {"watching", "error", "detect_url", "rate": {"realsense"} 장/s, "round_ms": {…} 검출기 왕복, "last": {"realsense": {"at" epoch ms, "ms", "body" 응답 원문}} 마지막 요청,
+//                    "stats": {"realsense": {"requests", "responses", "mean_ms"}} 켜진 뒤 누계,
 //                    "server": 검출기 서버 /health (노드가 3 s 마다 — nodes/server_health.hpp)}
 //   service object_detector/model (String JSON {"name"}): 검출기 서버의 모델을 바꾼다 (POST /model) — viz 분리수거 탭
-//           camera/fov (String JSON, 래치): 두 카메라 화각 (viz 가 부채꼴·사각뿔로 그린다)
+//           camera/fov (String JSON, 래치): 카메라 화각 (viz 가 부채꼴·사각뿔로 그린다)
 //   지도 마커: 물품 (item_<종류>_<번호>) · 박스 (box_<번호>) 를 map_marker 에 바로 올린다 (휘발성, kind=dynamic, owner=object_detector).
 //           다시 보이면 자리 평균, 보일 자리인데 연달아 3번 안 보이면 지운다 (object_marks.hpp). 회수통 구역 안 · 몸 위 · 그리퍼 둘레는 뺀다
 //   lock on: set_lock(category) — 그 종류 중 가장 큰 것에 "locked" (미션이 정한다)
@@ -47,9 +48,8 @@ class ObjectDetector final : public srf::Node {
     std::string depth_topic = "camera/depth/image_rect_raw";
     std::string camera_frame = "camera_color_optical_frame";
     std::string depth_frame = "camera_depth_optical_frame";  // D435 depth = 왼쪽 IR (RGB 에서 15 mm 옆)
-    std::string pi_topic = "pi_camera/image_raw";
-    std::string pi_frame = "pi_camera_optical_frame";
-    double pi_hfov_deg = 62.2;  // Pi 카메라 V2 (IMX219)
+    // 거르기 (artifacts/calibration/object_detect/<real|sim>_realsense_ignore.json, detect_ignore.hpp) — 없으면 거르지 않는다 (마스크 덮임만 0.6)
+    std::string ignore_path_realsense;
     std::string gripper_mask_path;  // 손목 RealSense 그리퍼 무시 영역 (gripper_mask.hpp) — 비면 거르지 않는다
     double tag_size = 0.08;     // 회수통 AprilTag 검은 테두리 한 변 (m) — 검출기가 태그 자세를 푼다
     detector::CameraModel camera;
@@ -65,13 +65,13 @@ class ObjectDetector final : public srf::Node {
 
  private:
   void set_watch(bool on);
-  // 카메라마다 kInFlight 개가 겹쳐 보낸다 (WiFi 왕복이 길어 하나씩이면 3~5 장/s) — 영상 시각의 TF 를 같이 잡으므로 답이 늦어도 3D 는 맞다
-  void watch_loop(bool pi);
+  // kInFlight 개가 겹쳐 보낸다 (WiFi 왕복이 길어 하나씩이면 3~5 장/s) — 영상 시각의 TF 를 같이 잡으므로 답이 늦어도 3D 는 맞다
+  void watch_loop();
   // 새 영상 하나를 검출기에 보내 낸다. 새 영상이 없으면 false
-  bool look(bool pi, std::string& error);
+  bool look(std::string& error);
   void publish_status(std::optional<std::string> error);  // nullopt: 마지막 오류를 그대로 둔다
   using Sighting = detector::Sighting;
-  void update_marks(const detector::Frame& frame, bool pi, std::vector<Sighting> sightings, const std::vector<Sighting>& far_pi);
+  void update_marks(const detector::Frame& frame, std::vector<Sighting> sightings);
   struct Rate {
     int frames = 0;           // 지난 창에서 낸 장 수
     double round_ms = 0.0;    // 검출기 왕복 합 (ms)
@@ -93,10 +93,9 @@ class ObjectDetector final : public srf::Node {
   std::unique_ptr<srf::TransformListener> tf_listener_;
   srf::Subscription<srf::msgs::Image> color_subscription_;
   srf::Subscription<srf::msgs::Image> depth_subscription_;
-  srf::Subscription<srf::msgs::Image> pi_subscription_;
   std::mutex mutex_;
-  srf::msgs::Image color_, depth_, pi_;
-  bool color_seen_ = false, depth_seen_ = false, pi_seen_ = false;
+  srf::msgs::Image color_, depth_;
+  bool color_seen_ = false, depth_seen_ = false;
   std::optional<std::string> lock_;
   // lock on 추적 (손목 RealSense): 한 번 본 물체는 검출기가 놓친 장에도 깊이 덩어리 (형상) 로 따라간다 — 유도탄처럼 잠근 것을 놓지 않는다
   //   지난 자리 (map) 를 지금 영상에 투영한 둘레에서 바닥 위로 솟은 덩어리를 다시 잡는다. 3 s 동안 못 잡으면 놓는다
@@ -109,13 +108,14 @@ class ObjectDetector final : public srf::Node {
   };
   LockTrack track_;  // mutex_
   detector::GripperMask gripper_mask_;
+  detector::DetectIgnore ignore_realsense_;  // ignore_path_realsense 에서 (클래스별 넓이 · 버림, 마스크 덮임)
   std::atomic<bool> watching_{false};
   std::vector<std::thread> watchers_;
   std::thread health_;                 // 3 s 마다 검출기 서버 /health → status "server"
   std::atomic<bool> closing_{false};
   std::string status_error_;           // mutex_
   std::string server_ = "null";        // 마지막 /health 결과 JSON (mutex_)
-  Rate rate_rs_, rate_pi_;  // mutex_ 로 지킨다
+  Rate rate_rs_;  // mutex_ 로 지킨다
   std::mutex watch_mutex_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
   srf::Subscription<srf::msgs::OccupancyGrid> map_subscription_;
@@ -123,7 +123,7 @@ class ObjectDetector final : public srf::Node {
   std::optional<srf::msgs::OccupancyGrid> map_;  // 지도 밖 · 벽 속 검출은 버린다 (mutex_)
   srf::msgs::MapMarkers markers_;  // 회수통 구역 (mutex_)
   std::mutex marks_mutex_;
-  std::vector<detector::Mark> marks_;  // map_marker 에 올린 것과 같다 (두 카메라 스레드가 함께 고친다)
+  std::vector<detector::Mark> marks_;  // map_marker 에 올린 것과 같다 (검출 스레드들이 함께 고친다)
   int next_mark_id_ = 0;
   double miss_counted_at_ = -1e9;  // 놓침을 마지막으로 센 영상 시각 — 놓침은 0.7 s 에 한 번만 센다 (영상 두 장이 아니라 두 번 봐서)  // set_watch 를 viz·mission 이 함께 부를 수 있다
 };

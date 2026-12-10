@@ -62,6 +62,11 @@ class NavCellPlanner final : public srf::Node {
   srf::Buffer tf_buffer_;
   std::unique_ptr<srf::TransformListener> tf_listener_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
+  // 예상 경로 (preview) 도 planner_server 가 plan (latched) 으로 내보낸다 → 지도에 "Nav2 마지막 경로" 로 남는다.
+  //   preview 전 plan 을 기억했다가 끝나면 되돌린다 (없었으면 빈 경로)
+  srf::Subscription<srf::msgs::Path> plan_subscription_;
+  srf::msgs::Path real_plan_;
+  bool previewing_ = false;
   std::unique_ptr<ThroughClient> through_;
   std::mutex mutex_;
   srf::msgs::MapMarkers markers_;

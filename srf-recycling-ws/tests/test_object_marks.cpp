@@ -1,4 +1,5 @@
 // object_marks: 검출 → 지도 마커 합치기 (다시 보이면 평균 · 보일 자리에서 kMissesToForget 번 안 보이면 지움)
+#include "nodes/detect/detect_ignore.hpp"
 #include "nodes/detect/gripper_mask.hpp"
 #include "nodes/detect/object_marks.hpp"
 #include "test_framework.hpp"
@@ -70,4 +71,21 @@ SRF_TEST(gripper_mask_covers_fingers_not_gap) {
     CHECK(covered({450, 100, 550, 300}, mask.at(grip)) < 0.01);
   }
   CHECK(GripperMask("/nonexistent.json").empty());
+}
+
+SRF_TEST(detect_ignore_per_class) {
+  using srf_recycling_ws::detector::DetectIgnore;
+  const auto json = srf::Json::parse(R"({"gripper_mask_cover": 0.5, "default": {"min_box_area": 6000},
+    "classes": {"pet": {"min_box_area": 8000}, "pet/monster_ball_soda_220ml": {"enabled": true}, "obstacle/gripper": {"enabled": false}, "bin/can": {"min_box_area": 0}}})");
+  CHECK(json.has_value());
+  const auto d = DetectIgnore::parse(*json);
+  CHECK_NEAR(0.5, d.mask_cover, 1e-9);
+  CHECK(d.drop("can", "coca_cola_250ml", 5940));                  // default 6000
+  CHECK(!d.drop("can", "coca_cola_250ml", 6100));
+  CHECK(d.drop("pet", "monster_ball_soda_220ml_bare", 7000));     // 종류 전체 8000
+  CHECK(!d.drop("pet", "monster_ball_soda_220ml", 7000));         // 클래스: 빠진 넓이는 default 6000
+  CHECK(d.drop("obstacle", "gripper", 1e6));                       // enabled: false — 받지 않는다
+  CHECK(!d.drop("bin", "can", 10));
+  CHECK_NEAR(0.6, DetectIgnore::parse(*srf::Json::parse("{}")).mask_cover, 1e-9);  // 빈 파일: 마스크 덮임 0.6, 거르지 않는다
+  CHECK(!DetectIgnore::parse(*srf::Json::parse("{}")).drop("pet", "x", 1));
 }

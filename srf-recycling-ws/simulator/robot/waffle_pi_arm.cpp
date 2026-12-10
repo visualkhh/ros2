@@ -280,7 +280,7 @@ void WafflePiArm::tick(double time, double dt) {
 
   camera_accum_ += dt;
   if (camera_accum_ + 1e-12 >= kCameraPeriod) {
-    camera_accum_ = 0.0;
+    camera_accum_ = std::fmod(camera_accum_, kCameraPeriod);  // 0 으로 되돌리면 스텝 (2 ms) 만큼씩 늦어 29.4 Hz 였다
     if (camera_callback_) {
       camera_callback_(time);
     }
@@ -343,8 +343,15 @@ void WafflePiArm::sync(const srf::simulator::Physics& physics) {
   const int base_link = physics.body("base_link");
   std::map<int, std::pair<bool, bool>> fingers;
   std::set<int> on_deck;
+  // 접촉한 몸: geom 이면 그 몸, 물품 껍질 (flex, 노드로 움직임) 이면 노드의 부모 = 물품 몸
+  const auto contact_body = [&](const mjContact& con, int side) {
+    if (con.geom[side] >= 0) return m->geom_bodyid[con.geom[side]];
+    const int f = con.flex[side];
+    if (f < 0 || m->flex_nodenum[f] == 0) return -1;
+    return m->body_parentid[m->flex_nodebodyid[m->flex_nodeadr[f]]];
+  };
   for (int c = 0; c < d->ncon; ++c) {
-    const int b1 = m->geom_bodyid[d->contact[c].geom[0]], b2 = m->geom_bodyid[d->contact[c].geom[1]];
+    const int b1 = contact_body(d->contact[c], 0), b2 = contact_body(d->contact[c], 1);
     for (const auto& [mine, other] : {std::pair{b1, b2}, std::pair{b2, b1}}) {
       if (mine == left) fingers[other].first = true;
       if (mine == right) fingers[other].second = true;

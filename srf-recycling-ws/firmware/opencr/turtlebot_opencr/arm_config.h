@@ -11,6 +11,11 @@ constexpr size_t ARM_N = sizeof(ARM_IDS) / sizeof(ARM_IDS[0]);
 constexpr size_t ARM_GRIPPER = ARM_N - 1;
 // 관절 부호 (0 rad = 서보 중앙 2048). TODO: 실기에서 관절마다 확인 — 영점 오프셋은 SBC URDF 쪽
 constexpr float ARM_DIR[ARM_GRIPPER] = {1, 1, 1, 1};
+// joint1 영점 = 몸 뒤 (라이다 반대쪽, 2026-12-09). 모터 Homing Offset −28 (EEPROM) 이 뒤를 2048 로 둔다.
+// Extended Position 모드로 쓰고 펌웨어가 바퀴 수를 정리한다: 읽기는 한 바퀴 안 (±180°), 목표는 지금 바퀴에 붙여 보낸다
+// → 정면 (라이다, ±180°) 을 지나는 일이 없다. documents/manipulator/joint1-rear-zero.md
+constexpr bool ARM_WRAP[ARM_GRIPPER] = {true, false, false, false};
+constexpr float ARM_WRAP_LIMIT_RAD = 2.8274f;       // ±162° — Extended 모드는 모터의 Min/Max Position Limit 이 안 걸린다
 
 // 그리퍼 — 프로토콜 값은 손가락 하나 [m] (0 = 닫힘, + = 열림). 링크 구조라 서보각과 비선형 → 실측표 구간별 직선 (Lv2 2026-10-24 실측)
 constexpr size_t GRIPPER_TABLE = 5;
@@ -44,4 +49,5 @@ constexpr uint16_t ADDR_PROFILE_ACCELERATION = 108;
 constexpr uint16_t ADDR_PROFILE_VELOCITY = 112;
 constexpr uint16_t ADDR_GOAL_POSITION = 116;
 constexpr uint8_t OP_POSITION = 3;
+constexpr uint8_t OP_EXTENDED_POSITION = 4;
 constexpr uint8_t OP_CURRENT_POSITION = 5;

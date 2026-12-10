@@ -1,8 +1,7 @@
 import { element } from './util.js';
 
 const COLOR_TOPIC = 'camera/color/image_raw';
-const DEPTH_TOPIC = 'camera/depth/image_rect_raw_viz';  // 로봇이 viz 용으로 낸 반 해상도 10 Hz (원본 30 Hz 는 WiFi 를 다 먹어 color 까지 10 fps 였다)
-const PI_TOPIC = 'pi_camera/image_raw';  // Pi CSI 카메라 (engine --pi-camera)
+const DEPTH_TOPIC = 'camera/depth/image_rect_raw';  // 원본 424x240 30 Hz (사용자 2026-12-09)
 
 const STYLE = `
 .camera-view {
@@ -143,18 +142,15 @@ export function init(host) {
       .catch(() => {});
   host.registerTopic({ name: DEPTH_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
       .catch(() => {});
-  host.registerTopic({ name: PI_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
-      .catch(() => {});
   // object_detector 가 내는 검출 (영상마다): 로봇이 이미 알리고 있으면 onTopic 은 구독하지 않고 표시만 하므로 명시적으로 구독한다
   host.registerTopic({ name: 'camera/fov', kind: 2, qos: 'latched', source: 'Camera' }).catch(() => {});
   host.registerTopic({ name: 'object_detector/seen', kind: 2, qos: 'default', source: 'Camera' }).catch(() => {});
   const view = host.addView({ id: 'camera', title: 'Camera' });
   const root = element('div', 'camera-view');
   const toolbar = element('div', 'camera-toolbar');
-  const title = element('div', 'title', 'RealSense D435 · Pi Camera');
+  const title = element('div', 'title', 'RealSense D435');
   const colorStat = element('div', 'stat', 'color -');
   const depthStat = element('div', 'stat', 'depth -');
-  const piStat = element('div', 'stat', 'pi -');
   const linkStat = element('div', 'stat', '대기');
   const particleLabel = document.createElement('label');
   particleLabel.className = 'stat';
@@ -174,25 +170,21 @@ export function init(host) {
     label.append(input, text_node);
     return { label, input, text_node, text };
   };
-  // 카메라마다 검출 박스를 따로 (rs = 손목 RealSense · pi = 차체 Pi 카메라), 글씨 옆에 검출 fps (object_detector/seen 이 오는 빈도)
+  // 손목 RealSense 검출 박스, 글씨 옆에 검출 fps (object_detector/seen 이 오는 빈도)
   const rsBoxes = boxToggle('rs 검출 박스', 'object_detector/seen');
-  const piBoxes = boxToggle('pi 검출 박스', 'object_detector/seen');
-  const detectCount = { rs: 0, pi: 0 };
+  const detectCount = { rs: 0 };
   setInterval(() => {
     rsBoxes.text_node.textContent = ` rs 검출 박스 (${detectCount.rs.toFixed(1)} fps)`;
-    piBoxes.text_node.textContent = ` pi 검출 박스 (${detectCount.pi.toFixed(1)} fps)`;
     detectCount.rs = 0;
-    detectCount.pi = 0;
   }, 1000);
   const boxStat = element('div', 'stat', '');
-  toolbar.append(title, colorStat, depthStat, piStat, linkStat, particleLabel, rsBoxes.label, piBoxes.label, boxStat);
+  toolbar.append(title, colorStat, depthStat, linkStat, particleLabel, rsBoxes.label, boxStat);
   const grid = element('div', 'camera-grid');
   root.append(toolbar, grid);
   view.panel.append(root);
 
   const color = makePane(grid, 'Color');
   const depth = makePane(grid, 'Depth');
-  const pi = makePane(grid, 'Pi Camera');
   const legend = element('div', 'camera-legend', 'depth: 0.2 m(파랑) → 3.0 m(빨강) · 정렬되지 않은 depth 센서 시점');
   depth.pane.append(legend);
 
@@ -215,7 +207,7 @@ export function init(host) {
   // 영상을 그린 직후에 부른다. topic = 이 화면의 영상 토픽.
   function drawBoxes(target, topic) {
     const found = detections[topic];
-    if (!(topic === PI_TOPIC ? piBoxes : rsBoxes).input.checked || !found || performance.now() - found.received > BOX_TTL_MS) return;
+    if (!rsBoxes.input.checked || !found || performance.now() - found.received > BOX_TTL_MS) return;
     const ctx = target.context;
     const width = target.canvas.width;
     const height = target.canvas.height;
@@ -246,13 +238,17 @@ export function init(host) {
       }
       ctx.lineWidth = line;
     }
-    if (found.gripper) {  // 그리퍼 끝이 화면에 비친 자리 (카메라 중심과 다르다): 십자
+    if (found.gripper) {  // 그리퍼 사이 점: 그리퍼 끝 (end_effector_link — 두 손가락 끝 가운데) 을 TF 로 화면에 비춘 자리. 방향이 아니라 점 — 손목 카메라라 팔이 움직여도 화면에서 거의 그대로
       const gx = (found.gripper[0] / 1000) * width, gy = (found.gripper[1] / 1000) * height, r = Math.max(8, width / 40);
       ctx.strokeStyle = '#ffe14d';
       ctx.lineWidth = line;
       ctx.beginPath();
       ctx.moveTo(gx - r, gy); ctx.lineTo(gx + r, gy); ctx.moveTo(gx, gy - r); ctx.lineTo(gx, gy + r);
+      ctx.moveTo(gx + r * 0.6, gy); ctx.arc(gx, gy, r * 0.6, 0, Math.PI * 2);
       ctx.stroke();
+      ctx.fillStyle = '#ffe14d';
+      ctx.font = `${Math.max(11, Math.round(width / 50))}px sans-serif`;
+      ctx.fillText('그리퍼 사이', gx + r + 4, gy - 4);
     }
     for (const object of found.objects) {
       const b = object.bbox;
@@ -261,13 +257,11 @@ export function init(host) {
       const y = (b[1] / 1000) * height;
       const w = ((b[2] - b[0]) / 1000) * width;
       const h = ((b[3] - b[1]) / 1000) * height;
-      const color = object.ignored ? '#8a8a96' : object.locked ? '#ff2bd6' : (BOX_COLOR[object.category] || '#f0c060');  // lock on = 분홍 굵게 · 무시 = 회색 점선
+      const color = object.locked ? '#ff2bd6' : (BOX_COLOR[object.category] || '#f0c060');  // lock on = 분홍 굵게
       ctx.strokeStyle = color;
       ctx.lineWidth = object.locked ? line * 3 : line;
-      ctx.setLineDash(object.ignored ? [line * 3, line * 2] : []);
       roundRect(ctx, x, y, w, h, Math.min(10, w / 4, h / 4));
       ctx.stroke();
-      ctx.setLineDash([]);
       if (typeof object.angle === 'number') {  // 검출기가 낸 화면 속 긴 축: 상자 가운데를 지나는 선 (누운 물체가 얼마나 돌았나)
         const a = (object.angle * Math.PI) / 180, half = Math.max(w, h) * 0.5;
         const cx = x + w / 2, cy = y + h / 2;
@@ -300,7 +294,6 @@ export function init(host) {
   let depthFps = 0;
   let lastColor = 0;
   let lastDepth = 0;
-  let piFrames = 0;
   const pending = {};  // 화면별로 디코드가 끝나기 전에 온 프레임은 버린다
 
   const fpsText = (value) => (value > 0 ? `${value} fps` : '-');
@@ -372,7 +365,7 @@ export function init(host) {
       }
       target.context.drawImage(bitmap, 0, 0, message.width, message.height);
       bitmap.close();
-      drawBoxes(target, target === pi ? PI_TOPIC : COLOR_TOPIC);
+      drawBoxes(target, COLOR_TOPIC);
       target.empty.style.display = 'none';
       target.info.textContent =
           `${message.width}×${message.height} · ${(message.data.length / 1024).toFixed(0)} KB`;
@@ -434,7 +427,7 @@ export function init(host) {
   // ---- 카메라 방향·화각: 지도(2D)에 부채꼴, 3D 에 사각뿔로 그린다 (Displays 에서 카메라별로 켜고 끈다) ----
   // 카메라 목록(이름·프레임·화각·거리)은 object_detector 노드가 내는 latched 토픽 camera/fov 에서 받는다. 위치·방향은 로봇 pose 와 URDF 로 구한다.
   const BASE_LINK_Z = 0.010;  // base_link 는 base_footprint 보다 10 mm 위 (urdf)
-  const FOV_RGB = { RealSense: '78,168,255', Pi: '255,170,60' };
+  const FOV_RGB = { RealSense: '78,168,255' };
   const fovCameras = new Map();  // 이름 → { name, frame, hfov_deg, vfov_deg, range_m }
 
   // map 에서 본 카메라: 위치와 광학 축 (forward=z, right=x, down=y). 로봇 pose 나 URDF 를 모르면 null
@@ -531,18 +524,11 @@ export function init(host) {
     const objects = (Array.isArray(data.objects) ? data.objects : []).map((o) => ({
       ...o, label: `${lockText(o)}${o.label || ''}${o.rejected ? ` · 제외: ${o.rejected}` : ''}`,
     }));
-    for (const o of Array.isArray(data.ignored) ? data.ignored : []) objects.push({ ...o, ignored: true, label: `무시: ${o.label || ''}` });
     for (const t of Array.isArray(data.tags) ? data.tags : []) objects.push({ category: 'tag', label: String(t.id), bbox: t.bbox });
-    // camera: 어느 카메라 영상의 검출인가 (pi = 차체 Pi 카메라 — 회수통 찾기·다가가기, 없으면 손목 RealSense)
-    const topic = data.camera === 'pi' ? PI_TOPIC : COLOR_TOPIC;
-    detectCount[data.camera === 'pi' ? 'pi' : 'rs'] += 1;
-    detections[topic] = { objects, received: performance.now(), gripper: Array.isArray(data.gripper) ? data.gripper : null,
+    detectCount.rs += 1;
+    detections[COLOR_TOPIC] = { objects, received: performance.now(), gripper: Array.isArray(data.gripper) ? data.gripper : null,
       ignoreMask: Array.isArray(data.ignore_mask) ? data.ignore_mask : [], ignoreGripMm: data.ignore_grip_mm };
-    boxStat.textContent = `검출 ${objects.filter((o) => !o.ignored).length}`;
-  });
-  host.onTopic(PI_TOPIC, (message) => {
-    piFrames += 1;
-    drawJpeg(message, pi, 'pi');
+    boxStat.textContent = `검출 ${objects.length}`;
   });
   host.onTopic(DEPTH_TOPIC, (message) => {
     depthFrames += 1;
@@ -556,8 +542,6 @@ export function init(host) {
     depthFps = depthFrames;
     colorFrames = 0;
     depthFrames = 0;
-    piStat.innerHTML = `pi <b>${fpsText(piFrames)}</b>`;
-    piFrames = 0;
     colorStat.innerHTML = `color <b>${fpsText(colorFps)}</b>`;
     depthStat.innerHTML = `depth <b>${fpsText(depthFps)}</b>`;
     const now = performance.now();

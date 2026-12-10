@@ -264,8 +264,7 @@ int main(int argc, char** argv) {
       {"vla_pilot/status", srf::net::Kind::String, srf::QOS_LATCHED},        // VLA 집는 중 · 마지막 결과 · 서버 /health · 요청 통계
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
       {"camera/color/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
-      {"camera/depth/image_rect_raw_viz", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},  // 반 해상도 10 Hz (원본 49 Mbps 는 WiFi 를 다 먹는다)
-      {"pi_camera/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
+      {"camera/depth/image_rect_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},  // 원본 424x240 30 Hz (사용자 2026-12-09) — 선 위에서는 zlib
   };
 
   srf::net::PeerNetworkOptions network;

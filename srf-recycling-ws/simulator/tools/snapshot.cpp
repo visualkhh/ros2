@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 
+#include "render/gpu_renderer.hpp"
 #include "render/scene_renderer.hpp"
 #include "srf/nodes/map/map_io.hpp"
 #include "srf/nodes/map/map_marker.hpp"
@@ -126,7 +127,9 @@ int main(int argc, char** argv) {
   render::Frame frame;
   render::RenderOptions options;
   options.threads = 8;
-  render::render(camera, instances, lighting, frame, options);
+  options.saturation = 0.6F;  // 시뮬레이터 RealSense 와 같게 (simulator_realsense.cpp)
+  // 시뮬레이터 카메라와 같은 백엔드 (cuda → gpu → mps → cpu, SRF_RECYCLING_WS_CAMERA_RENDER=cpu 로 CPU 비교)
+  std::fprintf(stderr, "camera render: %s\n", render::render_camera(camera, instances, lighting, frame, options).c_str());
   save_rgb(frame, out_dir + "/color.png");
   save_depth(frame, out_dir + "/depth.png");
 

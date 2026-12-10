@@ -1,5 +1,0 @@
-# 예: default 에 lock on 갈아타기만 켠다 (A/B 비교용 — 실기 12-08 13:34 판에서 lock on 1/12 로 나빴다)
-extends: default
-name: retarget
-lockon:
-  retarget: true

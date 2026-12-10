@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <random>
 #include <sstream>
 
@@ -26,6 +27,138 @@ std::string fixed(double value, int digits) {
   std::snprintf(text, sizeof(text), "%.*f", digits, value);
   return text;
 }
+
+// ---- 찌그러짐 (MuJoCo 연성 껍질) ----
+// 물품 몸 (free) 에 속심 (원래 모양 볼록 껍질 — 바닥 · 상자 · 다른 물품과 닿는다) 과 노드 8 개 (상자 모서리, 3 축 slide 스프링) 가 있고,
+//   노드가 trilinear 로 움직이는 속 찬 껍질 (flex dim 3) 이 로봇 (손가락 · 몸통) 과 닿는다 → 쥐거나 박으면 눌린다.
+//   얼마나 눌리나는 노드 관절 범위 (core: 최대로 눌린 굵기 비) 까지. 노드는 x · y 로만 움직인다 (물품당 16 자유도 —
+//   시제품에서 물품 20 개면 강체만일 때보다 물리 한 스텝이 2~3 배. 이 노트북에서 시뮬레이터 10 배속은 그대로 나온다).
+//   충돌 비트: 바깥 속심 ct 8 · ca 9 (환경 · 물품), 안 속심 ct 16 · ca 2 (로봇), 껍질 ct 4 · ca 2 (로봇)
+//   (환경 ct 1 · ca 3, 로봇 ct 2 · ca 1 은 그대로)
+//   시제품 (MuJoCo 3.3.0, 손가락 10 N): PET K 300 → 17 mm 눌리고 들어도 안 빠진다. 노드 관성 K·1e-5 아래면 2 ms 스텝에서 튄다.
+//   SRF_RECYCLING_WS_SOFT_ITEMS=0 이면 예전처럼 단단한 몸만.
+struct SoftSpec {
+  double k = 0.0;      // 노드 스프링 (N/m, 축마다)
+  double core = 1.0;   // 속심 굵기 비 (= 최대로 눌린 굵기)
+  double yield = 0.0;  // 이보다 더 눌리면 남는다 (m)
+};
+
+// 강성은 손가락 10 N 기준 어림 (자료 못 찾음): 빈 220 ml PET 는 손으로 쉽게 눌리고 (≈ 2 cm), 빈 캔은 쥐어서는 거의 안 들어가며
+//   (≈ 1 mm) 세게 박거나 짓눌러야 남는다, 종이팩은 그 사이. 찬 병 · 캔은 닫힌 액체가 버텨 훨씬 단단하다.
+//   (첫 시드 시험: 캔 K 3000 · 항복 0.8 mm 이면 쥘 때마다 6 mm 씩 남아 너무 물렀다)
+SoftSpec soft_spec(const RecyclableItem& item) {
+  static const bool enabled = [] {
+    const char* e = std::getenv("SRF_RECYCLING_WS_SOFT_ITEMS");
+    return e == nullptr || std::string(e) != "0";
+  }();
+  if (!enabled) return {};
+  switch (item.category) {
+    case Category::Pet: return {300.0 + 3000.0 * item.fill, 0.6, 0.008};
+    case Category::Can: return {6000.0 + 5000.0 * item.fill, 0.85, 0.0015};
+    case Category::Paper: return {800.0, 0.7, 0.002};
+    default: return {};
+  }
+}
+
+// 몸 기준 (원점 = 물품 가운데) 부품 꼭짓점
+template <class F>
+void for_body_vertices(const RecyclableItem& item, F&& f) {
+  for (const auto& part : item.parts) {
+    for (const auto& triangle : part.mesh->positions) {
+      for (const auto& v : triangle) {
+        auto w = part.offset.apply({v.x, v.y, v.z});
+        w.z -= item.length / 2;
+        f(w);
+      }
+    }
+  }
+}
+
+// 껍질: 높이 4 고리 (고리마다 축 위 중심점 + 둘레), 쐐기마다 사면체 3 개. 둘레는 그 높이 띠의 부품 꼭짓점을 감싼다
+//   (원기둥은 8 방향 지지 거리, 종이팩은 띠의 상자 모서리 · 변 가운데 8 점)
+struct Skin {
+  std::vector<double> vert;
+  std::vector<int> elem;
+  std::array<double, 3> lo{1e9, 1e9, 1e9}, hi{-1e9, -1e9, -1e9};
+};
+
+Skin make_skin(const RecyclableItem& item) {
+  std::vector<render::Vec3> all;
+  double zmin = 1e9, zmax = -1e9;
+  for_body_vertices(item, [&](const render::Vec3& v) {
+    all.push_back(v);
+    zmin = std::min(zmin, v.z);
+    zmax = std::max(zmax, v.z);
+  });
+  constexpr int kRings = 4;
+  const bool boxy = item.category == Category::Paper;
+  const int n = 8;  // 둘레 8 점 (12 점보다 물리가 덜 느리다)
+  const double band = (zmax - zmin) / (kRings - 1);
+  Skin s;
+  for (int r = 0; r < kRings; ++r) {
+    const double z = zmin + band * r;
+    double bx0 = 1e9, bx1 = -1e9, by0 = 1e9, by1 = -1e9;
+    std::vector<double> support(static_cast<std::size_t>(n), 0.002);
+    for (const auto& v : all) {
+      if (std::abs(v.z - z) > band * 0.55) continue;
+      bx0 = std::min(bx0, v.x), bx1 = std::max(bx1, v.x), by0 = std::min(by0, v.y), by1 = std::max(by1, v.y);
+      for (int i = 0; i < n; ++i) {
+        const double a = 2 * kPi * i / n;
+        support[static_cast<std::size_t>(i)] = std::max(support[static_cast<std::size_t>(i)], v.x * std::cos(a) + v.y * std::sin(a));
+      }
+    }
+    if (bx0 > bx1) bx0 = by0 = -0.002, bx1 = by1 = 0.002;
+    s.vert.insert(s.vert.end(), {boxy ? (bx0 + bx1) / 2 : 0.0, boxy ? (by0 + by1) / 2 : 0.0, z});
+    for (int i = 0; i < n; ++i) {
+      double x, y;
+      if (boxy) {  // 모서리 · 변 가운데 (반시계)
+        static constexpr int kx[8] = {1, 1, 0, -1, -1, -1, 0, 1}, ky[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+        x = kx[i] > 0 ? bx1 : kx[i] < 0 ? bx0 : (bx0 + bx1) / 2;
+        y = ky[i] > 0 ? by1 : ky[i] < 0 ? by0 : (by0 + by1) / 2;
+      } else {
+        const double a = 2 * kPi * i / n;
+        x = support[static_cast<std::size_t>(i)] * std::cos(a);
+        y = support[static_cast<std::size_t>(i)] * std::sin(a);
+      }
+      s.vert.insert(s.vert.end(), {x, y, z});
+    }
+  }
+  const int stride = n + 1;
+  for (int r = 0; r + 1 < kRings; ++r) {
+    for (int i = 0; i < n; ++i) {
+      const int c0 = r * stride, a0 = c0 + 1 + i, b0 = c0 + 1 + (i + 1) % n;
+      const int c1 = c0 + stride, a1 = a0 + stride, b1 = b0 + stride;
+      s.elem.insert(s.elem.end(), {c0, a0, b0, c1, a0, b0, c1, a1, b0, c1, a1, b1});
+    }
+  }
+  for (std::size_t i = 0; i < s.vert.size(); ++i) {
+    s.lo[i % 3] = std::min(s.lo[i % 3], s.vert[i]);
+    s.hi[i % 3] = std::max(s.hi[i % 3], s.vert[i]);
+  }
+  return s;
+}
+
+const char* kAxis = "xyz";
+
+// 노드 변위 (disp) 를 노드 상자 [lo, hi] 안 점 (몸 기준) 에 trilinear 로 — MuJoCo 가 껍질 꼭짓점을 움직이는 보간과 같다
+render::Vec3 node_offset(const std::array<double, 24>& disp, const std::array<double, 3>& lo, const std::array<double, 3>& hi, const render::Vec3& p) {
+  const double v[3] = {p.x, p.y, p.z};
+  double t[3];
+  for (std::size_t a = 0; a < 3; ++a) t[a] = hi[a] - lo[a] > 1e-9 ? std::clamp((v[a] - lo[a]) / (hi[a] - lo[a]), 0.0, 1.0) : 0.5;
+  render::Vec3 d{0, 0, 0};
+  for (int n = 0; n < 8; ++n) {
+    const double w = ((n & 4) ? t[0] : 1 - t[0]) * ((n & 2) ? t[1] : 1 - t[1]) * ((n & 1) ? t[2] : 1 - t[2]);
+    d.x += w * disp[static_cast<std::size_t>(n * 3)];
+    d.y += w * disp[static_cast<std::size_t>(n * 3 + 1)];
+    d.z += w * disp[static_cast<std::size_t>(n * 3 + 2)];
+  }
+  return d;
+}
+
+std::string node_name(const std::string& body, int n) {
+  return body + "_n" + std::to_string(n >> 2) + std::to_string((n >> 1) & 1) + std::to_string(n & 1);
+}
+
 
 
 }  // namespace
@@ -111,10 +244,16 @@ void RecyclableItem::add_body(srf::simulator::Physics& physics) const {
   mjsBody* b = mjs_addBody(physics.world_body(), nullptr);
   mjs_setString(b->name, body.c_str());
   mjs_setString(mjs_addFreeJoint(b)->name, (body + "_free").c_str());  // 이름이 있어야 다시 컴파일할 때 자세가 옮겨진다
-  // 무게: 빈 통 (알루미늄 캔 15 g · PET 20 g · 종이팩 10 g) + 든 액체 (물 1 g/cm³). 관성은 같은 무게의 원기둥
-  const double shell = category == Category::Can ? 0.015 : category == Category::Pet ? 0.020 : 0.010;
+  // 무게: 빈 통 + 든 액체 (물 1 g/cm³). 관성은 같은 무게의 원기둥. 빈 통 무게 (인터넷 자료, 2026-12-09):
+  //   캔 11 g — 250 ml 슬림 캔 몸통 8.5~9.1 g (Can-It 규격서 · 캔 업체 규격표) + 뚜껑 약 2 g
+  //   PET 17 g — 250 ml 병 프리폼 8~18 g (업체 표) 의 가운데 + 스포츠 뚜껑 몇 g (뚜껑 무게 자료는 못 찾아 어림)
+  //   종이팩 8.5 g — Tetra Brik Aseptic 200 Slim (빨대 구멍) 8 g (Tetra Pak CO₂ 계산기) + 빨대
+  const double shell = category == Category::Can ? 0.011 : category == Category::Pet ? 0.017 : 0.0085;
   const double liquid = fill * kPi * fill_radius * fill_radius * fill_length * 1000.0;
   const double total = shell + liquid;
+  const SoftSpec soft_k = soft_spec(*this);
+  const double node_mass = soft_k.k > 0 ? std::min(0.0005, total * 0.02) : 0.0;  // 노드 8 개 몫 (껍질이 움직일 관성)
+  const Skin skin = soft_k.k > 0 ? make_skin(*this) : Skin{};
   // 충돌 형상: 부품 메시마다 볼록 껍질 (캔 몸통·페트 5각 몸통·어깨·목·뚜껑·종이팩 상자·찌그러진 모양 그대로).
   //   무게는 부품 부피(경계 상자) 비율로 나눈다 — 관성·무게 중심은 MuJoCo 가 형상에서 계산한다
   std::vector<double> volumes(parts.size(), 0.0);
@@ -139,10 +278,15 @@ void RecyclableItem::add_body(srf::simulator::Physics& physics) const {
     vertices.reserve(part.mesh->positions.size() * 9);
     for (const auto& triangle : part.mesh->positions) {
       for (const auto& v : triangle) {
-        const auto w = part.offset.apply({v.x, v.y, v.z});
+        auto w = part.offset.apply({v.x, v.y, v.z});
+        w.z -= length / 2;  // 몸 원점 = 가운데
+        if (soft_k.k > 0) {  // 찌그러진 채 놓인 물품: 충돌 형상도 그 모양 (안 그러면 눌린 쪽이 바닥에서 뜬다)
+          const auto d = node_offset(dent, skin.lo, skin.hi, w);
+          w = {w.x + d.x, w.y + d.y, w.z + d.z};
+        }
         vertices.push_back(static_cast<float>(w.x));
         vertices.push_back(static_cast<float>(w.y));
-        vertices.push_back(static_cast<float>(w.z - length / 2));  // 몸 원점 = 가운데
+        vertices.push_back(static_cast<float>(w.z));
       }
     }
     if (vertices.size() < 12) continue;
@@ -153,12 +297,84 @@ void RecyclableItem::add_body(srf::simulator::Physics& physics) const {
     mjsGeom* g = mjs_addGeom(b, nullptr);
     g->type = mjGEOM_MESH;
     mjs_setString(g->meshname, mesh_name.c_str());
-    g->contype = srf::simulator::kEnvironmentContype;
-    g->conaffinity = srf::simulator::kEnvironmentConaffinity;
+    // 연성: 속심 (ct 8 · ca 9) 은 환경 · 다른 물품과만, 로봇과는 껍질이 닿는다
+    g->contype = soft_k.k > 0 ? 8 : srf::simulator::kEnvironmentContype;
+    g->conaffinity = soft_k.k > 0 ? 1 | 8 : srf::simulator::kEnvironmentConaffinity;
     g->group = srf::simulator::kEnvironmentGroup;
-    g->friction[0] = 0.5;
+    // 미끄럼 마찰 0.4: 카펫 위 물건 정지 마찰 0.36~0.45 (사무실 가구 · 바퀴 없음, NZSEE 측정) — MuJoCo 는 두 geom 중 큰 값을 쓴다 (fricmix 기본 max)
+    g->friction[0] = 0.4;
     g->solref[0] = 0.005;  // 단단한 통 (기본 0.02 는 물러서 손가락이 조이면 파고들었다가 튕겨 낸다)
-    g->mass = total * volumes[k] / volume_sum;
+    g->mass = (total - 8 * node_mass) * volumes[k] / volume_sum;
+    if (soft_k.k > 0) {
+      // 안 속심: 최대로 찌그러진 굵기, 로봇하고만 닿는다 (ct 16 · ca 2) — 껍질이 다 눌린 뒤 손가락 · 팔이 물품을 뚫고 들어가지 않게.
+      //   바깥 속심을 이 굵기로 하면 누운 물품이 바닥에 그만큼 파묻힌다
+      std::vector<float> inner = vertices;
+      for (std::size_t i = 0; i + 2 < inner.size(); i += 3) {
+        inner[i] *= static_cast<float>(soft_k.core);
+        inner[i + 1] *= static_cast<float>(soft_k.core);
+      }
+      const std::string inner_name = body + "_inner" + std::to_string(k);
+      mjsMesh* inner_mesh = mjs_addMesh(spec, nullptr);
+      mjs_setString(inner_mesh->name, inner_name.c_str());
+      mjs_setFloat(inner_mesh->uservert, inner.data(), static_cast<int>(inner.size()));
+      mjsGeom* ig = mjs_addGeom(b, nullptr);
+      ig->type = mjGEOM_MESH;
+      mjs_setString(ig->meshname, inner_name.c_str());
+      ig->contype = 16;
+      ig->conaffinity = 2;
+      ig->group = srf::simulator::kEnvironmentGroup;
+      ig->friction[0] = 0.4;
+      ig->solref[0] = 0.005;
+      ig->mass = 0.0;
+      ig->density = 0.0;
+    }
+  }
+  if (soft_k.k > 0) {
+    node_lo_ = skin.lo;
+    node_hi_ = skin.hi;
+    const double reach = std::max({-skin.lo[0], skin.hi[0], -skin.lo[1], skin.hi[1]});
+    const double range = (1 - soft_k.core) * reach + 0.002;  // 속심에 닿을 만큼 + 여유
+    const double armature = soft_k.k * 1e-5;                 // 2 ms 스텝에서 안 튀게 (시제품)
+    mjsFlex* flex = mjs_addFlex(spec);
+    mjs_setString(flex->name, (body + "_skin").c_str());
+    for (int n = 0; n < 8; ++n) {
+      mjsBody* node = mjs_addBody(b, nullptr);
+      const std::string name = node_name(body, n);
+      mjs_setString(node->name, name.c_str());
+      node->pos[0] = (n & 4) ? skin.hi[0] : skin.lo[0];
+      node->pos[1] = (n & 2) ? skin.hi[1] : skin.lo[1];
+      node->pos[2] = (n & 1) ? skin.hi[2] : skin.lo[2];
+      node->mass = node_mass;
+      node->inertia[0] = node->inertia[1] = node->inertia[2] = 1e-8;
+      node->explicitinertial = true;
+      for (int a = 0; a < 2; ++a) {  // 굵기 방향 (x · y) 만 — 축 (z) 으로 눌리는 일은 드물고, 자유도마다 물리가 느려진다
+        mjsJoint* j = mjs_addJoint(node, nullptr);
+        mjs_setString(j->name, (name + kAxis[a]).c_str());  // 이름: 다시 컴파일할 때 변위가 옮겨진다
+        j->type = mjJNT_SLIDE;
+        j->axis[0] = j->axis[1] = j->axis[2] = 0;
+        j->axis[a] = 1;
+        j->stiffness = soft_k.k;
+        j->damping = std::sqrt(soft_k.k * armature);
+        j->armature = armature;
+        j->springref = dent[static_cast<std::size_t>(n * 3 + a)];
+        j->limited = mjLIMITED_TRUE;
+        j->range[0] = -range;
+        j->range[1] = range;
+      }
+      mjs_appendString(flex->nodebody, name.c_str());
+    }
+    flex->dim = 3;
+    flex->radius = 0.001;
+    flex->contype = 4;  // 로봇 (ct 2) 하고만 닿는다 — 바닥 · 물품끼리는 속심이 (바닥 접촉까지 껍질이 하면 물리가 3 배 넘게 느려졌다)
+    flex->conaffinity = 2;
+    flex->selfcollide = mjFLEXSELF_NONE;
+    flex->internal = 0;
+    flex->friction[0] = 0.4;
+    flex->solref[0] = 0.005;
+    flex->group = srf::simulator::kEnvironmentGroup;
+    mjs_setDouble(flex->vert, skin.vert.data(), static_cast<int>(skin.vert.size()));
+    mjs_setInt(flex->elem, skin.elem.data(), static_cast<int>(skin.elem.size()));
+    for (std::size_t i = 0; i < skin.vert.size() / 3; ++i) mjs_appendString(flex->vertbody, body.c_str());
   }
   physics.changed();
 }
@@ -176,6 +392,35 @@ void RecyclableItem::sync(const srf::simulator::Physics& physics) {
   const double ax = m[2], ay = m[5], az = m[8];  // 물품 축 (아래면 → 윗면) 의 월드 방향
   lying = std::abs(az) < 0.7;
   pose.theta = lying ? std::atan2(ay, ax) : std::atan2(m[3], m[0]);
+  // 찌그러짐: 노드 변위를 읽고, 항복을 넘게 눌린 만큼은 스프링 기준점으로 남긴다 (MuJoCo 에 소성은 없어 qpos_spring 을 옮긴다)
+  if (const SoftSpec s = soft_spec(*this); s.k > 0 && physics.model() != nullptr) {
+    // const_cast: 스프링 기준점은 모델 값이다. 다시 컴파일하면 spec (처음 dent) 으로 돌아가니 모델이 바뀌면 dent 를 다시 쓴다
+    auto* model = const_cast<mjModel*>(physics.model());
+    if (node_model_ != model) {
+      node_model_ = model;
+      for (int n = 0; n < 8; ++n) {
+        for (int a = 0; a < 3; ++a) {
+          const int j = physics.joint(node_name(body, n) + kAxis[a]);
+          const std::size_t i = static_cast<std::size_t>(n * 3 + a);
+          node_qpos_[i] = j >= 0 ? model->jnt_qposadr[j] : -1;
+          if (j >= 0) {
+            model->qpos_spring[node_qpos_[i]] = dent[i];
+            // 노드도 그 자리에서 시작 (0 에서 시작하면 처음 찌그러진 물품이 펴지면서 항복 규칙이 dent 를 지운다)
+            const_cast<mjData*>(physics.data())->qpos[node_qpos_[i]] = dent[i];
+          }
+        }
+      }
+    }
+    for (std::size_t i = 0; i < 24; ++i) {
+      if (node_qpos_[i] < 0) continue;
+      const double q = physics.data()->qpos[node_qpos_[i]];
+      squash[i] = q;
+      if (std::abs(q - dent[i]) > s.yield) {
+        dent[i] = q - std::copysign(s.yield, q - dent[i]);
+        model->qpos_spring[node_qpos_[i]] = dent[i];
+      }
+    }
+  }
   // 아래 끝 높이: 축 방향 반길이 + 굵기 방향 반지름의 수직 성분
   z = std::max(0.0, center_z - std::abs(az) * length / 2 - std::sqrt(std::max(0.0, 1 - az * az)) * diameter / 2);
   synced = true;
@@ -192,35 +437,63 @@ render::Pose RecyclableItem::world_pose() const {
   return base * up(thickness / 2) * Pose::axis_angle({0, 1, 0}, kPi / 2) * Pose::axis_angle({0, 0, 1}, lay_roll) * up(-length / 2);
 }
 
+bool RecyclableItem::soft() const { return soft_spec(*this).k > 0; }
+
 void RecyclableItem::add_render(std::vector<render::Instance>& out, double time) const {
   (void)time;
   const Pose pose_world = world_pose();
-  for (const auto& part : parts) {
-    out.push_back({part.mesh, pose_world * part.offset, part.material, id});  // id: 학습 데이터 물체 번호
+  // 찌그러짐: 부품 메시를 노드 변위로 trilinear 로 휜다 (물리 껍질과 같은 보간). 0.2 mm 넘게 바뀌면 다시 만든다
+  double most = 0.0, changed = 0.0;
+  for (std::size_t i = 0; i < 24; ++i) {
+    most = std::max(most, std::abs(squash[i]));
+    changed = std::max(changed, std::abs(squash[i] - warped_for_[i]));
+  }
+  if (most < 0.0003) {
+    warped_.clear();
+  } else if (warped_.size() != parts.size() || changed > 0.0002) {
+    warped_.clear();
+    warped_for_ = squash;
+    for (const auto& part : parts) {
+      auto mesh = std::make_shared<render::Mesh>(*part.mesh);
+      const Pose back = part.offset.inverse();
+      for (auto& triangle : mesh->positions) {
+        for (auto& v : triangle) {
+          auto b = part.offset.apply({v.x, v.y, v.z});
+          b.z -= length / 2;
+          const auto d = node_offset(squash, node_lo_, node_hi_, b);
+          const auto w = back.apply({b.x + d.x, b.y + d.y, b.z + d.z + length / 2});
+          v = {static_cast<float>(w.x), static_cast<float>(w.y), static_cast<float>(w.z)};
+        }
+      }
+      warped_.push_back(std::move(mesh));
+    }
+  }
+  for (std::size_t k = 0; k < parts.size(); ++k) {
+    const auto& part = parts[k];
+    out.push_back({k < warped_.size() ? warped_[k] : part.mesh, pose_world * part.offset, part.material, id});  // id: 학습 데이터 물체 번호
   }
   if (fill <= 0.02) return;
   const double level = fill * fill_length;  // 서 있을 때 액체 높이
-  const Pose base = Pose::translation(pose.x, pose.y, z) * Pose::yaw(pose.theta);
-  if (!lying) {
-    if (!fill_mesh_) fill_mesh_ = render::make_cylinder(fill_radius, level, 5);
-    out.push_back({fill_mesh_, pose_world * Pose::translation(0, 0, fill_start + level / 2), fill_material, id});
+  // 병이 지금 실제로 어느 쪽을 향하는지 (물리가 넘어뜨리면 lying 표시와 다를 수 있다) 병 축으로 고른다.
+  //   예전엔 처음 만든 모양을 계속 써서, 서 있다 쓰러진 병은 선 5각 기둥 액체가 병 밖으로 삐져나와 보였다 (사용자 2026-12-09 truth 화면)
+  const auto o = pose_world.apply({0, 0, 0});
+  const auto a = pose_world.apply({0, 0, 1});
+  const double ax = a.x - o.x, ay = a.y - o.y, az = a.z - o.z;
+  if (held || on_robot || az > 0.7) {  // 서 있거나 들림: 병 몸통에 붙은 기둥 (병 축을 따라 찬 만큼) — 병과 같이 돈다
+    auto& mesh = held || on_robot ? fill_axis_mesh_ : fill_mesh_;
+    if (!mesh) mesh = render::make_cylinder(fill_radius, level, 5);
+    out.push_back({mesh, pose_world * Pose::translation(0, 0, fill_start + level / 2), fill_material, id});
     return;
   }
-  // 들렸거나 로봇 위: 병이 기울어 있다 — 월드 수평 직육면체로 그리면 병과 따로 논다. 병 몸통에 고정된 원기둥 (병 축을 따라 찬 만큼) 으로 같이 돈다
-  if (held || on_robot) {
-    if (!fill_axis_mesh_) fill_axis_mesh_ = render::make_cylinder(fill_radius, level, 5);
-    out.push_back({fill_axis_mesh_, pose_world * Pose::translation(0, 0, fill_start + level / 2), fill_material, id});
-    return;
-  }
-  // 누움: 단면 원 (반지름 R) 의 아래쪽 깊이 d 만큼 — 수면 너비 w 의 직육면체로 근사한다
+  if (az < -0.7) return;  // 거꾸로 선 병: 드물어 그리지 않는다 (shortcut: 뚜껑 쪽에 고인 액체가 없다)
+  // 누움: 단면 원 (반지름 R) 의 아래쪽 깊이 d 만큼 — 수면 너비 w 의 직육면체로 근사한다. 몸통 가운데 아래쪽에, 병 축 방향으로
   const double depth = fill * 2 * fill_radius;
-  if (!fill_mesh_) {
+  if (!fill_lying_mesh_) {
     const double w = 2 * std::sqrt(std::max(1e-8, fill_radius * fill_radius - (fill_radius - depth) * (fill_radius - depth)));
-    fill_mesh_ = render::make_box(fill_length, w, depth);
+    fill_lying_mesh_ = render::make_box(fill_length, w, depth);
   }
-  out.push_back({fill_mesh_,
-                 base * Pose::translation(fill_start + fill_length / 2 - length / 2, 0, diameter / 2 - fill_radius + depth / 2),
-                 fill_material, id});
+  const auto c = pose_world.apply({0, 0, fill_start + fill_length / 2});  // 몸통 가운데 (월드)
+  out.push_back({fill_lying_mesh_, Pose::translation(c.x, c.y, c.z - fill_radius + depth / 2) * Pose::yaw(std::atan2(ay, ax)), fill_material, id});
 }
 
 void RecyclableItem::tick(double time, double dt) {
@@ -236,6 +509,11 @@ void RecyclableItem::tick(double time, double dt) {
       ++releases;
       last_release_height = z;
       fall_speed = 1.0;  // 낙하 확인 중
+      if (soft()) {
+        double most = 0.0, left = 0.0;
+        for (std::size_t i = 0; i < 24; ++i) most = std::max(most, std::abs(squash[i])), left = std::max(left, std::abs(dent[i]));
+        std::fprintf(stderr, "[recycling_world] %s 놓음: 찌그러짐 지금 %.1f mm · 남은 %.1f mm\n", body.c_str(), most * 1000, left * 1000);
+      }
     }
     if (fall_speed > 0.0 && z < 0.01) {
       fall_speed = 0.0;
@@ -500,11 +778,14 @@ void RecyclingWorld::rebuild_obstacle_walls() {
 void RecyclingWorld::forget_item_body(const RecyclableItem& item) {
   auto& physics = *this->physics();
   if (item.body.empty()) return;
+  // 껍질 (flex) 이 노드 몸 이름을 가리키니 몸보다 먼저 지운다
+  if (mjsElement* skin = mjs_findElement(physics.spec(), mjOBJ_FLEX, (item.body + "_skin").c_str())) mjs_delete(skin);
   if (mjsBody* b = mjs_findBody(physics.spec(), item.body.c_str())) mjs_detachBody(physics.spec(), b);  // 몸은 detach 로 지운다
-  for (std::size_t k = 0;; ++k) {  // 부품 메시도
+  for (std::size_t k = 0;; ++k) {  // 부품 메시도 (연성이면 안 속심 메시까지)
     mjsElement* mesh = mjs_findElement(physics.spec(), mjOBJ_MESH, (item.body + "_part" + std::to_string(k)).c_str());
     if (mesh == nullptr) break;
     mjs_delete(mesh);
+    if (mjsElement* inner = mjs_findElement(physics.spec(), mjOBJ_MESH, (item.body + "_inner" + std::to_string(k)).c_str())) mjs_delete(inner);
   }
   physics.changed();
 }
@@ -548,6 +829,7 @@ void RecyclingWorld::after_step() {
   const int floor = mj_name2id(m, mjOBJ_GEOM, "floor");
   for (int c = 0; c < d->ncon; ++c) {
     const int g1 = d->contact[c].geom[0], g2 = d->contact[c].geom[1];
+    if (g1 < 0 || g2 < 0) continue;  // 물품 껍질 (flex) 접촉: 박스 · 벽 감점과 상관없다
     for (const auto& [robot_geom, other_geom] : {std::pair{g1, g2}, std::pair{g2, g1}}) {
       if (m->geom_group[robot_geom] != srf::simulator::kRobotGroup || other_geom == floor) continue;
       if (m->geom_group[other_geom] == srf::simulator::kRobotGroup) continue;
@@ -709,6 +991,25 @@ void RecyclingWorld::place_items(const std::vector<Category>& list, std::mt19937
     item->id = next_item_id_++;
     item->category = category;
     build_item(*item, rng);
+    // 찌그러진 채 놓인 물품 (연성 물품의 30 %): 아무 방향으로 눌려 납작해진 모양을 MuJoCo 노드 기준점 (dent) 으로 준다 — 카메라 · 학습 데이터에도 나온다.
+    //   이미 찌그러진 모양으로 만든 변형 (variant crushed) 은 빼고, 물품 번호로 난수를 따로 뽑아 같은 시드면 배치는 그대로다
+    if (const SoftSpec s = soft_spec(*item); s.k > 0 && item->variant.find("crushed") == std::string::npos) {
+      std::mt19937 local(static_cast<std::uint32_t>(item->id) * 2654435761U + 12345U);
+      if (unit(local) < 0.3) {
+        const double phi = unit(local) * 2 * kPi, cx = std::cos(phi), cy = std::sin(phi);
+        const double most = (1 - s.core) * item->diameter / 2 * 0.9;
+        for (int k = 0; k < 2; ++k) {  // 아래 · 위 모서리마다 눌린 양이 다르다 (한쪽 끝이 더 찌그러짐)
+          const double amount = most * (0.3 + 0.7 * unit(local));
+          for (int n = k; n < 8; n += 2) {
+            const double sx = (n & 4) ? 1.0 : -1.0, sy = (n & 2) ? 1.0 : -1.0;
+            const double along = (sx * cx + sy * cy) / std::sqrt(2.0);  // 이 모서리가 누르는 방향 쪽에 얼마나 있나 (-1..1)
+            item->dent[static_cast<std::size_t>(n * 3)] = -along * cx * amount;
+            item->dent[static_cast<std::size_t>(n * 3 + 1)] = -along * cy * amount;
+          }
+        }
+        item->squash = item->dent;
+      }
+    }
     item->lying = item->can_lie && unit(rng) < scene_.lying_ratio;
     if (item->lying && item->lay_thin > 0.0) item->lay_roll = static_cast<int>(unit(rng) * 4.0) * kPi / 2;  // 우유팩: 네 면 중 아무 면으로
     if (item->lying && item->lay_thin <= 0.0) item->lay_roll = unit(rng) * 2 * kPi;  // 캔·페트: 긴 축을 아무 각도로 굴러 있다 (라벨이 보이는 면이 매번 다르다)

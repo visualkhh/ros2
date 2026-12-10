@@ -6,6 +6,8 @@
 #include <limits>
 
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <set>
 
 #include "nodes/mission/mission_policy.hpp"
@@ -91,7 +93,7 @@ double vla_front_m(const srf::msgs::LaserScan& scan) {
   return best;
 }
 
-VlaPilot::VlaPilot(srf::Context& context) : Node(context, "vla_pilot") {
+VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(context, "vla_pilot"), offset_path_(std::move(offset_path)) {
   const auto keep = [this](std::shared_ptr<const srf::msgs::Image>& slot) {
     return [this, &slot](const srf::msgs::Image& m) {
       auto copy = std::make_shared<const srf::msgs::Image>(m);
@@ -216,6 +218,7 @@ bool VlaPilot::ask(const std::string& url, const std::string& task, std::string&
     color = color_, depth = depth_, pi = pi_;
     if (!joints_) return error = "joint_states 가 없다", false;
     state.assign(joints_->begin(), joints_->end());
+    for (std::size_t i = 0; i < 4; ++i) state[i] -= joint_offset_[i];  // VLA 는 학습한 팔 기준으로 본다
     state.insert(state.end(), {odom_v_, odom_w_, front_m_});
   }
   if (!color || !depth || !pi) return error = std::string("카메라 영상이 없다:") + (color ? "" : " realsense") + (depth ? "" : " depth") + (pi ? "" : " pi"), false;
@@ -236,7 +239,7 @@ void VlaPilot::send(const VlaAction& a) {
   srf::msgs::JointState arm;
   arm.name = {"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"};
   arm.position.resize(5);
-  for (std::size_t i = 0; i < 4; ++i) arm.position[i] = std::clamp(a[2 + i], kLower[i] + 1e-4, kUpper[i] - 1e-4);
+  for (std::size_t i = 0; i < 4; ++i) arm.position[i] = std::clamp(a[2 + i] + joint_offset_[i], kLower[i] + 1e-4, kUpper[i] - 1e-4);
   arm.position[4] = std::clamp(a[6], kGripMin, kGripMax);
   publish<srf::msgs::JointState>("arm_joint_command_mission", arm);
 }
@@ -309,7 +312,18 @@ srf::msgs::String VlaPilot::run(Handle& handle) {
                   requests > 0 ? total_ms / requests : 0.0);
     return srf::msgs::String{result.dump()};
   };
-  logger().info("VlaPilot: \"%s\" 시작 (%s, %d 칸마다 다시 묻는다, %.0f Hz, %.0f s)", task.c_str(), url.c_str(), execute_steps, hz, timeout_s);
+  {  // 관절 offset — 파일만 고치면 다음 집기부터 (없으면 0)
+    std::array<double, 4> offset{};
+    std::ifstream in(offset_path_);
+    std::stringstream text;
+    text << in.rdbuf();
+    if (const auto json = in ? srf::Json::parse(text.str()) : std::nullopt; json && (*json)["vla_joint_offset_rad"].is_array())
+      for (std::size_t i = 0; i < 4 && i < (*json)["vla_joint_offset_rad"].as_array().size(); ++i) offset[i] = (*json)["vla_joint_offset_rad"].as_array()[i].as_double();
+    std::lock_guard<std::mutex> lock(mutex_);
+    joint_offset_ = offset;
+  }
+  logger().info("VlaPilot: \"%s\" 시작 (%s, %d 칸마다 다시 묻는다, %.0f Hz, %.0f s, 관절 offset %.2f %.2f %.2f %.2f)", task.c_str(), url.c_str(), execute_steps, hz, timeout_s,
+                joint_offset_[0], joint_offset_[1], joint_offset_[2], joint_offset_[3]);
   std::vector<VlaAction> chunk;
   double chunk_t0 = 0.0;
   int used = execute_steps;  // 첫 바퀴에 바로 묻는다

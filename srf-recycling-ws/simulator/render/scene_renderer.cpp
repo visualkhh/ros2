@@ -518,6 +518,58 @@ void raster_band(const std::vector<ScreenTriangle>& tris, int y_begin, int y_end
 
 }  // namespace
 
+// 슈퍼샘플 버퍼 (ss 배 해상도: 색 float RGB · 광학 z · 물체 번호) → Frame. 깊이는 블록 안 최솟값, 비네팅 · 채도 · 센서 잡음.
+//   CPU 래스터와 GPU 렌더 (gpu_renderer.cpp) 가 같이 쓴다 — 마무리가 같아야 두 영상이 같다
+void resolve_supersampled(const Camera& base_camera, int ss, const std::vector<float>& color, const std::vector<float>& zbuf,
+                          const std::vector<std::int32_t>* ids, const RenderOptions& options, Frame& frame) {
+  const int width = base_camera.width * ss;
+  frame.width = base_camera.width;
+  frame.height = base_camera.height;
+  const std::size_t out_pixels = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
+  frame.rgb.resize(out_pixels * 3);
+  frame.depth_mm.assign(out_pixels, 0);
+  frame.ids.assign(options.ids ? out_pixels : 0, -1);
+  std::mt19937 rng(options.seed);
+  std::normal_distribution<float> noise(0.0F, options.noise);
+  const float inv = 1.0F / static_cast<float>(ss * ss);
+  for (int y = 0; y < frame.height; ++y) {
+    for (int x = 0; x < frame.width; ++x) {
+      float sum[3] = {0, 0, 0};
+      float zmin = std::numeric_limits<float>::infinity();
+      std::int32_t id_near = -1;
+      std::int32_t id_any = -1;  // 깊이가 없는 투명 물체만 있을 때
+      for (int dy = 0; dy < ss; ++dy) {
+        for (int dx = 0; dx < ss; ++dx) {
+          const std::size_t i = static_cast<std::size_t>(y * ss + dy) * static_cast<std::size_t>(width) +
+                                static_cast<std::size_t>(x * ss + dx);
+          sum[0] += color[i * 3];
+          sum[1] += color[i * 3 + 1];
+          sum[2] += color[i * 3 + 2];
+          if (zbuf[i] < zmin) {
+            zmin = zbuf[i];
+            if (ids != nullptr) id_near = (*ids)[i];  // 블록에서 가장 가까운 것
+          }
+          if (ids != nullptr && id_any < 0) id_any = (*ids)[i];
+        }
+      }
+      const float nx = (static_cast<float>(x) + 0.5F) / static_cast<float>(frame.width) - 0.5F;
+      const float ny = (static_cast<float>(y) + 0.5F) / static_cast<float>(frame.height) - 0.5F;
+      const float vignette = 1.0F - options.vignette * (nx * nx + ny * ny) * 2.0F;
+      const float grain = options.noise > 0 ? noise(rng) : 0.0F;
+      const std::size_t o = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width) + static_cast<std::size_t>(x);
+      const float gray = (sum[0] * 0.299F + sum[1] * 0.587F + sum[2] * 0.114F) * inv;
+      for (int k = 0; k < 3; ++k) {
+        const float value = (gray + (sum[k] * inv - gray) * options.saturation) * vignette + grain;
+        frame.rgb[o * 3 + static_cast<std::size_t>(k)] = static_cast<std::uint8_t>(std::clamp(value, 0.0F, 1.0F) * 255.0F + 0.5F);
+      }
+      if (std::isfinite(zmin) && zmin < base_camera.far) {
+        frame.depth_mm[o] = static_cast<std::uint16_t>(std::min(65535.0F, zmin * 1000.0F));
+      }
+      if (ids != nullptr) frame.ids[o] = id_near >= 0 ? id_near : id_any;
+    }
+  }
+}
+
 void render(const Camera& base_camera, const std::vector<Instance>& instances, const Lighting& lighting, Frame& frame,
             const RenderOptions& options) {
   const int ss = std::max(1, options.supersample);
@@ -685,51 +737,8 @@ void render(const Camera& base_camera, const std::vector<Instance>& instances, c
   run(false);
   run(true);
 
-  // 3) 슈퍼샘플 평균 → 출력, 깊이는 블록 안 최솟값, 비네팅·센서 잡음
-  frame.width = base_camera.width;
-  frame.height = base_camera.height;
-  const std::size_t out_pixels = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
-  frame.rgb.resize(out_pixels * 3);
-  frame.depth_mm.assign(out_pixels, 0);
-  frame.ids.assign(options.ids ? out_pixels : 0, -1);
-  std::mt19937 rng(options.seed);
-  std::normal_distribution<float> noise(0.0F, options.noise);
-  const float inv = 1.0F / static_cast<float>(ss * ss);
-  for (int y = 0; y < frame.height; ++y) {
-    for (int x = 0; x < frame.width; ++x) {
-      float sum[3] = {0, 0, 0};
-      float zmin = std::numeric_limits<float>::infinity();
-      std::int32_t id_near = -1;
-      std::int32_t id_any = -1;  // 깊이가 없는 투명 물체만 있을 때
-      for (int dy = 0; dy < ss; ++dy) {
-        for (int dx = 0; dx < ss; ++dx) {
-          const std::size_t i = static_cast<std::size_t>(y * ss + dy) * static_cast<std::size_t>(width) +
-                                static_cast<std::size_t>(x * ss + dx);
-          sum[0] += color[i * 3];
-          sum[1] += color[i * 3 + 1];
-          sum[2] += color[i * 3 + 2];
-          if (zbuf[i] < zmin) {
-            zmin = zbuf[i];
-            if (ids != nullptr) id_near = id_buffer[i];  // 블록에서 가장 가까운 것
-          }
-          if (ids != nullptr && id_any < 0) id_any = id_buffer[i];
-        }
-      }
-      const float nx = (static_cast<float>(x) + 0.5F) / static_cast<float>(frame.width) - 0.5F;
-      const float ny = (static_cast<float>(y) + 0.5F) / static_cast<float>(frame.height) - 0.5F;
-      const float vignette = 1.0F - options.vignette * (nx * nx + ny * ny) * 2.0F;
-      const float grain = options.noise > 0 ? noise(rng) : 0.0F;
-      const std::size_t o = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width) + static_cast<std::size_t>(x);
-      for (int k = 0; k < 3; ++k) {
-        const float value = sum[k] * inv * vignette + grain;
-        frame.rgb[o * 3 + static_cast<std::size_t>(k)] = static_cast<std::uint8_t>(std::clamp(value, 0.0F, 1.0F) * 255.0F + 0.5F);
-      }
-      if (std::isfinite(zmin) && zmin < camera.far) {
-        frame.depth_mm[o] = static_cast<std::uint16_t>(std::min(65535.0F, zmin * 1000.0F));
-      }
-      if (ids != nullptr) frame.ids[o] = id_near >= 0 ? id_near : id_any;
-    }
-  }
+  // 3) 슈퍼샘플 평균 → 출력
+  resolve_supersampled(base_camera, ss, color, zbuf, ids, options, frame);
 }
 
 // ---- URDF 로봇 ----
@@ -770,6 +779,12 @@ RobotMesh::RobotMesh(const std::string& urdf_path) {
       if (const auto found = robot_.materials.find(visual.material); found != robot_.materials.end()) {
         material.color = {static_cast<float>(found->second[0]), static_cast<float>(found->second[1]),
                           static_cast<float>(found->second[2])};
+      }
+      // 실물 로봇 (판 · 팔 · 그리퍼 · 바퀴) 은 검정 플라스틱이다 — URDF 의 회색 (grey · light_black · dark · 없음) 은 검정으로 그린다
+      //   (실기 손목 RealSense 녹화 2026-12-09: 화면 아래 그리퍼가 검정인데 시뮬레이터는 밝은 회색이었다). URDF 는 isaac 과 같게 두려고 여기서만 바꾼다
+      if (visual.material.empty() || visual.material == "grey" || visual.material == "light_black" || visual.material == "dark") {
+        material.color = {0.07F, 0.07F, 0.08F};
+        material.specular = 0.15F;
       }
       visuals_.push_back({link.name, Pose::rpy(visual.xyz, visual.rpy), mesh, material});
     }

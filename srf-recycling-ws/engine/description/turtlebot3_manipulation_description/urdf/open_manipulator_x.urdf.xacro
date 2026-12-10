@@ -40,7 +40,8 @@ https://github.com/ROBOTIS-GIT/open_manipulator/blob/kinetic-devel/open_manipula
     <joint name="${prefix}joint1" type="revolute">
       <parent link="${prefix}link1"/>
       <child link="${prefix}link2"/>
-      <origin xyz="0.012 0.0 0.017" rpy="0 0 0"/>
+      <!-- joint1 = 0 이 몸 뒤를 본다 (2026-12-09: 팔을 뒤로 — 모터 Homing Offset 2048, 앞 ±18° 는 한계 밖) -->
+      <origin xyz="0.012 0.0 0.017" rpy="0 0 3.141592653589793"/>
       <axis xyz="0 0 1"/>
       <limit velocity="4.8" effort="1" lower="${-pi*0.9}" upper="${pi*0.9}" />
       <dynamics damping="0.1"/>

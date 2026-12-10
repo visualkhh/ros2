@@ -112,6 +112,33 @@ SRF_TEST(mission_front_extent) {
   CHECK(!front_extent(scan, srf::msgs::Transform{}, srf::msgs::Point{0.25, -0.3, 0.0}).has_value());
 }
 
+SRF_TEST(mission_aim_joints_gripper_faces_object) {
+  using namespace srf_recycling_ws;
+  const srf::msgs::Point cam{0.048, 0.0325, 0.0636};  // URDF link5 → camera_color_optical_frame
+  for (const auto& at : {srf::msgs::Point{-0.41, -0.05, 0.03}, srf::msgs::Point{-1.01, 0.05, 0.08}}) {  // 몸 뒤 (joint1 = 0 쪽) 가까이 · 멀리
+    const auto q = aim_joints(at, cam, -0.01, 0.12, 60.0);
+    CHECK(q.has_value());
+    const auto t = arm_camera_tcp(*q, cam, -0.01)[1];
+    const auto w = arm_camera_tcp(*q, srf::msgs::Point{0.0, 0.0, 0.0}, -0.01)[0];
+    const auto angle = [](const srf::msgs::Point& a, const srf::msgs::Point& b, const srf::msgs::Point& c) {  // a→b 와 a→c 사이
+      const double ax = b.x - a.x, ay = b.y - a.y, az = b.z - a.z, bx = c.x - a.x, by = c.y - a.y, bz = c.z - a.z;
+      return std::acos((ax * bx + ay * by + az * bz) / std::sqrt((ax * ax + ay * ay + az * az) * (bx * bx + by * by + bz * bz)));
+    };
+    if (std::hypot(at.x + 0.08, at.y) < 0.5) {  // 가깝다: 손목 → 손끝 → 물체가 한 줄 (1° 안), 손끝이 물체에서 떨어져 있다
+      CHECK(angle(w, t, at) < 0.02);
+      CHECK(std::hypot(at.x - t.x, at.y - t.y, at.z - t.z) > 0.09);
+    } else {  // 멀다: 카메라 광축 (그리퍼보다 30° 숙임) 이 물체로
+      const auto c = arm_camera_tcp(*q, cam, -0.01)[0];
+      const auto look = arm_camera_tcp(*q, srf::msgs::Point{cam.x + std::cos(0.5235987756), cam.y, cam.z - std::sin(0.5235987756)}, -0.01)[0];
+      CHECK(angle(c, look, at) < 0.02);
+    }
+  }
+  // joint1 = 0 은 몸 뒤: 바로 뒤 물체는 joint1 ~0, 바로 앞 (앞 ±18° 는 joint1 한계 밖) 은 그리퍼로 못 바라본다
+  const auto back = aim_joints(srf::msgs::Point{-0.40, 0.0, 0.03}, cam, -0.01, 0.12, 60.0);
+  CHECK(back.has_value() && std::abs((*back)[0]) < 0.05);
+  CHECK(!aim_joints(srf::msgs::Point{0.30, 0.0, 0.03}, cam, -0.01, 0.12, 60.0).has_value());
+}
+
 SRF_TEST(mission_parse_seen) {
   using namespace srf_recycling_ws;
   const auto json = srf::Json::parse(R"({"camera":"realsense","objects":[{"category":"can","bbox":[100,200,300,400],"base":[0.3,0.05,0.03]},{"category":"obstacle","bbox":[0,0,10,10]}]})");

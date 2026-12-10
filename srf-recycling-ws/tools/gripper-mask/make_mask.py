@@ -5,7 +5,7 @@
      팔을 앞으로 (바닥이 보이게) 두고 그리퍼를 단계마다 2.5 s 씩 세우며 제자리에서 돌린다 (viz 경유):
        VIZ_PORT=8080 SPIN=0.6 ARM='[-0.0015,-1.0,0.299,0.726]' node tools/gripper-mask/sweep.mjs '[0,0.002,0.005,0.008,0.011,0.014,0.017,0.019]' > steps.jsonl
   2) ml/vla/.venv/bin/python tools/gripper-mask/make_mask.py sweep.mcap steps.jsonl OUT.json [미리보기 폴더] --still
-     실기 → calibration/realsense_gripper_mask.json · 시뮬레이터 → calibration/sim_realsense_gripper_mask.json
+     실기 → artifacts/calibration/object_detect/real_realsense_gripper_ignore_mask.json · 시뮬레이터 → artifacts/calibration/object_detect/sim_realsense_gripper_ignore_mask.json
 --still: 돌리는 동안 배경은 바뀌고 그리퍼는 그대로 — 밝기 폭이 작은 픽셀 덩어리 중 화면 아래 · 오른쪽 끝에 닿은 것을
 윤곽선 그대로 (손가락 사이 틈은 비운다), 번짐만큼 넓혀 낸다. (--still 없이: 어두운 무채색 — 실기 검정 그리퍼 첫 측정 2026-12-09)
 """
@@ -18,7 +18,7 @@ import numpy as np
 from mcap.reader import make_reader
 
 STILL_SPREAD = 32  # 돌리는 동안 밝기 폭 (0~255) 이 이보다 작으면 그리퍼 — 시뮬 음영 ±20, 배경은 60 넘게 바뀐다
-MARGIN_PX = 8  # 640 x 360 기준 — 흔들림 번짐 · 측정 단계 사이 (3 mm ≈ 7 px)
+MARGIN_PX = 3  # 640 x 360 기준 — 흔들림 번짐 (8 이면 그리퍼 둘레 바닥까지 넓게 덮었다, 사용자 2026-12-09: "더 촘촘하게")
 
 
 def frames(bag):

@@ -9,6 +9,7 @@ search:  # 탐색 — 탐색 점에서 둘러보기 · 마커 고르기
   see_range_m: 1.2  # 이 안에 찾는 물체 마커가 있으면 찾았다
   max_tries: 6  # 한 탐색 점에서 한 종류를 이만큼 못 집으면 다음 탐색 점으로
   first_detect_wait_s: 2.0  # 시작 때 첫 검출이 마커를 올릴 시간
+  known_first_m: 100.0  # 탐색 점으로 가기 전에 이 안의 찍혀 있는 마커부터 간다 (0 = 탐색 1번부터 차례로)
   candidate_match_m: 0.25  # 지금 프레임 검출 ↔ 마커 짝짓기 거리
   ghost_match_m: 0.20  # 헛것 (여러 번 못 집은 자리) 으로 보는 거리
   ghost_min_count: 3
@@ -20,8 +21,19 @@ search:  # 탐색 — 탐색 점에서 둘러보기 · 마커 고르기
   body_half_turn: true  # 팔로 못 본 쪽이 있으면 몸을 반 바퀴
   body_turn_speed: 0.5  # rad/s
 
+track:  # 단계 1: 매니퓰레이터 오브젝트 tracking — 노란 + (그리퍼 사이) 에 가장 가까운 물체를 3D 로 겨눈다
+  acquire_px: 1500.0  # 처음 고를 때 + 에서 이 안의 상자만 (화면 1000 기준)
+  match_m: 0.15  # 이 안의 3D 자리면 같은 물체
+  near_px: 250.0  # 또는 화면에서 + 에서 이 안이면 같은 물체 (겨눈 뒤에는 + 에 있다)
+  hold_s: 2.0  # 팔이 선 뒤 이만큼 보고 (3D 평균) 다시 겨눈다 — 이 동안 못 보면 놓는다
+  move_m: 0.02  # 3D 자리가 이보다 덜 바뀌면 팔을 그대로 둔다
+  standoff_m: 0.12  # 손끝 (그리퍼 사이) 을 물체에서 이만큼 떨어뜨린다
+  pitch_deg: 60.0  # 내려다보는 각 (0 수평 · 90 바로 아래) — 닿는 것 중 이에 가까운 것
+  speed: 0.5  # 팔 속도 (MoveIt 비율)
+
 head:  # 고개 (손목 카메라 joint1 · joint4)
-  look_pose: [0.0, -1.0, 0.3, 0.7]  # 다닐 때 팔 자세 (joint1~4)
+  look_pose: [0.0, -1.0, 0.3, 0.7]  # 다닐 때 팔 자세 (joint1~4) — joint1 0 = 몸 뒤를 본다 (2026-12-09 기준 변경)
+  stow_pose: [0.0, 0.9265, 0.6903, -1.6245]  # 접은 자세 (joint1~4) — 켜질 때 · 처음 자리. 2026-12-09 실기에서 손으로 둔 자세. 그리퍼는 pick.grip_open (다 벌림)
   pan_limit_rad: 1.4
   tilt_table: [[0.22, 1.18], [0.27, 1.06], [0.32, 0.97], [0.37, 0.91], [0.42, 0.84], [0.52, 0.75], [0.62, 0.67], [0.82, 0.58]]  # [거리 m, joint4]
   tilt_min: 0.5
@@ -30,6 +42,10 @@ head:  # 고개 (손목 카메라 joint1 · joint4)
   aim_range_m: 1.5
   search_tilt_sweep: true  # 탐색 중 수평 ~ 발밑을 천천히 훑는다
   search_sweep_period_s: 8.0
+  dwell_gain: 1.0  # 탐색 훑기: 화면이 덮은 칸 (공간 관심 지도) 의 점수로 속도 = 1 / (1 + gain · 점수), 음수면 최대 2 배
+  dwell_hit: 1.0  # 찾는 물체가 잡힌 칸 +
+  dwell_empty: 0.2  # 봤는데 빈 칸 -
+  dwell_max: 5.0  # 칸 점수 범위 ±
   search_tilt_low: 0.7
   search_tilt_high: 1.7
 
@@ -40,7 +56,6 @@ drive:  # 주행 (Nav2) 감시 · 갇힘 · 막힘
   spin_radius_m: 0.30
   stuck_backoff_m: 0.12  # 갇혔을 때 물러나기
   stuck_retries: 2
-  carry_blocked_backoff_m: 0.25
   low_obstacle_backoff_m: 0.20
   wall_backoff_m: 0.12
   cell_edge_margin_m: 0.08  # cell 가장자리 이 안이면 벽
@@ -59,31 +74,23 @@ approach:  # 집으러 다가가기 (설 자리)
   turns_rad: [0.0, 0.35, -0.35, 0.0]  # 못 집을 때마다 다가가는 방향
   jitter_rad: 0.15
   arrived_m: 0.12  # 설 자리가 이만큼 가까우면 안 간다
-  direct_if_in_eye: true  # 지금 눈에 보이면 설 자리로 돌지 않고 바로 lock on
+  direct_if_in_eye: false  # 지금 눈에 보이면 설 자리로 돌지 않고 바로 lock on — 끔 (사용자 2026-12-09: 보이면 그 물체로 cell 경로를 다시 내서 간다)
   in_eye_match_m: 0.25
-  close_backup: true  # 몸 가까이 것은 Nav2 대신 돌고 물러난다
+  close_backup: true  # 몸 가까이 것은 cell 경로 없이 바로 lock on 으로 천천히 붙는다
   close_margin_m: 0.20  # standoff + 이 안이면 가깝다
-  close_turn_rad: 0.6  # 이보다 옆이면 몸을 돈다
-  turn_speed: 0.5
 
 lockon:  # lock on — 눈으로 보며 집는 자리까지 붙기
   deadline_s: 12.0
   far_extend: true  # 멀리서 보며 다가가는 동안은 시간을 쓰지 않는다
   far_gap_m: 0.20
   deadline_max_s: 40.0
-  gate_m: 0.25  # 기억한 자리 이 안에 보이면 그 물체
-  gate_unseen_m: 0.45  # 한 번도 못 봤고 놓친 뒤
-  other_marker_m: 0.15  # 그 자리에 다른 마커가 있으면 다른 물체
-  jump_m: 0.08  # 본 뒤 이만큼 튀면 놓침으로 (jump_frames 장 잇달으면 받는다)
-  jump_frames: 3
+  track_px: 200.0  # lock 뒤 직전 화면 자리 (0~1000) 에서 이 안의 상자를 같은 물체로 본다 (사용자 2026-12-09: 영상 추적)
   lost_stare_s: 0.6  # 놓치면 서서 본다
   lost_marker_check_s: 1.5  # 마커가 지워졌으면 그만
   lost_give_up_s: 6.0
   lost_backoff_s: 0.8  # 가까이서 놓치면 물러난다
   marker_refresh_m: 0.40
-  retarget: false  # 기억한 자리에 없으면 지금 보이는 물품으로 갈아탄다 (12-08 실기 lock on 8% — 끔)
-  retarget_range_m: 1.0
-  pick_x_m: 0.23  # 물체 가운데가 이 거리면 팔이 바닥까지 닿는다
+  pick_x_m: 0.22  # 물체 가운데가 이 거리 (base_link) 면 집는다 — 터틀봇 몸 앞 끝 (0.069) 에서 15 cm
   arrive_y_m: 0.03
   arrive_gap_m: 0.03
   blocked_gap_m: 0.12
@@ -94,6 +101,17 @@ lockon:  # lock on — 눈으로 보며 집는 자리까지 붙기
   vote_min: 2  # 이만큼 보면 그 종류로
   tilt_gain: 0.4
   tilt_bias_limit: 0.35
+  acquire_frames: 1  # 이만큼 잇달아 눈으로 보면 lock — 한 번 보이면 바로 (사용자 2026-12-09)
+  release_frames: 5  # lock 뒤 이만큼 잇달아 못 보면 lock 풀림
+  aim_tol_px: 30.0  # 선 뒤 화면 (1000 기준) 에서 물체와 그리퍼 사이 자리 차이가 이 안이어야 집는다
+  servo_range_m: 0.15  # 설 자리 + 이 안이면 화면 서보 (고개 고정 · 몸으로 물체를 그리퍼 사이에 넣는다)
+  servo_vx_gain: 0.3  # 집는 자리까지 거리 차이 (m) → 앞뒤 m/s
+  servo_wz_gain: 0.5  # 화면 차이 (rad) → 매니퓰레이터 (joint1 · joint4) 한 장 보정 비율
+  aim_gripper: true  # 물체를 화면 가운데 대신 그리퍼 끝 자리 (손가락 사이) 에 맞춘다 (사용자 2026-12-09: lock on 은 그리퍼 사이에 넣고 다가간다)
+  lower_far_m: 0.5  # 이보다 가까워지면 팔을 낮춰 손목 카메라를 내린다 (0 = 끔) — 다가갈수록 팔을 굽혀 아래를 본다 (사용자 2026-12-09)
+  lower_j2: -0.5  # 집는 자리에서 다 내린 팔 joint2
+  lower_j3: -0.3  # · joint3
+  vla_handoff_m: 0.0  # 본 물체가 이 안에서 화면 밖으로 빠지면 VLA 집기로 넘긴다 (0 = 끔)
   sweep_amp_rad: 0.25
   sweep_period_s: 3.0
   turn_gain: 2.0
@@ -153,6 +171,7 @@ pick:  # 집기
     hz: 10.0
     timeout_s: 40.0
     fallback: true  # VLA 로 못 집으면 스크립트 집기
+    start_m: 0.0  # lock on 이 이 거리에 서서 VLA 에 넘긴다 (0 = lockon.pick_x_m)
 
 deliver:  # 회수통에 넣기
   bin_stop_m: 0.17
@@ -161,3 +180,11 @@ deliver:  # 회수통에 넣기
   inside_margin_m: 0.01
   backoff_m: 0.30
   default_bin_height_m: 0.25
+
+rear:  # 견인차식 (사용자 2026-12-09) — 팔이 몸 뒤를 본다: 앞으로 가서 뒤를 대고 후진으로 붙어 뒤에서 집고 · 넣는다
+  enabled: true
+  standoff_m: 0.55  # 물체 가운데에서 뒤를 대고 설 거리 (cell nav)
+  pick_dist_m: 0.30  # 후진으로 붙어 물체가 base_link 뒤 이만큼 (x = -이 값) 에 오게
+  back_speed: 0.05  # 후진 m/s
+  aim_deg: 5.0  # 몸 뒤로 정렬 허용 각
+  bin_stop_m: 0.24  # 회수통 앞면이 base_link 뒤 이만큼이 될 때까지 후진

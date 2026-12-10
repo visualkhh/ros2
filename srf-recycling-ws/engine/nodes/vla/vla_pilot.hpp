@@ -45,7 +45,8 @@ double vla_front_m(const srf::msgs::LaserScan& scan);
 
 class VlaPilot final : public srf::Node {
  public:
-  explicit VlaPilot(srf::Context& context);
+  // offset_path: artifacts/calibration/offset/<real|sim>_vla_gripper_offset.json — vla_joint_offset_rad (집기마다 다시 읽는다)
+  explicit VlaPilot(srf::Context& context, std::string offset_path = "");
   ~VlaPilot() override;
 
   VlaPilot(const VlaPilot&) = delete;
@@ -80,6 +81,8 @@ class VlaPilot final : public srf::Node {
   std::mutex mutex_;
   std::shared_ptr<const srf::msgs::Image> color_, depth_, pi_;
   std::optional<std::array<double, 10>> joints_;  // 위치 5 · 전류 5 (joint1~4, gripper_left_joint)
+  std::string offset_path_;
+  std::array<double, 4> joint_offset_{};  // 실기 팔 = VLA 팔 + 이것 (joint1~4, rad) — 학습 (시뮬) 팔과 실기 팔 영점 차이를 다시 학습하지 않고 메운다
   double odom_v_ = 0.0, odom_w_ = 0.0, front_m_ = 3.0;
 
   // 요청 스레드 하나 (keep-alive 연결을 이어 쓴다 — WiFi 에서 연결마다 0.3 s 더 걸렸다)

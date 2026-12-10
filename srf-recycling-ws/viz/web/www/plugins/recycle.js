@@ -9,8 +9,7 @@ export function init(host) {
   const body = host.addPanel('분리수거');
   const tidy = (node) => { node.style.whiteSpace = 'nowrap'; node.style.flex = '1 0 auto'; return node; };
   const controls = buttonRow(body);
-  tidy(button(controls, '분리수거', () => start('분리수거해'), 'primary')).title = '분리수거해: 보이는 것을 다 집어 종류대로 회수통에 넣는다';
-  tidy(button(controls, '중지', async () => {
+  tidy(button(controls, '분리수거', () => start('분리수거해'), 'primary')).title = '분리수거해: 보이는 것을 다 집어 종류대로 회수통에 넣는다 (지금은 플랜을 다시 짜는 중 — 단계 버튼을 쓴다)';  tidy(button(controls, '중지', async () => {
     try {
       const result = await host.rpc('recycle/stop', {});
       setLevel(reply, result.success ? '중지 요청' : `중지: ${result.message}`, result.success ? 'warn' : 'bad');
@@ -37,7 +36,7 @@ export function init(host) {
   const fallbackSelect = select(row(body, 'VLA 실패 시'), [{ value: 'policy', label: '정책대로' }, { value: 'on', label: '스크립트 집기로 (fallback)' }, { value: 'off', label: '넘긴다' }]);
   policySelect.title = '분리수거 명령에 쓸 미션 정책 파일 (artifacts/policy/mission/<이름>.yaml)';
   fallbackSelect.title = 'VLA 로 못 집었을 때: 스크립트 집기 (lock on 부터) 로 다시 하거나 그 물체를 넘긴다';
-  fallbackSelect.value = localStorage.getItem('recycle.fallback') || 'policy';
+  fallbackSelect.value = 'policy';  // 열 때마다 정책대로 (브라우저에 기억하지 않는다 — 사용자 2026-12-09)
   let policies = [];
   const chosen = () => policies.find((p) => p.name === policySelect.value);
   const loadPolicies = async () => {
@@ -45,15 +44,15 @@ export function init(host) {
       const r = await host.rpc('recycle/policies', {});
       if (!Array.isArray(r.policies)) return;
       policies = r.policies;
-      const keep = policySelect.value || localStorage.getItem('recycle.policy') || r.default;
+      const keep = policySelect.value || r.default;  // 처음엔 로봇 시작 정책 (default — VLA 끔)
       policySelect.replaceChildren(...policies.map((p) => new Option(`${p.name}${p.vla ? ' (VLA)' : ''}${p.name === r.default ? ' · 시작 정책' : ''}`, p.name)));
       policySelect.value = policies.some((p) => p.name === keep) ? keep : r.default;
       showVla();
       showVlaServer();
     } catch { /* 로봇이 아직 안 붙었다 — 다음에 다시 */ }
   };
-  policySelect.addEventListener('change', () => { localStorage.setItem('recycle.policy', policySelect.value); showVla(); showVlaServer(); });
-  fallbackSelect.addEventListener('change', () => { localStorage.setItem('recycle.fallback', fallbackSelect.value); showVla(); });
+  policySelect.addEventListener('change', () => { showVla(); showVlaServer(); });
+  fallbackSelect.addEventListener('change', () => showVla());
   const reply = row(body, '응답');
   const stateRow = row(body, '상태');
   const detailRow = row(body, '설명');
@@ -159,7 +158,7 @@ export function init(host) {
     let s;
     try { s = JSON.parse(message.data); } catch { return; }
     const [text, level] = STATE[s.state] || [s.state, ''];
-    const phase = s.phase ? ` · [${s.phase}${s.target ? ` ${s.target}` : ''}]` : '';  // 탐색 · 대상 · lockon · 집기 · 넣기 · 귀환
+    const phase = s.phase ? ` · [${s.phase}${s.target ? ` ${s.target}` : ''}]` : '';  // search 이동 · 탐색 · 대상 이동 · lockon 접근 · pick · picked · bin 이동 · bin 접근 · place · 귀환
     setLevel(stateRow, `${text}${s.command ? ` · ${s.command}` : ''}${phase}`, level);
     setLevel(detailRow, s.detail || '-');
   });
@@ -196,10 +195,10 @@ export function init(host) {
       detectModel.replaceChildren(...names.map((name) => new Option(name, name)));
       detectModel.value = s.server.name;
     }
-    if (s.stats) setLevel(detectStatsRow, `RealSense ${stats(s.stats.realsense)} / Pi ${stats(s.stats.pi)}`);
-    if (s.last) detectBody.value = `// RealSense\n${pretty(s.last.realsense?.body)}\n\n// Pi\n${pretty(s.last.pi?.body)}`;
-    if (s.last) setLevel(detectReqRow, `RealSense ${ago(s.last.realsense?.at, s.last.realsense?.ms)} / Pi ${ago(s.last.pi?.at, s.last.pi?.ms)}`);
-    const rate = s.rate && s.watching ? ` · RealSense ${s.rate.realsense} 장/s (${s.round_ms.realsense} ms) · Pi ${s.rate.pi} 장/s (${s.round_ms.pi} ms)` : '';
+    if (s.stats) setLevel(detectStatsRow, `RealSense ${stats(s.stats.realsense)}`);
+    if (s.last) detectBody.value = `// RealSense\n${pretty(s.last.realsense?.body)}`;
+    if (s.last) setLevel(detectReqRow, `RealSense ${ago(s.last.realsense?.at, s.last.realsense?.ms)}`);
+    const rate = s.rate && s.watching ? ` · RealSense ${s.rate.realsense} 장/s (${s.round_ms.realsense} ms)` : '';
     setLevel(detectRow, s.error ? s.error : s.watching ? `보는 중${rate}` : '꺼짐', s.error ? 'bad' : s.watching ? 'ok' : '');
   });
 }

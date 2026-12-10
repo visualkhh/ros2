@@ -271,12 +271,13 @@ int main(int argc, char** argv) {
   srf_recycling_ws::sim::SimulatorLds lds(*robot_model, noisy, seed);
   srf_recycling_ws::sim::SimulatorRealSense camera(*robot_model, SRF_RECYCLING_WS_URDF_PATH, noisy, seed,
                                                    camera_width, camera_height);
-  srf_recycling_ws::sim::SimulatorPiCamera pi_camera(camera);  // 차체 Pi 카메라 (같은 렌더 워커가 pi_camera_optical_frame 에서 그린다)
 
   srf_recycling_ws::EngineOptions options;
   options.urdf_path = SRF_RECYCLING_WS_URDF_PATH;
   options.maps_dir = SRF_RECYCLING_WS_MAPS_DIR;
-  options.gripper_mask = "sim_realsense_gripper_mask.json";  // 시뮬 렌더 그리퍼 (tools/gripper-mask 로 시뮬레이터에서 잰 것)
+  options.gripper_mask = "object_detect/sim_realsense_gripper_ignore_mask.json";
+  options.aim_offset = "offset/sim_vla_gripper_offset.json";
+  options.detect_ignore_realsense = "object_detect/sim_realsense_ignore.json";
   // 영속: 스케줄 (artifacts/schedule/), 마지막 지도 (artifacts/maps/map.json).
   //   시뮬레이터는 켤 때마다 로봇이 출발점에 다시 놓이므로 지도만 이어 받고 위치는 출발 마커로 (restore=map).
   options.schedule_dir = (std::filesystem::path(SRF_RECYCLING_WS_MAPS_DIR) / ".." / "schedule").lexically_normal().string();
@@ -317,7 +318,7 @@ int main(int argc, char** argv) {
   options.control_write_period = 0.02;
   options.control_period = 0.01;
 
-  srf_recycling_ws::Engine engine(context, opencr, &lds, options, &camera, &pi_camera);
+  srf_recycling_ws::Engine engine(context, opencr, &lds, options, &camera);
   // 상판 빈 자리는 시뮬레이션 스레드에서 매 스텝 계산해 두고, 서비스는 캐시만 읽는다.
   // (서비스 핸들러가 world.objects()를 직접 읽으면 시뮬레이션 스레드와 경쟁한다.)
   DeckFreeSpot deck_free;
@@ -531,10 +532,9 @@ int main(int argc, char** argv) {
                                                 },
                                                 sim_speed);
   if (!headless) {
+    // 켜질 때 포커스를 가져가지 않는다 — 터미널에 치던 스페이스가 시뮬 창으로 가 일시정지 (Space) 가 걸렸다 (2026-12-09)
+    window.setAttribute(Qt::WA_ShowWithoutActivating);
     window.show();
-    window.raise();
-    window.activateWindow();
-    window.view().setFocus();
   }
   simulator.start();
   simulator.runner().set_speed(sim_speed);

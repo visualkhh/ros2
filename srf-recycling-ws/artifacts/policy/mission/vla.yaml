@@ -1,6 +1,16 @@
 # 집기를 VLA 로 (engine/nodes/vla/vla_pilot → pa200 ml/vla/serve_smolvla.py). "분리수거해 policy=vla" 또는 SRF_MISSION_POLICY=vla
 extends: default
 name: vla
+lockon:
+  aim_gripper: true  # 물체를 손가락 사이 (그리퍼 끝 자리) 에 오게 고개를 맞추며 다가간다
+  lower_far_m: 0.5  # 0.5 m 부터 팔을 낮추며 다가간다 (집는 자리에서 [-0.5, -0.3] — 둘러보기 가운데 단과 같은 팔)
+  vla_handoff_m: 0.35  # 본 물체가 0.35 m 안에서 화면 밖으로 빠지면 VLA 에 넘긴다
 pick:
+  # 실기 2026-12-09: 서 있는 캔 (13 cm) 을 depth 로 윗면 0.224 로 쟀다 — 위에서 보면 잰 점이 가운데가 아니라 윗면 가까이라 두 배가 된다.
+  #   그래서 "벽이 섞였다 → 누운 것" 으로 잘못 보고, 서 있다고 봐도 0.12 높이 (윗면) 에서 닫아 빈손이었다 → 거르는 높이를 두 배로, 쥐는 높이는 캔 가운데로
+  max_top_m: 0.26
+  max_top_pet_m: 0.38
+  standing_max_z_m: 0.07
   vla:
     enabled: true
+    start_m: 0.55  # 학습 데모가 시작한 거리 (0.45~0.85 m) 에서 넘긴다 (사용자 2026-12-09)

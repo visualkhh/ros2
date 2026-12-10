@@ -168,9 +168,13 @@ export function init(host) {
   function applyJointStates(message) {
     if (!message || !Array.isArray(message.names) || !Array.isArray(message.positions)) return;
     const values = new Map();
+    const loads = new Map();  // 관절 부하: 모터 전류 (A, joint_states effort — opencr_control)
     for (let index = 0; index < message.names.length && index < message.positions.length; ++index) {
       values.set(message.names[index], message.positions[index]);
+      if (Array.isArray(message.efforts) && Number.isFinite(message.efforts[index])) loads.set(message.names[index], message.efforts[index]);
     }
+    const loadText = (name) => (loads.has(name) ? ` · ${Math.abs(loads.get(name)).toFixed(2)} A` : '');
+    const loadColor = (name) => (Math.abs(loads.get(name) || 0) >= 1.0 ? '#ff6b6b' : Math.abs(loads.get(name) || 0) >= 0.5 ? '#ffb84d' : '');
     if (moving) return;
     for (let index = 0; index < 4; ++index) {
       const value = values.get(NAMES[index]);
@@ -179,7 +183,8 @@ export function init(host) {
         target[index] = value;
         updating = true;
         sliders[index].value = String(Math.round(value * DEG));
-        labels[index].textContent = `${(value * DEG).toFixed(1)}°`;
+        labels[index].textContent = `${(value * DEG).toFixed(1)}°${loadText(NAMES[index])}`;
+        labels[index].style.color = loadColor(NAMES[index]);
         updating = false;
       }
     }
@@ -189,7 +194,8 @@ export function init(host) {
       target[4] = grip;
       updating = true;
       gripper.value = String(Math.round(grip * 1000));
-      gripperValue.textContent = `${(grip * 1000).toFixed(1)} mm`;
+      gripperValue.textContent = `${(grip * 1000).toFixed(1)} mm${loadText(NAMES[4])}`;
+      gripperValue.style.color = loadColor(NAMES[4]);
       updating = false;
     }
     const angle = (value) => `${Math.round(value * DEG)}`.padStart(4, ' ');

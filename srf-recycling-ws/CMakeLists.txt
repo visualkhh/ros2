@@ -27,14 +27,11 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/detect/perception.cpp
   engine/nodes/detect/gripper_mask.cpp
   engine/nodes/nav/nav_cell_planner.cpp
-  engine/nodes/detect/scan_object_filter.cpp
   engine/controls/opencr/opencr_control.cpp
   engine/hardwares/lds03/lds03_device.cpp
   engine/sensors/lds03/lds03_sensor.cpp
   engine/sensors/opencr/opencr_imu.cpp
   engine/sensors/realsense/realsense_sensor.cpp
-  engine/hardwares/picamera/pi_camera.cpp
-  engine/sensors/picamera/pi_camera_sensor.cpp
   engine/hardwares/opencr/opencr_protocol.cpp
   engine/hardwares/opencr/opencr_serial.cpp
   engine/hardwares/serial.cpp
@@ -129,6 +126,7 @@ target_compile_definitions(srf_recycling_ws_real PRIVATE
     SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf"
   SRF_RECYCLING_WS_MAPS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/maps"
   SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/policy/mission"
+  SRF_RECYCLING_WS_CALIBRATION_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/calibration"
   SRF_RECYCLING_WS_MODELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/models"
 )
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -161,7 +159,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   add_subdirectory(../srf/simulator simulator_build)
   # 시뮬레이터 버저 소리: Qt Multimedia가 있으면 실제 스피커로 낸다.
   find_package(Qt6 QUIET COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets Multimedia)
-  find_package(JPEG REQUIRED)  # 시뮬레이터 Pi 카메라가 JPEG 로 인코딩한다 (실기 pi_camera/image_raw 와 같은 형식)
+  find_package(JPEG REQUIRED)  # 시뮬레이터 RealSense color 를 실기처럼 JPEG 로 인코딩한다
   # macOS SDK에는 AGL.framework가 없다. Qt가 WrapOpenGL에 다시 넣는 경우가 있어
   # Multimedia find 이후 한 번 더 걷어낸다 (srf/simulator 쪽 필터와 같은 처리).
   if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
@@ -176,6 +174,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   # 재활용 선별장 월드 + 3D 카메라 렌더러 (시뮬레이터·테스트·스냅샷 도구가 같이 쓴다)
   add_library(srf_recycling_ws_sim_world STATIC
     simulator/render/scene_renderer.cpp
+    simulator/render/gpu_renderer.cpp
     simulator/render/textures.cpp
     simulator/robot/arm_collision.cpp
     simulator/world/recycling_world.cpp
@@ -187,6 +186,20 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   target_link_libraries(srf_recycling_ws_sim_world PUBLIC srf::core srf::simulator Qt6::Gui)
   target_compile_options(srf_recycling_ws_sim_world PRIVATE -Wall -Wextra -Wpedantic)
   target_compile_definitions(srf_recycling_ws_sim_world PRIVATE SRF_RECYCLING_WS_PHOTO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/simulator/assets/photos")
+  # 카메라 GPU 렌더 (render/gpu_renderer.cpp): 리눅스 EGL (cuda → gpu) · 맥 CGL (mps). 없으면 CPU 만
+  if(APPLE)
+    find_library(SRF_RECYCLING_WS_OPENGL_FRAMEWORK OpenGL)
+    if(SRF_RECYCLING_WS_OPENGL_FRAMEWORK)
+      target_link_libraries(srf_recycling_ws_sim_world PUBLIC ${SRF_RECYCLING_WS_OPENGL_FRAMEWORK})
+      target_compile_definitions(srf_recycling_ws_sim_world PRIVATE SRF_RECYCLING_WS_GPU_CGL)
+    endif()
+  else()
+    find_package(OpenGL QUIET COMPONENTS OpenGL EGL)
+    if(OpenGL_OpenGL_FOUND AND OpenGL_EGL_FOUND)
+      target_link_libraries(srf_recycling_ws_sim_world PUBLIC OpenGL::OpenGL OpenGL::EGL)
+      target_compile_definitions(srf_recycling_ws_sim_world PRIVATE SRF_RECYCLING_WS_GPU_EGL)
+    endif()
+  endif()
 
   # 헤드리스 스냅샷: 시드·장면 → 카메라 RGB/깊이, 전경, 진실 JSON
   if(TARGET Qt6::Gui)
@@ -243,13 +256,10 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/detect/perception.cpp
   engine/nodes/detect/gripper_mask.cpp
     engine/nodes/nav/nav_cell_planner.cpp
-    engine/nodes/detect/scan_object_filter.cpp
     engine/controls/opencr/opencr_control.cpp
     engine/sensors/lds03/lds03_sensor.cpp
     engine/sensors/opencr/opencr_imu.cpp
     engine/sensors/realsense/realsense_sensor.cpp
-    engine/hardwares/picamera/pi_camera.cpp
-    engine/sensors/picamera/pi_camera_sensor.cpp
     simulator/hardwares/realsense/simulator_realsense.cpp
     engine/hardwares/realsense/frame_encode.cpp
   )
@@ -282,6 +292,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf"
     SRF_RECYCLING_WS_MAPS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/maps"
     SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/policy/mission"
+    SRF_RECYCLING_WS_CALIBRATION_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/calibration"
     SRF_RECYCLING_WS_MODELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/models")
   target_compile_options(srf_recycling_ws_simulator PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -301,6 +312,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_object_marks.cpp
     tests/test_mission_policy.cpp
     tests/test_vla_pilot.cpp
+    tests/test_opencr.cpp
     engine/nodes/detect/object_marks.cpp
     engine/nodes/detect/gripper_mask.cpp
     engine/nodes/mission/mission_manager.cpp
@@ -315,7 +327,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
   )
   target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core)
   target_compile_definitions(srf_recycling_ws_tests PRIVATE SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/policy/mission"
-    SRF_RECYCLING_WS_GRIPPER_MASK="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/calibration/realsense_gripper_mask.json")
+    SRF_RECYCLING_WS_GRIPPER_MASK="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/calibration/object_detect/real_realsense_gripper_ignore_mask.json")
   target_compile_options(srf_recycling_ws_tests PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME srf_recycling_ws_tests COMMAND srf_recycling_ws_tests)
 endif()

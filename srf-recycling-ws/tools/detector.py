@@ -36,6 +36,7 @@ class Detector:
         import onnxruntime as ort
         meta = json.loads((Path(folder) / "classes.json").read_text())
         self.classes, self.width, self.height = meta["classes"], int(meta["width"]), int(meta["height"])
+        self.format = meta.get("format", "centernet")  # "yolo-obb": ml/yolo-obb/train.py 의 best.onnx (출력 1×(4+클래스+1)×N: cx·cy·w·h 픽셀, 점수, 회전 rad)
         self.threshold = threshold
         # 기본은 전 코어를 써서 2 Hz 요청에도 CPU 가 가득 찬다 → 스레드를 줄이고 일이 없을 때 스핀 대기를 끈다
         options = devices.session_options(int(os.environ.get("SRF_RECYCLING_WS_DETECTOR_THREADS", "2")), spin=False)
@@ -77,14 +78,16 @@ class Detector:
     def _run(self, x):
         try:
             with self._lock:
-                outputs = [t[0] for t in self.session.run(None, {"image": x})]
+                outputs = [t[0] for t in self.session.run(None, {self.session.get_inputs()[0].name: x})]
         except Exception as error:
             self._fallback_cpu(error)
             with self._lock:
-                outputs = [t[0] for t in self.session.run(None, {"image": x})]
+                outputs = [t[0] for t in self.session.run(None, {self.session.get_inputs()[0].name: x})]
         return outputs
 
     def answer(self, image):
+        if self.format == "yolo-obb":
+            return self._answer_obb(image)
         x = np.asarray(image.resize((self.width, self.height), Image.BILINEAR), dtype=np.float32).transpose(2, 0, 1)[None] / 255.0
         outputs = self._worker.submit(self._run, x).result()
         heat, size, offset = outputs[:3]
@@ -115,6 +118,47 @@ class Detector:
             found.append(item)
         found.sort(key=lambda o: o["bbox"][0])
         return json.dumps(found, separators=(",", ":"))
+
+    def _answer_obb(self, image):
+        """ultralytics 처럼 letterbox (비율 유지 + 회색 띠) → 회전 상자. 답은 CenterNet 과 같은 꼴: 바깥 bbox(0~1000) + 긴 축 각."""
+        scale = min(self.width / image.width, self.height / image.height)
+        w, h = round(image.width * scale), round(image.height * scale)
+        left, top = (self.width - w) // 2, (self.height - h) // 2
+        canvas = Image.new("RGB", (self.width, self.height), (114, 114, 114))
+        canvas.paste(image.resize((w, h), Image.BILINEAR), (left, top))
+        x = np.asarray(canvas, dtype=np.float32).transpose(2, 0, 1)[None] / 255.0
+        out = self._worker.submit(self._run, x).result()[0].T  # (N, 4+C+1)
+        scores = out[:, 4:-1]
+        best, cls = scores.max(1), scores.argmax(1)
+        keep = np.where(best >= self.threshold)[0]
+        keep = keep[np.argsort(best[keep])[::-1]]
+        found, taken = [], []
+        for i in keep:
+            cx, cy, bw, bh, r = (float(v) for v in (*out[i, :4], out[i, -1]))
+            c, s = math.cos(r), math.sin(r)
+            corners = [(cx + dx * c - dy * s, cy + dx * s + dy * c) for dx, dy in ((-bw / 2, -bh / 2), (bw / 2, -bh / 2), (bw / 2, bh / 2), (-bw / 2, bh / 2))]
+            xs = [(px - left) / scale / image.width for px, _ in corners]
+            ys = [(py - top) / scale / image.height for _, py in corners]
+            box = [max(0.0, min(xs)), max(0.0, min(ys)), min(1.0, max(xs)), min(1.0, max(ys))]
+            # shortcut: 같은 클래스끼리 바깥 bbox IoU 0.5 로 NMS (회전 IoU 아님) — 겹친 누운 병이 잘못 지워지면 회전 IoU 로
+            if any(k == cls[i] and _iou(box, b) > 0.5 for k, b in taken):
+                continue
+            taken.append((cls[i], box))
+            category, label = self.classes[int(cls[i])].split("/", 1)
+            long_axis = r if bw >= bh else r + math.pi / 2  # 화면 x 축에서 (아래로 +), letterbox 는 비율을 지켜 각이 그대로다
+            angle = (math.degrees(long_axis) + 90.0) % 180.0 - 90.0
+            found.append({"category": category, "label": label, "bbox": [int(math.floor(v * 1000 + 0.5)) for v in box],
+                          "angle": round(angle, 1), "angle_confidence": round(min(1.0, max(bw, bh) / max(1e-6, min(bw, bh)) - 1.0), 2)})
+            if len(found) >= 20:
+                break
+        found.sort(key=lambda o: o["bbox"][0])
+        return json.dumps(found, separators=(",", ":"))
+
+
+def _iou(a, b):
+    ix, iy = max(0.0, min(a[2], b[2]) - max(a[0], b[0])), max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    return inter / max(1e-9, (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter)
 
 
 MODELS_ROOT = ROOT / "artifacts" / "models" / "detector"

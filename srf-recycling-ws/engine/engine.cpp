@@ -17,6 +17,10 @@
 #include <vector>
 
 #include "srf/control/control_manager.hpp"
+#include "srf/util/env.hpp"
+#ifndef SRF_RECYCLING_WS_CALIBRATION_DIR
+#define SRF_RECYCLING_WS_CALIBRATION_DIR "artifacts/calibration"
+#endif
 #include "srf/control/controller_manager.hpp"
 #include "srf/nodes/cartographer.hpp"
 #include "srf/nodes/collision_monitor.hpp"
@@ -49,7 +53,6 @@
 #include "nodes/status/robot_status.hpp"
 #include "nodes/mission/mission_manager.hpp"
 #include "nodes/detect/object_detector.hpp"
-#include "nodes/detect/scan_object_filter.hpp"
 #include "nodes/nav/nav_cell_planner.hpp"
 #include "nodes/vla/vla_pilot.hpp"
 #include "srf/nodes/resource_monitor.hpp"
@@ -58,8 +61,6 @@
 #include "sensors/realsense/realsense_sensor.hpp"
 
 #include "hardwares/realsense/realsense_camera.hpp"
-#include "hardwares/picamera/pi_camera.hpp"
-#include "sensors/picamera/pi_camera_sensor.hpp"
 
 namespace srf_recycling_ws {
 
@@ -88,8 +89,8 @@ std::vector<bool> ekf_config(std::initializer_list<int> enabled) {
 }  // namespace
 
 Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
-               EngineOptions options, RealSenseCamera* camera, PiCamera* pi_camera)
-    : context_(context), opencr_(opencr), lidar_(lidar), camera_(camera), pi_camera_(pi_camera),
+               EngineOptions options, RealSenseCamera* camera)
+    : context_(context), opencr_(opencr), lidar_(lidar), camera_(camera),
       options_(std::move(options)), urdf_(read_text(options_.urdf_path)) {
   if (urdf_.empty()) {
     throw std::runtime_error("Engine: URDF를 읽지 못했다: " + options_.urdf_path);
@@ -101,10 +102,6 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   }
   if (camera_ != nullptr && options_.enable_camera) {
     camera_->start();
-  }
-  if (pi_camera_ != nullptr) {
-    pi_camera_->start();
-    pi_camera_sensor_ = std::make_unique<PiCameraSensor>(context_, *pi_camera_, options_.pi_camera_topic);
   }
 
   control_ = std::make_unique<OpenCrControl>(opencr_, options_.wheel_radius, options_.wheel_separation);
@@ -137,15 +134,15 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     detector.camera_frame = options_.camera_color_frame;
     detector.depth_frame = options_.camera_depth_frame;
     detector.camera.color_hfov_deg = options_.camera_color_hfov_deg;
-    detector.gripper_mask_path = (std::filesystem::path(options_.urdf_path).parent_path().parent_path() / "calibration" / options_.gripper_mask).string();
+    const std::filesystem::path calibration = srf::env::get("SRF_RECYCLING_WS_CALIBRATION_DIR", SRF_RECYCLING_WS_CALIBRATION_DIR);
+    detector.gripper_mask_path = (calibration / options_.gripper_mask).string();
+    detector.ignore_path_realsense = (calibration / options_.detect_ignore_realsense).string();
     detector.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
     detector.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
     object_detector_ = std::make_unique<ObjectDetector>(context_, std::move(detector));
-    // 원본 scan → (object_detector 가 올린 물품·박스 마커 둘레 점을 지움) → scan_localcostmap: Nav2 로컬 costmap 만 쓴다 (충돌 감시는 원본 — 물체를 몸으로 박지 않게, 앞에 서면 mission_manager 가 팔로 치운다)
-    scan_object_filter_ = std::make_unique<ScanObjectFilter>(context_);
-    vla_pilot_ = std::make_unique<VlaPilot>(context_);  // 영상만 들고 있다가 미션이 vla_pick 을 부를 때만 서버에 묻는다
+    vla_pilot_ = std::make_unique<VlaPilot>(context_, (std::filesystem::path(srf::env::get("SRF_RECYCLING_WS_CALIBRATION_DIR", SRF_RECYCLING_WS_CALIBRATION_DIR)) / options_.aim_offset).string());  // 영상만 들고 있다가 미션이 vla_pick 을 부를 때만 서버에 묻는다
   }
-  mission_manager_ = std::make_unique<MissionManager>(context_);  // 분리수거 미션 (documents/strategy-2v.md)
+  mission_manager_ = std::make_unique<MissionManager>(context_, options_.aim_offset);  // 분리수거 미션 (documents/strategy-2v.md)
 
   std::vector<std::string> controller_plugins{"joint_state_broadcaster", "diff_drive_controller"};
   if (options_.enable_arm) {
@@ -296,17 +293,18 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           // 미로(2.4 x 2.0 m)가 작아 예전 값(반경 0.22 · 팽창 0.55)이면 통로가 다 막혔다. footprint 가 있으면 막힌 띠는 inscribed(0.069 m)뿐이다
           {"robot_radius", 0.11},  // footprint 가 있으면 안 쓴다 (Nav2 와 같이)
           {"footprint", footprint},
-          // 막힌 띠는 footprint inscribed(0.069) 뿐 (좁은 통로도 지난다). 비용 띠는 0.25 m 까지 (2026-12-07): 0.1 m 면 경로가 벽에 붙어 나서
-          // 제자리 회전 때 몸 뒤 모서리 (반경 0.24 m) 가 벽 끝 기둥에 닿았다 — 가운데로 가게
-          {"inflation_radius", 0.25},
-          {"cost_scaling_factor", 4.0}});
+          // 막힌 띠는 footprint inscribed(0.069) 뿐 (좁은 통로도 지난다). 최소값으로 (사용자 지시 2026-12-09, local 과 같게)
+          //   주의: 2026-12-07 에 0.25 · 4.0 으로 키웠던 까닭 — 0.1 이면 경로가 벽에 붙어 제자리 회전 때 몸 뒤 모서리 (반경 0.24 m) 가 벽 끝 기둥에 닿았다
+          {"inflation_radius", 0.1},
+          {"cost_scaling_factor", 1.0}});
   local_costmap_ = std::make_unique<srf::nodes::nav2::Costmap2DROS>(
       context_, "local_costmap",
       std::map<std::string, srf::ParamValue>{
           {"global_frame", std::string("odom")},
           {"robot_base_frame", std::string("base_footprint")},
-          // 장애물 층 끔 (사용자 지시 2026-12-07): 늘 빈 costmap — 앞을 막은 것은 충돌 감시 (원본 scan) 가 세우고 mission_manager 가 치운다
-          {"plugins", std::vector<std::string>{"inflation_layer"}},
+          // 층 없음 (사용자 지시 2026-12-09: local costmap 다 끈다): 늘 빈 costmap — 앞을 막은 것은 충돌 감시 (원본 scan) 가 세우고,
+          //   라이다에 걸리는데 정적 지도에 없으면 mission_manager 가 팔로 치운다. controller · behavior 가 costmap 객체를 받아 객체만 둔다
+          {"plugins", std::vector<std::string>{}},
           {"rolling_window", true},
           {"width", 1.0},  // 최소값으로 (사용자 지시 2026-12-06): 몸 둘레 1 x 1 m 만 본다
           {"height", 1.0},
@@ -433,9 +431,6 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   if (camera_sensor_) {
     (void)sensors_->add(*camera_sensor_, "realsense", options_.camera_period);
   }
-  if (pi_camera_sensor_) {
-    (void)sensors_->add(*pi_camera_sensor_, "pi_camera", options_.pi_camera_period);
-  }
   controls_ = std::make_unique<srf::control::ControlManager>();
   controls_->set_time_source(&context_.time_source());
   (void)controls_->add(*control_, "opencr_control", options_.control_read_period,
@@ -450,9 +445,6 @@ Engine::~Engine() {
   // start()가 실패해 started_가 false여도 카메라 스트림은 정리한다.
   if (camera_ != nullptr) {
     camera_->stop();
-  }
-  if (pi_camera_ != nullptr) {
-    pi_camera_->stop();
   }
 }
 
@@ -532,9 +524,6 @@ void Engine::stop() {
   }
   if (camera_ != nullptr) {
     camera_->stop();
-  }
-  if (pi_camera_ != nullptr) {
-    pi_camera_->stop();
   }
   opencr_.stop();
   started_ = false;

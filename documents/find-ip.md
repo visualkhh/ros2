@@ -1,5 +1,9 @@
 # 장비 IP 찾기 — pak · pa200
 
+> **2026-12-09~ pa200 핫스팟 (SSID pa200, 10.42.0.0/24) 을 쓴다** — `.local` 이 mDNS 로 풀려 hosts 가 필요 없다.
+> 붙은 기기 목록 · pak 이 안 보일 때는 [network.md 의 "지금 구성"](../srf-recycling-ws/documents/network.md#지금-구성-2026-12-09-pa200-핫스팟).
+> 아래는 PA_Group1 (192.168.10.0/24) 때 방법 — 대역만 `10.42.0` 으로 바꾸면 그대로 쓴다.
+
 `pak.local` · `pa200.local` 로 안 붙을 때 IP 를 찾는 명령. 주소 · MAC 표와 Wi-Fi 설정은
 [srf-recycling-ws/documents/network.md](../srf-recycling-ws/documents/network.md).
 

@@ -1,0 +1,23 @@
+{
+  "_about": "시뮬레이터 손목 RealSense 검출 거르기 (real_realsense_ignore.json 과 같은 뜻). 시뮬 렌더에는 헛 검출이 적어 넓이 거르기는 끈다 (0)",
+  "_classes": "키 = 모델 classes.json 의 \"종류/이름\" (태그 tag/* 는 따로 받아 여기 안 온다). 종류 전체는 \"pet\" 처럼 — 찾는 순서: 클래스 → 종류 → default. 빠진 값은 default. min_box_area = 상자 가로×세로 (화면 1000x1000 기준, bbox 와 같다), 0 = 끔. enabled: false = 그 클래스는 받지 않는다 (늘 버린다)",
+  "gripper_mask_cover": 0.6,
+  "_gripper_mask_cover": "그리퍼 무시 마스크 (같은 폴더 *_realsense_gripper_ignore_mask.json) 가 상자를 이만큼 넘게 덮으면 버린다",
+  "default": { "min_box_area": 0, "enabled": true },
+  "classes": {
+    "can/coca_cola_250ml": { "min_box_area": 0, "enabled": true },
+    "can/crushed_coca_cola_250ml": { "min_box_area": 0, "enabled": true },
+    "pet/monster_ball_soda_220ml": { "min_box_area": 0, "enabled": true },
+    "pet/monster_ball_soda_220ml_bare": { "min_box_area": 0, "enabled": true },
+    "pet/crushed_monster_ball_soda_220ml": { "min_box_area": 0, "enabled": true },
+    "paper/choco_emong_190ml": { "min_box_area": 0, "enabled": true },
+    "paper/matcha_emong_190ml": { "min_box_area": 0, "enabled": true },
+    "paper/crushed_choco_emong_190ml": { "min_box_area": 0, "enabled": true },
+    "paper/crushed_matcha_emong_190ml": { "min_box_area": 0, "enabled": true },
+    "obstacle/cardboard_box": { "min_box_area": 0, "enabled": true },
+    "obstacle/gripper": { "min_box_area": 0, "enabled": false },
+    "bin/can": { "min_box_area": 0, "enabled": true },
+    "bin/pet": { "min_box_area": 0, "enabled": true },
+    "bin/paper": { "min_box_area": 0, "enabled": true }
+  }
+}

@@ -38,7 +38,8 @@ void RecyclingWorld::build_facility() {
   const double margin = 1.0;
   // 바닥은 실제 카펫 사진 (타일 한 장 ≈ 0.6 m). 출발 구역은 따로 칠하지 않는다 (도면의 연두색은 구역 표시용).
   const float repeat = static_cast<float>((hx + 2 * margin) / 0.6);
-  Material carpet = tex("photo/carpet-floor/floor", repeat, static_cast<float>((hy + 2 * margin) / 0.6), {1, 1, 1}, 0.02F, 8.0F);
+  // 실물 카펫은 사진보다 어둡다 (주변광을 올려 옆면을 밝힌 만큼 바닥 텍스처를 낮춘다 — 실기 녹화의 바닥 평균 120~144)
+  Material carpet = tex("photo/carpet-floor/floor", repeat, static_cast<float>((hy + 2 * margin) / 0.6), {0.52F, 0.52F, 0.52F}, 0.02F, 8.0F);
   add_box(hx / 2, hy / 2, -0.005, hx + 2 * margin, hy + 2 * margin, 0.01, carpet);
   // 외곽 테이프 (점선 느낌의 올리브색 띠)
   const Material tape = render::solid({0.46F, 0.45F, 0.38F});

@@ -216,9 +216,22 @@ class RecyclableItem final : public VisualObject {
   void add_render(std::vector<render::Instance>& out, double time) const override;
   [[nodiscard]] render::Pose world_pose() const;
 
+  // 찌그러짐 (MuJoCo 연성 껍질 — add_body): 캔 · PET · 종이팩은 속심 (최대로 찌그러진 크기) + 노드 8 개가 움직이는 껍질 (flex, trilinear).
+  //   노드 n = i·4 + j·2 + k (i: x 쪽, j: y 쪽, k: z 쪽 모서리) 의 변위 (몸 기준, m), 축마다 [n·3 + 축]
+  std::array<double, 24> dent{};    // 남은 (소성) 변위 = 노드 스프링 기준점. 항복을 넘게 눌리면 그만큼 남는다
+  std::array<double, 24> squash{};  // 지금 변위 (dent 포함) — sync 가 채운다, add_render 가 메시를 그만큼 휜다
+  [[nodiscard]] bool soft() const;
+
  private:
+  mutable std::array<double, 3> node_lo_{}, node_hi_{};                  // 노드 상자 (몸 기준)
+  mutable std::vector<std::shared_ptr<const render::Mesh>> warped_;       // 찌그러진 부품 메시
+  mutable std::array<double, 24> warped_for_{};                           // warped_ 를 만든 squash
+  const void* node_model_ = nullptr;                                      // node_qpos_ 를 찾은 mjModel (다시 컴파일하면 바뀐다)
+  std::array<int, 24> node_qpos_{};
+
   mutable std::shared_ptr<const render::Mesh> fill_axis_mesh_;  // 들렸을 때 병 몸통에 붙은 액체 (축 방향 원기둥)
-  mutable std::shared_ptr<const render::Mesh> fill_mesh_;  // add_render 가 처음 만든 액체 모양 (fill·눕힘은 바뀌지 않는다)
+  mutable std::shared_ptr<const render::Mesh> fill_mesh_;        // 서 있을 때 액체 (5각 기둥)
+  mutable std::shared_ptr<const render::Mesh> fill_lying_mesh_;  // 누웠을 때 액체 (아래쪽에 고인 직육면체)
 
  public:
 };

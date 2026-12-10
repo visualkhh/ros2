@@ -21,7 +21,7 @@ namespace srf_recycling_ws::sim {
 
 namespace {
 
-constexpr int kImageWidth = 184;  // 이미지가 셋(color · depth · Pi)이라 오른쪽 열이 창 높이(약 1200px)에 들어가게 줄였다 — 크게 보기 버튼이 있다
+constexpr int kImageWidth = 184;  // 오른쪽 열이 창 높이에 들어가게 줄였다 — 크게 보기 버튼이 있다
 constexpr int kImageHeight = 138;
 
 QRgb depth_color(std::uint16_t millimeters) {
@@ -119,31 +119,6 @@ CameraPanel::CameraPanel(SimulatorRealSense& camera, QWidget* parent)
   depth_->setScaledContents(true);
   layout->addWidget(depth_);
 
-  auto* pi_title = new QLabel("RASPBERRY PI CAMERA (SIM) · 차체 정면", this);
-  QFont pi_font = pi_title->font();
-  pi_font.setBold(true);
-  pi_title->setFont(pi_font);
-  layout->addWidget(pi_title);
-  pi_stats_ = new QLabel("waiting", this);
-  pi_stats_->setStyleSheet("color: #8e9bb0; font-size: 11px;");
-  layout->addWidget(pi_stats_);
-  pi_ = new QLabel("no frames", this);
-  pi_->setObjectName("camera-image");
-  pi_->setFixedSize(kImageWidth, kImageHeight);
-  pi_->setAlignment(Qt::AlignCenter);
-  pi_->setScaledContents(true);
-  layout->addWidget(pi_);
-  auto* pi_big = new QPushButton("Pi 카메라 크게 보기", this);
-  layout->addWidget(pi_big);
-  connect(pi_big, &QPushButton::clicked, this, [this, open_big] {
-    open_big("Raspberry Pi camera (sim)", [this]() -> QImage {
-      QImage image;
-      if (const auto jpeg = camera_.snapshot_pi_jpeg()) {
-        image.loadFromData(jpeg->data(), static_cast<uint>(jpeg->size()), "JPEG");
-      }
-      return image;
-    });
-  });
   layout->addStretch(1);
 
   timer_ = new QTimer(this);
@@ -186,20 +161,6 @@ void CameraPanel::refresh() {
       depth_->setPixmap(QPixmap::fromImage(image));
     }
   }
-
-  const PiCameraStats pi_stats = camera_.pi_stats();
-  if (pi_stats.frames != last_pi_frames_) {  // 새 프레임일 때만 JPEG 를 푼다
-    if (const auto jpeg = camera_.snapshot_pi_jpeg()) {
-      QImage image;
-      if (image.loadFromData(jpeg->data(), static_cast<uint>(jpeg->size()), "JPEG")) {
-        pi_->setPixmap(QPixmap::fromImage(image));
-        last_pi_frames_ = pi_stats.frames;
-      }
-    }
-  }
-  char pi_text[96];
-  std::snprintf(pi_text, sizeof(pi_text), "400x300 JPEG · %llu 장 · age %.2fs", static_cast<unsigned long long>(pi_stats.frames), pi_stats.age);
-  pi_stats_->setText(QString::fromUtf8(pi_text));
 
   const RealSenseStats stats = camera_.stats();
   char text[160];

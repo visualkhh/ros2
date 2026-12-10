@@ -48,17 +48,14 @@ namespace srf_recycling_ws {
 class OpenCrDevice;
 class LdsDevice;
 class RealSenseCamera;
-class PiCamera;
 class OpenCrControl;
 class OpenCrImu;
 class Lds03Sensor;
 class RealSenseSensor;
-class PiCameraSensor;
 class RobotStatus;
 class MissionManager;
 class ObjectDetector;
 class VlaPilot;
-class ScanObjectFilter;
 class NavCellPlanner;
 
 struct EngineOptions {
@@ -67,7 +64,9 @@ struct EngineOptions {
   // 영속 (다시 켜도 이어진다)
   std::string schedule_dir;    // <dir>/schedule.yaml (작업 목록) + <dir>/<이름>.log (회차 기록). 빈 문자열 = 저장 안 함
   std::string map_state_file;  // 마지막 지도·위치 (maps/map.json). 빈 문자열 = 저장 안 함
-  std::string gripper_mask = "realsense_gripper_mask.json";  // URDF 옆 calibration/ 의 손목 RealSense 그리퍼 무시 영역 (시뮬레이터는 따로 잰 것)
+  std::string aim_offset = "offset/real_vla_gripper_offset.json";  // artifacts/calibration/ 의 그리퍼 조준 offset (시뮬레이터는 sim_)
+  std::string detect_ignore_realsense = "object_detect/real_realsense_ignore.json";  // artifacts/calibration/ 의 카메라별 검출 거르기 (클래스별 넓이 · 버림, 시뮬레이터는 sim_)
+  std::string gripper_mask = "object_detect/real_realsense_gripper_ignore_mask.json";  // artifacts/calibration/ 의 손목 RealSense 그리퍼 무시 영역 (시뮬레이터는 따로 잰 것)
   std::string map_restore = "map_and_pose";  // 켤 때: map_and_pose (실기) | map (시뮬레이터: 위치는 출발 마커) | off
   std::string startup_map;     // 켤 때 이 지도를 강제 (--map). 빈 문자열 = 마지막 지도
   std::string default_map;     // 마지막 지도가 없을 때
@@ -108,11 +107,6 @@ struct EngineOptions {
   double camera_depth_vfov_deg = 58.0;
   double camera_period = 1.0 / 60.0;        // 새 프레임 확인 주기 — 스트림 (기본 30 fps) 보다 빨라야 프레임을 안 놓친다. 발행은 새 프레임마다
   double camera_depth_period = 1.0 / 30.0;  // depth 30Hz (424x240)
-  // Pi CSI 카메라 (선택): 연결 여부(is_connected)에는 넣지 않는다 — 없어도 로봇은 대기하지 않는다
-  std::string pi_camera_topic = "pi_camera/image_raw";
-  double pi_camera_hfov_deg = 62.2;  // IMX219 V2, 4:3 전체 화각
-  std::string pi_camera_frame = "pi_camera_optical_frame";
-  double pi_camera_period = 1.0 / 60.0;  // 새 프레임 확인 주기 — 발행 fps 는 카메라 (--pi-camera-fps) 대로 (0.1 이면 10 Hz 에서 막혔다)
   double control_read_period = 0.02;
   double control_write_period = 0.02;
   double control_period = 0.01;
@@ -124,7 +118,7 @@ struct EngineOptions {
 class Engine {
  public:
   Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
-         EngineOptions options, RealSenseCamera* camera = nullptr, PiCamera* pi_camera = nullptr);
+         EngineOptions options, RealSenseCamera* camera = nullptr);
   ~Engine();
 
   Engine(const Engine&) = delete;
@@ -154,7 +148,6 @@ class Engine {
   OpenCrDevice& opencr_;
   LdsDevice* lidar_;
   RealSenseCamera* camera_;
-  PiCamera* pi_camera_;
   EngineOptions options_;
   std::string urdf_;
 
@@ -162,10 +155,8 @@ class Engine {
   std::unique_ptr<OpenCrImu> imu_;
   std::unique_ptr<Lds03Sensor> lds_sensor_;
   std::unique_ptr<RealSenseSensor> camera_sensor_;
-  std::unique_ptr<PiCameraSensor> pi_camera_sensor_;
   std::unique_ptr<RobotStatus> status_;
-  std::unique_ptr<ObjectDetector> object_detector_;
-  std::unique_ptr<ScanObjectFilter> scan_object_filter_;  // 검출한 물체 둘레 점을 지운 scan_localcostmap (로컬 costmap 용)  // 카메라 영상 → 검출기 서버 → object_detector/seen
+  std::unique_ptr<ObjectDetector> object_detector_;  // 카메라 영상 → 검출기 서버 → object_detector/seen
   std::unique_ptr<NavCellPlanner> nav_cell_planner_;  // 셀·게이트 → 웨이포인트 → navigate_through_poses
   std::unique_ptr<VlaPilot> vla_pilot_;  // VLA 집기 (action vla_pick — 정책 pick.vla.enabled 일 때 미션이 부른다)
   std::unique_ptr<MissionManager> mission_manager_;  // 분리수거 미션 (viz 분리수거 탭 명령)

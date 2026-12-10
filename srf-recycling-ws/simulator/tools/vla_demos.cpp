@@ -1,5 +1,5 @@
 // VLA 시범 데이터 생성기 (헤드리스): 시뮬레이터 "진실값 선생"이 물체의 진짜 위치로 바퀴·팔·그리퍼를 움직이고,
-// 10 Hz 마다 로봇이 실기에서도 받는 관측(RealSense color 640x360 · depth 424x240 · Pi 카메라 400x300 · 모터 상태 · odom · 라이다)과
+// 10 Hz 마다 로봇이 실기에서도 받는 관측(RealSense color 640x360 · depth 424x240 · 모터 상태 · odom · 라이다)과
 // 선생의 행동을 기록한다. 학습할 VLA 는 영상과 모터 상태만 보고 선생처럼 움직이는 법을 배운다 (진실값은 truth 에만, 입력이 아니다).
 //
 //   srf_recycling_ws_vla_demos --out DIR --episodes 200 --seed 1
@@ -8,7 +8,7 @@
 // - 회차 = lock on ~ 집기: 대상에서 0.45~0.85 m 떨어진 자리 (탐색이 넘겨준 자리 흉내) → 다가가 집어 들고 흔들어 본다.
 //   넣으러 가기·탐색은 미션 코드 몫이라 여기 없다.
 // - DART: 일부 회차는 실행 행동에 잡음을 넣고 라벨은 선생의 깨끗한 행동 → 틀어졌을 때 되돌아오는 법을 배운다.
-// - 출력 (형식은 ml/vla/README.md): DIR/episodes/NNNNNN/{rgb/KKKK.jpg, depth/KKKK.png, pi/KKKK.jpg, steps.jsonl}, DIR/episodes.jsonl
+// - 출력 (형식은 ml/vla/README.md): DIR/episodes/NNNNNN/{rgb/KKKK.jpg, depth/KKKK.png, steps.jsonl}, DIR/episodes.jsonl
 #include <QApplication>
 #include <QImage>
 #include <QLabel>
@@ -382,7 +382,7 @@ int main(int argc, char** argv) {
     char name[64];
     std::snprintf(name, sizeof(name), "%06d", written + 1);
     const auto dir = std::filesystem::path(out_dir) / "episodes" / name;
-    for (const char* sub : {"rgb", "depth", "pi"}) std::filesystem::create_directories(dir / sub);
+    for (const char* sub : {"rgb", "depth"}) std::filesystem::create_directories(dir / sub);
     std::ofstream steps(dir / "steps.jsonl");
 
     enum class Phase { Reach, Approach, Pregrasp, Descend, Close, Lift, Shake, Carry, Done };
@@ -440,10 +440,9 @@ int main(int argc, char** argv) {
       const double item_center = std::max(0.02, item.z + item.height / 2) - kBaseLinkZ;
       const std::array<double, 3> target_truth{item_local[0], item_local[1], item_center};
 
-      char rgb_name[32], depth_name[32], pi_name[32];
+      char rgb_name[32], depth_name[32];
       std::snprintf(rgb_name, sizeof(rgb_name), "rgb/%04d.jpg", k);
       std::snprintf(depth_name, sizeof(depth_name), "depth/%04d.png", k);
-      std::snprintf(pi_name, sizeof(pi_name), "pi/%04d.jpg", k);
       if (const auto color = camera.snapshot_color()) {
         QImage image(color->data.data(), static_cast<int>(color->width), static_cast<int>(color->height),
                      static_cast<int>(color->step), QImage::Format_RGB888);
@@ -458,10 +457,6 @@ int main(int argc, char** argv) {
         QImage(depth->data.data(), static_cast<int>(depth->width), static_cast<int>(depth->height),
                static_cast<int>(depth->step), QImage::Format_Grayscale16)
             .save(QString::fromStdString((dir / depth_name).string()), "PNG");
-      }
-      if (const auto pi = camera.snapshot_pi_jpeg()) {  // 시뮬레이터가 이미 JPEG 로 인코딩해 둔 것 그대로
-        std::ofstream(dir / pi_name, std::ios::binary).write(reinterpret_cast<const char*>(pi->data()),
-                                                              static_cast<std::streamsize>(pi->size()));
       }
 
       // ---- 조교 행동 (진실값, 닫힌 루프) ----
@@ -683,7 +678,6 @@ int main(int argc, char** argv) {
       line["phase"] = phase_names[static_cast<int>(phase)];
       line["rgb"] = rgb_name;
       line["depth"] = depth_name;
-      line["pi"] = pi_name;
       srf::Json& state = line["state"];
       state["odom"]["v"] = odom_v;
       state["odom"]["w"] = odom_w;

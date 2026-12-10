@@ -32,6 +32,11 @@ properties:
         minimum: 0
         maximum: 120
         description: "시작 때 첫 검출이 마커를 올릴 시간"
+      known_first_m:
+        type: number
+        default: 100.0
+        minimum: 0
+        description: "탐색 점으로 가기 전에 이 안의 찍혀 있는 마커부터 간다 (0 = 탐색 1번부터 차례로)"
       candidate_match_m:
         type: number
         default: 0.25
@@ -86,6 +91,18 @@ properties:
         minimum: 0
         maximum: 5
         description: "rad/s"
+  track:
+    type: object
+    description: "단계 1: 매니퓰레이터 오브젝트 tracking — 노란 + (그리퍼 사이) 에 가장 가까운 물체를 3D 로 겨눈다"
+    properties:
+      acquire_px: {type: number, default: 1500.0, minimum: 0, maximum: 1500, description: "처음 고를 때 + 에서 이 안의 상자만 (화면 1000 기준)"}
+      near_px: {type: number, default: 250.0, minimum: 0, maximum: 1500, description: "또는 화면에서 + 에서 이 안이면 같은 물체 (겨눈 뒤에는 + 에 있다)"}
+      match_m: {type: number, default: 0.15, minimum: 0.01, maximum: 1, description: "이 안의 3D 자리면 같은 물체"}
+      hold_s: {type: number, default: 2.0, minimum: 0.2, maximum: 60, description: "팔이 선 뒤 이만큼 보고 (3D 평균) 다시 겨눈다 — 이 동안 못 보면 놓는다"}
+      move_m: {type: number, default: 0.02, minimum: 0, maximum: 1, description: "3D 자리가 이보다 덜 바뀌면 팔을 그대로 둔다"}
+      standoff_m: {type: number, default: 0.12, minimum: 0, maximum: 0.4, description: "손끝 (그리퍼 사이) 을 물체에서 이만큼 떨어뜨린다"}
+      pitch_deg: {type: number, default: 60.0, minimum: -30, maximum: 90, description: "내려다보는 각 (0 수평 · 90 바로 아래) — 닿는 것 중 이에 가까운 것"}
+      speed: {type: number, default: 0.5, minimum: 0.05, maximum: 1, description: "팔 속도 (MoveIt 비율)"}
   head:
     type: object
     description: "고개 (손목 카메라 joint1 · joint4)"
@@ -97,6 +114,13 @@ properties:
         maxItems: 4
         default: [0.0, -1.0, 0.3, 0.7]
         description: "다닐 때 팔 자세 (joint1~4)"
+      stow_pose:
+        type: array
+        items: {type: number}
+        minItems: 4
+        maxItems: 4
+        default: [0.0, 0.9265, 0.6903, -1.6245]
+        description: "접은 자세 (joint1~4) — 켜질 때 · 처음 자리, 그리퍼는 pick.grip_open"
       pan_limit_rad:
         type: number
         default: 1.4
@@ -135,6 +159,30 @@ properties:
         default: 8.0
         minimum: 0
         maximum: 120
+      dwell_gain:
+        type: number
+        default: 1.0
+        minimum: 0
+        maximum: 20
+        description: "탐색 훑기 머무름: 찾는 물체가 보이면 점수가 쌓여 느려진다 (속도 = 1 / (1 + gain · 점수))"
+      dwell_hit:
+        type: number
+        default: 1.0
+        minimum: 0
+        maximum: 20
+        description: "찾는 물체가 잡힌 칸 +"
+      dwell_empty:
+        type: number
+        default: 0.2
+        minimum: 0
+        maximum: 20
+        description: "봤는데 빈 칸 -"
+      dwell_max:
+        type: number
+        default: 5.0
+        minimum: 0
+        maximum: 100
+        description: "칸 점수 범위 ±"
       search_tilt_low:
         type: number
         default: 0.7
@@ -181,11 +229,6 @@ properties:
         type: integer
         default: 2
         minimum: 0
-      carry_blocked_backoff_m:
-        type: number
-        default: 0.25
-        minimum: 0
-        maximum: 3
       low_obstacle_backoff_m:
         type: number
         default: 0.20
@@ -272,7 +315,7 @@ properties:
         description: "설 자리가 이만큼 가까우면 안 간다"
       direct_if_in_eye:
         type: boolean
-        default: true
+        default: false
         description: "지금 눈에 보이면 설 자리로 돌지 않고 바로 lock on"
       in_eye_match_m:
         type: number
@@ -282,24 +325,13 @@ properties:
       close_backup:
         type: boolean
         default: true
-        description: "몸 가까이 것은 Nav2 대신 돌고 물러난다"
+        description: "몸 가까이 것은 cell 경로 없이 바로 lock on 으로 천천히 붙는다"
       close_margin_m:
         type: number
         default: 0.20
         minimum: 0
         maximum: 3
         description: "standoff + 이 안이면 가깝다"
-      close_turn_rad:
-        type: number
-        default: 0.6
-        minimum: 0
-        maximum: 3.15
-        description: "이보다 옆이면 몸을 돈다"
-      turn_speed:
-        type: number
-        default: 0.5
-        minimum: 0
-        maximum: 5
   lockon:
     type: object
     description: "lock on — 눈으로 보며 집는 자리까지 붙기"
@@ -323,34 +355,11 @@ properties:
         default: 40.0
         minimum: 0
         maximum: 120
-      gate_m:
+      track_px:
         type: number
-        default: 0.25
-        minimum: 0
-        maximum: 3
-        description: "기억한 자리 이 안에 보이면 그 물체"
-      gate_unseen_m:
-        type: number
-        default: 0.45
-        minimum: 0
-        maximum: 3
-        description: "한 번도 못 봤고 놓친 뒤"
-      other_marker_m:
-        type: number
-        default: 0.15
-        minimum: 0
-        maximum: 3
-        description: "그 자리에 다른 마커가 있으면 다른 물체"
-      jump_m:
-        type: number
-        default: 0.08
-        minimum: 0
-        maximum: 3
-        description: "본 뒤 이만큼 튀면 놓침으로 (jump_frames 장 잇달으면 받는다)"
-      jump_frames:
-        type: integer
-        default: 3
-        minimum: 0
+        default: 200.0
+        minimum: 1
+        maximum: 1000
       lost_stare_s:
         type: number
         default: 0.6
@@ -379,18 +388,9 @@ properties:
         default: 0.40
         minimum: 0
         maximum: 3
-      retarget:
-        type: boolean
-        default: false
-        description: "기억한 자리에 없으면 지금 보이는 물품으로 갈아탄다 (12-08 실기 lock on 8% — 끔)"
-      retarget_range_m:
-        type: number
-        default: 1.0
-        minimum: 0
-        maximum: 3
       pick_x_m:
         type: number
-        default: 0.23
+        default: 0.22
         minimum: 0
         maximum: 3
         description: "물체 가운데가 이 거리면 팔이 바닥까지 닿는다"
@@ -443,6 +443,70 @@ properties:
         type: number
         default: 0.35
         minimum: 0
+      acquire_frames:
+        type: integer
+        default: 1
+        minimum: 1
+        maximum: 100
+        description: "이만큼 잇달아 눈으로 보면 lock"
+      release_frames:
+        type: integer
+        default: 5
+        minimum: 1
+        maximum: 100
+        description: "lock 뒤 이만큼 잇달아 못 보면 lock 풀림"
+      aim_tol_px:
+        type: number
+        default: 30.0
+        minimum: 0
+        maximum: 500
+        description: "선 뒤 화면 (1000 기준) 에서 물체와 그리퍼 사이 자리 차이가 이 안이어야 집는다"
+      servo_range_m:
+        type: number
+        default: 0.15
+        minimum: 0
+        maximum: 1
+        description: "설 자리 + 이 안이면 화면 서보 (고개 고정 · 몸으로 물체를 그리퍼 사이에 넣는다)"
+      servo_vx_gain:
+        type: number
+        default: 0.3
+        minimum: 0
+        maximum: 2
+        description: "집는 자리까지 거리 차이 (m) → 앞뒤 m/s"
+      servo_wz_gain:
+        type: number
+        default: 0.5
+        minimum: 0
+        maximum: 10
+        description: "화면 차이 (rad) → 매니퓰레이터 (joint1 · joint4) 한 장 보정 비율"
+      aim_gripper:
+        type: boolean
+        default: true
+        description: "물체를 화면 가운데 대신 그리퍼 끝이 비친 자리 (손가락 사이) 에 맞춘다"
+      lower_far_m:
+        type: number
+        default: 0.5
+        minimum: 0
+        maximum: 2
+        description: "이보다 가까워지면 팔 (joint2 · 3) 을 낮춰 손목 카메라를 내린다 — 집는 자리에서 다 내린다 (0 = 끔)"
+      lower_j2:
+        type: number
+        default: -0.5
+        minimum: -1.8
+        maximum: 1.5
+        description: "집는 자리에서 다 내린 팔 joint2"
+      lower_j3:
+        type: number
+        default: -0.3
+        minimum: -1.5
+        maximum: 1.4
+        description: "집는 자리에서 다 내린 팔 joint3"
+      vla_handoff_m:
+        type: number
+        default: 0.0
+        minimum: 0
+        maximum: 1
+        description: "본 물체가 이 거리 안에서 화면 밖으로 빠지면 놓쳤다 하지 않고 VLA 집기로 넘긴다 (0 = 끔, VLA 가 켜졌을 때만)"
       sweep_amp_rad:
         type: number
         default: 0.25
@@ -722,6 +786,12 @@ properties:
             type: boolean
             default: true
             description: "VLA 로 못 집으면 스크립트 집기 (lock on 부터)"
+          start_m:
+            type: number
+            default: 0.0
+            minimum: 0
+            maximum: 1.5
+            description: "lock on 이 이 거리에 서서 VLA 에 넘긴다 (0 = lockon.pick_x_m) — 학습 데모는 0.45~0.85 m 에서 시작"
   deliver:
     type: object
     description: "회수통에 넣기"
@@ -756,3 +826,41 @@ properties:
         default: 0.25
         minimum: 0
         maximum: 3
+  rear:
+    type: object
+    description: "견인차식 — 앞으로 가서 뒤를 대고 후진으로 붙어 뒤에서 집고 · 넣는다"
+    properties:
+      enabled:
+        type: boolean
+        default: true
+        description: "켜면 집기 · 넣기를 몸 뒤로"
+      standoff_m:
+        type: number
+        default: 0.55
+        minimum: 0.2
+        maximum: 2
+        description: "물체 가운데에서 뒤를 대고 설 거리"
+      pick_dist_m:
+        type: number
+        default: 0.3
+        minimum: 0.2
+        maximum: 0.5
+        description: "후진으로 붙어 물체가 base_link 뒤 이만큼에 오게"
+      back_speed:
+        type: number
+        default: 0.05
+        minimum: 0.01
+        maximum: 0.2
+        description: "후진 m/s"
+      aim_deg:
+        type: number
+        default: 5
+        minimum: 1
+        maximum: 30
+        description: "몸 뒤로 정렬 허용 각"
+      bin_stop_m:
+        type: number
+        default: 0.24
+        minimum: 0.2
+        maximum: 0.6
+        description: "회수통 앞면이 base_link 뒤 이만큼이 될 때까지 후진"

@@ -25,12 +25,12 @@ flowchart LR
   subgraph SIM["시뮬레이터 프로세스 (srf_recycling_ws_simulator)"]
     W["RecyclingWorld<br/>MuJoCo 물리 · 진실값 [truth]"]
     R["WafflePiArm<br/>바퀴·팔·그리퍼 모터"]
-    FH["가짜 하드웨어<br/>SimulatorOpenCr · SimulatorLds<br/>SimulatorRealSense · SimulatorPiCamera"]
+    FH["가짜 하드웨어<br/>SimulatorOpenCr · SimulatorLds<br/>SimulatorRealSense"]
     E1["Engine<br/>(실기와 같은 코드)"]
     W --- R --- FH --> E1
   end
   subgraph ROBOT["실기 (Raspberry Pi)"]
-    RH["실 하드웨어 드라이버<br/>OpenCrSerial · LDS-03 · RealSenseDevice · RpicamCamera"]
+    RH["실 하드웨어 드라이버<br/>OpenCrSerial · LDS-03 · RealSenseDevice"]
     E2["Engine"]
     RH --> E2
   end
@@ -56,7 +56,6 @@ flowchart TB
     OC["OpenCrControl<br/>(바퀴·팔·그리퍼·IMU)"]
     LDS["Lds03Sensor → scan"]
     RS["RealSenseSensor → camera/color · depth"]
-    PI["PiCameraSensor → pi_camera/image"]
   end
   CM["ControllerManager<br/>diff_drive · joint_trajectory · arm_command · joint_state_broadcaster"]
   EKF["Ekf → odom"]
@@ -64,7 +63,7 @@ flowchart TB
   MS["MapServer → map"]
   subgraph NAV["Nav2 (srf)"]
     GC["global_costmap<br/>(지도 벽 · footprint)"]
-    LC["local_costmap<br/>(scan_localcostmap · footprint)"]
+    LC["local_costmap<br/>(층 없음 — 늘 빈 costmap)"]
     PS["PlannerServer"]
     CS["ControllerServer (RPP)"]
     BS["BehaviorServer (spin·backup)"]
@@ -80,13 +79,10 @@ flowchart TB
   OC -- joint_states --> RSP
   OC --> CM
   OC -- imu · 바퀴 --> EKF
-  SOF["ScanObjectFilter<br/>scan → scan_localcostmap<br/>(기억한 박스·물품 둘레를 지움)"]
-  LDS --> SLAM & REC & SOF
-  SOF --> LC
-  REC -- "map_marker/upsert (휘발성 · owner=recycler)" --> MM["MapMarker → map_markers"] --> SOF
+  LDS --> SLAM & REC
+  REC -- "map_marker/upsert (휘발성 · owner=recycler)" --> MM["MapMarker → map_markers"]
   MS --> GC
   RS --> REC
-  PI --> REC
   BT --> PS --> GC
   BT --> CS --> LC
   BT --> BS
@@ -110,11 +106,10 @@ flowchart TB
 classDiagram
   direction LR
   class Engine {
-    +Engine(context, opencr, lds, options, camera, pi_camera)
+    +Engine(context, opencr, lds, options, camera)
     -OpenCrControl control_
     -Lds03Sensor lds_sensor_
     -RealSenseSensor camera_sensor_
-    -PiCameraSensor pi_camera_sensor_
     -Recycler recycler_
     -MoveGroup move_group_
     -Costmap2DROS global_costmap_
@@ -135,23 +130,17 @@ classDiagram
   <<interface>> LdsDevice
   class RealSenseCamera
   <<interface>> RealSenseCamera
-  class PiCamera
-  <<interface>> PiCamera
   Hardware <|-- OpenCrDevice
   Hardware <|-- LdsDevice
   Hardware <|-- RealSenseCamera
-  Hardware <|-- PiCamera
   OpenCrDevice <|-- OpenCrSerial : 실기
   OpenCrDevice <|-- SimulatorOpenCr : 시뮬레이터
   LdsDevice <|-- SimulatorLds : 시뮬레이터
   RealSenseCamera <|-- RealSenseDevice : 실기
   RealSenseCamera <|-- SimulatorRealSense : 시뮬레이터
-  PiCamera <|-- RpicamCamera : 실기
-  PiCamera <|-- SimulatorPiCamera : 시뮬레이터
   Engine o-- OpenCrDevice
   Engine o-- LdsDevice
   Engine o-- RealSenseCamera
-  Engine o-- PiCamera
   Engine *-- Recycler
 ```
 

@@ -26,6 +26,7 @@ struct MissionPolicy {
     double see_range_m = 1.2;            // 이 안에 찾는 물체 마커가 있으면 찾았다
     int max_tries = 6;                   // 한 탐색 점에서 한 종류를 이만큼 못 집으면 다음 탐색 점으로
     double first_detect_wait_s = 2.0;    // 시작 때 첫 검출이 마커를 올릴 시간
+    double known_first_m = 100.0;        // 탐색 점으로 가기 전에 이 안의 찍혀 있는 마커부터 간다 (0 = 탐색 1번부터 차례로)
     double candidate_match_m = 0.25;     // 지금 프레임 검출 ↔ 마커 짝짓기 거리
     double ghost_match_m = 0.20;         // 헛것 (여러 번 못 집은 자리) 으로 보는 거리
     int ghost_min_count = 3;
@@ -37,8 +38,19 @@ struct MissionPolicy {
     bool body_half_turn = true;          // 팔로 못 본 쪽이 있으면 몸을 반 바퀴
     double body_turn_speed = 0.5;        // rad/s
   } search;
+  struct Track {  // 단계 1: 매니퓰레이터 오브젝트 tracking — 노란 + (그리퍼 사이) 에 가장 가까운 물체를 3D 로 겨눈다
+    double acquire_px = 1500.0;           // 처음 고를 때 + 에서 이 안의 상자만 (화면 1000 기준)
+    double match_m = 0.15;               // 이 안의 3D 자리면 같은 물체
+    double near_px = 250.0;              // 또는 화면에서 + 에서 이 안이면 같은 물체 (겨눈 뒤에는 + 에 있다)
+    double hold_s = 2.0;                 // 팔이 선 뒤 이만큼 보고 (3D 평균) 다시 겨눈다 — 이 동안 못 보면 놓는다
+    double move_m = 0.02;                // 3D 자리가 이보다 덜 바뀌면 팔을 그대로 둔다
+    double standoff_m = 0.12;            // 손끝 (그리퍼 사이) 을 물체에서 이만큼 떨어뜨린다
+    double pitch_deg = 60.0;             // 손목이 내려다보는 각 (0 수평 · 90 바로 아래) — 물체를 + 에 놓는 자세 중 이에 가까운 것
+    double speed = 0.5;                  // 팔 속도 (MoveIt 비율)
+  } track;
   struct Head {
     std::array<double, 4> look_pose{0.0, -1.0, 0.3, 0.7};  // 다닐 때 팔 자세 (joint1~4)
+    std::array<double, 4> stow_pose{0.0, 0.9265, 0.6903, -1.6245};  // 접은 자세 (joint1~4) — 그리퍼는 pick.grip_open (다 벌림)
     double pan_limit_rad = 1.4;
     Table tilt_table{{0.22, 1.18}, {0.27, 1.06}, {0.32, 0.97}, {0.37, 0.91}, {0.42, 0.84}, {0.52, 0.75}, {0.62, 0.67}, {0.82, 0.58}};  // [거리 m, joint4]
     double tilt_min = 0.5, tilt_max = 1.7;
@@ -47,6 +59,10 @@ struct MissionPolicy {
     bool search_tilt_sweep = true;         // 탐색 중 수평 ~ 발밑을 천천히 훑는다
     double search_sweep_period_s = 8.0;
     double search_tilt_low = 0.7, search_tilt_high = 1.7;
+    double dwell_gain = 1.0;               // 훑기 머무름: 속도 = 1 / (1 + gain · 점수)
+    double dwell_hit = 1.0;                // 찾는 물체가 잡힌 칸: 검출 영상마다 +
+    double dwell_empty = 0.2;              // 봤는데 빈 칸: 검출 영상마다 -
+    double dwell_max = 5.0;                // 칸 점수 범위 ±
   } head;
   struct Drive {
     double stall_s = 20.0;               // 이만큼 stall_move_m 도 못 움직이면 그만
@@ -55,7 +71,6 @@ struct MissionPolicy {
     double spin_radius_m = 0.30;
     double stuck_backoff_m = 0.12;       // 갇혔을 때 물러나기
     int stuck_retries = 2;
-    double carry_blocked_backoff_m = 0.25;
     double low_obstacle_backoff_m = 0.20;
     double wall_backoff_m = 0.12;
     double cell_edge_margin_m = 0.08;    // cell 가장자리 이 안이면 벽
@@ -74,36 +89,38 @@ struct MissionPolicy {
     std::vector<double> turns_rad{0.0, 0.35, -0.35, 0.0};  // 못 집을 때마다 다가가는 방향
     double jitter_rad = 0.15;
     double arrived_m = 0.12;             // 설 자리가 이만큼 가까우면 안 간다
-    bool direct_if_in_eye = true;        // 지금 눈에 보이면 설 자리로 돌지 않고 바로 lock on
+    bool direct_if_in_eye = false;       // 지금 눈에 보이면 설 자리로 돌지 않고 바로 lock on
     double in_eye_match_m = 0.25;
-    bool close_backup = true;            // 몸 가까이 것은 Nav2 대신 돌고 물러난다
+    bool close_backup = true;            // 몸 가까이 것은 cell 경로 없이 바로 lock on 으로 천천히 붙는다
     double close_margin_m = 0.20;        // standoff + 이 안이면 가깝다
-    double close_turn_rad = 0.6;         // 이보다 옆이면 몸을 돈다
-    double turn_speed = 0.5;
   } approach;
   struct Lockon {
     double deadline_s = 12.0;
     bool far_extend = true;              // 멀리서 보며 다가가는 동안은 시간을 쓰지 않는다
     double far_gap_m = 0.20;
     double deadline_max_s = 40.0;
-    double gate_m = 0.25;                // 기억한 자리 이 안에 보이면 그 물체
-    double gate_unseen_m = 0.45;         // 한 번도 못 봤고 놓친 뒤
-    double other_marker_m = 0.15;        // 그 자리에 다른 마커가 있으면 다른 물체
-    double jump_m = 0.08;                // 본 뒤 이만큼 튀면 놓침으로 (jump_frames 장 잇달으면 받는다)
-    int jump_frames = 3;
+    double track_px = 200.0;             // lock 뒤 직전 화면 자리 (0~1000) 에서 이 안의 상자를 같은 물체로 본다
     double lost_stare_s = 0.6;           // 놓치면 서서 본다
     double lost_marker_check_s = 1.5;    // 마커가 지워졌으면 그만
     double lost_give_up_s = 6.0;
     double lost_backoff_s = 0.8;         // 가까이서 놓치면 물러난다
     double marker_refresh_m = 0.40;
-    bool retarget = false;               // 기억한 자리에 없으면 지금 보이는 물품으로 갈아탄다 (12-08 실기 lock on 8% — 끔)
-    double retarget_range_m = 1.0;
-    double pick_x_m = 0.23;              // 물체 가운데가 이 거리면 팔이 바닥까지 닿는다
+    double pick_x_m = 0.22;              // 물체 가운데가 이 거리 (base_link) 면 집는다 — 터틀봇 몸 앞 끝 (0.069) 에서 15 cm (사용자 2026-12-09)
     double arrive_y_m = 0.03, arrive_gap_m = 0.03, blocked_gap_m = 0.12;
     double stuck_s = 3.0, stuck_move_m = 0.02, stuck_backoff_m = 0.10;
     double near_vote_m = 0.20;          // 집는 자리 이 안에서 본 종류를 센다
     int vote_min = 2;                   // 이만큼 보면 그 종류로
     double tilt_gain = 0.4, tilt_bias_limit = 0.35;
+    int acquire_frames = 1;             // 이만큼 잇달아 눈으로 보면 lock (한 번 보이면 바로)
+    int release_frames = 5;             // lock 뒤 이만큼 잇달아 못 보면 lock 풀림
+    double aim_tol_px = 30.0;            // 선 뒤 화면 (1000 기준) 에서 물체와 그리퍼 사이 자리 차이가 이 안이어야 집는다
+    double servo_range_m = 0.15;         // 설 자리 + 이 안이면 화면 서보 (고개 고정 · 몸으로 그리퍼 사이에 넣는다)
+    double servo_vx_gain = 0.3;          // 집는 자리까지 거리 차이 (m) → 앞뒤 m/s
+    double servo_wz_gain = 0.5;          // 화면 차이 (rad) → 매니퓰레이터 (joint1 · joint4) 한 장 보정 비율
+    bool aim_gripper = true;            // 물체를 화면 가운데 대신 그리퍼 끝 자리 (손가락 사이) 에 맞춘다
+    double lower_far_m = 0.5;           // 이보다 가까워지면 팔을 낮춰 손목 카메라를 내린다 (0 = 끔)
+    double lower_j2 = -0.5, lower_j3 = -0.3;  // 집는 자리에서 다 내린 팔 (joint2 · 3)
+    double vla_handoff_m = 0.0;         // 본 물체가 이 안에서 화면 밖으로 빠지면 VLA 집기로 넘긴다 (0 = 끔)
     double sweep_amp_rad = 0.25, sweep_period_s = 3.0;
     double turn_gain = 2.0, max_wz = 0.6;
     double turn_only_bearing_rad = 0.45, drive_bearing_rad = 0.25;
@@ -144,6 +161,7 @@ struct MissionPolicy {
       double hz = 10.0;                  // 행동 주기 (학습 데이터 10 Hz)
       double timeout_s = 40.0;
       bool fallback = true;              // VLA 로 못 집으면 스크립트 집기 (lock on 부터)
+      double start_m = 0.0;              // lock on 이 이 거리에 서서 VLA 에 넘긴다 (0 = lockon.pick_x_m) — 학습 데모는 0.45~0.85 m 에서 시작했다
     } vla;
   } pick;
   struct Deliver {
@@ -154,6 +172,14 @@ struct MissionPolicy {
     double backoff_m = 0.30;
     double default_bin_height_m = 0.25;
   } deliver;
+  struct Rear {  // 견인차식 (사용자 2026-12-09): 팔이 몸 뒤를 본다 — 앞으로 가서 뒤를 대고 후진으로 붙어 뒤에서 집고 · 넣는다
+    bool enabled = true;
+    double standoff_m = 0.55;   // 물체 가운데에서 뒤를 대고 설 거리 (cell nav)
+    double pick_dist_m = 0.30;  // 후진으로 붙어 물체가 base_link 뒤 이만큼 (x = -이 값) 에 오게
+    double back_speed = 0.05;   // 후진 m/s
+    double aim_deg = 5.0;       // 몸 뒤로 정렬 허용 각
+    double bin_stop_m = 0.24;   // 회수통 앞면이 base_link 뒤 이만큼이 될 때까지 후진
+  } rear;
 };
 
 // 필드마다 f(경로, 값&) — 읽기 · 기본값 맞춰 보기 · 로그가 같은 목록을 쓴다
@@ -162,6 +188,7 @@ void visit_policy(P& p, F&& f) {
   f("search.see_range_m", p.search.see_range_m);
   f("search.max_tries", p.search.max_tries);
   f("search.first_detect_wait_s", p.search.first_detect_wait_s);
+  f("search.known_first_m", p.search.known_first_m);
   f("search.candidate_match_m", p.search.candidate_match_m);
   f("search.ghost_match_m", p.search.ghost_match_m);
   f("search.ghost_min_count", p.search.ghost_min_count);
@@ -172,7 +199,16 @@ void visit_policy(P& p, F&& f) {
   f("search.look_pause_s", p.search.look_pause_s);
   f("search.body_half_turn", p.search.body_half_turn);
   f("search.body_turn_speed", p.search.body_turn_speed);
+  f("track.acquire_px", p.track.acquire_px);
+  f("track.match_m", p.track.match_m);
+  f("track.near_px", p.track.near_px);
+  f("track.hold_s", p.track.hold_s);
+  f("track.move_m", p.track.move_m);
+  f("track.standoff_m", p.track.standoff_m);
+  f("track.pitch_deg", p.track.pitch_deg);
+  f("track.speed", p.track.speed);
   f("head.look_pose", p.head.look_pose);
+  f("head.stow_pose", p.head.stow_pose);
   f("head.pan_limit_rad", p.head.pan_limit_rad);
   f("head.tilt_table", p.head.tilt_table);
   f("head.tilt_min", p.head.tilt_min);
@@ -182,6 +218,10 @@ void visit_policy(P& p, F&& f) {
   f("head.search_tilt_sweep", p.head.search_tilt_sweep);
   f("head.search_sweep_period_s", p.head.search_sweep_period_s);
   f("head.search_tilt_low", p.head.search_tilt_low);
+  f("head.dwell_gain", p.head.dwell_gain);
+  f("head.dwell_hit", p.head.dwell_hit);
+  f("head.dwell_empty", p.head.dwell_empty);
+  f("head.dwell_max", p.head.dwell_max);
   f("head.search_tilt_high", p.head.search_tilt_high);
   f("drive.stall_s", p.drive.stall_s);
   f("drive.stall_move_m", p.drive.stall_move_m);
@@ -189,7 +229,6 @@ void visit_policy(P& p, F&& f) {
   f("drive.spin_radius_m", p.drive.spin_radius_m);
   f("drive.stuck_backoff_m", p.drive.stuck_backoff_m);
   f("drive.stuck_retries", p.drive.stuck_retries);
-  f("drive.carry_blocked_backoff_m", p.drive.carry_blocked_backoff_m);
   f("drive.low_obstacle_backoff_m", p.drive.low_obstacle_backoff_m);
   f("drive.wall_backoff_m", p.drive.wall_backoff_m);
   f("drive.cell_edge_margin_m", p.drive.cell_edge_margin_m);
@@ -208,24 +247,16 @@ void visit_policy(P& p, F&& f) {
   f("approach.in_eye_match_m", p.approach.in_eye_match_m);
   f("approach.close_backup", p.approach.close_backup);
   f("approach.close_margin_m", p.approach.close_margin_m);
-  f("approach.close_turn_rad", p.approach.close_turn_rad);
-  f("approach.turn_speed", p.approach.turn_speed);
   f("lockon.deadline_s", p.lockon.deadline_s);
   f("lockon.far_extend", p.lockon.far_extend);
   f("lockon.far_gap_m", p.lockon.far_gap_m);
   f("lockon.deadline_max_s", p.lockon.deadline_max_s);
-  f("lockon.gate_m", p.lockon.gate_m);
-  f("lockon.gate_unseen_m", p.lockon.gate_unseen_m);
-  f("lockon.other_marker_m", p.lockon.other_marker_m);
-  f("lockon.jump_m", p.lockon.jump_m);
-  f("lockon.jump_frames", p.lockon.jump_frames);
+  f("lockon.track_px", p.lockon.track_px);
   f("lockon.lost_stare_s", p.lockon.lost_stare_s);
   f("lockon.lost_marker_check_s", p.lockon.lost_marker_check_s);
   f("lockon.lost_give_up_s", p.lockon.lost_give_up_s);
   f("lockon.lost_backoff_s", p.lockon.lost_backoff_s);
   f("lockon.marker_refresh_m", p.lockon.marker_refresh_m);
-  f("lockon.retarget", p.lockon.retarget);
-  f("lockon.retarget_range_m", p.lockon.retarget_range_m);
   f("lockon.pick_x_m", p.lockon.pick_x_m);
   f("lockon.arrive_y_m", p.lockon.arrive_y_m);
   f("lockon.arrive_gap_m", p.lockon.arrive_gap_m);
@@ -237,6 +268,17 @@ void visit_policy(P& p, F&& f) {
   f("lockon.vote_min", p.lockon.vote_min);
   f("lockon.tilt_gain", p.lockon.tilt_gain);
   f("lockon.tilt_bias_limit", p.lockon.tilt_bias_limit);
+  f("lockon.acquire_frames", p.lockon.acquire_frames);
+  f("lockon.release_frames", p.lockon.release_frames);
+  f("lockon.aim_gripper", p.lockon.aim_gripper);
+  f("lockon.aim_tol_px", p.lockon.aim_tol_px);
+  f("lockon.servo_range_m", p.lockon.servo_range_m);
+  f("lockon.servo_vx_gain", p.lockon.servo_vx_gain);
+  f("lockon.servo_wz_gain", p.lockon.servo_wz_gain);
+  f("lockon.lower_far_m", p.lockon.lower_far_m);
+  f("lockon.lower_j2", p.lockon.lower_j2);
+  f("lockon.lower_j3", p.lockon.lower_j3);
+  f("lockon.vla_handoff_m", p.lockon.vla_handoff_m);
   f("lockon.sweep_amp_rad", p.lockon.sweep_amp_rad);
   f("lockon.sweep_period_s", p.lockon.sweep_period_s);
   f("lockon.turn_gain", p.lockon.turn_gain);
@@ -292,12 +334,19 @@ void visit_policy(P& p, F&& f) {
   f("pick.vla.hz", p.pick.vla.hz);
   f("pick.vla.timeout_s", p.pick.vla.timeout_s);
   f("pick.vla.fallback", p.pick.vla.fallback);
+  f("pick.vla.start_m", p.pick.vla.start_m);
   f("deliver.bin_stop_m", p.deliver.bin_stop_m);
   f("deliver.square_back_m", p.deliver.square_back_m);
   f("deliver.over_margin_m", p.deliver.over_margin_m);
   f("deliver.inside_margin_m", p.deliver.inside_margin_m);
   f("deliver.backoff_m", p.deliver.backoff_m);
   f("deliver.default_bin_height_m", p.deliver.default_bin_height_m);
+  f("rear.enabled", p.rear.enabled);
+  f("rear.standoff_m", p.rear.standoff_m);
+  f("rear.pick_dist_m", p.rear.pick_dist_m);
+  f("rear.back_speed", p.rear.back_speed);
+  f("rear.aim_deg", p.rear.aim_deg);
+  f("rear.bin_stop_m", p.rear.bin_stop_m);
 }
 
 struct PolicyLoad {

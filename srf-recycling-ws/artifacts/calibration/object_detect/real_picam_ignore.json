@@ -1,0 +1,24 @@
+{
+  "_about": "실기 Pi 카메라 검출 거르기 — object_detector 가 켤 때 읽는다 (바꾸면 엔진 다시 켜기). 걸린 검출은 발행하지 않는다",
+  "_classes": "키 = 모델 classes.json 의 \"종류/이름\" (태그 tag/* 는 따로 받아 여기 안 온다). 종류 전체는 \"pet\" 처럼 — 찾는 순서: 클래스 → 종류 → default. 빠진 값은 default. min_box_area = 상자 가로×세로 (화면 1000x1000 기준, bbox 와 같다), 0 = 끔. enabled: false = 그 클래스는 받지 않는다 (늘 버린다)",
+  "_min_box_area": "900: Pi 는 멀리 봐야 한다 — 2 m 캔 ~1,300",
+  "_pet": "1500: 실기 2026-12-09 — 파란 것 · 작은 조각을 PET (몬스터볼) 로 잘못 잡았다. realsense 와 같게 default 의 1.5 배",
+  "_bin": "회수통은 끈다",
+  "default": { "min_box_area": 900, "enabled": true },
+  "classes": {
+    "can/coca_cola_250ml": { "min_box_area": 900, "enabled": true },
+    "can/crushed_coca_cola_250ml": { "min_box_area": 900, "enabled": true },
+    "pet/monster_ball_soda_220ml": { "min_box_area": 1500, "enabled": true },
+    "pet/monster_ball_soda_220ml_bare": { "min_box_area": 1500, "enabled": true },
+    "pet/crushed_monster_ball_soda_220ml": { "min_box_area": 1500, "enabled": true },
+    "paper/choco_emong_190ml": { "min_box_area": 900, "enabled": true },
+    "paper/matcha_emong_190ml": { "min_box_area": 900, "enabled": true },
+    "paper/crushed_choco_emong_190ml": { "min_box_area": 900, "enabled": true },
+    "paper/crushed_matcha_emong_190ml": { "min_box_area": 900, "enabled": true },
+    "obstacle/cardboard_box": { "min_box_area": 900, "enabled": true },
+    "obstacle/gripper": { "min_box_area": 900, "enabled": false },
+    "bin/can": { "min_box_area": 0, "enabled": true },
+    "bin/pet": { "min_box_area": 0, "enabled": true },
+    "bin/paper": { "min_box_area": 0, "enabled": true }
+  }
+}

@@ -90,6 +90,13 @@ struct SeenObject {
 };
 // with_boxes: 3D 없는 상자도 (화면 자리 cx·cy 만) 넣는다
 std::vector<SeenObject> parse_seen(const srf::Json& seen, bool with_boxes = false);
+// 팔 (joint1~4) 자세에서 카메라 (link5 에서 본 cam) 와 손끝 (그리퍼 사이) 의 base_link 자리 — URDF 기구학
+std::array<srf::msgs::Point, 2> arm_camera_tcp(const std::array<double, 4>& q, const srf::msgs::Point& cam, double footprint_z);
+// 그리퍼 축 (손목 → 손끝) 이 at 을 지나고 at 이 카메라 화면 안에 드는 팔 자세 — 손끝이 at 에서 standoff 쯤, 손목 pitch_deg 쪽.
+//   그런 자세가 없으면 (멀다) 카메라 광축이 at 을 지나는 자세. 둘 다 없으면 nullopt
+//   joint1 은 j1_min ~ j1_max 안에서만 (joint1 = 0 은 몸 뒤)
+std::optional<std::array<double, 4>> aim_joints(const srf::msgs::Point& at, const srf::msgs::Point& cam, double footprint_z, double standoff, double pitch_deg,
+                                               double j1_min = -2.82, double j1_max = 2.82);
 // 몸 앞 통로 (base_link, x > 몸 앞 끝 0.07 · |y| < half_width) 안 가장 가까운 라이다 점 (base_link). 없으면 nullopt
 std::optional<srf::msgs::Point> front_point(const srf::msgs::LaserScan& scan, const srf::msgs::Transform& base_from_scan, double half_width);
 // 지도 점 (x, y) 이 object_detector 가 올린 물체 (회수통 빼고) 둘레 (반경 radius + margin) 안이면 그 마커
@@ -100,7 +107,8 @@ const srf::msgs::MapMarker* object_at(const srf::msgs::MapMarkers& markers, doub
 
 class MissionManager final : public srf::Node {
  public:
-  explicit MissionManager(srf::Context& context);
+  // aim_offset: artifacts/calibration/ 아래 그리퍼 조준 offset 파일 (시뮬레이터는 sim_ 것)
+  explicit MissionManager(srf::Context& context, std::string aim_offset = "offset/real_vla_gripper_offset.json");
   ~MissionManager() override;
 
   MissionManager(const MissionManager&) = delete;
@@ -137,7 +145,6 @@ class MissionManager final : public srf::Node {
               const srf::msgs::Point* aim = nullptr);  // 갇히면 뒤로 빼고 다시 (2번)
   void back_out(Handle& handle, int generation, double meters);  // 똑바로 뒤로 (뒤 라이다를 보며)
   void clear_deck(Handle& handle, int generation);  // 차체 위에 떨어진 것을 팔로 쳐내 바닥에 떨군다
-  bool square_in(Handle& handle, int generation, const srf::msgs::Pose2D& goal, std::string& error);  // 회수통 칸 앞에서 직각으로 맞춰 똑바로 들어간다
   Drive drive_once(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look, std::string& error,
                    const srf::msgs::Point* aim = nullptr);
   bool alive(Handle& handle, int generation) const { return generation_.load() == generation && !handle.is_cancel_requested(); }
@@ -155,6 +162,11 @@ class MissionManager final : public srf::Node {
   // 그리퍼 사이 시야로 맞춘다: 손 위 (height) 에서 손목 카메라 화면의 물체 상자 가운데를 손끝이 비치는 화면 자리로 오게 p (base_link) 를 고친다
   void align_between_fingers(Handle& handle, int generation, const Target& t, srf::msgs::Point& p, double height, double prefer);  // 눈 lock on 접근 → where = 몸 앞 물체 (base_link)
   bool deliver(Handle& handle, int generation, const std::string& category, std::string& error);
+  // 견인차식 (pol_.rear): 앞으로 가서 뒤를 대고 후진으로 붙어 몸 뒤에서 집고 · 넣는다
+  bool pick_rear(Handle& handle, int generation, const Target& t, std::string& error);
+  bool deliver_rear(Handle& handle, int generation, const std::string& category, std::string& error);
+  std::optional<srf::msgs::Point> rear_target(const Target& t);  // t 의 자리 (base_link) — 눈 (seen_) 이 우선, 없으면 마커
+  double rear_gap();                                             // 몸 뒤 통로 (|y| < 0.15) 의 가장 가까운 라이다 점까지 (base_link x, 양수)
   bool release(Handle& handle, int generation, std::string& error);  // 그리퍼를 연다 (쥔 것을 놓는다)
   Drive look_around(Handle& handle, int generation, std::string& error);  // 선 자리에서 고개·몸을 돌려 본다 (Found · Arrived = 다 봤다)
   bool turn(Handle& handle, int generation, double radians, double speed = 1.6);  // 제자리 회전 (cmd_vel_nav — 충돌 감시를 받는다). 못 돌면 false
@@ -176,6 +188,8 @@ class MissionManager final : public srf::Node {
   std::unique_ptr<MoveClient> move_;
   std::unique_ptr<VlaClient> vla_;
   srf::Subscription<srf::msgs::LaserScan> scan_subscription_;
+  srf::Subscription<srf::msgs::OccupancyGrid> map_subscription_;
+  std::optional<srf::msgs::OccupancyGrid> map_;  // 정적 지도 (벽 · 회수통) — 라이다로 막은 것이 지도에 없으면 치울 물체
   std::optional<srf::msgs::LaserScan> scan_;
   srf::Subscription<srf::msgs::JointState> joint_subscription_;
   std::optional<std::array<double, 5>> joints_;
@@ -183,6 +197,8 @@ class MissionManager final : public srf::Node {
   std::atomic<bool> carrying_{false};     // 쥔 채 회수통으로 가는 중 — drive 가 걸음마다 쥐고 있나 본다  // joint1~4 · gripper_left_joint (쓸기 끝나면 이 자세로 돌아간다)
   std::atomic<bool> holding_base_{false};  // 치우는 중: 팔이 움직이는 동안도 cmd_vel_recycle 로 세워 둔다
   bool head_held_ = false;  // 미션이 고개를 직접 쥐었다 (arm_joint_command_mission) — 다음 MoveIt 동작 전에 mux timeout (0.5 s) 만큼 놓는다
+  std::string aim_offset_file_;
+  std::array<double, 2> aim_offset_px_{0.0, 0.0};  // artifacts/calibration/<aim_offset_file_> (명령마다 다시 읽는다)
   MissionPolicy pol_;      // 지금 명령의 정책 (run() 이 명령마다 artifacts/policy/mission/<이름>.yaml 에서 다시 읽는다)
   std::vector<std::pair<srf::msgs::Point, int>> pushed_at_;  // 쓸어 본 자리 (map) · 횟수 — 같은 자리가 또 막히면 그만
   srf::Buffer tf_buffer_;
@@ -208,6 +224,16 @@ class MissionManager final : public srf::Node {
   void skip_ghosts();  // mutex_ 를 쥐고 부른다: 헛것 자리의 마커를 skipped_ 에 넣는다
   // lock on 막판 (집는 자리 20 cm 안) 에 눈으로 본 종류 다수 — 마커 종류와 다르면 이 종류 통에 넣는다 (마커 종류만 믿고 종이를 캔 통에 넣었다, seed 16·25·33)
   std::string eyed_category_;
+  std::optional<srf::msgs::Point> lock_far_;
+  std::optional<srf::msgs::Point> seen_at_;
+  double lock_stand_x_ = 0.0;  // lock on 이 설 거리 (0 = lockon.pick_x_m) — VLA 집기 앞에서는 pick.vla.start_m
+  std::string aim_category_;
+  std::map<std::pair<int, int>, double> interest_;  // 공간 관심 지도 (map 10 cm 칸) — 탐색 고개 훑기 머무름. 미션마다 비운다
+  double update_interest();
+  bool wall_between(const srf::msgs::Point& at);
+  void track(Handle& handle, int generation);  // 1단계: 그리퍼 사이 (+) 에 가장 가까운 상자를 매니퓰레이터로 따라간다 (중지할 때까지)  // 몸 → at (map) 직선에 정적 지도 벽이 있나  // 지금 화면이 덮은 칸을 갱신하고 그중 가장 큰 점수를 돌려준다
+  // 지도에 가는 대상을 target_object 마커 (자홍 — 카메라 LOCK 과 같은 색) 로 보인다. at 이 없으면 지운다
+  void show_target(const std::optional<srf::msgs::Point>& at, const std::string& name = "");  // 가는 대상의 종류 — 가는 길 영상 추적은 이 종류만 잡는다 (옆 다른 물품으로 갈아타 오갔다)   // 대상에 가는 동안 RealSense 로 잰 그 물체 자리 (map) — lock on 이 마커 대신 여기서 시작한다  // lock on 이 멀다고 돌려준 그 물체 자리 (map) — pick() 이 cell 경로로 간다
   // 미션 단계 (recycle/status 의 phase · target): 탐색 → 대상 (마커로 고른 것으로 간다) → lockon (서서 보고 눈으로 붙든다) → 집기 → 넣기 → 귀환
   std::string phase_, phase_target_;
   void set_phase(const std::string& phase, const std::string& target = "");

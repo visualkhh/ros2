@@ -362,7 +362,8 @@
   <joint name="joint1" type="revolute">
     <parent link="link1"/>
     <child link="link2"/>
-    <origin rpy="0 0 0" xyz="0.012 0.0 0.017"/>
+    <!-- joint1 = 0 이 몸 뒤를 본다 (2026-12-09: 팔을 뒤로 — 모터 Homing Offset 2048, 앞 ±18° 는 한계 밖) -->
+    <origin rpy="0 0 3.141592653589793" xyz="0.012 0.0 0.017"/>
     <axis xyz="0 0 1"/>
     <limit effort="1" lower="-2.827433388230814" upper="2.827433388230814" velocity="4.8"/>
     <dynamics damping="0.1"/>

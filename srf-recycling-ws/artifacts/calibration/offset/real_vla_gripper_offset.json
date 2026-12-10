@@ -1,0 +1,12 @@
+{
+  "_about": "실기용 (시뮬레이터는 sim_vla_gripper_offset.json). lock on 때 물체를 맞추는 손목 RealSense 화면 자리 = 그리퍼 끝이 비친 자리 + 이 offset (화면 1000x1000 기준, + = 오른쪽 · 아래). 정책 lockon.aim_gripper 가 켜졌을 때만. 다시 학습하지 않고 여기서 고친다 — 분리수거 명령마다 다시 읽는다",
+  "aim_dx_px": 0,
+  "aim_dy_px": 0,
+  "vla_joint_offset_rad": [
+    0,
+    0,
+    0,
+    0
+  ],
+  "_vla_joint_offset_rad": "VLA 행동 관절 (joint1~4, rad) 에 더해 팔에 보내고, VLA 에 주는 팔 상태에서는 뺀다 — 학습 (시뮬) 팔과 이 팔의 영점 차이를 다시 학습하지 않고 메운다. 집기 (VLA) 마다 다시 읽는다. 예: 바닥보다 위에서 쥐면 joint4 를 + 로 (더 숙인다)"
+}

@@ -48,7 +48,23 @@ function btn(parent, label, onClick, className = '') {
 }
 
 export function init(host) {
-  host.addPanel('미션');  // 비워 둔다
+  // 미션 패널: 단계 버튼 (사용자 2026-12-09 — 플랜을 처음부터 하나씩 다시 짠다). 명령은 recycle/start 로 mission_manager 에 (중지는 recycle/stop)
+  const panel = host.addPanel('미션');
+  const steps = element('div');
+  steps.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:6px';
+  const stepStatus = element('div');
+  const send = async (text) => {
+    setLevel(stepStatus, `보내는 중: ${text}`, 'warn');
+    const r = await host.rpc('recycle/start', { text }).catch((error) => ({ accepted: false, error: error.message }));
+    setLevel(stepStatus, r.accepted ? `시작: ${text}` : `거부: ${r.error || '알 수 없음'}`, r.accepted ? 'ok' : 'bad');
+  };
+  // 1단계: 검출기를 켜고, 몸은 그대로 — 화면의 그리퍼 사이 (노란 +) 에 가장 가까운 상자를 매니퓰레이터 (joint1 · joint4) 로 따라간다
+  btn(steps, '1. 매니퓰레이터 오브젝트 tracking', () => void send('트래킹'), 'primary').title = '검출을 켜고 노란 + 에 가장 가까운 물체를 그리퍼가 바라본다 (3D, 몸은 안 움직인다). 중지로 끝낸다';  btn(steps, '중지', async () => {
+    const r = await host.rpc('recycle/stop', {}).catch((error) => ({ success: false, message: error.message }));
+    setLevel(stepStatus, r.success ? '중지 요청' : `중지: ${r.message}`, r.success ? 'warn' : 'bad');
+  }, 'danger');
+  steps.append(stepStatus);
+  panel.append(steps);
 
   const view = host.addView({ id: 'mission_marker', title: '미션-마커' });
   // 탭 패널 자체에 display 를 주면 (인라인) 다른 탭에서도 보인다 → 안에 감싸는 상자를 둔다

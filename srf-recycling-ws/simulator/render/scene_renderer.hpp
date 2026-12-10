@@ -145,11 +145,13 @@ struct Frame {
 
 struct Lighting {
   Vec3 key_direction{-0.35, -0.25, -1.0};  // 월드 기준 빛이 향하는 방향 (천장 조명)
-  float key = 0.62F;
+  // 실기 손목 RealSense 녹화 (2026-12-09) 와 맞춘 밝기: 제품 사진 텍스처 (흰 배경에 찍어 어둡다) 의 캔 빨강이 실기 (R 135) 만큼 나오게 전체를 1.4 배
+  float key = 0.87F;
   Vec3 fill_direction{0.6, 0.4, -0.5};
-  float fill = 0.18F;
-  Color sky{0.42F, 0.43F, 0.45F};     // 위를 보는 면의 주변광
-  Color ground{0.24F, 0.23F, 0.22F};  // 아래를 보는 면의 주변광
+  float fill = 0.25F;
+  // 주변광: 실기 사무실 (형광등 · 흰 벽) 은 옆면도 밝다 — 예전 값 (0.42 / 0.24) 이면 캔 · 상자 옆면이 바닥의 절반 밝기로 어두웠다 (실기 2026-12-09 녹화와 비교)
+  Color sky{1.05F, 1.06F, 1.09F};     // 위를 보는 면의 주변광
+  Color ground{0.84F, 0.83F, 0.81F};  // 아래를 보는 면의 주변광
   Color background{0.55F, 0.57F, 0.60F};
 };
 
@@ -158,10 +160,15 @@ struct RenderOptions {
   int threads = 4;
   float noise = 0.0F;    // 센서 잡음 (0..1 표준편차)
   float vignette = 0.12F;
+  float saturation = 1.0F;  // 1 = 그대로, 0 = 흑백 (실기 RealSense 컬러는 물빠진 색 — 0.6)
   std::uint32_t seed = 1;
   bool ids = false;      // 물체 번호 버퍼 (학습 데이터: 보이는 상자·가림 비율)
   bool opaque = false;   // true면 알파 텍스처도 불투명(truth 디버그 뷰: 뒤가 비치지 않게)
 };
+
+// 슈퍼샘플 버퍼 → Frame (CPU 래스터 · GPU 렌더 공통 마무리). color: (w·ss)×(h·ss)×3, zbuf: 광학 z (없음 = +inf)
+void resolve_supersampled(const Camera& base_camera, int ss, const std::vector<float>& color, const std::vector<float>& zbuf,
+                          const std::vector<std::int32_t>* ids, const RenderOptions& options, Frame& frame);
 
 // instances를 camera로 그린다. 같은 Frame을 다시 쓰면 할당을 재사용한다.
 void render(const Camera& camera, const std::vector<Instance>& instances, const Lighting& lighting, Frame& frame,

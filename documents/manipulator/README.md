@@ -12,6 +12,10 @@
   수동 `arm_joint_command`는 `forward_command_controller`가 활성일 때 같은 경로를 쓴다.
   URDF는 `srf-default-ws/engine/description/urdf/turtlebot3_real.urdf`.
 
+## joint1 영점을 뒤로 (2026-12-09)
+
+[joint1-rear-zero.md](joint1-rear-zero.md) — joint1 0 = 몸 뒤 (±162°): Homing Offset −28 + Extended Position 모드 + 펌웨어 바퀴 정리, 위자드 켜는 법 · OpenCR `usb_to_dxl` · 되돌리기.
+
 ## 할 일
 
 - [x] ROBOTIS 문서의 배선·전원·Dynamixel ID/보레이트 확인 (ID 11~15 응답, ID16 없음)
