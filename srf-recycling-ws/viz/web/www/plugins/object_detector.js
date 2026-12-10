@@ -1,4 +1,4 @@
-import { row, select, setLevel } from './util.js';
+import { button, buttonRow, row, select, setLevel } from './util.js';
 
 // Object Detector 패널: object_detector 노드 (engine/nodes/detect/object_detector.hpp)
 //   depth 체크 (기본 켬): 끄면 검출 요청에 depth 를 안 싣는다 → 검출기 서버가 depth 로 보정하지 않는다 (RGB 만으로 비교)
@@ -24,6 +24,25 @@ export function showServer(row, h, model) {
   const host = String(h.url || '').replace(/^https?:\/\//, '');
   const at = h.at > 0 ? ` · ${new Date(h.at).toLocaleTimeString('ko-KR', { hour12: false })} ${Math.round(h.ms)} ms` : '';
   setLevel(row, h.ok ? `연결됨 · ${model === undefined ? (h.name || h.model || '-') : (model || '모델 안 고름')} @ ${host}${at}` : `끊김 · ${host} (${h.error || '?'})${at}`, h.ok ? 'ok' : 'bad');
+}
+
+// 검출 보기 켜기/끄기 버튼 (object_detector/watch 토글) — reply(): 결과를 적을 줄
+export function watchToggle(host, parent, reply) {
+  const b = button(parent, '검출 보기 켜기', async () => {
+    try {
+      const result = await host.rpc('object_detector/watch', {});
+      setLevel(reply(), result.message, result.success ? 'ok' : 'bad');
+    } catch (error) {
+      setLevel(reply(), `RPC 실패: ${error.message}`, 'bad');
+    }
+  });
+  b.title = '카메라 영상을 검출기에 보내 상자·기울기·lock on 을 카메라 탭에 그린다 (로봇은 움직이지 않는다)';
+  host.onTopic('object_detector/status', (message) => {
+    let s;
+    try { s = JSON.parse(message.data); } catch { return; }
+    b.textContent = s.watching ? '검출 보기 끄기' : '검출 보기 켜기';
+  });
+  return b;
 }
 
 // 검출 · Detect 서버 · 모델 · 요청 · 통계 · 응답 — object_detector/status 로 채운다
@@ -73,6 +92,7 @@ export function init(host) {
   depthBox.title = '검출 요청에 depth 를 같이 보낸다 (끄면 RGB 만 — 서버가 depth 로 보정하지 않는다)';
   wrapper.append(label, depthBox);
   body.append(wrapper);
+  watchToggle(host, buttonRow(body), () => reply);
   const reply = row(body, '응답');
   detectRows(host, body);
 
