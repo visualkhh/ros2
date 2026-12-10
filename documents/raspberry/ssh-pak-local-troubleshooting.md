@@ -140,6 +140,8 @@ HDMI는 전원 켜기 전에 먼저 연결 (나중에 꼽으면 화면 안 나�
 
 ## 7. IP 스캔으로 Pi 찾아 접속 (`pak.local` 안 될 때)
 
+> 지금 망(PA_Group1) 기준 명령 모음은 [../find-ip.md](../find-ip.md) (MAC 으로 찾기 · IP 로 ssh · /etc/hosts 고치기).
+
 첫 부팅에 인터넷이 안 되면 `avahi-daemon` 설치가 실패해서 `pak.local`이 **원래 안 풀림**. WiFi가 붙었어도 마찬가지 → IP로 찾는다.
 
 ```bash

@@ -57,26 +57,29 @@ if [ "${SRF_RECYCLING_WS_PULL:-0}" = "1" ]; then
   git -C "$root" pull --ff-only
 fi
 
+# CMake 4.x는 cmake_minimum_required(<3.5)를 오류로 본다. MuJoCo가 받아오는 qhull 같은
+# 오래된 의존성이 그래서 설정 단계에서 멈춘다 → 정책 하한만 3.5로 낮춰 준다.
+# (CMake 3.x에는 이 변수가 없어도 되므로 4 이상일 때만 넘긴다.)
+cmake_major="$(cmake --version 2>/dev/null | sed -n '1s/.*version \([0-9][0-9]*\).*/\1/p')"
+policy_args=()
+if [ "${cmake_major:-0}" -ge 4 ]; then
+  policy_args+=(-DCMAKE_POLICY_VERSION_MINIMUM=3.5)
+fi
+
 configure_srf() {
   cmake -S "$root/srf" -B "$SRF_BUILD_DIR" \
-        -DCMAKE_BUILD_TYPE=RelWithDebInfo "$@"
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo ${policy_args[@]+"${policy_args[@]}"} "$@"
 }
 
 configure_ws() {
-  local -a ort_args=()
   local -a rs_args=()
-  local ort_root="${SRF_RECYCLING_WS_ONNXRUNTIME_ROOT:-${ONNXRUNTIME_ROOT:-$HOME/opt/onnxruntime-gpu/1.26.0}}"
-  if [ -d "$ort_root" ]; then
-    export ONNXRUNTIME_ROOT="$ort_root"
-    ort_args+=(-DSRF_RECYCLING_WS_ONNXRUNTIME_ROOT="$ort_root"
-               -UONNXRUNTIME_INCLUDE_DIR -UONNXRUNTIME_LIBRARY)
-  fi
   if [ -n "${SRF_RECYCLING_WS_REALSENSE_ROOT:-}" ]; then
     rs_args+=(-DSRF_RECYCLING_WS_REALSENSE_ROOT="$SRF_RECYCLING_WS_REALSENSE_ROOT")
   fi
   cmake -S "$here" -B "$SRF_RECYCLING_WS_BUILD_DIR" \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSRF_RECYCLING_WS_BUILD_TESTS=ON \
-        ${ort_args[@]+"${ort_args[@]}"} ${rs_args[@]+"${rs_args[@]}"}
+        ${policy_args[@]+"${policy_args[@]}"} \
+        ${rs_args[@]+"${rs_args[@]}"}
 }
 
 build_robot() {

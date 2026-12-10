@@ -36,8 +36,8 @@ class SimulatorLds final : public LdsDevice {
   bool noisy_ = true;
   std::atomic<bool> connected_{true};
   std::mt19937 rng_;
-  double range_sigma_ = 0.004;
-  double dropout_ = 0.003;
+  double range_sigma_ = 0.003;  // 실기 LDS-03 정지 중 같은 빔 표준편차 2.9 mm (2026-12-08, 1215 스캔)
+  double dropout_ = 0.006;      // 실기: 늘 잡히는 빔이 가끔 비는 비율 0.56%
   std::string port_ = "sim";
   mutable std::mutex scan_mutex_;
   std::optional<srf::msgs::LaserScan> scan_;

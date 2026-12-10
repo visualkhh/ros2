@@ -2,9 +2,10 @@
 
 SRF로 만드는 미션 워크스페이스. 로봇이 작업 영역의 캔·페트병·종이를 인식하고 집어서 종류별 분리수거함으로 옮긴다.
 
+- **새 장비 설정 (빌드 · venv · 모델 · AI 서버 · pak 배포): [documents/setup.md](documents/setup.md)**
 - 미션 명세서(초안): [documents/mission.md](documents/mission.md)
 - 프로젝트 3 발제 정리: [documents/brief.md](documents/brief.md)
-- 로봇: ROBOTIS TurtleBot3 Manipulation(Waffle Pi + OpenMANIPULATOR-X) + 전방 RealSense D435 — [`engine/description/turtlebot3_manipulation_description`](engine/description/turtlebot3_manipulation_description/README.md) (`waffle-mpx-lyrical`의 xacro·메시를 그대로, xacro로 펼친 URDF)
+- 로봇: ROBOTIS TurtleBot3 Manipulation(Waffle Pi + OpenMANIPULATOR-X) + 손목 RealSense D435 + 차체 정면 Pi Camera V2 (IMX219) — [`engine/description/turtlebot3_manipulation_description`](engine/description/turtlebot3_manipulation_description/README.md) (`waffle-mpx-lyrical`의 xacro·메시를 그대로, xacro로 펼친 URDF)
 
 로봇 스택(`engine/`), 하드웨어 스텁(`simulator/hardwares/`), OpenCR 펌웨어(`firmware/`), 웹 Viz(`viz/web/`)는 `srf-default-ws`에서 복사해 시작했다 (이 프로젝트에서 따로 관리).
 
@@ -88,6 +89,7 @@ SRF로 만드는 미션 워크스페이스. 로봇이 작업 영역의 캔·페�
 - 텍스처는 Qt로 절차 생성 (`simulator/render/textures.cpp`): 콘크리트·에폭시·골판·브랜드 라벨(한글)·표지판·형광 조끼·베일 등. 외부 이미지 없음, 같은 이름이면 같은 그림
 - 로봇은 URDF 메시를 관절 FK로 (팔·그리퍼가 카메라에 보인다). URDF의 `end_effector_link` 빨간 표시 상자는 실물에 없어서 뺀다
 - 카메라: `camera/color/image_raw`(RGB8), `camera/depth/image_rect_raw`(16UC1 mm), 기본 424×240 @ 10 Hz (depth 212×120), 수평 69°, `--no-noise`가 아니면 깊이 σ 5 mm·영상 잡음
+- 차체 Pi 카메라: `pi_camera/image_raw`(JPEG 400×300, 수평 62.2°, `pi_camera_optical_frame` 에서 정면). 멀리 있는 수거함·상자를 찾는 데 쓴다 — 손목 RealSense 는 아래를 보고, 물건을 쥐면 그 물건에 가린다. 실기는 `rpicam-vid` (`--no-pi-camera` 로 끈다)
 
 | 진실 화면 (`./run-simulator.sh`) | 팔을 내린 카메라 | 사람 눈높이 |
 |---|---|---|
@@ -135,7 +137,7 @@ build-mac/srf_recycling_ws_snapshot --seed 7 --target can --distractors 1 --out 
 
 ## 머신러닝 (설계)
 
-`ml/` — 장치는 auto(CUDA→MPS→CPU)로 고르고, 없으면 CPU로 fallback한다. 공통 venv는 `ml/.venv`이고 `ml/setting-venv.sh`로 만든다. `ml/vlm`은 `srf_recycling_ws_dataset`(헤드리스 라벨 데이터 생성기)로 SmolVLM2를 미세조정해 **ONNX로 export**한다. 시뮬레이터는 데이터 출처 중 하나라 워크스페이스 최상위에 둔다 (시뮬레이터 내부가 아니라 스냅샷·데이터셋 도구, bag, 토픽으로 쓴다):
+`ml/` — 장치는 auto(CUDA→MPS→CPU)로 고르고, 없으면 CPU로 fallback한다. 공통 venv는 `ml/.venv`이고 `ml/setting-venv.sh`로 만든다 (SmolVLA 는 `ml/vla/setting-venv.sh` → `ml/vla/.venv`, 전체 목록은 [documents/setup.md](documents/setup.md)). `ml/vlm`은 `srf_recycling_ws_dataset`(헤드리스 라벨 데이터 생성기)로 SmolVLM2를 미세조정해 **ONNX로 export**한다. 시뮬레이터는 데이터 출처 중 하나라 워크스페이스 최상위에 둔다 (시뮬레이터 내부가 아니라 스냅샷·데이터셋 도구, bag, 토픽으로 쓴다):
 [전체](ml/README.md) · [vlm](ml/vlm/README.md) (물품 선택·보류) · [vla](ml/vla/README.md) (접근·집기·놓기) · [llm](ml/llm/README.md) (말 → 스킬, 시스템 프롬프트·출력 스키마)
 
 ### 실행·정지 스크립트 (워크스페이스 루트)

@@ -69,6 +69,10 @@ if [ "$mode" = "cuda" ]; then
   pip_install torch torchvision --index-url "$index"
   echo "[tools venv] onnxruntime-gpu"
   pip_install onnxruntime-gpu
+  # 최신 onnxruntime-gpu 는 CUDA 13 을 요구하는데 torch 는 CUDA 12 라 CPU 로 내려간다 → CUDA 12 빌드를 따로 둔다
+  # (ml/common/devices.py use_cuda12_onnxruntime 이 있으면 먼저 쓴다. git 에 없다 — 장비마다 이 스크립트로 깐다)
+  echo "[tools venv] onnxruntime-gpu 1.26.0 (CUDA 12) → tools/.ort-cuda12"
+  pip_install --target "$ws/tools/.ort-cuda12" --no-deps onnxruntime-gpu==1.26.0
 else
   if [ "$(uname -s)" = "Linux" ]; then
     echo "[tools venv] torch CPU wheel (download.pytorch.org/whl/cpu)"

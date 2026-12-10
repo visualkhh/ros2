@@ -100,6 +100,7 @@ class OpenCrSerial final : public OpenCrDevice {
 
   std::mutex imu_mutex_;
   std::optional<srf::msgs::Imu> pending_imu_;
+  GyroBias gyro_bias_;  // imu_mutex_
 
   mutable std::mutex arm_mutex_;
   ArmStatus arm_status_;

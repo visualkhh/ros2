@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # VLA 학습 시범(에피소드)을 시뮬레이터에서 만든다. (조교 행동 = 정답)
 #
-#   ./ml/make-vla-data.sh
-#   VERSION=v4 VLA_EPISODES=400 ./ml/make-vla-data.sh
-#   VLA_DATA_JOBS=3 ./ml/make-vla-data.sh       # CPU 병렬 생성
-#   FORCE=1 ./ml/make-vla-data.sh
+#   ./ml/vla/make-data.sh                                   # 집기만 (몸은 서 있다, --pick-only), CPU 코어 전부
+#   VERSION=v12 VLA_EPISODES=1000 ./ml/vla/make-data.sh
+#   VLA_PICK_ONLY=0 ./ml/vla/make-data.sh                   # 옛 회차 (다가가 집기)
+#   VLA_DATA_JOBS=3 ./ml/vla/make-data.sh                   # 병렬 shard 수 (기본 nproc)
+#   FORCE=1 ./ml/vla/make-data.sh
 #
 # 결과: artifacts/datasets/vla/<VERSION>/{episodes.jsonl,episodes/*}
 # sh(dash)로 실행하면 bash로 다시 실행한다 (pipefail 등 bash 문법).
@@ -15,12 +16,15 @@ ws="$(cd "$here/../.." && pwd)"
 cd "$ws"
 source ./paths.sh
 
-VERSION="${VERSION:-v3}"
+VERSION="${VERSION:-v11}"
 V="${VLA_DATA:-artifacts/datasets/vla/$VERSION}"
 EPISODES="${VLA_EPISODES:-200}"
 TEACHER="${VLA_TEACHER:-ml/vla/teacher.json}"
 FORCE="${FORCE:-0}"
-JOBS="${VLA_DATA_JOBS:-2}"
+JOBS="${VLA_DATA_JOBS:-$(nproc)}"
+PICK_ONLY="${VLA_PICK_ONLY:-1}"
+mode=()
+[ "$PICK_ONLY" = "1" ] && mode=(--pick-only)
 P="${PYTHON:-ml/.venv/bin/python}"
 log() { echo "[make-vla-data $(date '+%m-%d %H:%M')] $*"; }
 
@@ -48,7 +52,7 @@ for j in $(seq 0 $((JOBS - 1))); do
   [ "$n" -gt 0 ] || continue
   part="$V.part$j"
   "$SRF_RECYCLING_WS_BUILD_DIR/srf_recycling_ws_vla_demos" --out "$part" --episodes "$n" \
-    --teacher "$TEACHER" --seed "$((1000 + j))" >"$part.log" 2>&1 &
+    --teacher "$TEACHER" --seed "$((1000 + j))" ${mode[@]+"${mode[@]}"} >"$part.log" 2>&1 &
   pids+=("$!")
 done
 # shard 로그에서 진행률을 읽어 콘솔에 표시한다.

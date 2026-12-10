@@ -5,6 +5,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QTime>
 #include <QScrollArea>
 #include <QShortcut>
 #include <QSplitter>
@@ -140,30 +141,6 @@ void RecyclingView::paintEvent(QPaintEvent* event) {
     frames_ = 0;
   }
   if (snapshot) {
-    const QString hud = QStringLiteral(
-                            "SIM (TRUTH)\nt=%1 s   pose: x=%2 y=%3 yaw=%4°\ncmd: v=%5 w=%6\nobjects: %7   "
-                            "fps: %8 (%9 ms)\nfollow: %10   lidar: %11   teleop x%12")
-                            .arg(snapshot->time, 0, 'f', 1)
-                            .arg(snapshot->robot_pose.x, 0, 'f', 2)
-                            .arg(snapshot->robot_pose.y, 0, 'f', 2)
-                            .arg(snapshot->robot_pose.theta * 180.0 / kPi, 0, 'f', 0)
-                            .arg(snapshot->command.linear.x, 0, 'f', 2)
-                            .arg(snapshot->command.angular.z, 0, 'f', 2)
-                            .arg(snapshot->objects.size())
-                            .arg(fps_, 0, 'f', 1)
-                            .arg(render_ms_, 0, 'f', 0)
-                            .arg(follow_ ? "on" : "off")
-                            .arg(show_scan_ ? "on" : "off")
-                            .arg(teleop_scale_, 0, 'f', 2);
-    QFont font("Menlo");
-    font.setStyleHint(QFont::Monospace);
-    font.setPointSize(11);
-    painter.setFont(font);
-    const QRect box = painter.boundingRect(QRect(12, std::max(12, height() - 130), 600, 200),
-                                           Qt::AlignLeft | Qt::AlignTop, hud);
-    painter.fillRect(box.adjusted(-8, -6, 8, 6), QColor(10, 14, 20, 190));
-    painter.setPen(QColor(230, 236, 245));
-    painter.drawText(box, Qt::AlignLeft | Qt::AlignTop, hud);
   }
 }
 
@@ -390,7 +367,7 @@ RecyclingWindow::RecyclingWindow(SharedScene& scene, srf::simulator::SnapshotSto
 
 void RecyclingWindow::apply_speed(double speed) {
   constexpr double kMinSpeed = 0.125;
-  constexpr double kMaxSpeed = 100.0;
+  constexpr double kMaxSpeed = 200.0;  // 150·200 배속도 (사용자 요청). 실제로는 계산이 따라가는 만큼만 (main.cpp 의 속도 governor 가 낮춘다)
   if (!std::isfinite(speed) || speed < 0.0) {
     speed = 0.0;
   }

@@ -10,14 +10,25 @@ namespace srf_recycling_ws::sim {
 // Ctrl + 마우스로 장면을 고친다 (두 화면, GPU·CPU, 이 같은 상태를 쓰도록 여기에 둔다). 이벤트를 먹었으면 true (그러면 카메라는 안 돈다).
 //   Ctrl+왼쪽 끌기          물체를 바닥 위에서 옮긴다 (빈 바닥 클릭이면 물품을 새로 놓는다: 캔·페트·종이 순)
 //   Ctrl+Shift+왼쪽 끌기    물품을 위아래로 든다 (놓으면 떨어진다)
-//   Ctrl+Alt+왼쪽 끌기      물체를 돌린다 (물품은 끈 방향, 장애물 상자는 가로·세로)
+//   Ctrl+Alt+왼쪽 끌기      물체를 돌린다 (물품·박스 모두 끈 방향, 아무 각도)
 //   Ctrl+Alt+Shift+끌기     물품을 눕히고 세운다 (위로 끌면 세우고 아래로 끌면 눕힌다)
 //   Ctrl+오른쪽 클릭        물체를 치운다
+// macOS: Qt 는 ⌘ 를 Ctrl, Control 키를 Meta 로 준다. 그리고 Control+클릭은 macOS 가 오른쪽 클릭으로 바꿔 보낸다.
+//   그래서 Control·⌘ 둘 다 Ctrl 로 받고, "Meta(=Control)+오른쪽" 은 Control+왼쪽 클릭으로 본다.
+//   맥에서 치우기는 ⌘+오른쪽 클릭 (두 손가락 클릭) 이다.
 class SceneEditor {
  public:
   bool press(SharedScene& scene, const QMouseEvent* event, const render::Camera& camera) {
-    const bool ctrl = event->modifiers() & Qt::ControlModifier;
-    const bool left = event->button() == Qt::LeftButton, right = event->button() == Qt::RightButton;
+    const auto mods = event->modifiers();
+#ifdef Q_OS_MACOS
+    const bool control_click = event->button() == Qt::RightButton && (mods & Qt::MetaModifier);  // macOS 가 바꾼 Control+왼쪽
+    const bool ctrl = (mods & Qt::ControlModifier) || (mods & Qt::MetaModifier);
+#else
+    const bool control_click = false;
+    const bool ctrl = mods & Qt::ControlModifier;
+#endif
+    const bool left = event->button() == Qt::LeftButton || control_click;
+    const bool right = event->button() == Qt::RightButton && !control_click;
     if (!ctrl || !(left || right) || !scene.edit) return false;
     const QPointF at = event->position();
     std::vector<render::Instance> instances;
@@ -76,8 +87,7 @@ class SceneEditor {
       case Mode::Rotate:
         if (const auto g = ground_point(camera, at.x(), at.y())) {
           const double yaw = std::atan2(g->second - hit_.y, g->first - hit_.x);
-          if (hit_.obstacle) scene.edit(edit_json("rotate", hit_, std::string(",\"along_x\":") + (std::abs(std::cos(yaw)) >= std::abs(std::sin(yaw)) ? "true" : "false")));
-          else scene.edit(edit_json("rotate", hit_, field("yaw", yaw)));
+          scene.edit(edit_json("rotate", hit_, field("yaw", yaw)));  // 물품·박스 모두 끈 방향으로
         }
         break;
     }

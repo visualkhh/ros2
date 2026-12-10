@@ -33,7 +33,14 @@ std::optional<srf::msgs::LaserScan> SimulatorLds::take_scan(double stamp) {
   if (noisy_) {
     std::normal_distribution<double> normal(0.0, 1.0);
     std::uniform_real_distribution<double> uniform(0.0, 1.0);
-    for (auto& range : scan->ranges) {
+    for (std::size_t i = 0; i < scan->ranges.size(); ++i) {
+      auto& range = scan->ranges[i];
+      // 실기는 뒤 왼쪽 135°~204° (base_scan) 가 늘 비었다 — 몸 뒤 구조물에 가린다 (2026-12-08, 정지 9 구간 모두)
+      const double deg = std::fmod((scan->angle_min + static_cast<double>(i) * scan->angle_increment) * 180.0 / 3.141592653589793 + 720.0, 360.0);
+      if (deg >= 135.0 && deg <= 204.0) {
+        range = std::numeric_limits<float>::infinity();
+        continue;
+      }
       if (!std::isfinite(range) || range < scan->range_min || range > scan->range_max) {
         continue;
       }

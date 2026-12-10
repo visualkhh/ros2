@@ -1,0 +1,12 @@
+# Ubuntu multiarch (arm64) 크로스 툴체인 — Dockerfile 이 CMAKE_TOOLCHAIN_FILE 로 건다
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR aarch64)
+set(CMAKE_C_COMPILER aarch64-linux-gnu-gcc)
+set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++)
+set(CMAKE_LIBRARY_ARCHITECTURE aarch64-linux-gnu)
+# /opt/pi: Pi 의 /usr/local 에서 가져온 librealsense2 (Pi 는 소스 빌드 2.58 — Ubuntu 패키지가 아니다)
+set(CMAKE_FIND_ROOT_PATH /usr/aarch64-linux-gnu /opt/pi)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY BOTH)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE BOTH)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)

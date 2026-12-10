@@ -10,8 +10,8 @@
 
 namespace srf_recycling_ws::sim {
 
-// 진실 화면 (GPU·CPU 둘 다) 에서 Ctrl+마우스로 물품·장애물 상자를 집어 옮기는 데 쓰는 계산.
-// 물체는 렌더 인스턴스의 id 로 안다: 물품 1.., 장애물 상자 10000 + 순번 (RecyclingWorld::kObstacleIdBase).
+// 진실 화면 (GPU·CPU 둘 다) 에서 Ctrl+마우스로 물품·박스를 집어 옮기는 데 쓰는 계산.
+// 물체는 렌더 인스턴스의 id 로 안다: 물품 1.., 박스 10000 + 순번 (RecyclingWorld::kObstacleIdBase).
 struct SceneHit {
   bool obstacle = false;
   int id = 0;     // 물품 번호 (장애물이면 순번)

@@ -1,5 +1,7 @@
 #include "hardwares/realsense/simulator_realsense.hpp"
 
+#include "render/gpu_renderer.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -7,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "hardwares/realsense/d435_depth.hpp"
 #include "hardwares/realsense/frame_encode.hpp"
 #include "world/recycling_world.hpp"
 
@@ -15,12 +18,6 @@ namespace srf_recycling_ws::sim {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-
-constexpr double kPi = 3.14159265358979323846;
-constexpr double kHorizontalFov = 69.0 * kPi / 180.0;  // D435 color
-
-constexpr std::uint32_t kDepthDecimation = 2;  // depth 발행 크기 = 렌더 크기 / 2 (실기 엔진 기본과 같다)
-constexpr std::uint32_t kPiEvery = 1;  // 시뮬 카메라 렌더마다 Pi 시점(400x300)도 그린다 (supersample 1 이라 가볍다). 부하가 크면 2~3으로
 
 double seconds_since(Clock::time_point time) {
   return std::chrono::duration<double>(Clock::now() - time).count();
@@ -68,7 +65,6 @@ void SimulatorRealSense::stop() {
 // 시뮬레이션 스레드: 장면을 복사해 큐에 넣기만 한다. 실제 래스터화는 worker_loop.
 // 이렇게 해야 카메라 렌더(수십 ms)가 월드 스텝과 센서/제어 주기를 막지 않는다.
 void SimulatorRealSense::render(double time) {
-  (void)time;
   if (!running_.load()) {
     return;
   }
@@ -83,7 +79,7 @@ void SimulatorRealSense::render(double time) {
   } else {
     for (const auto& wall : world->walls()) {
       instances_.push_back({render::make_box(wall.half_x * 2, wall.half_y * 2, wall.height),
-                            render::Pose::translation(wall.center_x, wall.center_y, wall.height / 2),
+                            render::Pose::translation(wall.center_x, wall.center_y, wall.height / 2) * render::Pose::yaw(wall.yaw),
                             render::solid({0.85F, 0.84F, 0.80F})});
     }
     instances_.push_back({render::make_box(20.0, 20.0, 0.01), render::Pose::translation(0, 0, -0.005),
@@ -105,24 +101,18 @@ void SimulatorRealSense::render(double time) {
   Job job;
   job.camera.width = static_cast<int>(width_);
   job.camera.height = static_cast<int>(height_);
-  job.camera.set_fov(kHorizontalFov);
-  job.camera.world_from_optical = robot_mesh_->link_pose("camera_color_optical_frame", robot_.pose, joints);
-  if (pi_enabled_ && (pi_counter_++ % kPiEvery) == 0) {
-    try {
-      job.pi_camera.width = 400;
-      job.pi_camera.height = 300;
-      job.pi_camera.set_fov(62.2 * 3.14159265358979 / 180.0);  // Pi 카메라 V2 (IMX219) 수평 화각
-      job.pi_camera.world_from_optical = robot_mesh_->link_pose("pi_camera_optical_frame", robot_.pose, joints);
-      job.render_pi = true;
-    } catch (const std::exception&) {
-      pi_enabled_ = false;  // URDF 에 Pi 카메라가 없는 구성
-    }
-  }
+  job.camera.set_fov(d435::kColorHorizontalFov);
+  const render::Pose color_pose = robot_mesh_->link_pose("camera_color_optical_frame", robot_.pose, joints);
+  job.camera.world_from_optical = color_pose * mount_;
+  job.depth_camera = d435::depth_camera(job.camera.world_from_optical * color_pose.inverse() *
+                                        robot_mesh_->link_pose("camera_depth_optical_frame", robot_.pose, joints));
+  job.stamp = time;  // 이 자세로 찍은 시각 (시뮬레이션 시각) — 영상에 붙여 TF 와 맞춘다
   job.instances = std::move(instances_);
   job.lighting = lighting_;
   job.options.supersample = 2;  // 계단 없이 (실제 센서 영상처럼)
   job.options.threads = 4;
   job.options.noise = noisy_ ? 0.008F : 0.0F;
+  job.options.saturation = 0.6F;  // 실기 RealSense 컬러는 물빠진 색 (녹화 2026-12-09: 캔 빨강 R 135 · G 55 · B 45)
   job.options.seed = submit_seq_.fetch_add(1, std::memory_order_relaxed) + 1;
 
   {
@@ -149,61 +139,40 @@ void SimulatorRealSense::worker_loop() {
       job_.reset();
     }
 
-    render::render(job.camera, job.instances, job.lighting, frame, job.options);
+    const auto t0 = Clock::now();
+    const std::string backend = render::render_camera(job.camera, job.instances, job.lighting, frame, job.options);
 
     RealSenseImage color;
     color.width = width_;
     color.height = height_;
-    color.encoding = "rgb8";
+    color.encoding = "rgb8";  // 패널 · vla_demos 는 rgb8 (snapshot_color). 엔진으로는 take_color 가 JPEG 로 바꿔 낸다
     color.step = width_ * 3;
     color.data = frame.rgb;
+    color.stamp = job.stamp;
+    // depth: 왼쪽 IR 자리·화각으로 따로 그린다 (640x360, d435_depth.hpp — dataset 도구와 같다)
+    const auto depth_mm = d435::render_depth(job.depth_camera, job.instances, job.lighting, job.options, noisy_ ? &rng_ : nullptr, depth_sigma_);
     RealSenseImage depth;
-    depth.width = width_;
-    depth.height = height_;
+    depth.width = d435::kDepthWidth;
+    depth.height = d435::kDepthHeight;
     depth.encoding = "16UC1";
-    depth.step = width_ * 2;
-    depth.data.resize(frame.depth_mm.size() * 2);
-    std::normal_distribution<double> normal(0.0, 1.0);
-    for (std::size_t i = 0; i < frame.depth_mm.size(); ++i) {
-      double millimeters = frame.depth_mm[i];
-      if (millimeters > 0.0 && noisy_) {
-        millimeters = std::clamp(millimeters + normal(rng_) * depth_sigma_ * 1000.0, 1.0, 65535.0);
-      }
-      const auto mm = static_cast<std::uint16_t>(millimeters);
+    depth.step = d435::kDepthWidth * 2;
+    depth.stamp = job.stamp;
+    depth.data.resize(depth_mm.size() * 2);
+    for (std::size_t i = 0; i < depth_mm.size(); ++i) {
+      const auto mm = depth_mm[i];
       depth.data[i * 2 + 0] = static_cast<std::uint8_t>(mm & 0xFFu);  // 16UC1 little-endian
       depth.data[i * 2 + 1] = static_cast<std::uint8_t>((mm >> 8) & 0xFFu);
     }
-    {  // 실기 엔진(--camera-depth-decimation 2)과 똑같이 한 칸 건너뛰어 절반 크기(212x120)로 내보낸다
-      RealSenseImage half;
-      half.width = width_ / kDepthDecimation;
-      half.height = height_ / kDepthDecimation;
-      half.encoding = "16UC1";
-      half.step = half.width * 2;
-      half.data.resize(static_cast<std::size_t>(half.width) * half.height * 2);
-      decimate_z16(depth.data.data(), static_cast<int>(width_), static_cast<int>(height_), static_cast<int>(depth.step),
-                   static_cast<int>(kDepthDecimation), half.data.data());
-      depth = std::move(half);
-    }
-
-    Bytes pi_jpeg;
-    if (job.render_pi) {
-      render::Frame pi_frame;
-      render::RenderOptions pi_options;
-      pi_options.supersample = 1;  // 400x300 은 작아서 충분하다
-      pi_options.threads = 2;
-      render::render(job.pi_camera, job.instances, job.lighting, pi_frame, pi_options);
-      pi_jpeg = encode_jpeg_rgb(pi_frame.rgb.data(), job.pi_camera.width, job.pi_camera.height, job.pi_camera.width * 3, 70);
-    }
 
     const auto now = Clock::now();
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!pi_jpeg.empty()) {
-      pi_last_ = pi_jpeg;
-      pi_jpeg_ = std::move(pi_jpeg);
-      ++pi_seq_;
-      ++pi_frames_;
-      pi_time_ = now;
+    // 카메라 한 벌 (color + depth) 그리는 데 든 시간 — 시뮬레이터 카메라 fps 의 상한
+    render_ms_ += std::chrono::duration<double, std::milli>(now - t0).count();
+    if (++render_count_ == 150) {
+      std::fprintf(stderr, "[realsense] 카메라 렌더 %s: 한 벌 평균 %.1f ms\n", backend.c_str(), render_ms_ / render_count_);
+      render_ms_ = 0;
+      render_count_ = 0;
     }
+    std::lock_guard<std::mutex> lock(mutex_);
     color_ = std::move(color);
     depth_ = std::move(depth);
     ++color_seq_;
@@ -217,38 +186,20 @@ void SimulatorRealSense::worker_loop() {
 }
 
 std::optional<RealSenseImage> SimulatorRealSense::take_color() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (color_seq_ == color_taken_ || color_.data.empty()) {
-    return std::nullopt;
+  RealSenseImage color;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (color_seq_ == color_taken_ || color_.data.empty()) {
+      return std::nullopt;
+    }
+    color_taken_ = color_seq_;
+    color = color_;
   }
-  color_taken_ = color_seq_;
-  return color_;
-}
-
-std::optional<Bytes> SimulatorRealSense::take_pi_jpeg() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (pi_jpeg_.empty() || pi_seq_ == pi_taken_) {
-    return std::nullopt;
-  }
-  pi_taken_ = pi_seq_;
-  return std::exchange(pi_jpeg_, Bytes{});
-}
-
-std::optional<Bytes> SimulatorRealSense::snapshot_pi_jpeg() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (pi_last_.empty()) {
-    return std::nullopt;
-  }
-  return pi_last_;
-}
-
-PiCameraStats SimulatorRealSense::pi_stats() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  PiCameraStats stats;
-  stats.frames = pi_frames_;
-  stats.age = pi_frames_ == 0 ? 0.0 : seconds_since(pi_time_);
-  stats.running = running_.load() && pi_frames_ > 0 && stats.age <= 3.0;
-  return stats;
+  // 실기 (RealSenseDevice) 처럼 JPEG 로 낸다 — raw rgb8 (675 KB) 로 내면 검출기 왕복이 3 배 (819 vs 257 ms) 라 rs 검출이 6 fps 였다
+  color.data = encode_jpeg_rgb(color.data.data(), color.width, color.height, color.step, 70);
+  color.encoding = "jpeg";
+  color.step = 0;
+  return color;
 }
 
 std::optional<RealSenseImage> SimulatorRealSense::take_depth() {

@@ -1,4 +1,4 @@
-// 프로젝트 3 폐쇄형 분리수거 미로 (정적): 바닥·테이프·벽판·기둥·출발 구역·AprilTag.
+// 프로젝트 3 폐쇄형 분리수거 미로 (정적): 바닥·테이프·벽판·기둥(파란 연결 기둥·끝은 알루미늄 프로파일)·출발 구역·AprilTag.
 // 좌표: 미로 (0,0)~(2.4,2.0) m, 원점은 테이프 외곽 왼쪽 아래. 출발 구역은 서쪽 아래, 수거함은 동쪽 벽 앞.
 #include <cmath>
 
@@ -38,7 +38,8 @@ void RecyclingWorld::build_facility() {
   const double margin = 1.0;
   // 바닥은 실제 카펫 사진 (타일 한 장 ≈ 0.6 m). 출발 구역은 따로 칠하지 않는다 (도면의 연두색은 구역 표시용).
   const float repeat = static_cast<float>((hx + 2 * margin) / 0.6);
-  Material carpet = tex("photo/carpet-floor/floor", repeat, static_cast<float>((hy + 2 * margin) / 0.6), {1, 1, 1}, 0.02F, 8.0F);
+  // 실물 카펫은 사진보다 어둡다 (주변광을 올려 옆면을 밝힌 만큼 바닥 텍스처를 낮춘다 — 실기 녹화의 바닥 평균 120~144)
+  Material carpet = tex("photo/carpet-floor/floor", repeat, static_cast<float>((hy + 2 * margin) / 0.6), {0.52F, 0.52F, 0.52F}, 0.02F, 8.0F);
   add_box(hx / 2, hy / 2, -0.005, hx + 2 * margin, hy + 2 * margin, 0.01, carpet);
   // 외곽 테이프 (점선 느낌의 올리브색 띠)
   const Material tape = render::solid({0.46F, 0.45F, 0.38F});
@@ -58,10 +59,31 @@ void RecyclingWorld::build_facility() {
     const double cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
     add_box(cx, cy, wh / 2, horizontal ? len : t, horizontal ? t : len, wh, panel, true);
   }
-  // ---- 기둥 (주황) ----
-  const Material pillar = render::solid({0.90F, 0.50F, 0.12F}, 0.25F, 40);
+  // ---- 기둥 ----
+  //   벽판과 벽판을 잇는 곳: 파란 3D 프린트 연결 기둥 (나사 박힌 플라스틱).
+  //   벽 하나만 닿는 곳 (안쪽 칸막이 I1·I2 의 튀어나온 끝): 알루미늄 프로파일 (각 면 가운데 T 홈).
+  const Material connector = render::solid({0.08F, 0.22F, 0.92F}, 0.35F, 60);
+  const Material aluminum = render::solid({0.78F, 0.80F, 0.83F}, 0.7F, 90);
+  const Material slot = render::solid({0.30F, 0.31F, 0.33F}, 0.2F, 20);
+  const auto walls_at = [&](double px, double py) {
+    int n = 0;
+    for (const auto& w : L.walls) {
+      n += (std::hypot(w.x0 - px, w.y0 - py) < 1e-6) + (std::hypot(w.x1 - px, w.y1 - py) < 1e-6);
+    }
+    return n;
+  };
+  const double ps = L.pillar_size, h = wh + 0.005;
   for (const auto& [px, py] : L.pillars) {
-    add_box(px, py, wh / 2, L.pillar_size, L.pillar_size, wh + 0.005, pillar, true);
+    if (walls_at(px, py) != 1) {
+      add_box(px, py, wh / 2, ps, ps, h, connector, true);
+      continue;
+    }
+    add_box(px, py, wh / 2, ps, ps, h, aluminum, true);
+    const double groove = ps * 0.2, inset = ps / 2 + 0.0005;  // 홈: 폭 = 한 변의 1/5, 면에서 살짝 밖에 어두운 띠로
+    add_box(px + inset, py, wh / 2, 0.001, groove, h, slot);
+    add_box(px - inset, py, wh / 2, 0.001, groove, h, slot);
+    add_box(px, py + inset, wh / 2, groove, 0.001, h, slot);
+    add_box(px, py - inset, wh / 2, groove, 0.001, h, slot);
   }
 
   // ---- AprilTag (수거함 구역 표지) ----

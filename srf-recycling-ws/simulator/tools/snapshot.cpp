@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 
+#include "render/gpu_renderer.hpp"
 #include "render/scene_renderer.hpp"
 #include "srf/nodes/map/map_io.hpp"
 #include "srf/nodes/map/map_marker.hpp"
@@ -44,7 +45,7 @@ int main(int argc, char** argv) {
   QGuiApplication application(argc, argv);
   SceneConfig scene;
   double run_seconds = 0.0;   // 월드를 이만큼 돌린 뒤 찍는다 (작업자·지게차가 움직인다)
-  std::string export_map;     // 진실 지도 + 기본 마커를 이 폴더에 (map.yaml, map.pgm, markers.yaml)
+  std::string export_map;     // 진실 지도를 이 폴더에 (map.yaml, map.pgm, 빈 markers.yaml)
   std::string out_dir = "snapshot";
   std::string urdf = SRF_RECYCLING_WS_URDF_PATH;
   int width = 640, height = 480;
@@ -97,8 +98,8 @@ int main(int argc, char** argv) {
   world.randomize(scene);
   if (!export_map.empty()) {
     srf::nodes::save_map(world.truth_map(), (std::filesystem::path(export_map) / "map").string());
-    srf::nodes::save_markers(world.default_markers(), (std::filesystem::path(export_map) / "markers.yaml").string());
-    std::printf("exported %s/{map.yaml,map.pgm,markers.yaml}\n", export_map.c_str());
+    srf::nodes::save_markers(srf::msgs::MapMarkers{}, (std::filesystem::path(export_map) / "markers.yaml").string());  // 지도에 마커·구역은 두지 않는다 (recycler 는 보고 바로 처리한다)
+    std::printf("exported %s/{map.yaml,map.pgm,markers.yaml(빈)}\n", export_map.c_str());
     return 0;
   }
   for (int i = 0; i < static_cast<int>(run_seconds / 0.01); ++i) {
@@ -126,7 +127,9 @@ int main(int argc, char** argv) {
   render::Frame frame;
   render::RenderOptions options;
   options.threads = 8;
-  render::render(camera, instances, lighting, frame, options);
+  options.saturation = 0.6F;  // 시뮬레이터 RealSense 와 같게 (simulator_realsense.cpp)
+  // 시뮬레이터 카메라와 같은 백엔드 (cuda → gpu → mps → cpu, SRF_RECYCLING_WS_CAMERA_RENDER=cpu 로 CPU 비교)
+  std::fprintf(stderr, "camera render: %s\n", render::render_camera(camera, instances, lighting, frame, options).c_str());
   save_rgb(frame, out_dir + "/color.png");
   save_depth(frame, out_dir + "/depth.png");
 

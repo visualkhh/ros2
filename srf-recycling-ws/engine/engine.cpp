@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -16,6 +17,10 @@
 #include <vector>
 
 #include "srf/control/control_manager.hpp"
+#include "srf/util/env.hpp"
+#ifndef SRF_RECYCLING_WS_CALIBRATION_DIR
+#define SRF_RECYCLING_WS_CALIBRATION_DIR "artifacts/configs/calibration"
+#endif
 #include "srf/control/controller_manager.hpp"
 #include "srf/nodes/cartographer.hpp"
 #include "srf/nodes/collision_monitor.hpp"
@@ -23,7 +28,6 @@
 #include "srf/nodes/map/map_catalog.hpp"
 #include "srf/nodes/map/map_saver.hpp"
 #include "srf/nodes/explore/frontier_explorer.hpp"
-#include "srf/nodes/scheduler/scheduler.hpp"
 #include "srf/nodes/map/map_marker.hpp"
 #include "srf/nodes/map/map_server.hpp"
 #include "srf/nodes/moveit/move_group.hpp"
@@ -36,6 +40,8 @@
 #include "srf/nodes/nav2/planner_server.hpp"
 #include "srf/nodes/robot_state_publisher.hpp"
 #include "srf/nodes/twist_mux.hpp"
+#include "srf/nodes/joint_state_mux.hpp"
+#include "srf/nodes/arm_servo.hpp"
 #include "srf/nodes/velocity_smoother.hpp"
 #include "srf/msgs.hpp"
 #include "srf/qos.hpp"
@@ -45,30 +51,17 @@
 #include "controls/opencr/opencr_control.hpp"
 #include "hardwares/lds03/lds_device.hpp"
 #include "hardwares/opencr/opencr_device.hpp"
-#include "nodes/ai_context/ai_context_node.hpp"
-#include "nodes/grasp_detector/grasp_detector_node.hpp"
-#include "nodes/coordinator/coordinator.hpp"
-#include "nodes/object_marker/object_marker.hpp"
-#include "nodes/scan_object_filter/scan_object_filter.hpp"
-#include "nodes/llm/llm.hpp"
-#include "nodes/nav_behavior/nav_behavior_node.hpp"
-#include "nodes/pick_place/pick_place_node.hpp"
-#include "nodes/prompt_input/prompt_input.hpp"
-#include "nodes/robot_status/robot_status.hpp"
+#include "nodes/status/robot_status.hpp"
+#include "nodes/mission/mission_manager.hpp"
+#include "nodes/detect/object_detector.hpp"
+#include "nodes/nav/nav_cell_planner.hpp"
+#include "nodes/vla/vla_pilot.hpp"
 #include "srf/nodes/resource_monitor.hpp"
-#include "nodes/vla/vla.hpp"
-#include "nodes/vlm/vlm.hpp"
 #include "sensors/lds03/lds03_sensor.hpp"
 #include "sensors/opencr/opencr_imu.hpp"
 #include "sensors/realsense/realsense_sensor.hpp"
 
 #include "hardwares/realsense/realsense_camera.hpp"
-#include "hardwares/picamera/pi_camera.hpp"
-#include "sensors/picamera/pi_camera_sensor.hpp"
-
-#ifdef SRF_RECYCLING_WS_ENABLE_RL_NAV
-#include "nodes/rl_nav/rl_nav_controller.hpp"
-#endif
 
 namespace srf_recycling_ws {
 
@@ -94,113 +87,11 @@ std::vector<bool> ekf_config(std::initializer_list<int> enabled) {
   return config;
 }
 
-// AI가 "내 몸 크기"를 하드코딩이 아니라 실제 URDF에서 알도록 정적 치수를 뽑는다.
-// 실시간 카메라/TCP 위치는 AiContextNode가 TF로 따로 채운다.
-RobotGeometry measure_robot_geometry(const std::string& text) {
-  RobotGeometry geometry;
-  srf::UrdfRobot robot;
-  try {
-    robot = srf::parse_urdf(text);
-  } catch (const std::exception&) {
-    return geometry;
-  }
-
-  std::map<std::string, const srf::UrdfJoint*> parent_joint;
-  for (const auto& joint : robot.joints) {
-    parent_joint[joint.child] = &joint;
-  }
-
-  const auto link_offset = [&parent_joint](const std::string& name) {
-    std::array<double, 3> offset{0.0, 0.0, 0.0};
-    std::string current = name;
-    for (int depth = 0; depth < 32; ++depth) {
-      const auto found = parent_joint.find(current);
-      if (found == parent_joint.end()) {
-        break;
-      }
-      const auto& joint = *found->second;
-      for (std::size_t axis = 0; axis < 3; ++axis) {
-        offset[axis] += joint.xyz[axis];
-      }
-      current = joint.parent;
-      if (current == "base_footprint") {
-        break;
-      }
-    }
-    return offset;
-  };
-
-  // 몸체(footprint/height)는 base_link 충돌 박스와 base_scan까지의 고정 체인에서 구한다.
-  if (const auto* base = robot.find_link("base_link")) {
-    for (const auto& collision : base->collisions) {
-      if (collision.geometry.type != srf::UrdfGeometryType::Box) {
-        continue;
-      }
-      geometry.footprint[0] = collision.geometry.size[0];
-      geometry.footprint[1] = collision.geometry.size[1];
-      geometry.footprint[2] = link_offset("base_link")[2] + collision.xyz[2] +
-                              collision.geometry.size[2] * 0.5;
-      break;
-    }
-  }
-  for (const auto* link : {robot.find_link("base_scan"), robot.find_link("base_link")}) {
-    if (link == nullptr) {
-      continue;
-    }
-    for (const auto& collision : link->collisions) {
-      if (collision.geometry.type != srf::UrdfGeometryType::Box) {
-        continue;
-      }
-      const double top = link_offset(link->name)[2] + collision.xyz[2] +
-                         collision.geometry.size[2] * 0.5;
-      geometry.footprint[2] = std::max(geometry.footprint[2], top);
-      break;
-    }
-  }
-
-  // 팔 베이스와 완전히 폈을 때의 도달 거리.
-  for (const auto& joint : robot.joints) {
-    if (joint.name == "arm_base_joint") {
-      geometry.arm_base = joint.xyz;
-      break;
-    }
-  }
-  double reach = 0.0;
-  std::string current = "link1";
-  for (int depth = 0; depth < 16; ++depth) {
-    const srf::UrdfJoint* next = nullptr;
-    for (const auto& joint : robot.joints) {
-      if (joint.parent == current && joint.movable()) {
-        next = &joint;
-        break;
-      }
-    }
-    if (next == nullptr) {
-      break;
-    }
-    reach += std::hypot(std::hypot(next->xyz[0], next->xyz[1]), next->xyz[2]);
-    current = next->child;
-  }
-  if (const auto* tip = robot.find_link("gripper_left_link")) {
-    for (const auto& collision : tip->collisions) {
-      if (collision.geometry.type == srf::UrdfGeometryType::Box) {
-        reach += collision.xyz[0] + collision.geometry.size[0] * 0.5;
-        break;
-      }
-    }
-  }
-  if (reach > 0.0) {
-    geometry.arm_reach = reach;
-  }
-  geometry.from_urdf = true;
-  return geometry;
-}
-
 }  // namespace
 
 Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
-               EngineOptions options, RealSenseCamera* camera, PiCamera* pi_camera)
-    : context_(context), opencr_(opencr), lidar_(lidar), camera_(camera), pi_camera_(pi_camera),
+               EngineOptions options, RealSenseCamera* camera)
+    : context_(context), opencr_(opencr), lidar_(lidar), camera_(camera),
       options_(std::move(options)), urdf_(read_text(options_.urdf_path)) {
   if (urdf_.empty()) {
     throw std::runtime_error("Engine: URDF를 읽지 못했다: " + options_.urdf_path);
@@ -212,10 +103,6 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   }
   if (camera_ != nullptr && options_.enable_camera) {
     camera_->start();
-  }
-  if (pi_camera_ != nullptr) {
-    pi_camera_->start();
-    pi_camera_sensor_ = std::make_unique<PiCameraSensor>(context_, *pi_camera_, options_.pi_camera_topic);
   }
 
   control_ = std::make_unique<OpenCrControl>(opencr_, options_.wheel_radius, options_.wheel_separation);
@@ -236,103 +123,29 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   if (options_.enable_resource_monitor) {
     resource_monitor_ = std::make_unique<srf::nodes::ResourceMonitor>(context_, "diagnostics", options_.resource_period);
   }
-  // 사람 문장 → prompt_input → coordinator → llm/plan(task 목록) → vlm/step(step) → vla/execute(행동) · Nav · map_marker
-  if (options_.enable_llm) {
-    llm_ = std::make_unique<Llm>(context_, options_.llm_ollama_url, options_.llm_timeout, options_.camera_color_topic,
-                                 options_.llm_include_image);
+  if (options_.enable_camera) {
+    ObjectDetector::Options detector;
+    detector.detect_url = options_.detect_url;
+    detector.detect_timeout = options_.detect_timeout;
+    detector.min_latency = options_.detect_min_latency;
+    detector.item_drop_rate = options_.detect_item_drop_rate;
+    detector.item_flip_rate = options_.detect_item_flip_rate;
+    detector.depth_every = options_.detect_depth_every;
+    detector.color_topic = options_.camera_color_topic;
+    detector.depth_topic = options_.camera_depth_topic;
+    detector.camera_frame = options_.camera_color_frame;
+    detector.depth_frame = options_.camera_depth_frame;
+    detector.camera.color_hfov_deg = options_.camera_color_hfov_deg;
+    const std::filesystem::path calibration = srf::env::get("SRF_RECYCLING_WS_CALIBRATION_DIR", SRF_RECYCLING_WS_CALIBRATION_DIR);
+    detector.gripper_mask_path = (calibration / options_.gripper_mask).string();
+    detector.ignore_path_realsense = (calibration / options_.detect_ignore_realsense).string();
+    detector.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
+    detector.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
+    object_detector_ = std::make_unique<ObjectDetector>(context_, std::move(detector));
+    vla_pilot_ = std::make_unique<VlaPilot>(context_, (std::filesystem::path(srf::env::get("SRF_RECYCLING_WS_CALIBRATION_DIR", SRF_RECYCLING_WS_CALIBRATION_DIR)) / options_.aim_offset).string());  // 영상만 들고 있다가 미션이 vla_pick 을 부를 때만 서버에 묻는다
   }
-  if (options_.enable_vla) {
-    Vla::Options vla;
-    vla.url = options_.vla_url;
-    vla.color_topic = options_.camera_color_topic;
-    vla.depth_topic = options_.camera_depth_topic;
-    vla.period_s = options_.vla_period;
-    vla.timeout_s = options_.vla_timeout;
-    vla.replan_steps = options_.vla_replan_steps;
-    vla.urdf = urdf_;
-    vla_ = std::make_unique<Vla>(context_, std::move(vla));
-  }
-  if (options_.enable_vlm) {
-    Vlm::Camera camera;
-    camera.color_frame = options_.camera_color_frame;
-    camera.depth_topic = options_.camera_depth_topic;
-    camera.color_hfov_deg = options_.camera_color_hfov_deg;
-    camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
-    camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
-    std::string vlm_topic = options_.camera_color_topic;
-    camera.detect_url = options_.detect_url;
-    camera.objects_topic = "vlm/rs_objects";
-    if (pi_camera_ != nullptr) {  // 다른 카메라 영상도 상자만 detect 한다 (마커는 위 카메라 검출로만)
-      camera.extra_image_topic = options_.pi_camera_topic;
-      camera.extra_objects_topic = "vlm/pi_objects";
-      camera.extra_name = "Pi";
-      camera.extra_frame = options_.pi_camera_frame;
-      camera.extra_hfov_deg = options_.pi_camera_hfov_deg;
-      camera.extra_fov_range_m = 1.2;  // 바닥 투영은 멀수록 오차가 커서 (object_marker view_far 와 같다)
-    }
-    if (options_.vlm_camera == "pi" && pi_camera_ != nullptr) {  // Pi 카메라로 본다: depth 가 없어 바닥 투영으로 위치를 구한다
-      vlm_topic = options_.pi_camera_topic;
-      camera.objects_topic = "vlm/pi_objects";
-      camera.extra_image_topic = options_.camera_color_topic;
-      camera.extra_objects_topic = "vlm/rs_objects";
-      camera.name = "Pi";
-      camera.fov_range_m = 1.2;
-      camera.extra_name = "RealSense";
-      camera.extra_frame = options_.camera_color_frame;
-      camera.extra_hfov_deg = options_.camera_color_hfov_deg;
-      camera.extra_fov_range_m = 1.6;
-      camera.color_frame = options_.pi_camera_frame;
-      camera.color_hfov_deg = options_.pi_camera_hfov_deg;
-      camera.ground_plane = true;
-    }
-    vlm_ = std::make_unique<Vlm>(context_, options_.vlm_url, vlm_topic, options_.vlm_timeout, std::move(camera));
-    ObjectMarkers::Camera marker_camera;
-    marker_camera.view_frame = options_.camera_color_frame;
-    std::map<std::string, srf::ParamValue> marker_params;
-    if (options_.vlm_camera == "pi" && pi_camera_ != nullptr) {  // VLM 이 Pi 카메라로 본다: 그 화각·거리로 "있어야 하는데 없다"를 센다
-      marker_camera.view_frame = options_.pi_camera_frame;
-      marker_camera.view_slope_x = 0.55;  // tan(31.1°)=0.60 보다 조금 안쪽만 믿는다
-      marker_camera.view_slope_y = 0.40;  // tan(24.4°)=0.45
-      marker_camera.view_near = 0.2;
-      marker_camera.view_far = 1.2;       // 바닥 투영은 멀수록 오차가 커서 1.2 m 밖은 세지 않는다
-      marker_params["merge_radius"] = 0.22;  // 바닥 투영 위치 오차 (거리 1 m 에서 수 cm~20 cm) 를 같은 물체로 합친다
-    }
-    object_marker_ = std::make_unique<ObjectMarkers>(context_, marker_camera, marker_params);
-    scan_object_filter_ = std::make_unique<ScanObjectFilter>(context_);  // scan → scan_localcostmap: 대상 물체 (object_marker 가 추적) 근처 점을 지운다  // 본 물체 → 마커 (탐사·위치 추정 모두)
-  }
-  if (options_.enable_coordinator) {
-    coordinator_ = std::make_unique<Coordinator>(context_);
-    prompt_input_ = std::make_unique<PromptInput>(context_);
-  }
-  if (options_.enable_grasp_detector) {
-    grasp_detector_ = std::make_unique<GraspDetectorNode>(
-        context_, options_.camera_color_topic, options_.camera_depth_topic,
-        options_.pick_objects_topic, options_.pick_grasp_info_topic);
-  }
-  if (options_.enable_ai_context) {
-    AiServerConfig ai_servers;
-    ai_servers.llm_enabled = options_.enable_llm;
-    ai_servers.llm_url = options_.llm_ollama_url;
-    ai_servers.llm_model = options_.llm_model;
-    ai_servers.vlm_enabled = options_.enable_vlm;
-    ai_servers.vlm_url = options_.vlm_url;
-    ai_servers.vla_enabled = options_.enable_vla;
-    ai_servers.vla_url = options_.vla_url;
-    ai_servers.detect_enabled = options_.enable_vlm;  // 검출기는 vlm 노드가 쓴다
-    ai_servers.detect_url = options_.detect_url;
-    ai_context_ = std::make_unique<AiContextNode>(
-        context_, options_.scan_topic, options_.camera_color_topic,
-        options_.camera_depth_topic, measure_robot_geometry(urdf_),
-        std::move(ai_servers));
-  }
-  if (options_.enable_pick) {
-    pick_ = std::make_unique<PickPlaceNode>(context_, options_.pick_objects_topic,
-                                            options_.pick_grasp_info_topic);
-  }
-  if (options_.enable_nav_behavior) {
-    nav_behavior_ = std::make_unique<NavBehaviorNode>(
-        context_, options_.nav_costmap_topic, options_.nav_scan_topic);
-  }
+  mission_manager_ = std::make_unique<MissionManager>(context_, options_.aim_offset,
+                                                     detector::CameraModel{options_.camera_color_hfov_deg, options_.camera_depth_hfov_deg, options_.camera_depth_vfov_deg});  // 분리수거 미션 (documents/strategy-2v.md)
 
   std::vector<std::string> controller_plugins{"joint_state_broadcaster", "diff_drive_controller"};
   if (options_.enable_arm) {
@@ -349,6 +162,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       {"joint_trajectory_controller.joints",
        std::vector<std::string>{"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"}},
       {"joint_trajectory_controller.goal_time_tolerance", 0.5},
+      {"joint_trajectory_controller.command_topic", std::string("arm_joint_command_moveit")},  // → joint_state_mux → arm_command_controller
       {"diff_drive_controller.type", std::string("diff_drive_controller/DiffDriveController")},
       {"diff_drive_controller.wheel_separation", options_.wheel_separation},
       {"diff_drive_controller.wheel_radius", options_.wheel_radius},
@@ -366,15 +180,25 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       {"arm_command_controller.joints",
        std::vector<std::string>{"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"}},
       {"arm_command_controller.command_topic", std::string("arm_joint_command")},
-      {"arm_command_controller.auto_activate", false}};
+      {"arm_command_controller.auto_activate", true}};  // 늘 켠다 — 누가 팔을 움직일지는 joint_state_mux 우선순위 (MoveIt 10 · 손 조작 100)
   if (!options_.enable_arm) {
     controller_params.erase("joint_trajectory_controller.type");
     controller_params.erase("joint_trajectory_controller.joints");
     controller_params.erase("joint_trajectory_controller.goal_time_tolerance");
+    controller_params.erase("joint_trajectory_controller.command_topic");
     controller_params.erase("arm_command_controller.type");
     controller_params.erase("arm_command_controller.joints");
     controller_params.erase("arm_command_controller.command_topic");
     controller_params.erase("arm_command_controller.auto_activate");
+  }
+  // 팔 관절 한계 (MoveIt 과 arm_servo 가 같이 쓴다)
+  const std::vector<double> arm_lower_limits{-2.827433388230814, -1.790707812546182, -0.9424777960769379, -1.790707812546182};
+  const std::vector<double> arm_upper_limits{2.827433388230814, 1.5707963267948966, 1.382300767579509, 2.0420352248333655};
+  if (options_.enable_arm) {
+    joint_mux_ = std::make_unique<srf::nodes::JointStateMux>(context_, "joint_state_mux");  // 기본: moveit 10 · servo 40 · mission 50 · teleop 100 → arm_joint_command
+    arm_servo_ = std::make_unique<srf::nodes::ArmServo>(
+        context_, "arm_servo",
+        std::map<std::string, srf::ParamValue>{{"lower_limits", arm_lower_limits}, {"upper_limits", arm_upper_limits}});
   }
   controller_manager_ = std::make_unique<srf::control::ControllerManager>(
       context_, "controller_manager", controller_params, *control_);
@@ -398,12 +222,14 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   }
 
   if (options_.enable_moveit) {
-    const std::map<std::string, srf::ParamValue> moveit_parameters{
+    std::map<std::string, srf::ParamValue> moveit_parameters{
         {"base_link", std::string("base_link")},
         {"tip_link", std::string("end_effector_link")},
         {"joint_names", std::vector<std::string>{"joint1", "joint2", "joint3", "joint4"}},
-        {"lower_limits", std::vector<double>{-2.827433388230814, -1.790707812546182, -0.9424777960769379, -1.790707812546182}},
-        {"upper_limits", std::vector<double>{2.827433388230814, 1.5707963267948966, 1.382300767579509, 2.0420352248333655}},
+        {"lower_limits", arm_lower_limits},
+        {"upper_limits", arm_upper_limits},
+        {"gripper_limits", std::vector<double>{-0.010, 0.019}},
+        {"min_tcp_z", -0.005},  // base_link 기준 — base_link 가 바닥 위 1 cm 라 기본 0.02 는 바닥 위 3 cm 아래 (바닥 물체 쓸기·집기) 를 거부했다. 바닥 위 5 mm 까지  // URDF gripper_left_joint 범위 (-0.010 = 끝까지 닫기)
         {"max_joint_speed", 0.35},
         {"max_joint_accel", 1.0},
         {"cartesian_speed", 0.08},
@@ -413,7 +239,18 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
         {"planner.plugin", std::string("srf_moveit/CartesianPlanner")},
         {"controller_manager.plugin", std::string("srf_moveit/SimpleControllerManager")},
         {"controller_manager.action",
-         std::string("joint_trajectory_controller/follow_joint_trajectory")}};
+         std::string("joint_trajectory_controller/follow_joint_trajectory")},
+        {"controller_manager.manual_controller", std::string("")}};  // 손 조작 컨트롤러를 끄지 않는다 (joint_state_mux 가 고른다)
+    {  // 이름 붙은 팔 자세 (stow · cruise · home …) — artifacts/configs/poses/manipulator.json 을 moveit_planner 에 (preset 이름으로 찾는다)
+      std::string error;
+      std::vector<std::string> names;
+      for (const auto& pose : load_arm_poses(error)) {
+        names.push_back(pose.name);
+        moveit_parameters["poses." + pose.name] = std::vector<double>(pose.joints.begin(), pose.joints.end());
+      }
+      if (!error.empty()) std::fprintf(stderr, "[engine] 팔 자세: %s\n", error.c_str());
+      moveit_parameters["pose_names"] = names;
+    }
     // nav2처럼 planning(planner)과 실행(executor)을 별도 노드로 나눈다.
     moveit_planner_ = std::make_unique<srf::moveit::MoveItPlanner>(
         context_, "moveit_planner", moveit_parameters);
@@ -462,6 +299,10 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   }
 
   if (options_.enable_nav2) {
+  // 로봇 몸 (Nav2 footprint, base_footprint 기준): URDF base_link 충돌 상자 0.266 x 0.266 m 가 중심 x = -0.064 에 있다 —
+  // 원점(바퀴 축)이 앞쪽이라 뒤로 0.197, 앞으로 0.069. 원(robot_radius)으로는 회전·후진 때 뒤 꼭짓점(반경 0.24 m)이 벽·상자에 닿는다.
+  // 주면 Nav2 처럼 robot_radius 는 안 쓰고, inscribed(0.069) 로 팽창하고 controller·spin·backup 이 자세마다 몸 다각형으로 충돌을 본다.
+  const std::string footprint = "[[0.069, 0.133], [0.069, -0.133], [-0.197, -0.133], [-0.197, 0.133]]";
   global_costmap_ = std::make_unique<srf::nodes::nav2::Costmap2DROS>(
       context_, "global_costmap",
       std::map<std::string, srf::ParamValue>{
@@ -470,31 +311,31 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           // keepout_filter·speed_filter: 지도 마커의 keepout·speed 구역 (Nav2 costmap filter 대응)
           {"plugins", std::vector<std::string>{"static_layer", "keepout_filter", "inflation_layer", "speed_filter"}},
           {"resolution", 0.05},
-          // 미로(2.4 x 2.0 m)가 작아 예전 값(반경 0.22 · 팽창 0.55)이면 통로가 다 막혀서, 몸 크기(0.11 m)와 아주 얇은 팽창만 둔다 (실제 반경 약 0.14 m 보다 작아 벽에 바짝 붙는다 — 충돌 중단이 잦으면 0.14 로)
-          {"robot_radius", 0.11},
-          {"inflation_radius", 0.12},
-          {"cost_scaling_factor", 15.0}});
+          // 미로(2.4 x 2.0 m)가 작아 예전 값(반경 0.22 · 팽창 0.55)이면 통로가 다 막혔다. footprint 가 있으면 막힌 띠는 inscribed(0.069 m)뿐이다
+          {"robot_radius", 0.11},  // footprint 가 있으면 안 쓴다 (Nav2 와 같이)
+          {"footprint", footprint},
+          // 막힌 띠는 footprint inscribed(0.069) 뿐 (좁은 통로도 지난다). 최소값으로 (사용자 지시 2026-12-09, local 과 같게)
+          //   주의: 2026-12-07 에 0.25 · 4.0 으로 키웠던 까닭 — 0.1 이면 경로가 벽에 붙어 제자리 회전 때 몸 뒤 모서리 (반경 0.24 m) 가 벽 끝 기둥에 닿았다
+          {"inflation_radius", 0.1},
+          {"cost_scaling_factor", 1.0}});
   local_costmap_ = std::make_unique<srf::nodes::nav2::Costmap2DROS>(
       context_, "local_costmap",
       std::map<std::string, srf::ParamValue>{
           {"global_frame", std::string("odom")},
           {"robot_base_frame", std::string("base_footprint")},
-          // 로컬 costmap 은 라이다 장애물만 본다 (벽·상자·사람). 지도 마커의 keepout/speed 구역은 전역 costmap (계획) 에만 적용한다.
-          // 라이다 입력은 scan 이 아니라 scan_object_filter 가 대상 물체 (캔·페트·종이) 근처 점을 지운 scan_localcostmap 이다:
-          // 치우러 가는 대상이 장애물이 되어 "앞 경로가 벽에 닿는다"로 서 버리는 것을 막고, 상자는 계속 장애물로 남는다.
-          {"plugins", std::vector<std::string>{"obstacle_layer", "inflation_layer"}},
+          // 층 없음 (사용자 지시 2026-12-09: local costmap 다 끈다): 늘 빈 costmap — 앞을 막은 것은 충돌 감시 (원본 scan) 가 세우고,
+          //   라이다에 걸리는데 정적 지도에 없으면 mission_manager 가 팔로 치운다. controller · behavior 가 costmap 객체를 받아 객체만 둔다
+          {"plugins", std::vector<std::string>{}},
           {"rolling_window", true},
-          {"width", 3.0},
-          {"height", 3.0},
+          {"width", 1.0},  // 최소값으로 (사용자 지시 2026-12-06): 몸 둘레 1 x 1 m 만 본다
+          {"height", 1.0},
           {"resolution", 0.05},
           {"update_frequency", 10.0},
-          {"observation_sources", std::vector<std::string>{"scan"}},
-          {"scan.topic", std::string("scan_localcostmap")},
-          {"obstacle_max_range", 2.5},
-          {"raytrace_max_range", 3.0},
-          {"robot_radius", 0.11},
-          {"inflation_radius", 0.12},
-          {"cost_scaling_factor", 15.0}});
+          // 라이다로 본 박스·사람은 controller 가 몸 다각형(footprint)으로 피한다 — 원 반경을 키우지 않아도 된다
+          {"robot_radius", 0.11},  // footprint 가 있으면 안 쓴다 (Nav2 와 같이)
+          {"footprint", footprint},
+          {"inflation_radius", 0.1},  // 최소값으로 (사용자 지시 2026-12-06)
+          {"cost_scaling_factor", 1.0}});
 
   planner_ = std::make_unique<srf::nodes::nav2::PlannerServer>(
       context_, *global_costmap_, "planner_server",
@@ -509,53 +350,53 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
 
   srf::nodes::nav2::ControllerRegistry controller_registry =
       srf::nodes::nav2::builtin_controllers();
+  // RPP (2026-12-08 실기): MPPI 로 두 판 돌려 보니 제자리 한 바퀴 넘게 5번 (RPP 판 0번) · 넣은 수도 같거나 적어 되돌렸다
   std::string follow_plugin =
       "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController";
-#ifdef SRF_RECYCLING_WS_ENABLE_RL_NAV
-  if (options_.enable_rl) {
-    controller_registry.add("rl_nav_controller::RlNavController",
-                            [] { return std::make_unique<srf_recycling_ws::RlNavController>(); });
-    follow_plugin = "rl_nav_controller::RlNavController";
-  }
-#endif
   controller_ = std::make_unique<srf::nodes::nav2::ControllerServer>(
       context_, *local_costmap_, "controller_server",
       std::map<std::string, srf::ParamValue>{
           {"controller_plugins", std::vector<std::string>{"FollowPath"}},
           {"FollowPath.plugin", follow_plugin},
-          {"FollowPath.desired_linear_vel", 0.20},
+          {"FollowPath.desired_linear_vel", 0.26},  // 로봇 최대 선속도(0.26)까지 — 1배속에서 너무 느리다는 사용자 지시 (2026-12-06)
           {"FollowPath.lookahead_dist", 0.35},
           {"FollowPath.use_collision_detection", true},
           {"FollowPath.rotate_to_heading_min_angle", 0.35},
+          // 제자리 회전은 천천히 (기본 1.8 rad/s): 실기 (2026-12-08) 빠르게 돌면 카펫에서 바퀴가 미끄러지고 스캔 매칭이 따라가지 못해
+          //   위치가 틀어지고 → 틀어진 위치로 또 돌아 gate 둘레에서 26 바퀴를 돌았다 (사용자: "localization 의 쥐약은 회전")
+          {"FollowPath.rotate_to_heading_angular_vel", 0.6},
+          {"FollowPath.max_angular_accel", 1.0},
+          // 덜 느려지게 (사용자 지시 2026-12-07 "빠르게 다니고"): 굽은 길 감속은 반경 0.3 m 아래만 · 목표 앞 감속은 0.3 m 부터
+          {"FollowPath.regulated_linear_scaling_min_radius", 0.3},
+          {"FollowPath.regulated_linear_scaling_min_speed", 0.10},
+          {"FollowPath.approach_velocity_scaling_dist", 0.3},
+          {"FollowPath.min_approach_linear_velocity", 0.08},
           {"cmd_vel_topic", std::string("cmd_vel_nav")},
           {"controller_frequency", 50.0},
+          // 가는 길의 물체를 mission_manager 가 팔로 치우는 동안 (~10 s) 경로를 끊지 않게 (취소 없이 mux 로 바닥만 잠깐 가져간다)
+          {"progress_checker.movement_time_allowance", 60.0},  // 30 s 는 두 번 치우면 넘었다
           {"general_goal_checker.xy_goal_tolerance", 0.20},
           {"general_goal_checker.yaw_goal_tolerance", 0.35},
           {"max_linear_accel", 0.0},
           {"max_angular_accel", 0.0}},
       controller_registry);
+  // local_costmap 을 주면 spin·backup 도 footprint 로 돌/물러날 자리를 보고, 닿으면 멈추고 실패한다
   behavior_ = std::make_unique<srf::nodes::nav2::BehaviorServer>(
-      context_, "behavior_server", std::map<std::string, srf::ParamValue>{{"cmd_vel_topic", std::string("cmd_vel_nav")}});
+      context_, *local_costmap_, "behavior_server", std::map<std::string, srf::ParamValue>{{"cmd_vel_topic", std::string("cmd_vel_nav")}});
   bt_navigator_ = std::make_unique<srf::nodes::nav2::BtNavigator>(
       context_, "bt_navigator",
       std::map<std::string, srf::ParamValue>{{"replanning_period", 1.0},
                                                {"number_of_recoveries", std::int64_t{3}},
                                                {"recovery_backup", true}});
-  // 탐사: SLAM 지도의 프론티어를 따라 돈다 (coordinator explore 스킬이 부른다)
+  // 탐사: SLAM 지도의 프론티어를 따라 돈다 (viz 등에서 부른다)
   explorer_ = std::make_unique<srf::nodes::FrontierExplorer>(
       context_, "explore", std::map<std::string, srf::ParamValue>{{"robot_base_frame", std::string("base_footprint")}});
+  nav_cell_planner_ = std::make_unique<NavCellPlanner>(context_);  // 셀 사이 이동 (bt_navigator 의 navigate_through_poses)
   }  // enable_nav2
 
-  // 스케줄: 정해진 시각에 coordinator/task 로 문장을 보낸다 ("매일 9시에 분리수거해")
-  if (options_.enable_coordinator) {
-    scheduler_ = std::make_unique<srf::nodes::Scheduler>(
-        context_, "scheduler",
-        std::map<std::string, srf::ParamValue>{{"directory", options_.schedule_dir},
-                                               {"default_action", std::string("coordinator/task")}});
-  }
   std::vector<std::string> mux_topics{"teleop"};
   if (options_.enable_nav2) mux_topics.push_back("navigation");
-  if (options_.enable_vla) mux_topics.push_back("vla");
+  if (mission_manager_) mux_topics.push_back("recycle");  // mission_manager 가 막은 물체에 붙는 걸음
   mux_ = std::make_unique<srf::nodes::TwistMux>(
       context_, "twist_mux",
       std::map<std::string, srf::ParamValue>{
@@ -564,9 +405,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"navigation.topic", std::string("cmd_vel_nav")},
           {"navigation.priority", std::int64_t{10}},
           {"navigation.timeout", 0.3},
-          {"vla.topic", std::string("cmd_vel_vla")},
-          {"vla.priority", std::int64_t{50}},
-          {"vla.timeout", 0.5},
+          {"recycle.topic", std::string("cmd_vel_recycle")},
+          {"recycle.priority", std::int64_t{50}},
+          {"recycle.timeout", 0.5},
           {"teleop.topic", std::string("cmd_vel_teleop")},
           {"teleop.priority", std::int64_t{100}},
           {"teleop.timeout", 0.5}});
@@ -579,7 +420,7 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"max_linear_accel", 0.5},
           {"max_angular_accel", 2.0},
           {"max_linear_speed", 0.26},
-          {"max_angular_speed", 1.82},
+          {"max_angular_speed", 1.0},  // 모든 회전 상한 (Nav2 · 미션 turn 1.6 포함) — 빠른 회전이 localization 을 깼다 (실기 2026-12-08)
           {"frequency", 100.0},
           {"input_timeout", 0.5}});
   if (options_.enable_collision_monitor) {
@@ -588,12 +429,18 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       std::map<std::string, srf::ParamValue>{
           {"cmd_vel_in_topic", std::string("cmd_vel_smoothed")},
           {"cmd_vel_out_topic", std::string("cmd_vel")},
-          {"scan.topic", std::string("scan_localcostmap")},  // 대상 물체 근처 점을 지운 스캔: 치우러 가는 물체 앞에서 서지 않는다
+          {"scan.topic", std::string("scan")},
           {"PolygonSlow.slowdown_ratio", 0.6},
+          // 미로 (칸 0.75 m) 에서 기본 정지 다각형 (몸 중심 앞 0.30 m = 몸 앞 23 cm) 은 모퉁이마다 벽을 잡아 RPP 가 0.13 m/s 로 밀어도 0 이 되어
+          //   60 초 갇혔다 (2026-12-07, bag 으로 확인) → 몸 (앞 0.069, 폭 ±0.133) 앞 6 cm 만 세우고, 감속은 몸 앞 20 cm
+          {"PolygonStop.points", std::vector<double>{0.13, 0.14, 0.13, -0.14, 0.0, -0.14, 0.0, 0.14}},
+          {"PolygonSlow.points", std::vector<double>{0.27, 0.17, 0.27, -0.17, 0.0, -0.17, 0.0, 0.17}},
+          // 회전이 답답하다 (사용자 지시 2026-12-07): 미로는 늘 벽이 가까워 감속 다각형이 제자리 회전을 1.6 → 0.96 rad/s 로 줄였다
+          {"slowdown_rotation", false},
+          {"rotation_escape_ratio", 1.0},  // 정지 다각형 안이라도 몸 둘레가 rotation_clearance 만큼 비면 제 속도로 돈다
           {"ignore_collision_during_teleop", true},
-          // VLA 의 마지막 접근 (집기·놓기·버튼): 팔 작업은 일부러 물체·바구니 가까이 간다 (속도 ≤0.06 m/s).
-          // 충돌 감시는 라이다 앞쪽 폴리곤이라 목표를 장애물로 보고 세운다 → 이 토픽 명령이 오는 동안은 끈다.
-          {"ignore_topics", std::vector<std::string>{"cmd_vel_vla"}}});
+          // mission_manager 가 길을 막은 물체에 붙는 걸음 (3 cm/s, 라이다로 0.19 m 에서 선다): 충돌 감시는 대상을 장애물로 보고 세운다 → 이 토픽 동안은 끈다
+          {"ignore_topics", std::vector<std::string>{"cmd_vel_recycle"}}});
   }
 
   sensors_ = std::make_unique<srf::sensor::SensorManager>();
@@ -604,9 +451,6 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   }
   if (camera_sensor_) {
     (void)sensors_->add(*camera_sensor_, "realsense", options_.camera_period);
-  }
-  if (pi_camera_sensor_) {
-    (void)sensors_->add(*pi_camera_sensor_, "pi_camera", options_.pi_camera_period);
   }
   controls_ = std::make_unique<srf::control::ControlManager>();
   controls_->set_time_source(&context_.time_source());
@@ -622,9 +466,6 @@ Engine::~Engine() {
   // start()가 실패해 started_가 false여도 카메라 스트림은 정리한다.
   if (camera_ != nullptr) {
     camera_->stop();
-  }
-  if (pi_camera_ != nullptr) {
-    pi_camera_->stop();
   }
 }
 
@@ -647,40 +488,7 @@ bool Engine::start() {
   std::fprintf(stderr, "[srf_recycling_ws] hardware: %s (opencr=%s lidar=%s camera=%s)\n",
                is_connected() ? "connected" : "waiting", opencr_ok ? "yes" : "no",
                lidar_state, camera_state);
-  if (options_.enable_llm || options_.enable_vlm || options_.enable_vla ||
-      options_.enable_coordinator || options_.enable_pick || options_.enable_ai_context) {
-    publish_ai_info();
-  }
   return true;
-}
-
-void Engine::publish_ai_info() {
-  // AI 패널이 "어느 서버/모델로 배선됐는지" 바로 보여줄 수 있게 latched JSON.
-  std::ostringstream out;
-  const std::string llm_model = options_.llm_model.empty()
-                                    ? "gateway"
-                                    : options_.llm_model;
-  out << "{\"llm\":{\"enabled\":" << (options_.enable_llm ? "true" : "false")
-      << ",\"url\":\"" << options_.llm_ollama_url << "\",\"model\":\""
-      << llm_model << "\",\"mode\":\"llm"
-      << "\",\"image\":" << (options_.llm_include_image ? "true" : "false")
-      << "},"
-      << "\"vlm\":{\"enabled\":" << (options_.enable_vlm ? "true" : "false")
-      << ",\"url\":\"" << options_.vlm_url << "\",\"model\":\""
-      << options_.vlm_model << "\"},"
-      << "\"vla\":{\"enabled\":" << (options_.enable_vla ? "true" : "false")
-      << ",\"url\":\"" << options_.vla_url << "\",\"model\":\""
-      << options_.vla_model << "\"},"
-      << "\"detect\":{\"enabled\":" << (options_.enable_vlm ? "true" : "false")
-      << ",\"url\":\"" << options_.detect_url << "\",\"model\":\""
-      << options_.detect_model << "\"},"
-      << "\"grasp\":{\"enabled\":" << (options_.enable_grasp_detector ? "true" : "false")
-      << ",\"source\":\"camera/color+depth\"},"
-      << "\"services\":{\"prompt\":\"prompt/submit\",\"coordinator\":\"coordinator/task (action)\","
-      << "\"llm\":\"llm/plan (action)\",\"pick\":\"pick/command\",\"nav\":\"nav/hide|nav/approach\","
-      << "\"vlm\":\"vlm/step|vlm/detect (action)\",\"detect\":\"detect/models|detect/model\",\"vla\":\"vla/execute (action)\"}}";
-  context_.topics().publish<srf::msgs::String>(
-      "ai_info", srf::msgs::String{out.str()}, srf::QOS_LATCHED);
 }
 
 std::uint64_t Engine::sensor_missed() const { return sensors_ ? sensors_->missed() : 0; }
@@ -730,18 +538,6 @@ void Engine::stop() {
   if (!started_) {
     return;
   }
-  if (coordinator_) {
-    coordinator_->emergency_stop();
-  }
-  if (vla_) {
-    vla_->emergency_stop();
-  }
-  if (pick_) {
-    pick_->emergency_stop();
-  }
-  if (nav_behavior_) {
-    nav_behavior_->emergency_stop();
-  }
   controls_->stop();
   sensors_->stop();
   if (lidar_ != nullptr) {
@@ -749,9 +545,6 @@ void Engine::stop() {
   }
   if (camera_ != nullptr) {
     camera_->stop();
-  }
-  if (pi_camera_ != nullptr) {
-    pi_camera_->stop();
   }
   opencr_.stop();
   started_ = false;
@@ -764,11 +557,6 @@ void Engine::log_status() {
     return;
   }
   last_status_ = now;
-  // latched만 보내면 gateway 재접속 후 브라우저가 못 받을 수 있다. 5초마다 갱신.
-  if (options_.enable_llm || options_.enable_vlm || options_.enable_vla ||
-      options_.enable_coordinator || options_.enable_pick || options_.enable_ai_context) {
-    publish_ai_info();
-  }
   if (cartographer_) {
     const auto map_odom = cartographer_->map_to_odom();
     std::printf("[srf_recycling_ws] slam: mode=%s scans=%d rejected=%d localized=%s cells=%zu "

@@ -16,8 +16,8 @@ models_root="$ws/artifacts/models/vla"
 if [ -z "$vla_onnx" ] && [ -n "$vla_name" ]; then
   vla_onnx="$models_root/$vla_name"
 fi
-if [ -z "$vla_onnx" ] && newest="$(ls -dt "$models_root"/*/ 2>/dev/null | while read -r d; do [ -f "$d/vla_head.onnx" ] && { echo "${d%/}"; break; }; done)" && [ -n "$newest" ]; then
-  vla_onnx="$newest"
+if [ -z "$vla_onnx" ] && newest="$(ls -dt "$models_root"/*/ "$models_root"/*/*/ 2>/dev/null | while read -r d; do [ -f "$d/vla_head.onnx" ] && { echo "${d%/}"; break; }; done)" && [ -n "$newest" ]; then
+  vla_onnx="$newest"  # artifacts/models/vla/<이름>/ 또는 artifacts/models/vla/onnx/<이름>/ 의 가장 새 것
 fi
 if [ -z "$vla_onnx" ] && [ -f "$(dirname "$vla_head")/onnx/vla_head.onnx" ]; then
   vla_onnx="$(dirname "$vla_head")/onnx/vla_head.onnx"
@@ -39,7 +39,11 @@ if [ -z "$vlm_model" ]; then
     [ -n "$vlm_model" ] && echo "[vla] head 에 기록된 VLM 사용: $vlm_model"
   fi
 fi
-vlm_model="${vlm_model:-$ws/artifacts/ml/vlm/runs/v3/merged}"
+# 메타에 VLM 이 없으면 artifacts/models/vlm/runs/ 의 가장 새 merged (예전 artifacts/ml/vlm 자리는 옮겼다)
+if [ -z "$vlm_model" ]; then
+  vlm_model="$(ls -dt "$ws"/artifacts/models/vlm/runs/*/merged 2>/dev/null | head -1)"
+fi
+vlm_model="${vlm_model:-$ws/artifacts/models/vlm/runs/v4/merged}"
 port=8765
 log_dir="$ws/artifacts/logs"
 run_dir="$ws/artifacts/run"

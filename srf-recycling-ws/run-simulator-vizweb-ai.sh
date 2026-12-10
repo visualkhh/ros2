@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI 서버(LLM :8767 · VLM :8766 · VLA :8765)와 시뮬레이터 + 웹 Viz를 한 번에 띄운다.
+# AI 서버(검출기 :8768)와 시뮬레이터 + 웹 Viz를 한 번에 띄운다.
 #
 #   ./run-simulator-vizweb-ai.sh
 #   ./run-simulator-vizweb-ai.sh --seed 7 --scene multi --target can --port 9000

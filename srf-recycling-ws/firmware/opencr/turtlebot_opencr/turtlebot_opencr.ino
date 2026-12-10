@@ -166,6 +166,10 @@ bool arm_err_reported = false;          // 부팅 후 첫 F 줄을 보내 앱이
 static const float RAW_PER_RAD = 4096.0f / (2.0f * 3.14159265f);
 static float rad_to_raw_f(float rad, float dir) { return 2048.0f + dir * rad * RAW_PER_RAD; }
 static float raw_to_rad(int32_t raw, float dir) { return dir * (raw - 2048) / RAW_PER_RAD; }
+// ARM_WRAP 관절이 지금 몇 바퀴째인지 (4096 배수) — raw 에서 빼면 0 ~ 4095 (= −180° ~ 180°)
+static int32_t arm_turn(size_t i, int32_t raw) {
+  return i < ARM_GRIPPER && ARM_WRAP[i] ? 4096 * (int32_t)floorf(raw / 4096.0f) : 0;
+}
 
 // 단조 표 구간별 직선 (오름·내림 둘 다, 표 밖은 끝값)
 static float interp(float x, const float *xs, const float *ys, size_t n) {
@@ -198,6 +202,7 @@ static void arm_enable(size_t i, bool recover) {
   const uint8_t id = ARM_IDS[i];
   if (i == ARM_GRIPPER) arm_write_goal_current();
   arm_goal[i] = arm_read_position(i);
+  arm_present[i].position = arm_goal[i];   // 첫 M 전에 A 가 와도 arm_turn 이 지금 바퀴를 안다
   packetHandler->write4ByteTxRx(portHandler, id, ADDR_GOAL_POSITION, (uint32_t)arm_goal[i], &err);
   if (recover && i != ARM_GRIPPER) {
     packetHandler->write4ByteTxRx(portHandler, id, ADDR_PROFILE_VELOCITY, ARM_RECOVER_PROFILE_VELOCITY, &err);
@@ -212,7 +217,7 @@ static bool arm_setup_one(size_t i, bool recover) {
   const uint8_t id = ARM_IDS[i];
   uint16_t model = 0;
   if (packetHandler->ping(portHandler, id, &model, &err) != COMM_SUCCESS) return false;
-  const uint8_t mode = i == ARM_GRIPPER ? OP_CURRENT_POSITION : OP_POSITION;
+  const uint8_t mode = i == ARM_GRIPPER ? OP_CURRENT_POSITION : ARM_WRAP[i] ? OP_EXTENDED_POSITION : OP_POSITION;
   // EEPROM은 토크가 꺼져야 쓸 수 있다 — 다를 때만 쓰고 그때만 끈다 (팔이 툭 떨어지지 않게, 반복 복구에도 닳지 않게)
   const bool mode_ok = packetHandler->read1ByteTxRx(portHandler, id, ADDR_OPERATING_MODE, &v, &err) == COMM_SUCCESS && v == mode;
   const bool delay_ok = packetHandler->read1ByteTxRx(portHandler, id, ADDR_RETURN_DELAY, &v, &err) == COMM_SUCCESS && v == 0;
@@ -280,7 +285,10 @@ static void arm_command(char *text) {
   bool any = false;
   for (size_t i = 0; i < ARM_N; ++i) {
     if (isnan(v[i]) || !arm_torque[i] || !arm_set_up[i]) continue;
-    const float f = i == ARM_GRIPPER ? rad_to_raw_f(gripper_m_to_rad(v[i]), 1.0f) : rad_to_raw_f(v[i], ARM_DIR[i]);
+    float f;
+    if (i == ARM_GRIPPER) f = rad_to_raw_f(gripper_m_to_rad(v[i]), 1.0f);
+    else if (ARM_WRAP[i]) f = rad_to_raw_f(constrain(v[i], -ARM_WRAP_LIMIT_RAD, ARM_WRAP_LIMIT_RAD), ARM_DIR[i]) + arm_turn(i, arm_present[i].position);
+    else f = rad_to_raw_f(v[i], ARM_DIR[i]);
     if (fabsf(f - (float)arm_goal[i]) < ARM_GOAL_HYSTERESIS_RAW) continue;   // 같은 목표를 계속 쓰면 1 tick 떨림
     arm_goal[i] = lroundf(f);
     uint8_t data[4] = {(uint8_t)(arm_goal[i] & 0xFF), (uint8_t)((arm_goal[i] >> 8) & 0xFF),
@@ -448,7 +456,7 @@ static void arm_print_state() {
         pos = gripper_rad_to_m(servo);
         vel = slope * vel_rad_s;
       } else {
-        pos = raw_to_rad(q.position, ARM_DIR[i]);
+        pos = raw_to_rad(q.position - arm_turn(i, q.position), ARM_DIR[i]);
         vel = ARM_DIR[i] * vel_rad_s;
         cur *= ARM_DIR[i];
       }
@@ -553,6 +561,14 @@ void setup() {
   imu.begin();
   imu.SEN.gyro_cali_start();
   while (!imu.SEN.gyro_cali_get_done()) imu.update();  // gyro bias at rest (~2 s)
+
+  // 다 켜졌다 — 올라온 걸 귀로 알게 (사용자 2026-12-10: 음계 · 높고 튀는 소리는 싫다 → 짧고 굵고 낮게) — 낮게 살짝 쓸어 올린 뒤 한 번 둥
+  for (int k = 0; k <= 8; ++k) {
+    tone(BDPIN_BUZZER, 330 + k * 25, 14);
+    delay(12);
+  }
+  tone(BDPIN_BUZZER, 523, 120);
+  delay(130);
   last_cmd_ms = millis();
 }
 

@@ -6,6 +6,7 @@
 #include <QOpenGLContext>
 #include <QOpenGLShaderProgram>
 #include <QPainter>
+#include <QTime>
 #include <QSurfaceFormat>
 #include <QTimer>
 #include <QWheelEvent>
@@ -234,7 +235,8 @@ QMatrix4x4 GpuRecyclingView::view_projection(const render::Camera& camera, int w
   return projection * view_matrix;
 }
 
-unsigned GpuRecyclingView::mesh_buffer(const render::Mesh& mesh) {
+unsigned GpuRecyclingView::mesh_buffer(const std::shared_ptr<const render::Mesh>& mesh_ptr) {
+  const render::Mesh& mesh = *mesh_ptr;
   if (const auto found = meshes_.find(&mesh); found != meshes_.end()) {
     return found->second.vbo;
   }
@@ -261,6 +263,7 @@ unsigned GpuRecyclingView::mesh_buffer(const render::Mesh& mesh) {
     }
   }
   GpuMesh gpu;
+  gpu.keep = mesh_ptr;
   gpu.vertices = static_cast<int>(mesh.positions.size() * 3);
   glGenBuffers(1, &gpu.vbo);
   glBindBuffer(GL_ARRAY_BUFFER, gpu.vbo);
@@ -270,12 +273,14 @@ unsigned GpuRecyclingView::mesh_buffer(const render::Mesh& mesh) {
   return gpu.vbo;
 }
 
-unsigned GpuRecyclingView::texture_id(const render::Texture& texture, bool decal) {
+unsigned GpuRecyclingView::texture_id(const std::shared_ptr<const render::Texture>& texture_ptr, bool decal) {
+  const render::Texture& texture = *texture_ptr;
   auto& cache = decal ? decal_textures_ : textures_;
   if (const auto found = cache.find(&texture); found != cache.end()) {
     return found->second.id;
   }
   GpuTexture gpu;
+  gpu.keep = texture_ptr;
   glGenTextures(1, &gpu.id);
   glBindTexture(GL_TEXTURE_2D, gpu.id);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -335,7 +340,7 @@ void GpuRecyclingView::draw_instance(const render::Instance& instance) {
 
   unsigned texture = 0;
   if (material.texture) {
-    texture = texture_id(*material.texture, decal);
+    texture = texture_id(material.texture, decal);
   }
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, texture);
@@ -408,7 +413,7 @@ void GpuRecyclingView::paintGL() {
       }
       // 첫 사용이면 여기서 GPU 버퍼를 만든다.
       if (meshes_.find(instance.mesh.get()) == meshes_.end()) {
-        mesh_buffer(*instance.mesh);
+        mesh_buffer(instance.mesh);
       }
       if (instance.material.see_through && instance.material.blend == render::Blend::Alpha) {
         see_through.push_back(&instance);  // 불투명을 다 그린 뒤 먼 것부터 섞는다
@@ -474,30 +479,6 @@ void GpuRecyclingView::paintGL() {
       last_speed_time_ = snapshot->time;
       last_speed_wall_ = now;
     }
-    const QString hud = QStringLiteral(
-                            "SIM (TRUTH · GPU)\nt=%1 s   pose: x=%2 y=%3 yaw=%4°\ncmd: v=%5 w=%6\nobjects: %7   "
-                            "fps: %8   real: %9×\nfollow: %10   lidar: %11   teleop x%12")
-                            .arg(snapshot->time, 0, 'f', 1)
-                            .arg(snapshot->robot_pose.x, 0, 'f', 2)
-                            .arg(snapshot->robot_pose.y, 0, 'f', 2)
-                            .arg(snapshot->robot_pose.theta * 180.0 / kPi, 0, 'f', 0)
-                            .arg(snapshot->command.linear.x, 0, 'f', 2)
-                            .arg(snapshot->command.angular.z, 0, 'f', 2)
-                            .arg(snapshot->objects.size())
-                            .arg(fps_, 0, 'f', 1)
-                            .arg(real_speed_, 0, 'f', 2)
-                            .arg(follow_ ? "on" : "off")
-                            .arg(show_scan_ ? "on" : "off")
-                            .arg(teleop_scale_, 0, 'f', 2);
-    QFont font("DejaVu Sans Mono");
-    font.setStyleHint(QFont::Monospace);
-    font.setPointSize(10);
-    painter.setFont(font);
-    const QRect box = painter.boundingRect(QRect(12, std::max(12, h - 140), 620, 220),
-                                           Qt::AlignLeft | Qt::AlignTop, hud);
-    painter.fillRect(box.adjusted(-8, -6, 8, 6), QColor(10, 14, 20, 190));
-    painter.setPen(QColor(230, 236, 245));
-    painter.drawText(box, Qt::AlignLeft | Qt::AlignTop, hud);
   }
 }
 

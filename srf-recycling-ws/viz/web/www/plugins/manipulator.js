@@ -24,26 +24,8 @@ export function init(host) {
   }
   renderTorque();
 
-  let manualMode = false;
-  const setManualMode = async (manual) => {
-    if (manualMode === manual) return true;
-    try {
-      const response = await host.rpc('controller/switch', {
-        start: manual ? ['arm_command_controller'] : ['joint_trajectory_controller'],
-        stop: manual ? ['joint_trajectory_controller'] : ['arm_command_controller'],
-        strictness: 0,
-      });
-      if (!response.ok) {
-        setLevel(status, `controller 전환 실패: ${response.message}`, 'bad');
-        return false;
-      }
-      manualMode = manual;
-      return true;
-    } catch (error) {
-      setLevel(status, `controller 전환 실패: ${error.message}`, 'bad');
-      return false;
-    }
-  };
+  // 컨트롤러는 바꿔 끼우지 않는다: 손 조작은 arm_joint_command_teleop (joint_state_mux 우선순위 100) 으로 보내 MoveIt (10) 을 잠깐 이긴다
+  const setManualMode = async () => true;
   const preset = async (mode) => {
     torqueOn = true;
     host.setArmTorque(true);
@@ -58,20 +40,32 @@ export function init(host) {
       });
       moving = false;
       setLevel(status, response.accepted
-        ? `${mode.toUpperCase()} → MoveIt 실행`
+        ? `${mode} → MoveIt 실행`
         : `MoveIt 거부: ${response.error || 'busy'}`,
         response.accepted ? '' : 'warn');
     } catch (error) {
       setLevel(status, `MoveIt 실패: ${error.message}`, 'bad');
     }
   };
-  button(actions, 'STOW', () => preset('stow'), 'primary');
-  button(actions, 'HOME', () => preset('home'));
-  button(actions, 'E-STOP', () => {
+  const estop = button(actions, 'E-STOP', () => {
     moving = false;
     host.stopArm();
     setLevel(status, 'E-STOP: 현재 자세 유지', 'warn');
   }, 'danger');
+  // 자세 버튼: 엔진이 알려 준 자세 목록 (skills/status 의 poses — artifacts/configs/poses/manipulator.json) 마다 하나. 자세가 늘면 viz 수정 없이 생긴다
+  const poseButtons = new Map();
+  host.registerTopic({ name: 'skills/status', kind: 2, qos: 'latched', source: 'Manipulator' }).catch(() => {});
+  host.onTopic('skills/status', (message) => {
+    let s;
+    try { s = JSON.parse(message.data); } catch { return; }
+    for (const p of Array.isArray(s.poses) ? s.poses : []) {
+      if (poseButtons.has(p.name)) continue;
+      const b = button(actions, p.title || p.name, () => preset(p.name), poseButtons.size === 0 ? 'primary' : '');
+      b.title = `${p.name} 자세 (MoveIt preset)`;
+      actions.insertBefore(b, estop);
+      poseButtons.set(p.name, b);
+    }
+  }, { kind: 2, qos: 'latched' });
 
   const resetRow = document.createElement('div');
   resetRow.className = 'field';
@@ -103,6 +97,21 @@ export function init(host) {
   let moving = false;
   let updating = false;
   let speed = 0.35;
+  // servo: 켜면 joint 슬라이더 목표를 arm_servo/joint_target 으로 바로 보낸다 — 부드럽게 따라가는 건 엔진 arm_servo (속도·가속 한계)
+  let servo = false;
+  let servoUntil = 0;  // 이때까지 목표를 계속 보낸다 (arm_servo 는 입력이 0.5 s 끊기면 선다)
+  const measured = [0, 0, 0, 0];
+
+  const servoWrapper = document.createElement('div');
+  servoWrapper.className = 'field';
+  const servoLabel = document.createElement('label');
+  servoLabel.textContent = 'servo';
+  const servoBox = document.createElement('input');
+  servoBox.type = 'checkbox';
+  servoBox.title = 'joint 슬라이더를 arm_servo 로 보낸다 (끄면 예전처럼 teleop)';
+  servoWrapper.append(servoLabel, servoBox);
+  body.append(servoWrapper);
+  servoBox.addEventListener('change', () => { servo = servoBox.checked; servoUntil = 0; });
 
   for (let index = 0; index < 4; ++index) {
     const wrapper = document.createElement('div');
@@ -132,7 +141,8 @@ export function init(host) {
       }
       setManualMode(true);
       target[index] = degrees * RAD;
-      moving = true;
+      if (servo) servoUntil = Date.now() + 8000;
+      else moving = true;
     });
   }
 
@@ -186,10 +196,15 @@ export function init(host) {
   function applyJointStates(message) {
     if (!message || !Array.isArray(message.names) || !Array.isArray(message.positions)) return;
     const values = new Map();
+    const loads = new Map();  // 관절 부하: 모터 전류 (A, joint_states effort — opencr_control)
     for (let index = 0; index < message.names.length && index < message.positions.length; ++index) {
       values.set(message.names[index], message.positions[index]);
+      if (Array.isArray(message.efforts) && Number.isFinite(message.efforts[index])) loads.set(message.names[index], message.efforts[index]);
     }
-    if (moving) return;
+    const loadText = (name) => (loads.has(name) ? ` · ${Math.abs(loads.get(name)).toFixed(2)} A` : '');
+    const loadColor = (name) => (Math.abs(loads.get(name) || 0) >= 1.0 ? '#ff6b6b' : Math.abs(loads.get(name) || 0) >= 0.5 ? '#ffb84d' : '');
+    for (let index = 0; index < 4; ++index) if (Number.isFinite(values.get(NAMES[index]))) measured[index] = values.get(NAMES[index]);
+    if (moving || Date.now() < servoUntil) return;
     for (let index = 0; index < 4; ++index) {
       const value = values.get(NAMES[index]);
       if (Number.isFinite(value)) {
@@ -197,7 +212,8 @@ export function init(host) {
         target[index] = value;
         updating = true;
         sliders[index].value = String(Math.round(value * DEG));
-        labels[index].textContent = `${(value * DEG).toFixed(1)}°`;
+        labels[index].textContent = `${(value * DEG).toFixed(1)}°${loadText(NAMES[index])}`;
+        labels[index].style.color = loadColor(NAMES[index]);
         updating = false;
       }
     }
@@ -207,7 +223,8 @@ export function init(host) {
       target[4] = grip;
       updating = true;
       gripper.value = String(Math.round(grip * 1000));
-      gripperValue.textContent = `${(grip * 1000).toFixed(1)} mm`;
+      gripperValue.textContent = `${(grip * 1000).toFixed(1)} mm${loadText(NAMES[4])}`;
+      gripperValue.style.color = loadColor(NAMES[4]);
       updating = false;
     }
     const angle = (value) => `${Math.round(value * DEG)}`.padStart(4, ' ');
@@ -226,6 +243,11 @@ export function init(host) {
   });
 
   setInterval(() => {
+    if (Date.now() < servoUntil) {
+      // 닿으면 그만 보낸다 — arm_servo 가 서고 MoveIt 에 넘긴다
+      if (measured.every((value, index) => Math.abs(value - target[index]) < 0.01)) servoUntil = 0;
+      else host.sendJointState('arm_servo/joint_target', NAMES.slice(0, 4), target.slice(0, 4));
+    }
     if (!moving) return;
     let moved = false;
     for (let index = 0; index < 5; ++index) {
@@ -243,6 +265,6 @@ export function init(host) {
       moving = false;
       return;
     }
-    host.sendJointState('arm_joint_command', NAMES, output);
+    host.sendJointState('arm_joint_command_teleop', NAMES, output);
   }, 50);
 }

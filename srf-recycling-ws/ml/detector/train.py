@@ -29,6 +29,8 @@ CLASSES = [
     "obstacle/gripper",
     # 찌그러진 종이팩 (실사진 labeler 라벨로만 배운다). 기존 인덱스를 지키려고 맨 뒤에 둔다
     "paper/crushed_choco_emong_190ml", "paper/crushed_matcha_emong_190ml",
+    # 찌그러진 몬스터볼 페트 (시뮬레이터도 만든다). 기존 인덱스를 지키려고 맨 뒤에 둔다
+    "pet/crushed_monster_ball_soda_220ml",
 ]
 MARKER_CLASS = {"bin": "bin/", "tag": "tag/"}  # 마커 이름 접두사 → 클래스 접두사 (bin_can → bin/can, tag_30 → tag/30)
 MIN_PIXELS = 6  # 마커 상자가 이보다 작으면 정답에서 뺀다 (태그는 멀면 아주 작다)
@@ -64,6 +66,8 @@ class Net(nn.Module):
         self.heat = nn.Sequential(conv(128, 64), nn.Conv2d(64, classes, 1))
         self.size = nn.Sequential(conv(128, 64), nn.Conv2d(64, 2, 1))
         self.offset = nn.Sequential(conv(128, 64), nn.Conv2d(64, 2, 1))
+        # 화면 속 긴 축 방향 (누운 물품): cos 2θ, sin 2θ (축은 앞뒤가 같아 2θ). θ = 화면 x 축에서 잰 각
+        self.angle = nn.Sequential(conv(128, 64), nn.Conv2d(64, 2, 1))
         self.heat[-1].bias.data.fill_(-2.19)  # 처음엔 모두 "없음" (focal loss 관례)
 
     def forward(self, x):
@@ -77,7 +81,35 @@ class Net(nn.Module):
         p = F.interpolate(p, size=c2.shape[-2:], mode="nearest") + self.l2(c2)
         p = F.interpolate(p, size=c1.shape[-2:], mode="nearest") + self.l1(c1)
         p = self.smooth(p)
-        return torch.sigmoid(self.heat(p)), torch.sigmoid(self.size(p)), torch.sigmoid(self.offset(p))
+        return torch.sigmoid(self.heat(p)), torch.sigmoid(self.size(p)), torch.sigmoid(self.offset(p)), torch.tanh(self.angle(p))
+
+
+def image_axis(lab, o):
+    """누운 물품의 화면 속 긴 축 방향 θ (화면 x 축에서 아래로 +, rad, 학습 입력 W x H 기준). 서 있으면 None (위에서 보면 방향이 없다).
+    실제 사진 라벨(labeler): axis_deg (원본 화면 기준) 를 그대로. 시뮬레이터 라벨: 세계 긴 축(yaw) 을 카메라로 투영한다"""
+    if not o.get("lying") and not str(o.get("variant", "")).startswith("obstacle/"):
+        return None
+    if o.get("axis_deg") is not None:
+        a = math.radians(o["axis_deg"])
+        return math.atan2(math.sin(a) * H / lab["height"], math.cos(a) * W / lab["width"])
+    if "camera" not in lab or "world" not in o:
+        return None
+    cam = lab["camera"]
+    t, r = cam["world_from_optical"]["t"], cam["world_from_optical"]["r"]  # r: 3x3 행 우선 (world_from_optical)
+    x, y, z = o["world"]
+    z += 0.025  # 누운 물품 축 높이 (반지름쯤)
+    pts = []
+    for s in (-0.04, 0.04):
+        p = (x + s * math.cos(o["yaw"]) - t[0], y + s * math.sin(o["yaw"]) - t[1], z - t[2])
+        q = [r[0] * p[0] + r[3] * p[1] + r[6] * p[2], r[1] * p[0] + r[4] * p[1] + r[7] * p[2], r[2] * p[0] + r[5] * p[1] + r[8] * p[2]]  # Rᵀ p
+        if q[2] <= 0.02:
+            return None
+        pts.append((cam["fx"] * q[0] / q[2] + cam["cx"], cam["fy"] * q[1] / q[2] + cam["cy"]))
+    du, dv = pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]
+    if math.hypot(du, dv) < 3.0:  # 축이 카메라를 향해 거의 점으로 보인다
+        return None
+    # 학습 입력은 W x H 로 줄인다: 가로·세로 축척이 다르면 각도도 바뀐다
+    return math.atan2(dv * H / lab["height"], du * W / lab["width"])
 
 
 def load_rows(dirs):
@@ -91,14 +123,14 @@ def load_rows(dirs):
             for o in lab["objects"]:
                 if o["visible"] and o["bbox"] and o["visible_ratio"] >= MIN_RATIO and o["variant"] in CLASSES:
                     x0, y0, x1, y1 = o["bbox"]
-                    boxes.append((CLASSES.index(o["variant"]), x0 / w, y0 / h, x1 / w, y1 / h))
+                    boxes.append((CLASSES.index(o["variant"]), x0 / w, y0 / h, x1 / w, y1 / h, image_axis(lab, o)))
             for m in lab.get("markers", []):  # 회수통·태그: 화면에 보이고 가려지지 않은 것만
                 prefix, _, rest = m["name"].partition("_")
                 name = MARKER_CLASS.get(prefix, "") + rest
                 if prefix in MARKER_CLASS and name in CLASSES and m.get("in_view") and m.get("bbox") and m["visible_ratio"] >= MIN_RATIO:
                     x0, y0, x1, y1 = m["bbox"]
                     if x1 - x0 >= MIN_PIXELS and y1 - y0 >= MIN_PIXELS:
-                        boxes.append((CLASSES.index(name), x0 / w, y0 / h, x1 / w, y1 / h))
+                        boxes.append((CLASSES.index(name), x0 / w, y0 / h, x1 / w, y1 / h, None))
             rows.append((str(d / lab["image"]), boxes))
     return rows
 
@@ -118,14 +150,16 @@ class Data(torch.utils.data.Dataset):
         has_tag = any(CLASSES[c].startswith("tag/") for c, *_ in boxes)  # 뒤집으면 태그 무늬가 거울상이 되어 번호를 못 가린다
         if self.train and not has_tag and random.random() < 0.5:  # 좌우 뒤집기
             x = x.flip(-1)
-            boxes = [(c, 1 - x1, y0, 1 - x0, y1) for c, x0, y0, x1, y1 in boxes]
+            boxes = [(c, 1 - x1, y0, 1 - x0, y1, None if a is None else math.pi - a) for c, x0, y0, x1, y1, a in boxes]
         heat = torch.zeros(len(CLASSES), H // STRIDE, W // STRIDE)
         size = torch.zeros(2, H // STRIDE, W // STRIDE)
         offset = torch.zeros(2, H // STRIDE, W // STRIDE)
         mask = torch.zeros(1, H // STRIDE, W // STRIDE)
+        angle = torch.zeros(2, H // STRIDE, W // STRIDE)
+        angle_mask = torch.zeros(1, H // STRIDE, W // STRIDE)
         gh, gw = H // STRIDE, W // STRIDE
         ys, xs = torch.meshgrid(torch.arange(gh), torch.arange(gw), indexing="ij")
-        for c, x0, y0, x1, y1 in boxes:
+        for c, x0, y0, x1, y1, a in boxes:
             cx, cy = (x0 + x1) / 2 * gw, (y0 + y1) / 2 * gh
             ix, iy = min(int(cx), gw - 1), min(int(cy), gh - 1)
             sx, sy = max(0.8, (x1 - x0) * gw / 6), max(0.8, (y1 - y0) * gh / 6)
@@ -135,7 +169,10 @@ class Data(torch.utils.data.Dataset):
             size[:, iy, ix] = torch.tensor([x1 - x0, y1 - y0])
             offset[:, iy, ix] = torch.tensor([cx - ix, cy - iy])
             mask[0, iy, ix] = 1.0
-        return x, heat, size, offset, mask
+            if a is not None:
+                angle[:, iy, ix] = torch.tensor([math.cos(2 * a), math.sin(2 * a)])
+                angle_mask[0, iy, ix] = 1.0
+        return x, heat, size, offset, mask, angle, angle_mask
 
 
 def focal(pred, gt):
@@ -174,32 +211,41 @@ def iou(a, b):
 
 @torch.no_grad()
 def evaluate(net, rows, device, threshold=0.4):
+    """정밀도·재현율 (IoU≥0.5, 종류까지) 과 누운 물품의 화면 긴 축 각도 오차 (맞춘 상자의 중앙값, 도)"""
     net.eval()
     tp = fp = fn = 0
-    cat_ok = 0
+    angle_errors = []
     for path, boxes in rows:
         image = Image.open(path).convert("RGB").resize((W, H), Image.BILINEAR)
         x = torch.from_numpy(np.asarray(image).copy()).permute(2, 0, 1).float().div(255)[None].to(device)
-        heat, size, offset = (t[0].cpu() for t in net(x))
+        heat, size, offset, angle = (t[0].cpu() for t in net(x))
         preds = decode(heat, size, offset, threshold)
+        gh, gw = heat.shape[-2:]
         used = set()
         for c, s, *box in preds:
             best, best_j = 0.0, -1
             for j, (gc, *gbox) in enumerate(boxes):
                 if j in used or gc != c:
                     continue
-                v = iou(box, gbox)
+                v = iou(box, gbox[:4])
                 if v > best:
                     best, best_j = v, j
             if best >= 0.5:
                 tp += 1
                 used.add(best_j)
+                truth = boxes[best_j][5]
+                if truth is not None:
+                    ix = min(gw - 1, int((box[0] + box[2]) / 2 * gw)); iy = min(gh - 1, int((box[1] + box[3]) / 2 * gh))
+                    guess = math.atan2(angle[1, iy, ix].item(), angle[0, iy, ix].item()) / 2
+                    d = (guess - truth) % math.pi
+                    angle_errors.append(math.degrees(min(d, math.pi - d)))
             else:
                 fp += 1
         fn += len(boxes) - len(used)
     precision = tp / max(1, tp + fp)
     recall = tp / max(1, tp + fn)
-    return precision, recall
+    angle_error = float(np.median(angle_errors)) if angle_errors else float("nan")
+    return precision, recall, angle_error
 
 
 def main():
@@ -212,6 +258,7 @@ def main():
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--init", type=Path, help="이 detector.pt 에서 이어 학습한다 (새 카메라·데이터를 더할 때 빨리)")
     args = parser.parse_args()
     device = "cuda" if args.device == "auto" and torch.cuda.is_available() else ("cpu" if args.device == "auto" else args.device)
     root = [Path(d) for d in args.data]
@@ -221,7 +268,11 @@ def main():
     if args.limit:
         train_rows, val_rows, test_rows = train_rows[: args.limit], val_rows[: args.limit // 4], test_rows[: args.limit // 4]
     print(f"[detector] train {len(train_rows)} · val {len(val_rows)} · test {len(test_rows)} · device {device}", flush=True)
-    net = Net().to(device)
+    net = Net()
+    if args.init:
+        net.load_state_dict(torch.load(args.init, map_location="cpu"))
+        print(f"[detector] {args.init} 에서 이어 학습", flush=True)
+    net = net.to(device)
     print(f"[detector] 파라미터 {sum(p.numel() for p in net.parameters()) / 1e6:.2f} M", flush=True)
     loader = torch.utils.data.DataLoader(Data(train_rows, True), batch_size=args.batch, shuffle=True, num_workers=args.workers,
                                          drop_last=True, persistent_workers=args.workers > 0)
@@ -233,13 +284,15 @@ def main():
     for epoch in range(args.epochs):
         net.train()
         loss_sum = 0.0
-        for x, heat, size, offset, mask in loader:
-            x, heat, size, offset, mask = (t.to(device) for t in (x, heat, size, offset, mask))
+        for x, heat, size, offset, mask, angle, angle_mask in loader:
+            x, heat, size, offset, mask, angle, angle_mask = (t.to(device) for t in (x, heat, size, offset, mask, angle, angle_mask))
             with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
-                ph, ps, po = net(x)
-            ph, ps, po = ph.float(), ps.float(), po.float()
+                ph, ps, po, pa = net(x)
+            ph, ps, po, pa = ph.float(), ps.float(), po.float(), pa.float()
             n = mask.sum().clamp(min=1)
-            loss = focal(ph, heat) + 5.0 * ((ps - size).abs() * mask).sum() / n + 1.0 * ((po - offset).abs() * mask).sum() / n
+            na = angle_mask.sum().clamp(min=1)
+            loss = (focal(ph, heat) + 5.0 * ((ps - size).abs() * mask).sum() / n + 1.0 * ((po - offset).abs() * mask).sum() / n
+                    + 1.0 * ((pa - angle).abs() * angle_mask).sum() / na)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -247,16 +300,16 @@ def main():
             loss_sum += loss.item()
         msg = f"[detector] epoch {epoch + 1}/{args.epochs} loss {loss_sum / len(loader):.4f} ({time.time() - started:.0f}s)"
         if (epoch + 1) % 5 == 0 or epoch + 1 == args.epochs:
-            p, r = evaluate(net, val_rows[:300], device)
-            msg += f" · val 정밀도 {p * 100:.1f}% 재현율 {r * 100:.1f}% (IoU≥0.5)"
+            p, r, a = evaluate(net, val_rows[:300], device)
+            msg += f" · val 정밀도 {p * 100:.1f}% 재현율 {r * 100:.1f}% (IoU≥0.5) · 긴 축 각도 오차 {a:.1f}°"
             torch.save(net.state_dict(), args.out / "detector.pt")
         print(msg, flush=True)
-    precision, recall = evaluate(net, test_rows, device)
-    print(f"[detector] test 정밀도 {precision * 100:.1f}% 재현율 {recall * 100:.1f}% (IoU≥0.5, 종류까지 같아야 맞다)", flush=True)
-    (args.out / "test.txt").write_text(f"precision={precision:.4f}\nrecall={recall:.4f}\nclasses={json.dumps(CLASSES)}\n")
+    precision, recall, angle_error = evaluate(net, test_rows, device)
+    print(f"[detector] test 정밀도 {precision * 100:.1f}% 재현율 {recall * 100:.1f}% (IoU≥0.5, 종류까지 같아야 맞다) · 긴 축 각도 오차 {angle_error:.1f}°", flush=True)
+    (args.out / "test.txt").write_text(f"precision={precision:.4f}\nrecall={recall:.4f}\nangle_error_deg={angle_error:.2f}\nclasses={json.dumps(CLASSES)}\n")
     # ONNX: 입력 1x3x288x384 (0~1 RGB) → heat · size · offset
     net.eval().cpu()
-    torch.onnx.export(net, torch.zeros(1, 3, H, W), args.out / "detector.onnx", input_names=["image"], output_names=["heat", "size", "offset"],
+    torch.onnx.export(net, torch.zeros(1, 3, H, W), args.out / "detector.onnx", input_names=["image"], output_names=["heat", "size", "offset", "angle"],
                       opset_version=17, dynamic_axes=None)
     (args.out / "classes.json").write_text(json.dumps({"classes": CLASSES, "width": W, "height": H, "stride": STRIDE}))
     print(f"[detector] → {args.out}/detector.onnx", flush=True)

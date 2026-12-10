@@ -9,6 +9,7 @@
 - 한 스텝 안 사진은 거의 같아서 사진 단위로 나누면 val/test 가 train 을 베낀다 → 스텝 단위로 나눈다
   (세션 안 스텝 순번 % 10 == 8 → val, == 9 → test, 나머지 train).
 - image 는 절대 경로로 쓴다 (train.py 는 폴더 / image 로 연다).
+- 물체 필드는 그대로 옮긴다: "polygon" (보이는 윤곽, 원본 px) 이 있으면 ml/yolo-seg/convert.py 가 쓰고, 없으면 (실기) bbox 만.
 """
 import argparse
 import json

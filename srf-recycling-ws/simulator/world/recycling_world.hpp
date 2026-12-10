@@ -141,7 +141,7 @@ struct RecyclingLayout {
 struct SceneConfig {
   Scene scene = Scene::Normal;
   std::optional<Category> target;  // 지시 대상 종류 (없으면 "전부 분리수거")
-  int items = 4;                   // 미션 물품 수 (비대상 제외)
+  int items = 3;                   // 미션 물품 수 (비대상 제외) — 기본은 캔·페트·종이팩 하나씩 (4 면 넷째가 무작위라 같은 종류가 둘 나왔다)
   std::uint32_t seed = 42;
   double lying_ratio = 0.5;        // 원기둥 물품이 누워 있을 확률
   int distractors = 0;             // (쓰지 않는다) 비대상 물품은 없앴다
@@ -171,7 +171,7 @@ class VisualObject : public srf::simulator::WorldObject {
   virtual void add_render(std::vector<render::Instance>& out, double time) const = 0;
 };
 
-// 재활용품. 물리는 원(radius)으로 단순화하고, 보이는 모양은 여러 부품 메시(텍스처 재질)로 그린다.
+// 재활용품. 보이는 모양은 여러 부품 메시(텍스처 재질)이고, 3D 물리(MuJoCo)에서는 그 부품마다의 볼록 껍질이 충돌 형상이다.
 class RecyclableItem final : public VisualObject {
  public:
   struct Part {
@@ -207,14 +207,31 @@ class RecyclableItem final : public VisualObject {
 
   [[nodiscard]] std::string kind() const override { return "recyclable"; }
   void tick(double time, double dt) override;
+  void sync(const srf::simulator::Physics& physics) override;  // 몸 자세 → pose(중심)·z(아래 끝)·lying
+  void add_body(srf::simulator::Physics& physics) const;      // 부품 볼록 껍질 + 실제 무게 (빈 통 + 든 액체)
+  // 지금 필드(pose·lying·lay_roll) 대로 놓을 몸 자세 (몸 원점 = 물품 가운데: 아래면 중심에서 축으로 length/2)
+  [[nodiscard]] srf::simulator::Pose3D rest_pose() const;
+  bool synced = false;    // 물리 자세를 받았다 (world_pose 가 물리 자세를 쓴다)
+  double center_z = 0.0;  // 몸 원점 높이
   void add_render(std::vector<render::Instance>& out, double time) const override;
   [[nodiscard]] render::Pose world_pose() const;
-  // 그리퍼가 heading(월드 yaw) 방향으로 팔을 뻗어 집을 때 손가락이 닫히는 (옆) 방향의 물품 폭.
-  // 누운 원기둥은 긴 축이 팔과 나란해야 지름만 문다 (직각이면 길이 전체).
-  [[nodiscard]] double jaw_width(double heading) const;
+
+  // 찌그러짐 (MuJoCo 연성 껍질 — add_body): 캔 · PET · 종이팩은 속심 (최대로 찌그러진 크기) + 노드 8 개가 움직이는 껍질 (flex, trilinear).
+  //   노드 n = i·4 + j·2 + k (i: x 쪽, j: y 쪽, k: z 쪽 모서리) 의 변위 (몸 기준, m), 축마다 [n·3 + 축]
+  std::array<double, 24> dent{};    // 남은 (소성) 변위 = 노드 스프링 기준점. 항복을 넘게 눌리면 그만큼 남는다
+  std::array<double, 24> squash{};  // 지금 변위 (dent 포함) — sync 가 채운다, add_render 가 메시를 그만큼 휜다
+  [[nodiscard]] bool soft() const;
 
  private:
-  mutable std::shared_ptr<const render::Mesh> fill_mesh_;  // add_render 가 처음 만든 액체 모양 (fill·눕힘은 바뀌지 않는다)
+  mutable std::array<double, 3> node_lo_{}, node_hi_{};                  // 노드 상자 (몸 기준)
+  mutable std::vector<std::shared_ptr<const render::Mesh>> warped_;       // 찌그러진 부품 메시
+  mutable std::array<double, 24> warped_for_{};                           // warped_ 를 만든 squash
+  const void* node_model_ = nullptr;                                      // node_qpos_ 를 찾은 mjModel (다시 컴파일하면 바뀐다)
+  std::array<int, 24> node_qpos_{};
+
+  mutable std::shared_ptr<const render::Mesh> fill_axis_mesh_;  // 들렸을 때 병 몸통에 붙은 액체 (축 방향 원기둥)
+  mutable std::shared_ptr<const render::Mesh> fill_mesh_;        // 서 있을 때 액체 (5각 기둥)
+  mutable std::shared_ptr<const render::Mesh> fill_lying_mesh_;  // 누웠을 때 액체 (아래쪽에 고인 직육면체)
 
  public:
 };
@@ -231,16 +248,26 @@ class RecyclingWorld final : public srf::simulator::World {
 
   [[nodiscard]] const RecyclingLayout& layout() const { return layout_; }
 
-  // 다이나믹 벽: 20.5 x 20.5 cm, 두께 7 cm 골판지 상자를 세워 둔다 (충돌 판이 월드 축에 평행이라 가로·세로 두 방향만).
+  // 박스: 20.5 x 20.5 cm, 두께 7 cm 골판지 상자를 세워 둔다. 물품처럼 아무 방향으로 놓이고, 밀면 밀리고 돈다 (분리수거 대상은 아니다).
   static constexpr double kObstacleWidth = 0.205, kObstacleThickness = 0.07, kObstacleHeight = 0.205;
   struct Obstacle {
     double x = 0.0, y = 0.0;
-    bool along_x = true;  // 넓은 면이 x 방향 (두께 7 cm 가 y 방향)이면 true
-    [[nodiscard]] double half_x() const { return (along_x ? kObstacleWidth : kObstacleThickness) / 2; }
-    [[nodiscard]] double half_y() const { return (along_x ? kObstacleThickness : kObstacleWidth) / 2; }
+    double yaw = 0.0;  // 넓은 면(20.5 cm)이 향하는 방향 (rad). 다른 물품처럼 아무 각도로 돈다
+    std::string body;  // 3D 물리 몸 이름 (자유 상자 — 밀리면 밀린다)
+    double z = 0.0;  // 가운데 높이 (물리에서 — 넘어지면 낮아진다)
+    std::array<double, 4> q{1.0, 0.0, 0.0, 0.0};  // 물리 자세 (넘어짐도 그대로 그린다)
+    bool synced = false;
+    [[nodiscard]] static constexpr double half_w() { return kObstacleWidth / 2; }
+    [[nodiscard]] static constexpr double half_t() { return kObstacleThickness / 2; }
+    // 점 (px, py) 에서 상자 바깥면까지 거리 (안쪽이면 0)
+    [[nodiscard]] double distance(double px, double py) const {
+      const double c = std::cos(yaw), s = std::sin(yaw);
+      const double lx = c * (px - x) + s * (py - y), ly = -s * (px - x) + c * (py - y);
+      return std::hypot(std::max(std::abs(lx) - half_w(), 0.0), std::max(std::abs(ly) - half_t(), 0.0));
+    }
   };
   [[nodiscard]] const std::vector<Obstacle>& obstacles() const { return obstacles_; }
-  static constexpr int kObstacleIdBase = 10000;  // 렌더 물체 번호: 물품은 1.., 장애물 상자는 10000 + 순번 (학습 데이터가 정답 상자를 뽑는다)
+  static constexpr int kObstacleIdBase = 10000;  // 렌더 물체 번호: 물품은 1.., 박스는 10000 + 순번 (학습 데이터가 정답 상자를 뽑는다)
   void add_obstacle_instances(std::vector<render::Instance>& out) const;  // 골판지 상자 (물품과 따로 그려 가려짐 계산에 쓴다)
   // 사람이 손으로 장면을 고친다 (viz 에서 Ctrl+드래그 · 시뮬레이션 스레드에서 부른다). 로봇이 들고 있는 물품은 안 건드린다.
   bool move_item(int id, double x, double y);
@@ -250,10 +277,12 @@ class RecyclingWorld final : public srf::simulator::World {
   bool lift_item(int id, double z, bool hold);
   bool rotate_item(int id, double yaw);
   bool tip_item(int id, bool lying);  // 눕히기 / 세우기 (눕는 물품만: 원기둥·우유팩). 바닥에 닿는 크기가 바뀐다
-  bool rotate_obstacle(int index, bool along_x);
+  bool rotate_obstacle(int index, double yaw);
   bool move_obstacle(int index, double x, double y);
+  [[nodiscard]] int obstacle_collisions() const { return obstacle_collisions_; }
+  [[nodiscard]] int wall_collisions() const { return wall_collisions_; }
   bool remove_obstacle(int index);
-  bool add_obstacle(double x, double y, bool along_x = true);
+  bool add_obstacle(double x, double y, double yaw = 0.0);
   [[nodiscard]] const SceneConfig& scene() const { return scene_; }
   [[nodiscard]] std::vector<const RecyclableItem*> items() const;
   [[nodiscard]] const BinSpec* bin_containing(const RecyclableItem& item) const;
@@ -301,8 +330,12 @@ class RecyclingWorld final : public srf::simulator::World {
  private:
   void build_facility();                                                // facility.cpp
   void add_conveyor_render(std::vector<render::Instance>& out) const;  // facility.cpp
-  void place_obstacles(const SceneConfig& config, std::mt19937& rng);  // recycling_world.cpp
-  void rebuild_obstacle_walls();  // obstacles_ → 충돌 벽 (고정 벽 뒤를 다시 채운다)
+  void place_obstacles(const SceneConfig& config, std::mt19937& rng);
+  [[nodiscard]] bool clear_of_robot(double x, double y, double r) const;  // 지금 로봇 자리에서 r 밖  // recycling_world.cpp
+  void rebuild_obstacle_walls();  // obstacles_ → 물리 상자 몸 (편집·재배치 뒤 다시 놓는다)
+  void after_step() override;     // 물리 뒤: 박스 자리를 받아 오고, 로봇 몸이 박스·벽에 새로 닿으면 감점
+  void forget_item_body(const RecyclableItem& item);  // 물품을 지우기 전에 물리 몸도 지운다
+  void place_item_body(RecyclableItem& item);          // 필드대로 몸을 놓는다 (속도 0)
   RecyclableItem* find_item(int id);
   void spawn_agents(const SceneConfig& config);                         // agents.cpp
   void place_items(const std::vector<Category>& list, std::mt19937& rng);
@@ -335,6 +368,11 @@ class RecyclingWorld final : public srf::simulator::World {
   SceneConfig scene_;
   std::vector<render::Instance> static_instances_;
   std::vector<Obstacle> obstacles_;      // randomize 가 seed 마다 다시 놓는다
+  std::map<std::string, std::string> touch_link_;  // 닿은 대상 → 닿은 로봇 링크 (진단 로그)
+  std::map<std::string, double> last_touch_;  // 로봇 몸이 박스·벽에 마지막으로 닿은 시각 (새로 닿을 때만 센다)
+  int obstacle_collisions_ = 0;          // 로봇 몸이 박스에 부딪힌 횟수 (감점)
+  int wall_collisions_ = 0;              // 로봇 몸이 벽·기둥·회수통에 부딪힌 횟수 (감점)
+  int next_box_serial_ = 0;
   std::set<int> manual_hold_;            // 사람이 Shift+끌기로 띄워 둔 물품 (로봇이 든 것과 구분한다)
   std::size_t fixed_wall_count_ = 0;     // 고정 벽(미로·수거함) 수: 그 뒤는 장애물
   struct ConveyorItem {

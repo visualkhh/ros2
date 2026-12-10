@@ -58,11 +58,6 @@
 #ifdef SRF_RECYCLING_WS_HAS_REALSENSE
 #include "hardwares/realsense/realsense_device.hpp"
 #endif
-#include "hardwares/picamera/pi_camera.hpp"
-
-#ifdef SRF_RECYCLING_WS_ENABLE_RL_NAV
-#include "nodes/rl_nav/rl_nav_controller.hpp"
-#endif
 
 #ifndef SRF_RECYCLING_WS_URDF_PATH
 #define SRF_RECYCLING_WS_URDF_PATH "engine/description/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf"
@@ -113,16 +108,13 @@ void usage() {
                "                  [--camera-serial SERIAL] [--camera-rate HZ] [--camera-depth-rate HZ]\n"
                "                  [--camera-width PX] [--camera-height PX] [--camera-color-width PX] [--camera-color-height PX] [--camera-fps N]\n"
                "                  [--camera-quality N] [--camera-color-decimation N] [--camera-depth-decimation N]\n"
-               "                  [--no-pi-camera] [--pi-camera-width PX] [--pi-camera-height PX] [--pi-camera-fps N]\n"
                "                  [--executor-threads N]\n"
                "                  [--no-lidar] [--no-camera] [--slam] [--profile full|data-maker]\n"
                "                  [--disable NAMES] [--enable NAMES] [--ros2] [--ros2-namespace NS]\n"
                "  --profile: full(기본) | data-maker(라이다·지도·Nav2·MoveIt·AI off)\n"
-               "  --disable/--enable: 쉼표 목록. lidar, camera, pi_camera, slam, map, nav2,\n"
-               "                      collision, moveit, rl, llm, vlm, vla, coordinator, pick,\n"
-               "                      nav_behavior, ai_context, grasp_detector, arm, status,\n"
+               "  --disable/--enable: 쉼표 목록. lidar, camera, slam, map, nav2,\n"
+               "                      collision, moveit, arm, status,\n"
                "                      resource_monitor, robot_state_publisher\n"
-               "  --no-pi-camera: Pi CSI 카메라를 끈다 (기본은 켬: rpicam-apps 로 토픽 pi_camera/image_raw, 400x300@15 (4:3, IMX219 센서 전체 화각). 카메라·rpicam-vid 가 없으면 한 번 알리고 계속 다시 시도한다)\n"
                "  --slam: SLAM(mapping)을 켠다 (없으면 idle). 원격 viz는 --fixed-frame map\n"
                "  --ros2: ROS 2 브리지를 프로세스 안에서 켠다 (SRF_RECYCLING_WS_WITH_ROS2=ON 빌드만).\n"
                "          ROS /cmd_vel은 cmd_vel_teleop으로 들어가 twist_mux·collision_monitor를 거친다\n"
@@ -130,16 +122,16 @@ void usage() {
                "  --record PATH: 로봇 프로세스 안에서 모든 토픽을 MCAP 파일에 녹화 (srf bag info/play로 본다)\n"
                "  --token TOKEN: 같은 토큰을 가진 피어만 붙게 한다 (env SRF_RECYCLING_WS_TOKEN, 비우면 인증 없음)\n"
                "  --no-announce: UDP 9099로 위치를 알리지 않는다 (srf discover / --robot auto에 안 보임)\n"
-               "  --camera-rate: color Image 발행 주기 (기본 10Hz)\n"
-               "  --camera-depth-rate: depth Image 발행 주기 (기본 10Hz)\n"
-               "  --camera-width/height: D435 depth stream 크기 (기본 424x240), --camera-color-width/height: color stream 크기 (기본 424x240), --camera-fps: 두 stream 공통 (기본 15. 424x240 은 6/15/30/60/90)\n"
-               "  --camera-color-decimation: color 를 더 줄이는 배율 (기본 1: 424x240 그대로 JPEG)\n"
-               "  --camera-depth-decimation: depth 축소 배율 (기본 2 -> 424x240 이면 212x120)\n"
+               "  --camera-rate: 새 프레임 확인 주기 (기본 60Hz, color 는 새 프레임마다 발행 — fps 는 --camera-fps)\n"
+               "  --camera-depth-rate: depth Image 발행 상한 (기본 30Hz)\n"
+               "  --camera-width/height: D435 depth stream 크기 (기본 640x360 — color 와 같은 16:9), --camera-color-width/height: color stream 크기 (기본 640x360), --camera-fps: 두 stream 공통 (기본 30)\n"
+               "  --camera-color-decimation: color 를 더 줄이는 배율 (기본 1: 640x360 그대로 JPEG)\n"
+               "  --camera-depth-decimation: depth 축소 배율 (기본 1: 640x360 그대로)\n"
                "env: OPENCR_PORT (/dev/opencr), LIDAR_PORT (auto), SRF_RECYCLING_WS_SERVER_PORT (9000), SRF_RECYCLING_WS_MAPS_DIR,\n"
                "     SRF_RECYCLING_WS_SCAN_TOPIC (scan), SRF_RECYCLING_WS_IMU_TOPIC (imu), SRF_RECYCLING_WS_CAMERA (1), SRF_RECYCLING_WS_CAMERA_SERIAL,\n"
                "     SRF_RECYCLING_WS_CAMERA_RATE (5), SRF_RECYCLING_WS_CAMERA_DEPTH_RATE (2), SRF_RECYCLING_WS_EXECUTOR_THREADS (10),\n"
-               "     SRF_RECYCLING_WS_GRASP_DETECTOR (1), SRF_RECYCLING_WS_OLLAMA_URL, SRF_RECYCLING_WS_OLLAMA_MODEL,\n"
-               "     SRF_RECYCLING_WS_VLA_URL (http://127.0.0.1:8765/act), SRF_RECYCLING_WS_VLM_URL (http://127.0.0.1:8766/query), SRF_RECYCLING_WS_DETECT_URL (http://127.0.0.1:8768/detect, 물체 검출기)\n";
+               "     SRF_RECYCLING_WS_DETECT_URL (http://127.0.0.1:8768/detect/<모델>, 검출기 서버: 물체·회수통 bbox + AprilTag — 모델 없으면 viz 에서 고른다)\n"
+               "     SRF_RECYCLING_WS_DETECT_DEPTH_EVERY (0, N 장마다 raw depth + 카메라 스펙을 검출 요청에 싣는다 → 서버가 물체마다 depth3d)\n";
 }
 
 }  // namespace
@@ -185,10 +177,6 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   int server_port = 9000;
   bool enable_lidar = true;
   bool enable_camera = true;
-  bool enable_pi_camera = true;
-  int pi_camera_width = 400;
-  int pi_camera_height = 300;
-  int pi_camera_fps = 15;
   bool slam = false;
   bool enable_ros2 = false;
   std::string record_path;
@@ -200,16 +188,16 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   std::string camera_serial;
   double scan_rate = 10.0;
   double imu_rate = 50.0;
-  double camera_rate = 10.0;
-  double camera_depth_rate = 10.0;
-  int camera_width = 424;
-  int camera_height = 240;
-  int camera_color_width = 424;
-  int camera_color_height = 240;
-  int camera_fps = 15;  // D435 color·depth 424x240 모두 6/15/30/60/90 Hz 가 있다. 발행은 color 10 Hz · depth 10 Hz
+  double camera_rate = 60.0;  // 새 프레임 확인 주기 (Hz) — 스트림보다 빨라야 안 놓친다. color 발행 fps 는 --camera-fps
+  double camera_depth_rate = 30.0;
+  int camera_width = 640;  // depth 도 color 와 같은 640x360 (사용자 2026-12-10) — Min-Z 는 424x240 의 ~8.4 cm 에서 ~12.7 cm 로 는다
+  int camera_height = 360;
+  int camera_color_width = 640;  // 분리수거: 검출기는 color 640x360 (16:9)
+  int camera_color_height = 360;
+  int camera_fps = 30;  // D435 color · depth 640x360 모두 30 Hz 가 있다. 발행도 30 Hz
   [[maybe_unused]] int camera_quality = 70;
   int camera_color_decimation = 1;
-  int camera_depth_decimation = 2;  // 424x240 → 212x120 으로 보낸다 (VLA 는 depth 를 212x120 기준 32x24 격자로 쓴다: ml/vla/data.py · tools/vla_server.py 가 큰 영상을 같은 방식으로 줄인다)
+  int camera_depth_decimation = 1;  // depth 640x360 그대로 (color 와 같은 크기 — 그래도 렌즈 자리가 달라 정렬은 따로 한다)
   int executor_threads = 10;
   try {
     opencr_port = args.get("--opencr", srf::env::get("OPENCR_PORT", "/dev/opencr"));
@@ -220,14 +208,10 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
     server_port = args.get("--port", srf::env::get("SRF_RECYCLING_WS_SERVER_PORT", 9000));
     enable_lidar = !args.flag("--no-lidar");
     enable_camera = srf::env::flag("SRF_RECYCLING_WS_CAMERA", true) && !args.flag("--no-camera");
-    enable_pi_camera = srf::env::flag("SRF_RECYCLING_WS_PI_CAMERA", true) && !args.flag("--no-pi-camera");
-    pi_camera_width = args.get("--pi-camera-width", pi_camera_width);
-    pi_camera_height = args.get("--pi-camera-height", pi_camera_height);
-    pi_camera_fps = args.get("--pi-camera-fps", pi_camera_fps);
     slam = args.flag("--slam");
     if (data_maker) {
       // 데이터 수집: 라이다·지도·SLAM 없이 주행·매니플레이터·카메라만.
-      // 카메라는 --no-camera / --no-pi-camera / SRF_RECYCLING_WS_CAMERA=0 을 존중한다.
+      // 카메라는 --no-camera / SRF_RECYCLING_WS_CAMERA=0 을 존중한다.
       enable_lidar = false;
       slam = false;
     }
@@ -237,7 +221,6 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
     };
     set_local("lidar", enable_lidar);
     set_local("camera", enable_camera);
-    set_local("pi_camera", enable_pi_camera);
     set_local("slam", slam);
     enable_ros2 = srf::env::flag("SRF_RECYCLING_WS_ROS2", false) || args.flag("--ros2");
     record_path = args.get("--record", "");
@@ -385,16 +368,6 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   }
 #endif
 
-  std::unique_ptr<srf_recycling_ws::RpicamCamera> pi_camera;
-  if (enable_pi_camera) {
-    srf_recycling_ws::RpicamCamera::Options pi_options;
-    pi_options.width = pi_camera_width;
-    pi_options.height = pi_camera_height;
-    pi_options.fps = pi_camera_fps;
-    pi_options.command = srf::env::get("SRF_RECYCLING_WS_PI_CAMERA_COMMAND", pi_options.command);
-    pi_camera = std::make_unique<srf_recycling_ws::RpicamCamera>(std::move(pi_options));
-  }
-
   srf_recycling_ws::EngineOptions engine_options;
   engine_options.urdf_path = urdf_path;
   engine_options.maps_dir = maps_dir;
@@ -407,7 +380,6 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   engine_options.slam = slam;
   engine_options.enable_moveit = true;
   engine_options.enable_map = true;
-  engine_options.enable_rl = true;
   engine_options.enable_arm = true;
   engine_options.enable_status = true;
   engine_options.scan_topic = scan_topic;
@@ -419,36 +391,15 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   engine_options.enable_camera = enable_camera;
   engine_options.camera_period = 1.0 / camera_rate;
   engine_options.camera_depth_period = 1.0 / camera_depth_rate;
-  // 실기 D435 인식: color/depth에서 물체를 찾아 pick에 넘긴다.
-  // 카메라가 없거나 인식만 끄고 싶으면 SRF_RECYCLING_WS_GRASP_DETECTOR=0.
-  engine_options.enable_grasp_detector = srf::env::flag("SRF_RECYCLING_WS_GRASP_DETECTOR", true);
-  // 사이드카/LLM은 Pi 밖(PC/GPU 서버)에서 돌릴 수 있다.
-  engine_options.llm_ollama_url =
-      srf::env::get("SRF_RECYCLING_WS_OLLAMA_URL", engine_options.llm_ollama_url);
-  engine_options.llm_model = srf::env::get("SRF_RECYCLING_WS_OLLAMA_MODEL", engine_options.llm_model);
-  engine_options.llm_include_image = srf::env::flag("SRF_RECYCLING_WS_LLM_IMAGE", true);
-  engine_options.llm_timeout = std::max(1.0, srf::env::get("SRF_RECYCLING_WS_LLM_TIMEOUT", engine_options.llm_timeout));
-  engine_options.vla_url = srf::env::get("SRF_RECYCLING_WS_VLA_URL", engine_options.vla_url);
-  engine_options.vlm_url = srf::env::get("SRF_RECYCLING_WS_VLM_URL", engine_options.vlm_url);
+  // 검출기 서버는 Pi 밖(PC)에서 돌릴 수 있다.
   engine_options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", engine_options.detect_url);
-  engine_options.vlm_camera = srf::env::get("SRF_RECYCLING_WS_VLM_CAMERA", engine_options.vlm_camera);  // pi | d435
-  engine_options.vla_replan_steps = static_cast<std::size_t>(
-      std::max(0, srf::env::get("SRF_RECYCLING_WS_VLA_REPLAN_STEPS", static_cast<int>(engine_options.vla_replan_steps))));
+  engine_options.detect_depth_every = srf::env::get("SRF_RECYCLING_WS_DETECT_DEPTH_EVERY", 0);
   if (data_maker) {
-    // data-maker/engine: 엔진 라이브러리의 노드 조합만 바꾼다.
+    // data-maker/engines/engine-pi: 엔진 라이브러리의 노드 조합만 바꾼다.
     engine_options.enable_moveit = false;
     engine_options.enable_map = false;
     engine_options.enable_nav2 = false;
     engine_options.enable_collision_monitor = false;
-    engine_options.enable_rl = false;
-    engine_options.enable_llm = false;
-    engine_options.enable_coordinator = false;
-    engine_options.enable_vla = false;
-    engine_options.enable_vlm = false;
-    engine_options.enable_pick = false;
-    engine_options.enable_nav_behavior = false;
-    engine_options.enable_ai_context = false;
-    engine_options.enable_grasp_detector = false;
     engine_options.enable_resource_monitor = false;
     engine_options.enable_status = true;
     engine_options.enable_arm = true;
@@ -466,15 +417,6 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   set_option("map", engine_options.enable_map);
   set_option("nav2", engine_options.enable_nav2);
   set_option("collision", engine_options.enable_collision_monitor);
-  set_option("rl", engine_options.enable_rl);
-  set_option("llm", engine_options.enable_llm);
-  set_option("vlm", engine_options.enable_vlm);
-  set_option("vla", engine_options.enable_vla);
-  set_option("coordinator", engine_options.enable_coordinator);
-  set_option("pick", engine_options.enable_pick);
-  set_option("nav_behavior", engine_options.enable_nav_behavior);
-  set_option("ai_context", engine_options.enable_ai_context);
-  set_option("grasp_detector", engine_options.enable_grasp_detector);
   set_option("arm", engine_options.enable_arm);
   set_option("camera", engine_options.enable_camera);
   set_option("status", engine_options.enable_status);
@@ -485,7 +427,7 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   engine_options.control_write_period = 0.02;
   engine_options.control_period = 0.01;
 
-  srf_recycling_ws::Engine engine(context, opencr, lidar.get(), engine_options, camera, pi_camera.get());
+  srf_recycling_ws::Engine engine(context, opencr, lidar.get(), engine_options, camera);
   if (!engine.start()) {
     std::cerr << "[srf_recycling_ws] 엔진 시작 실패\n";
     return 1;
@@ -494,7 +436,7 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
               scan_rate, imu_topic.c_str(), imu_rate);
   if (camera) {
     std::printf("[srf_recycling_ws] camera: color=%s %.1fHz %dx%d, depth=%s %.1fHz %dx%d\n",
-                engine_options.camera_color_topic.c_str(), camera_rate,
+                engine_options.camera_color_topic.c_str(), static_cast<double>(camera_fps),
                 camera_color_width / std::max(1, camera_color_decimation),
                 camera_color_height / std::max(1, camera_color_decimation),
                 engine_options.camera_depth_topic.c_str(), camera_depth_rate,
@@ -503,7 +445,6 @@ int run_engine(int argc, char** argv, const std::string& default_profile) {
   } else {
     std::printf("[srf_recycling_ws] camera: off\n");
   }
-  std::printf("[srf_recycling_ws] pi camera: %s\n", pi_camera ? engine_options.pi_camera_topic.c_str() : "off");
   std::printf("[srf_recycling_ws] executor threads: %d\n", executor_threads);
   std::printf("[srf_recycling_ws] SLAM: %s\n", slam ? "mapping" : "idle");
   std::printf("[srf_recycling_ws] maps: %s\n", maps_dir.c_str());

@@ -12,7 +12,7 @@
 #include <thread>
 #include <vector>
 
-#include "hardwares/picamera/pi_camera.hpp"
+#include "hardwares/realsense/d435_depth.hpp"
 #include "hardwares/realsense/realsense_camera.hpp"
 #include "render/scene_renderer.hpp"
 #include "robot/waffle_pi_arm.hpp"
@@ -29,7 +29,7 @@ using Bytes = std::vector<std::uint8_t>;
 class SimulatorRealSense final : public RealSenseCamera {
  public:
   SimulatorRealSense(WafflePiArm& robot, const std::string& urdf_path, bool noisy = true,
-                     std::uint32_t seed = 42, std::uint32_t width = 424, std::uint32_t height = 240);
+                     std::uint32_t seed = 42, std::uint32_t width = 640, std::uint32_t height = 360);
   ~SimulatorRealSense() override;
 
   SimulatorRealSense(const SimulatorRealSense&) = delete;
@@ -49,23 +49,20 @@ class SimulatorRealSense final : public RealSenseCamera {
   [[nodiscard]] std::optional<RealSenseImage> snapshot_color() const;
   [[nodiscard]] std::optional<RealSenseImage> snapshot_depth() const;
   [[nodiscard]] std::string noise_summary() const;
-  // 차체 Pi 카메라 (pi_camera_optical_frame, 수평 62.2°, 400x300 (4:3)): 같은 장면 복사본에서 렌더마다 한 번 더 그린다 (kPiEvery).
-  // JPEG 로 인코딩해 PiCamera 인터페이스(SimulatorPiCamera)가 가져간다. URDF 에 그 링크가 없으면 꺼진다.
-  [[nodiscard]] std::optional<std::vector<std::uint8_t>> take_pi_jpeg();
-  [[nodiscard]] PiCameraStats pi_stats() const;
-  // Qt 패널용: 가져가기(take)와 무관하게 마지막 JPEG 복사본
-  [[nodiscard]] std::optional<std::vector<std::uint8_t>> snapshot_pi_jpeg() const;
   // 진실 화면이 같은 로봇 메시를 쓴다 (한 번만 읽는다).
   [[nodiscard]] const render::RobotMesh& robot_mesh() const { return *robot_mesh_; }
+  // 손목 카메라 장착 오차 흉내 (color 광학 프레임 기준 · depth 도 같이 옮겨 둘 사이는 그대로). URDF 는 그대로, 렌더만 — vla_demos 가 회차마다.
+  //   render() 와 같은 시뮬레이션 스레드에서 부른다
+  void set_mount_offset(const render::Pose& color_from_mounted) { mount_ = color_from_mounted; }
 
  private:
   struct Job {
     std::vector<render::Instance> instances;
-    render::Camera camera;
+    render::Camera camera;        // color (RGB 센서)
+    render::Camera depth_camera;  // depth (왼쪽 IR 센서: RGB 에서 15 mm 옆, 화각 87° — 실기 D435 처럼 따로)
     render::Lighting lighting;
     render::RenderOptions options;
-    bool render_pi = false;
-    render::Camera pi_camera;
+    double stamp = 0.0;  // 찍은 시각 (시뮬레이션)
   };
 
   void render(double time);  // 시뮬레이션 스레드: 장면을 복사해 큐에 넣는다
@@ -93,43 +90,19 @@ class SimulatorRealSense final : public RealSenseCamera {
   std::uint64_t color_taken_ = 0;
   std::uint64_t depth_taken_ = 0;
   std::uint64_t frames_ = 0;
+  double render_ms_ = 0;  // 워커 스레드만 쓴다
+  int render_count_ = 0;
   std::uint64_t color_frames_ = 0;
   std::uint64_t depth_frames_ = 0;
   std::chrono::steady_clock::time_point color_time_{};
   std::chrono::steady_clock::time_point depth_time_{};
 
-  double depth_sigma_ = 0.005;
-
-  bool pi_enabled_ = true;
-  std::uint32_t pi_counter_ = 0;
-  Bytes pi_jpeg_;   // 아직 take 하지 않은 것
-  Bytes pi_last_;   // 마지막 프레임 (패널용, take 와 무관)
-  std::uint64_t pi_seq_ = 0;
-  std::uint64_t pi_taken_ = 0;
-  std::uint64_t pi_frames_ = 0;
-  std::chrono::steady_clock::time_point pi_time_{};
+  double depth_sigma_ = d435::kDepthSigma;
 
   std::unique_ptr<render::RobotMesh> robot_mesh_;
   std::vector<render::Instance> instances_;
   render::Lighting lighting_;
-};
-
-// PiCamera 인터페이스 어댑터: 렌더는 SimulatorRealSense 가 하고, 이쪽은 가져가기만 한다 (엔진은 실기와 같은 PiCameraSensor 를 쓴다).
-class SimulatorPiCamera final : public PiCamera {
- public:
-  explicit SimulatorPiCamera(SimulatorRealSense& source) : source_(source) {}
-  void start() override { source_.start(); }
-  void stop() override {}  // 렌더 워커는 SimulatorRealSense 의 수명이다
-  void connect() override {}
-  void disconnect() override {}
-  [[nodiscard]] bool is_connected() const override { return source_.is_connected(); }
-  [[nodiscard]] std::optional<std::vector<std::uint8_t>> take() override { return source_.take_pi_jpeg(); }
-  [[nodiscard]] PiCameraStats stats() const override { return source_.pi_stats(); }
-  [[nodiscard]] int width() const override { return 400; }
-  [[nodiscard]] int height() const override { return 300; }
-
- private:
-  SimulatorRealSense& source_;
+  render::Pose mount_;  // 기본 = 그대로
 };
 
 }  // namespace srf_recycling_ws::sim

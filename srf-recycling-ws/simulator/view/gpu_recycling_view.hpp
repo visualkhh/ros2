@@ -53,16 +53,20 @@ class GpuRecyclingView final : public QOpenGLWidget, protected QOpenGLFunctions 
   void focusOutEvent(QFocusEvent* event) override;
 
  private:
+  // 캐시 열쇠는 형상·텍스처 주소다 — 해제된 것의 주소를 새것이 재사용하면 옛 GPU 버퍼가 나와 모양이 깨진다 (장면을 새로 만들 때 물품이 섞여 보임).
+  //   그래서 캐시가 shared_ptr 로 붙들어 주소가 재사용되지 않게 한다
   struct GpuMesh {
     unsigned vbo = 0;
     int vertices = 0;
+    std::shared_ptr<const render::Mesh> keep;
   };
   struct GpuTexture {
     unsigned id = 0;
+    std::shared_ptr<const render::Texture> keep;
   };
 
-  unsigned mesh_buffer(const render::Mesh& mesh);
-  unsigned texture_id(const render::Texture& texture, bool decal);
+  unsigned mesh_buffer(const std::shared_ptr<const render::Mesh>& mesh);
+  unsigned texture_id(const std::shared_ptr<const render::Texture>& texture, bool decal);
   void draw_instance(const render::Instance& instance);
   void publish_teleop();
   [[nodiscard]] render::Camera make_camera(int width, int height) const;

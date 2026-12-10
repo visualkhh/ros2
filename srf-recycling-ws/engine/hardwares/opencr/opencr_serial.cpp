@@ -353,8 +353,17 @@ void OpenCrSerial::on_line(const std::string& line) {
       bad_lines_.fetch_add(1);
       return;
     }
+    bool still = false;
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      still = std::abs(left_velocity_) < 0.02 && std::abs(right_velocity_) < 0.02;  // rad/s
+    }
     std::lock_guard<std::mutex> lock(imu_mutex_);
+    gyro_bias_.update({imu->angular_velocity.x, imu->angular_velocity.y, imu->angular_velocity.z}, still);
     pending_imu_ = *imu;
+    pending_imu_->angular_velocity.x -= gyro_bias_.bias[0];
+    pending_imu_->angular_velocity.y -= gyro_bias_.bias[1];
+    pending_imu_->angular_velocity.z -= gyro_bias_.bias[2];
   } else if (kind == "M") {
     if (values.size() < 15) {
       bad_lines_.fetch_add(1);

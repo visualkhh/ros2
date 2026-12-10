@@ -1,0 +1,714 @@
+#include "object_detector.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <sstream>
+#include <random>
+#include <thread>
+#include <utility>
+
+#include "srf/nodes/map/map_marker.hpp"
+#include "srf/qos.hpp"
+#include "srf/util/http.hpp"
+#include "srf/util/json.hpp"
+#include "nodes/model_config.hpp"
+#include "nodes/server_health.hpp"
+
+namespace srf_recycling_ws {
+
+namespace {
+
+constexpr double kDeg = 3.14159265358979323846 / 180.0;
+constexpr double kItemRadius = 0.033;  // 물품: 깊이 보이는 면 → 중심
+constexpr double kItemMaxSize = 0.25;  // 물품 실제 크기 위 끝 (m) — 넘으면 박스를 잘못 본 것
+
+srf::Json numbers(std::initializer_list<double> values, int digits) {
+  const double scale = std::pow(10.0, digits);
+  srf::Json out = srf::Json::array();
+  for (const double v : values) out.push(std::round(v * scale) / scale);
+  return out;
+}
+
+srf::Json box_json(const std::array<double, 4>& b) { return numbers({b[0], b[1], b[2], b[3]}, 0); }
+
+}  // namespace
+
+ObjectDetector::ObjectDetector(srf::Context& context, Options options)
+    : Node(context, "object_detector"), options_(std::move(options)), gripper_mask_(options_.gripper_mask_path) {
+  tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
+  // 쓸 모델: model.json 이 있으면 그것 (서버에 기본 모델이 없다 — 주소 끝 /detect/<모델>)
+  if (const auto model = configured_model("detector"); !model.empty()) options_.detect_url = server_base(options_.detect_url) + "/detect/" + model;
+  const auto load_ignore = [this](const std::string& path, const char* camera) {
+    detector::DetectIgnore d;
+    if (path.empty()) return d;
+    std::ifstream in(path);
+    std::stringstream text;
+    text << in.rdbuf();
+    if (const auto json = in ? srf::Json::parse(text.str()) : std::nullopt) {
+      d = detector::DetectIgnore::parse(*json);
+      logger().info("ObjectDetector: 거르기 %s %s — 클래스 %zu 개, default 넓이 %.0f, 마스크 덮임 %.2f", camera, path.c_str(), d.classes.size(), d.fallback.min_area, d.mask_cover);
+    } else {
+      logger().warn("ObjectDetector: 거르기 %s %s 를 못 읽었다 — 넓이로 거르지 않는다", camera, path.c_str());
+    }
+    return d;
+  };
+  ignore_realsense_ = load_ignore(options_.ignore_path_realsense, "realsense");
+  const auto keep = [this](srf::msgs::Image& slot, bool& seen) {
+    return [this, &slot, &seen](const srf::msgs::Image& m) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      slot = m;
+      seen = true;
+    };
+  };
+  lock_subscription_ = subscribe<srf::msgs::String>("object_detector/lock", [this](const srf::msgs::String& m) {
+    set_lock(m.data.empty() ? std::nullopt : std::optional<std::string>(m.data));
+  });
+  map_subscription_ = subscribe<srf::msgs::OccupancyGrid>("map", [this](const srf::msgs::OccupancyGrid& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    map_ = m;
+  }, srf::QOS_LATCHED);
+  markers_subscription_ = subscribe<srf::msgs::MapMarkers>("map_markers", [this](const srf::msgs::MapMarkers& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    markers_ = m;
+  }, srf::QOS_LATCHED);
+  color_subscription_ = subscribe<srf::msgs::Image>(options_.color_topic, keep(color_, color_seen_));
+  depth_subscription_ = subscribe<srf::msgs::Image>(options_.depth_topic, [this](const srf::msgs::Image& m) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    depths_.push_back(m);
+    if (depths_.size() > 12) depths_.pop_front();  // ~0.4 s (30 장/s)
+    depth_seen_ = true;
+  });
+  create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("object_detector/watch", [this](const srf::msgs::TriggerRequest&) {
+    const bool on = !watching_.load();  // 토글
+    set_watch(on);
+    return srf::msgs::TriggerResponse{true, on ? "검출 보기 켬" : "검출 보기 끔"};
+  });
+  create_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_watch", [this](const srf::msgs::SetBoolRequest& r) {
+    set_watch(r.data);
+    return srf::msgs::SetBoolResponse{true, r.data ? "검출 보기 켬" : "검출 보기 끔"};
+  });
+  // 모델은 노드가 고른다 (서버에 기본 모델이 없다): 그 뒤 요청은 POST <서버>/detect/<모델>
+  create_service<srf::msgs::String, srf::msgs::String>("object_detector/model", [this](const srf::msgs::String& r) {
+    const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
+    const std::string name = req.contains("name") ? req["name"].as_string() : "";
+    srf::Json out = srf::Json::object();
+    const bool valid = !name.empty() && std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-' || c == '.'; });
+    out["ok"] = valid;
+    if (!valid) {
+      out["error"] = "모델 이름이 틀렸다: " + name;
+      return srf::msgs::String{out.dump()};
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      options_.detect_url = server_base(options_.detect_url) + "/detect/" + name;
+    }
+    std::string error;
+    if (!set_configured_model("detector", name, error)) logger().warn("ObjectDetector: model.json: %s", error.c_str());  // 이번 실행에는 바뀌었다
+    out["name"] = name;
+    publish_status(std::nullopt);
+    return srf::msgs::String{out.dump()};
+  });
+  // 기억 마커 (미션 "기억" 스킬): 트랙과 같은 목록 · 같은 발행 길 (map_marker), 자동으로 지우지 않는다
+  const auto memory_reply = [this](bool ok, const std::string& error) {
+    srf::Json out = srf::Json::object(), memory = srf::Json::array();
+    std::string tracks;
+    {
+      std::lock_guard<std::mutex> guard(marks_mutex_);
+      const auto all = detector::tracks_json(marks_);
+      for (const auto& t : all.as_array())
+        if (t["state"].as_string() == "memory") memory.push(t);
+      tracks = all.dump();
+    }
+    publish<srf::msgs::String>("object_detector/tracks", srf::msgs::String{tracks}, srf::QOS_LATCHED);
+    out["ok"] = ok;
+    if (!error.empty()) out["error"] = error;
+    out["memory"] = std::move(memory);
+    return srf::msgs::String{out.dump()};
+  };
+  // 이름: 1~40 바이트, 영문 · 숫자 · _ · - · 한글 (마커 이름 memory_<name> 이 된다)
+  const auto valid_name = [](const std::string& name) {
+    return !name.empty() && name.size() <= 40 && std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-' || c >= 0x80; });
+  };
+  create_service<srf::msgs::String, srf::msgs::String>("object_detector/remember", [this, memory_reply, valid_name](const srf::msgs::String& r) {
+    const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
+    const std::string name = req["name"].as_string();
+    if (!valid_name(name)) return memory_reply(false, "이름이 틀렸다 (1~40 바이트, 영문 · 숫자 · _ · - · 한글): " + name);
+    if (!req["x"].is_number() || !req["y"].is_number()) return memory_reply(false, "x · y (map, m) 가 없다");
+    srf::msgs::MapMarkers out;
+    out.header = srf::msgs::Header{now(), "map"};
+    {
+      std::lock_guard<std::mutex> guard(marks_mutex_);
+      const auto k = detector::remember_mark(marks_, next_mark_id_, name, req["category"].as_string("place"),
+                                             {req["x"].as_double(), req["y"].as_double(), req["z"].as_double(0.0)}, req["yaw"].as_double(0.0));
+      out.markers.push_back(detector::map_marker(marks_[k]));
+    }
+    try {
+      (void)call_service<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", out);
+    } catch (const std::exception& e) {
+      return memory_reply(false, std::string("map_marker 에 못 넣었다: ") + e.what());
+    }
+    return memory_reply(true, "");
+  });
+  create_service<srf::msgs::String, srf::msgs::String>("object_detector/forget", [this, memory_reply](const srf::msgs::String& r) {
+    const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
+    const std::string name = req["name"].as_string();
+    bool gone = false;
+    {
+      std::lock_guard<std::mutex> guard(marks_mutex_);
+      gone = detector::forget_mark(marks_, name);
+    }
+    if (!gone) return memory_reply(false, "기억 마커가 없다: " + name);
+    try {
+      (void)call_service<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{"memory_" + name});
+    } catch (const std::exception& e) {
+      return memory_reply(false, std::string("map_marker 에서 못 지웠다: ") + e.what());
+    }
+    return memory_reply(true, "");
+  });
+  publish<srf::msgs::String>("object_detector/tracks", srf::msgs::String{"[]"}, srf::QOS_LATCHED);
+  publish_status("");
+  health_ = std::thread([this] {
+    while (!closing_.load()) {
+      const auto health = server_health(detect_url()).dump();
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        server_ = health;
+      }
+      publish_status(std::nullopt);
+      for (int i = 0; i < 30 && !closing_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  });
+  {
+    // 카메라 방향·화각 (viz 가 TF·URDF 로 구한 카메라 자리에서 지도엔 부채꼴, 3D 엔 사각뿔로 그린다). 세로 화각 = 영상 비율 (RealSense 16:9)
+    const auto vfov = [](double hfov_deg, double aspect) { return 2.0 * std::atan(std::tan(hfov_deg * kDeg / 2.0) * aspect) / kDeg; };
+    srf::Json cameras = srf::Json::array();
+    const auto add = [&](const char* name, const std::string& frame, double hfov_deg, double aspect, double range_m) {
+      srf::Json c = srf::Json::object();
+      c["name"] = name;
+      c["frame"] = frame;
+      c["hfov_deg"] = hfov_deg;
+      c["vfov_deg"] = vfov(hfov_deg, aspect);
+      c["range_m"] = range_m;
+      cameras.push(c);
+    };
+    add("RealSense", options_.camera_frame, options_.camera.color_hfov_deg, 9.0 / 16.0, 1.6);
+    srf::Json out = srf::Json::object();
+    out["cameras"] = cameras;
+    publish<srf::msgs::String>("camera/fov", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);
+  }
+  logger().info("ObjectDetector: ready (service=object_detector/watch, topic=object_detector/seen, detect=%s)", options_.detect_url.c_str());
+}
+
+ObjectDetector::~ObjectDetector() {
+  closing_.store(true);
+  if (health_.joinable()) health_.join();
+  watching_.store(false);
+  for (auto& t : watchers_) t.join();
+}
+
+void ObjectDetector::set_watch(bool on) {
+  std::lock_guard<std::mutex> guard(watch_mutex_);
+  if (watching_.load() == on) return;
+  watching_.store(on);
+  for (auto& t : watchers_) t.join();
+  watchers_.clear();
+  if (on) {
+    for (int i = 0; i < kInFlight; ++i) {
+      watchers_.emplace_back([this] { watch_loop(); });
+    }
+  }
+  publish_status("");
+}
+
+void ObjectDetector::set_lock(std::optional<std::string> category) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  lock_ = std::move(category);
+}
+
+void ObjectDetector::publish_status(std::optional<std::string> error) {
+  srf::Json out = srf::Json::object();
+  out["watching"] = watching_.load();
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    out["detect_url"] = options_.detect_url;
+    const auto at = options_.detect_url.find("/detect/");
+    out["model"] = at == std::string::npos ? "" : options_.detect_url.substr(at + 8);  // 고른 검출기 모델 (없으면 "" — 검출 요청이 400)
+    if (error) status_error_ = *error;
+    out["error"] = status_error_;
+    out["server"] = srf::Json::parse(server_).value_or(srf::Json());
+    srf::Json rate = srf::Json::object(), round = srf::Json::object();
+    rate["realsense"] = rate_rs_.shown_rate;
+    round["realsense"] = rate_rs_.shown_ms;
+    out["rate"] = rate;
+    out["round_ms"] = round;
+    srf::Json last = srf::Json::object();
+    {
+      srf::Json one = srf::Json::object();
+      one["at"] = rate_rs_.last_at_ms;
+      one["ms"] = rate_rs_.last_ms;
+      one["body"] = rate_rs_.last_body;
+      last["realsense"] = one;
+    }
+    out["last"] = last;
+    srf::Json stats = srf::Json::object();
+    {
+      srf::Json one = srf::Json::object();
+      one["requests"] = static_cast<std::int64_t>(rate_rs_.requests);
+      one["sent_kb"] = std::round(rate_rs_.sent_bytes / 1024.0);
+      one["responses"] = static_cast<std::int64_t>(rate_rs_.responses);
+      one["mean_ms"] = rate_rs_.responses ? std::round(rate_rs_.response_ms / static_cast<double>(rate_rs_.responses)) : 0.0;
+      stats["realsense"] = one;
+    }
+    out["stats"] = stats;
+  }
+  publish<srf::msgs::String>("object_detector/status", srf::msgs::String{out.dump()}, srf::QOS_LATCHED);
+}
+
+void ObjectDetector::watch_loop() {
+  std::string last_error;
+  while (watching_.load()) {
+    std::string error;
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool done = look(error);
+    const auto t1 = std::chrono::steady_clock::now();
+    bool show = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto& r = rate_rs_;
+      if (done) ++r.frames, r.round_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+      const double span = std::chrono::duration<double>(t1 - r.window).count();
+      if (span >= 2.0) {  // 2 s 마다 장/s · 평균 왕복을 status 로
+        r.shown_rate = std::round(r.frames / span * 10.0) / 10.0;
+        r.shown_ms = r.frames ? std::round(r.round_ms / r.frames) : 0.0;
+        r.frames = 0;
+        r.round_ms = 0.0;
+        r.window = t1;
+        show = true;
+      }
+    }
+    if (error != last_error) {  // 검출기가 끊기면 한 번만 알린다
+      if (!error.empty()) logger().warn("ObjectDetector: [realsense] %s", error.c_str());
+      last_error = error;
+      show = true;
+    }
+    if (show) publish_status(error);
+    if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(error.empty() ? 10 : 500));
+  }
+}
+
+bool ObjectDetector::look(std::string& error) {
+  const auto claimed_at = std::chrono::steady_clock::now();
+  detector::Frame frame;
+  std::optional<std::string> lock_on;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!(color_seen_ && depth_seen_)) return false;
+    auto& r = rate_rs_;
+    if (color_.header.stamp <= r.claimed) return false;  // 새 영상이 아직 없다 (또는 다른 스레드가 맡았다)
+    r.claimed = color_.header.stamp;
+    frame.color = color_;
+    frame.depth = *std::min_element(depths_.begin(), depths_.end(), [&](const auto& a, const auto& b) {
+      return std::abs(a.header.stamp - color_.header.stamp) < std::abs(b.header.stamp - color_.header.stamp);
+    });
+    lock_on = lock_;  // 트래킹이 쥔 트랙 id
+  }
+  frame.model = options_.camera;
+  // 영상 시각의 TF (없으면 가장 최근) — 영상은 ~0.5 s 전이라 최신 TF 로 팔 · 그리퍼를 투영하면 팔이 움직일 때 튀었다 (노란 + 가 화면 밖까지)
+  const auto tf_at = [&](const std::string& parent, const std::string& child) {
+    try {
+      return tf_buffer_.lookup_transform(parent, child, frame.color.header.stamp).transform;
+    } catch (const std::exception&) {  // 영상이 TF 보다 몇 ms 앞서면 가장 최근 자세
+      return tf_buffer_.lookup_transform(parent, child).transform;
+    }
+  };
+  bool has_tf = true;
+  try {
+    const auto at = [&](const std::string& child) { return tf_at("base_link", child); };
+    frame.base_from_camera = at(options_.camera_frame);
+    frame.base_from_depth = at(options_.depth_frame);
+    frame.gripper_z = at("end_effector_link").translation.z;
+  } catch (const std::exception&) {
+    has_tf = false;  // TF 가 없으면 3D 없이 상자만 낸다
+  }
+  // depth_every 장마다 raw depth + 스펙을 싣는다 (WiFi 로 ~0.15 MB 더 — 시뮬 640x360 PNG) — color←depth 를 TF 로 알아야 한다
+  std::optional<detector::DetectDepth> depth;
+  if (has_tf && options_.depth_every > 0 && depth_count_.fetch_add(1) % options_.depth_every == 0) depth = detector::detect_depth(frame);
+  const auto request = detector::detect_request(frame.color, std::nullopt, 0.0, 0.0, depth ? &*depth : nullptr);
+  const auto sent = std::chrono::steady_clock::now();
+  const double sent_at_ms = std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
+  const std::string url = detect_url();
+  const auto response = srf::http::post(url, request.content_type, request.body, options_.detect_timeout);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& r = rate_rs_;
+    ++r.requests;
+    r.sent_bytes += static_cast<double>(request.body.size());
+    r.last_at_ms = sent_at_ms, r.last_ms = std::round(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sent).count());
+    r.last_body = !response.body.empty() ? response.body.substr(0, 8192) : "(응답 없음) " + response.error;
+    if (response.ok) ++r.responses, r.response_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sent).count();
+  }
+  if (!response.ok) {
+    error = "검출기 서버(" + url + "): " + (response.error.empty() ? "http " + std::to_string(response.status) : response.error);
+    return false;
+  }
+  const std::string body = response.body;
+  auto seen = detector::parse_detect_reply(body, error);
+  if (!seen) return false;
+  if (frame.color.width > 0 && frame.color.height > 0)  // 서버 윤곽은 영상 px → 다른 좌표처럼 0~1000
+    for (auto& d : seen->objects)
+      for (const auto& p : d.raw["polygon"].as_array())
+        if (p.is_array() && p.as_array().size() >= 2)
+          d.polygon.push_back({p.as_array()[0].as_double() * 1000.0 / frame.color.width, p.as_array()[1].as_double() * 1000.0 / frame.color.height});
+  // 시뮬레이터만: 실기 검출처럼 늦게 · 덜 · 헷갈리게 (실기 2026-12-08 측정 — simulator/main.cpp)
+  if (options_.item_drop_rate > 0.0 || options_.item_flip_rate > 0.0) {
+    thread_local std::mt19937 rng(static_cast<std::uint32_t>(std::hash<std::thread::id>{}(std::this_thread::get_id())));
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    static const std::array<std::string, 3> kItems{"can", "pet", "paper"};
+    std::vector<detector::Detection> kept;
+    for (auto& d : seen->objects) {
+      const auto it = std::find(kItems.begin(), kItems.end(), d.category);
+      if (it != kItems.end()) {
+        if (u(rng) < options_.item_drop_rate) continue;
+        if (u(rng) < options_.item_flip_rate) d.category = kItems[(static_cast<std::size_t>(it - kItems.begin()) + 1 + (u(rng) < 0.5 ? 0 : 1)) % 3];
+      }
+      kept.push_back(std::move(d));
+    }
+    seen->objects = std::move(kept);
+  }
+  // 손목 RealSense 에 비친 자기 그리퍼: 지금 벌림의 측정 다각형 안에 대부분 든 검출은 버린다 — 발행하지 않는다 (viz 에는 ignore_mask 다각형만)
+  std::vector<detector::Polygon> ignore;
+  double ignore_grip = 0.0;
+  if (has_tf && !gripper_mask_.empty()) {
+    try {
+      const double grip = tf_at("link5", "gripper_left_link").translation.y - 0.021;  // URDF: 관절 원점 y 0.021, 축 +y
+      ignore = gripper_mask_.at(grip);
+      ignore_grip = grip;
+      std::erase_if(seen->objects, [&](const detector::Detection& d) { return detector::covered(d.bbox, ignore, d.polygon) >= ignore_realsense_.mask_cover; });  // 윤곽이 있으면 윤곽 안만 센다
+    } catch (const std::exception&) {
+    }
+  }
+  // 클래스별: 너무 작은 상자 (먼 · 헛 검출) · 버리기로 한 클래스도 버린다
+  std::erase_if(seen->objects, [&](const detector::Detection& d) { return ignore_realsense_.drop(d.category, d.label, (d.bbox[2] - d.bbox[0]) * (d.bbox[3] - d.bbox[1])); });
+  if (options_.min_latency > 0.0) std::this_thread::sleep_until(claimed_at + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(options_.min_latency)));
+
+  std::vector<Sighting> sightings;  // 이 영상의 물품·박스 (base_link) → 지도 마커
+  std::vector<srf::Json> objects;   // seen 의 objects — 트랙 id 를 붙인 뒤 싣는다
+  srf::Json out = srf::Json::object();
+  out["camera"] = "realsense";
+  out["stamp"] = frame.color.header.stamp;
+  // 팔 링크를 화면 좌표 (0~1000) 로: 링크 원점 사이를 8 점씩 — 검출 상자가 팔 위에 앉았는지 본다
+  std::vector<std::array<double, 2>> arm_pixels;
+  if (has_tf) {
+    static const std::array<const char*, 5> kChain{"link2", "link3", "link4", "link5", "end_effector_link"};
+    std::vector<srf::msgs::Vector3> joints;
+    try {
+      for (const auto* link : kChain) joints.push_back(tf_at("base_link", link).translation);
+      for (const auto* finger : {"gripper_left_link", "gripper_right_link"}) {
+        const auto f = tf_at("base_link", finger).translation;
+        for (int k = 0; k <= 8; ++k) {
+          const double s = k / 8.0;
+          const srf::msgs::Vector3 p{joints.back().x + s * (f.x - joints.back().x), joints.back().y + s * (f.y - joints.back().y), joints.back().z + s * (f.z - joints.back().z)};
+          if (const auto at = detector::project(frame, p)) arm_pixels.push_back(*at);
+        }
+      }
+      for (std::size_t i = 1; i < joints.size(); ++i)
+        for (int k = 0; k <= 8; ++k) {
+          const double s = k / 8.0;
+          const srf::msgs::Vector3 p{joints[i - 1].x + s * (joints[i].x - joints[i - 1].x), joints[i - 1].y + s * (joints[i].y - joints[i - 1].y), joints[i - 1].z + s * (joints[i].z - joints[i - 1].z)};
+          if (const auto at = detector::project(frame, p)) arm_pixels.push_back(*at);
+        }
+    } catch (const std::exception&) {
+    }
+  }
+  // 박스 자리 (이 장): 자기 팔 위가 아닌 obstacle 검출마다. 상자 아래 끝의 바닥 투영 + 반 깊이. 화면 가장자리에 잘린 상자는 아래 끝이 박스 끝이 아니라
+  //   (31 cm 까지 틀렸다, 2026-12-10 시뮬) depth 덩어리 (바닥 위 45 cm 까지) 가운데 (보이는 면에서 시선 쪽으로 반 깊이) 로, 덩어리도 박스만 하지 않으면 버린다
+  //   solid: 덩어리가 박스만 하다 (폭 12 cm · 높이 16 cm 넘음) — 물품을 박스로 부른 것이 아니다
+  struct BoxSpot {
+    srf::msgs::Vector3 at;
+    double ray = 0.0;
+    bool solid = false;
+  };
+  const auto on_arm = [&](const detector::Detection& d) {
+    // 자기 팔·그리퍼: TF 로 팔 링크 (link2 → … → 손끝 · 두 손가락) 를 화면에 그려 그 선 위 점이 상자 안에 둘 넘게 들면 버린다
+    //   (실기 2026-12-08: 앞으로 뻗은 팔을 박스로 불러 마커가 로봇을 따라다녔다 — 사용자: "TF 확인해서 매니퓰레이터 · 그리퍼는 알아서 걸러라")
+    return std::count_if(arm_pixels.begin(), arm_pixels.end(), [&](const auto& a) { return a[0] >= d.bbox[0] && a[0] <= d.bbox[2] && a[1] >= d.bbox[1] && a[1] <= d.bbox[3]; }) >= 2;
+  };
+  std::map<const detector::Detection*, std::optional<BoxSpot>> box_spots;
+  if (has_tf) {
+    const auto camera = frame.base_from_camera.translation;
+    for (const auto& d : seen->objects) {
+      if (d.category != "obstacle" || on_arm(d)) continue;
+      auto& spot = box_spots[&d];
+      const auto shape = detector::locate_shape(frame, d.bbox, 0.10, 0.45);
+      const bool solid = shape && shape->pixels > 0 && (std::max(shape->footprint[0], shape->footprint[1]) >= 0.12 || 2.0 * shape->center.z + 0.02 >= 0.16);  // center.z = (윗면 + 바닥) / 2
+      if (d.bbox[0] > 5.0 && d.bbox[2] < 995.0 && d.bbox[3] < 995.0) {  // 다 보인다: 아래 끝이 박스 끝 (depth 덩어리 가운데보다 맞다 — 시뮬 중앙값 1.5 vs 5 cm)
+        if (const auto floor = detector::floor_point(frame, 0.5 * (d.bbox[0] + d.bbox[2]), d.bbox[3])) {
+          const double ray = std::atan2(floor->y - camera.y, floor->x - camera.x);
+          spot = BoxSpot{{floor->x + 0.10 * std::cos(ray), floor->y + 0.10 * std::sin(ray), 0.1025}, ray, solid};
+        }
+      } else if (solid) {
+        spot = BoxSpot{{shape->center.x, shape->center.y, 0.1025}, std::atan2(shape->center.y - camera.y, shape->center.x - camera.x), true};
+      }
+    }
+  }
+  // 이 장의 박스 위 물품: 상자 대부분 (60 %) 이 박스 상자 안이고 3D 가 그 박스 20 cm 안 — 박스 모서리를 pet · paper 로 부른 것 (2026-12-10 시뮬: 박스 위 헛 물품 마커 6번 중 5번)
+  const auto on_box = [&](const detector::Detection& d, const srf::msgs::Vector3& at) {
+    return std::any_of(box_spots.begin(), box_spots.end(), [&](const auto& kv) {
+      const auto& b = kv.first->bbox;
+      const double w = std::max(0.0, std::min(d.bbox[2], b[2]) - std::max(d.bbox[0], b[0])), h = std::max(0.0, std::min(d.bbox[3], b[3]) - std::max(d.bbox[1], b[1]));
+      return kv.second && w * h >= 0.6 * d.area() && std::hypot(at.x - kv.second->at.x, at.y - kv.second->at.y) < 0.20;
+    });
+  };
+  for (const auto& d : seen->objects) {
+    srf::Json o = d.raw.is_object() ? d.raw : srf::Json::object();  // 서버가 낸 것은 다 싣고, 엔진이 아는 것 (상자 · 3D …) 은 아래에서 덮는다
+    if (!d.polygon.empty()) {  // 0~1000 (서버 raw 의 px 를 덮는다)
+      srf::Json polygon = srf::Json::array();
+      for (const auto& p : d.polygon) polygon.push(numbers({p[0], p[1]}, 1));
+      o["polygon"] = std::move(polygon);
+    }
+    o["category"] = d.category;
+    o["label"] = d.label;
+    o["bbox"] = box_json(d.bbox);
+    if (d.image_angle_deg) {  // 화면 속 긴 축 (도) — 기울기
+      o["angle"] = *d.image_angle_deg;
+      o["angle_confidence"] = d.image_angle_confidence;
+    }
+    if (!d.depth3d.is_null()) o["depth3d"] = d.depth3d;
+    const bool item = d.category == "can" || d.category == "pet" || d.category == "paper";
+    // 깊이로 3D (RealSense 물품): 바닥 위 덩어리의 중심 · 긴 축 · 크기
+    if (has_tf && item) {
+      if (const auto shape = detector::locate_shape(frame, d.bbox, kItemRadius)) {
+        o["base"] = numbers({shape->center.x, shape->center.y, shape->center.z}, 3);
+        Sighting s{d.category, d.label, shape->center, 0.0, {}, static_cast<int>(objects.size())};
+        if (shape->pixels > 0) {
+          o["axis_yaw"] = std::round(shape->axis_yaw / kDeg * 10.0) / 10.0;
+          o["elongation"] = std::round(shape->elongation * 100.0) / 100.0;
+          o["size"] = numbers({shape->footprint[0], shape->footprint[1]}, 3);
+          s.yaw = shape->axis_yaw;
+          const double w = std::clamp(shape->footprint[0], 0.03, 0.25);
+          s.scale = {w, shape->elongation > 1.5 ? std::max(0.03, w / shape->elongation) : w, std::clamp(shape->footprint[1], 0.03, 0.25)};
+        }
+        // 물품이 이렇게 클 수 없다 (박스를 잘못 본 것) · 이 장의 박스 위 — 마커로는 올리지 않는다
+        if (on_box(d, shape->center)) o["on_box"] = true;
+        else if (std::max(shape->footprint[0], shape->footprint[1]) <= kItemMaxSize) sightings.push_back(s);
+      }
+    } else if (has_tf && d.category == "obstacle") {
+      //   물품은 팔 위여도 빼지 않는다 (쥐려는 것이 손가락 사이에 있다) — 박스만 거른다 (on_arm → box_spots 에 없다)
+      const auto spot = box_spots.find(&d);
+      if (spot == box_spots.end()) continue;
+      if (spot->second) {
+        Sighting s{d.category, d.label, spot->second->at, spot->second->ray, {0.20, 0.30, 0.205}, static_cast<int>(objects.size()), spot->second->solid};  // 박스 20 x 30 x 20.5 cm (실측)
+        o["base"] = numbers({s.at.x, s.at.y, s.at.z}, 3);
+        sightings.push_back(s);
+      }
+    }
+    objects.push_back(std::move(o));
+  }
+  out["ignore_mask"] = srf::Json::array();  // 다각형마다 [[u, v], ...] (0~1000)
+  out["ignore_grip_mm"] = std::round(ignore_grip * 10000.0) / 10.0;  // 그때 그리퍼 벌림 — viz 라벨
+  for (const auto& poly : ignore) {
+    srf::Json p = srf::Json::array();
+    for (const auto& q : poly) p.push(numbers({q[0], q[1]}, 0));
+    out["ignore_mask"].push(std::move(p));
+  }
+  out["tags"] = srf::Json::array();
+  for (const auto& t : seen->tags) {
+    srf::Json o = srf::Json::object();
+    o["id"] = static_cast<std::int64_t>(t.id);
+    o["bbox"] = box_json(t.bbox);
+    out["tags"].push(std::move(o));
+  }
+  if (has_tf) {
+    try {  // 그리퍼 끝이 화면에 비친 자리 (카메라는 그리퍼 옆에 있다)
+      const auto tcp = tf_at("base_link", "end_effector_link").translation;
+      if (const auto at = detector::project(frame, tcp)) out["gripper"] = numbers({(*at)[0], (*at)[1]}, 0);
+    } catch (const std::exception&) {
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& r = rate_rs_;
+    if (frame.color.header.stamp <= r.published) return true;  // 뒤에 찍힌 영상의 답이 먼저 나갔다 — 옛 답은 버린다
+    r.published = frame.color.header.stamp;
+  }
+  MarkUpdate marks;
+  if (has_tf) marks = update_marks(frame, sightings, ignore, objects);
+  out["objects"] = srf::Json::array();
+  for (auto& o : objects) {
+    if (lock_on && o["track"].is_object() && std::to_string(o["track"]["id"].as_int(-1)) == *lock_on) o["locked"] = true;  // viz LOCK
+    out["objects"].push(std::move(o));
+  }
+  publish<srf::msgs::String>("object_detector/seen", srf::msgs::String{out.dump()});
+  if (!marks.tracks.empty()) publish<srf::msgs::String>("object_detector/tracks", srf::msgs::String{marks.tracks}, srf::QOS_LATCHED);
+  try {
+    if (!marks.upsert.markers.empty()) (void)call_service<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", marks.upsert);
+    for (const auto& name : marks.removed) (void)call_service<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name});
+  } catch (const std::exception& e) {
+    logger().warn("ObjectDetector: map_marker 에 못 넣었다: %s", e.what());
+  }
+  return true;
+}
+
+// 이 영상의 검출 (base_link, 영상 시각) → 지도 (영상 시각의 map←base_link) → 트랙 (마커) 합치기 → map_marker 에 바로 (휘발성)
+ObjectDetector::MarkUpdate ObjectDetector::update_marks(const detector::Frame& frame, std::vector<Sighting> sightings,
+                                                        const std::vector<detector::Polygon>& ignore, std::vector<srf::Json>& objects) {
+  MarkUpdate result;
+  srf::msgs::Transform map_from_base;
+  try {
+    try {
+      map_from_base = tf_buffer_.lookup_transform("map", "base_link", frame.color.header.stamp).transform;
+    } catch (const std::exception&) {
+      map_from_base = tf_buffer_.lookup_transform("map", "base_link").transform;
+    }
+  } catch (const std::exception&) {
+    return result;  // 지도 TF 가 아직 없다 (SLAM 시작 직후)
+  }
+  srf::msgs::Vector3 tcp{0.0, 0.0, 10.0};
+  try {
+    tcp = tf_buffer_.lookup_transform("base_link", "end_effector_link", frame.color.header.stamp).transform.translation;
+  } catch (const std::exception&) {
+  }
+  const double base_yaw = srf::tfmath::yaw_of(map_from_base.rotation);
+  std::vector<srf::msgs::MapZone> bins, cells;
+  std::optional<srf::msgs::OccupancyGrid> map;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& z : markers_.zones) {
+      if (z.kind == "bin") bins.push_back(z);
+      if (z.kind == "cell") cells.push_back(z);
+    }
+    map = map_;
+  }
+  // 벽 칸에 겹치거나, 어느 cell 구역에도 없으면 (벽 너머 — 지도 바깥쪽은 빈 칸으로 칠해져 있다) 버린다
+  const auto off_floor = [&](double x, double y) {
+    if (map && !detector::on_floor(*map, x, y)) return true;
+    // cell 둘레 25 cm 까지는 둔다 — 회수통 앞 (cell 밖 · 벽 안) 으로 밀려난 물품까지 버려 못 찾았다 (seed 4)
+    return !cells.empty() && std::none_of(cells.begin(), cells.end(), [&](const auto& z) {
+      const double yaw = srf::tfmath::yaw_of(z.pose.orientation), dx = x - z.pose.position.x, dy = y - z.pose.position.y;
+      const double u = std::cos(yaw) * dx + std::sin(yaw) * dy, v = -std::sin(yaw) * dx + std::cos(yaw) * dy;
+      return std::abs(u) <= z.size.x / 2.0 + 0.25 && std::abs(v) <= z.size.y / 2.0 + 0.25;
+    });
+  };
+  const auto to_map = [&](Sighting& s) {
+    const auto p = srf::tfmath::apply(map_from_base, srf::msgs::Point{s.at.x, s.at.y, s.at.z});
+    s.at = {p.x, p.y, s.at.z};
+    s.yaw += base_yaw;
+  };
+  const auto in_bin = [&](const Sighting& s, double margin) {
+    return std::any_of(bins.begin(), bins.end(), [&](const auto& z) {
+      if (margin <= 0.0) return srf::nodes::zone_contains(z, s.at.x, s.at.y);
+      return std::hypot(s.at.x - z.pose.position.x, s.at.y - z.pose.position.y) < margin;
+    });
+  };
+  std::vector<srf::msgs::Vector3> boxes, items;  // 이미 올린 박스 · 물품 마커 자리
+  {
+    std::lock_guard<std::mutex> guard(marks_mutex_);
+    for (const auto& m : marks_)
+      if (m.seen >= 3 && m.name.empty()) (m.category == "obstacle" ? boxes : items).push_back(m.at);  // 세 번 넘게 본 것만
+  }
+  std::vector<Sighting> keep;
+  for (auto s : sightings) {
+    // 깊이로 잰 크기가 상자만 하면 물품이 아니다 (seed 8: 골판지 상자 21×21×25 cm 를 paper 로 불러 lock on 을 열 번 넘게 했다) — 물품은 페트 서 있어도 높이 ~15 cm
+    if (s.category != "obstacle" && (std::max(s.scale.x, s.scale.y) > 0.16 || s.scale.z > 0.22)) s.category = "obstacle";
+    bool item = s.category != "obstacle";
+    const auto& b = s.at;  // 아직 base_link
+    if (b.x > -0.217 && b.x < 0.09 && std::abs(b.y) < 0.16) continue;  // 로봇 몸 위 (상판에 떨어진 것 · 자기 몸)
+    if (item && std::hypot(b.x - tcp.x, b.y - tcp.y) < 0.10) continue;  // 그리퍼에 쥔 것 · 쥐려는 것
+    to_map(s);
+    // 박스 마커 20 cm 안의 물품은 박스를 물품으로 부른 것이다 (검출기 v11: 박스 둘레에 paper 헛마커가 생겼다 지워졌다 — seed 20 에서 7번 lock on 헛수고,
+    //   2026-12-10: 박스 모서리를 pet · paper 로 — 종류 가리지 않는다). paper 는 골판지라 박스로 센다, 다른 것은 버린다. 12 cm 로는 헛마커가 14~19 cm 에 남았다 (seed 22)
+    if (item && std::any_of(boxes.begin(), boxes.end(), [&](const auto& o) { return std::hypot(s.at.x - o.x, s.at.y - o.y) < 0.20; })) {
+      if (s.category != "paper") continue;
+      s.category = "obstacle";
+      item = false;
+    }
+    // 물품 마커 15 cm 안의 박스는 그 물품을 박스로 부른 것이다 (2026-12-09 시뮬: 캔 자리에 box_8 이 섰다 — 앞에 박스가 없다).
+    //   depth 덩어리가 박스만 하면 (solid) 박스가 맞다 — 그 물품 마커가 박스 위 헛것 (아래에서 지운다). 예전엔 박스 검출을 버려 박스 트랙이 끊겼다
+    if (!item && !s.solid && std::any_of(items.begin(), items.end(), [&](const auto& o) { return std::hypot(s.at.x - o.x, s.at.y - o.y) < 0.15; })) continue;
+    if (off_floor(s.at.x, s.at.y)) continue;  // 지도 밖 · 벽 속 (깊이 헛것 · 벽 너머)
+    if (item && in_bin(s, 0.0)) continue;  // 회수통 안 (이미 넣은 것)
+    keep.push_back(s);
+  }
+  const auto base_from_map = srf::tfmath::inverse(map_from_base);
+  const auto camera = frame.base_from_camera.translation;
+  std::lock_guard<std::mutex> guard(marks_mutex_);
+  std::vector<std::string> off;  // 이미 올린 것 중 지도 밖 · 벽 속 (지도를 바꿨다 · 밀려 나갔다) · 로봇 몸 자리 → 지운다
+  for (std::size_t k = marks_.size(); k-- > 0;) {
+    if (!marks_[k].name.empty()) continue;  // 기억 마커는 자동으로 지우지 않는다
+    // 몸이 지금 그 자리에 있으면 거기 물체는 없다 (밀어냈거나 헛것). 카메라 0.3 m 안 · 화면 밖이라 아래 놓침으로는 영영 안 지워졌다
+    //   (실기 2026-12-09: 로봇 밑에 박스 마커가 남았다 — 사용자 "앞에 박스도 없는데 박스가 마커에 있네")
+    const auto b = srf::tfmath::apply(base_from_map, marks_[k].at);
+    const bool under_robot = b.x > -0.217 && b.x < 0.09 && std::abs(b.y) < 0.16;
+    // depth 로 박스만 한 박스 검출 15 cm 안의 물품 마커는 박스 위 헛것
+    const bool on_solid_box = marks_[k].category != "obstacle" && std::any_of(keep.begin(), keep.end(), [&](const Sighting& s) {
+      return s.solid && s.category == "obstacle" && std::hypot(s.at.x - marks_[k].at.x, s.at.y - marks_[k].at.y) < 0.15;
+    });
+    if (!under_robot && !on_solid_box && !off_floor(marks_[k].at.x, marks_[k].at.y)) continue;
+    off.push_back(detector::mark_name(marks_[k]));
+    marks_.erase(marks_.begin() + static_cast<std::ptrdiff_t>(k));
+  }
+  // 실기 검출은 영상마다 깜빡인다 (3장 중 1장) — 장 수로 놓침을 세면 진짜 물체 마커가 지워졌다 생겼다를 되풀이했다 (9 분에 450 번).
+  //   그래서 놓친 장은 depth 로 그 자리를 본다: 덩어리가 있으면 본 것, 바닥만 보이면 빈 자리 증거, 모르면 시간 · 본 비율로만 (object_marks.hpp)
+  const double stamp = frame.color.header.stamp;
+  const double aspect = frame.color.height > 0 ? static_cast<double>(frame.color.width) / frame.color.height : 16.0 / 9.0;
+  const double focal = 1000.0 / (2.0 * std::tan(options_.camera.color_hfov_deg * kDeg / 2.0));  // m/거리 → 화면 가로 (0~1000)
+  auto changes = detector::merge_marks(marks_, next_mark_id_, keep, [&](const detector::Mark& m) {
+    // 보여야 할 자리: 화면 안 (가장자리 6 % 빼고) · 카메라에서 0.3 ~ 1.2 m (박스는 커서 2.0 m) · 그리퍼 마스크에 안 가림
+    const auto p = srf::tfmath::apply(base_from_map, srf::msgs::Point{m.at.x, m.at.y, m.at.z});
+    const double distance = std::hypot(p.x - camera.x, p.y - camera.y);
+    const bool box = m.category == "obstacle";
+    const auto at = detector::project(frame, srf::msgs::Vector3{p.x, p.y, p.z});
+    if (!(at && (*at)[0] >= 60.0 && (*at)[0] <= 940.0 && (*at)[1] >= 60.0 && (*at)[1] <= 940.0 && distance >= 0.3 && distance <= (box ? 2.0 : 1.2)))
+      return detector::View::hidden;
+    // 화면에 비칠 상자 (TF 예측): 마커 크기를 거리로 화면에 — lock on 이 쓰던 덩어리 다시 찾기 창과 같은 여유 (0.65 배, 40 이상)
+    const double hw = std::max(40.0, 0.65 * focal * std::max({m.scale.x, m.scale.y, box ? 0.20 : 0.06}) / distance), hh = hw * aspect;
+    const std::array<double, 4> window{std::max(0.0, (*at)[0] - hw), std::max(0.0, (*at)[1] - hh), std::min(1000.0, (*at)[0] + hw), std::min(1000.0, (*at)[1] + hh)};
+    const double masked = ignore.empty() ? 0.0 : detector::covered(window, ignore);
+    if (masked >= ignore_realsense_.mask_cover) return detector::View::hidden;
+    // 빈 바닥이라 말할 수 있는 창: 화면 안에 다 들고 그리퍼 마스크에 거의 (5 %) 안 걸린다 — 가장자리에 잘린 창 · 반쯤 가린 창은 물체가 창 밖에 있을 수 있다
+    //   (2026-12-10 시뮬: 돌 때 · 화면 가장자리에서 진짜 물품 마커가 지워졌다)
+    //   그런 창은 안 보이는 것으로 친다 (놓침 시간도 세지 않는다 — 검출기도 잘린 물체는 못 본다)
+    if (!((*at)[0] - hw >= 0.0 && (*at)[1] - hh >= 0.0 && (*at)[0] + hw <= 1000.0 && (*at)[1] + hh <= 1000.0 && masked < 0.05)) return detector::View::hidden;
+    detector::FindStats stats;
+    const auto shape = detector::locate_shape(frame, window, box ? 0.0 : kItemRadius, box ? 0.45 : 0.25, &stats);
+    if (shape && shape->pixels > 0) {
+      if (std::hypot(shape->center.x - p.x, shape->center.y - p.y) < (box ? 0.25 : 0.08)) return detector::View::present;  // 검출기만 놓쳤다
+      if (std::hypot(shape->center.x - camera.x, shape->center.y - camera.y) < distance - 0.10) return detector::View::unknown;  // 앞에 다른 것이 가렸다
+    }
+    // 덩어리가 없고 창 절반 넘게 depth 가 있다 → 그 자리에 바닥만 보인다 (값이 없으면 · 너무 가까우면 모른다)
+    if (stats.window_pixels > 0 && stats.valid * 2 >= stats.window_pixels) return detector::View::empty;
+    // 0.9 m 넘은 물품은 검출기가 자주 못 본다 — depth 로 모르면 놓침 시간을 세지 않는다 (2026-12-10 시뮬: 1 m 의 누운 종이 · 캔 마커가 지워졌다)
+    return !box && distance > 0.9 ? detector::View::hidden : detector::View::unknown;
+  }, stamp, options_.track);
+  // seen 의 물체마다 붙은 트랙
+  for (std::size_t i = 0; i < keep.size() && i < changes.ids.size(); ++i) {
+    const auto m = std::find_if(marks_.begin(), marks_.end(), [&](const auto& k) { return k.id == changes.ids[i]; });
+    if (m == marks_.end() || keep[i].object < 0 || keep[i].object >= static_cast<int>(objects.size())) continue;
+    srf::Json t = srf::Json::object();
+    t["id"] = static_cast<std::int64_t>(m->id);
+    t["state"] = m->state;
+    t["confidence"] = std::round(m->confidence * 100.0) / 100.0;
+    objects[static_cast<std::size_t>(keep[i].object)]["track"] = std::move(t);
+  }
+  changes.removed.insert(changes.removed.end(), off.begin(), off.end());
+  result.removed = std::move(changes.removed);
+  auto& out = result.upsert;
+  out.header = srf::msgs::Header{now(), "map"};
+  for (const auto k : changes.changed)
+    if (marks_[k].state != "tentative") out.markers.push_back(detector::map_marker(marks_[k]));  // 후보는 지도에 안 올린다 (확정 · 유지 · 기억만)
+  if (stamp - tracks_at_ >= 0.2 || !result.removed.empty()) tracks_at_ = stamp, result.tracks = detector::tracks_json(marks_).dump();
+  return result;
+}
+
+srf::Json ObjectDetector::tracks() {
+  std::lock_guard<std::mutex> guard(marks_mutex_);
+  return detector::tracks_json(marks_);
+}
+
+}  // namespace srf_recycling_ws

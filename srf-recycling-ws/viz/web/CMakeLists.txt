@@ -4,6 +4,7 @@
 
 add_executable(srf_recycling_ws_viz_web main.cpp)
 target_link_libraries(srf_recycling_ws_viz_web PRIVATE srf::viz_web)
+target_include_directories(srf_recycling_ws_viz_web PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../engine")  # recycle action 코덱 (engine/nodes/mission/mission_manager.hpp)
 target_compile_definitions(srf_recycling_ws_viz_web PRIVATE
   SRF_RECYCLING_WS_VIZ_WEB_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/www")
 target_compile_options(srf_recycling_ws_viz_web PRIVATE -Wall -Wextra -Wpedantic)
