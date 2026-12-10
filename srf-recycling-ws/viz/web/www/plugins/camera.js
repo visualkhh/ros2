@@ -1,9 +1,7 @@
 import { element } from './util.js';
 
-// 로봇 viz_image 노드가 viz 로만 내는 JPEG (fps 제한). 원본 (camera/color/image_raw · camera/depth/image_rect_raw) 은 검출 · VLA · bag 용 — 여기서는 받지 않는다
-const COLOR_TOPIC = 'camera/color/image_raw/compressed';
-const DEPTH_TOPIC = 'camera/depth/image_rect_raw/compressed';  // 1/2 크기로 로봇이 칠한 depth (아래 범례 색)
-const LEASE_SECONDS = 5;  // 이만큼 안 빌리면 게이트웨이가 구독을 푼다 (2 초마다 다시 빌린다)
+const COLOR_TOPIC = 'camera/color/image_raw';
+const DEPTH_TOPIC = 'camera/depth/image_rect_raw';  // 원본 424x240 30 Hz (사용자 2026-12-09)
 
 const STYLE = `
 .camera-view {
@@ -126,8 +124,24 @@ function makePane(parent, name) {
   return { pane, info, canvas, context: canvas.getContext('2d'), empty };
 }
 
+// D435 depth는 16UC1(밀리미터) little-endian으로 온다.
+// 0.2 m(파랑) ~ 3.0 m(빨강) 범위를 256색 LUT로 칠한다.
+const DEPTH_LUT = new Uint8Array(256 * 3);
+for (let index = 0; index < 256; ++index) {
+  const t = index / 255;
+  const clamp = (value) => Math.max(0, Math.min(1, value));
+  DEPTH_LUT[index * 3] = Math.round(clamp(1.5 - Math.abs(4 * t - 3)) * 255);
+  DEPTH_LUT[index * 3 + 1] = Math.round(clamp(1.5 - Math.abs(4 * t - 2)) * 255);
+  DEPTH_LUT[index * 3 + 2] = Math.round(clamp(1.5 - Math.abs(4 * t - 1)) * 255);
+}
+
 export function init(host) {
   installStyle();
+  // 플러그인이 토픽을 등록하는 경로. 이미 게이트웨이가 구독 중이면 재구독하지 않는다.
+  host.registerTopic({ name: COLOR_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
+      .catch(() => {});
+  host.registerTopic({ name: DEPTH_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
+      .catch(() => {});
   // object_detector 가 내는 검출 (영상마다): 로봇이 이미 알리고 있으면 onTopic 은 구독하지 않고 표시만 하므로 명시적으로 구독한다
   host.registerTopic({ name: 'camera/fov', kind: 2, qos: 'latched', source: 'Camera' }).catch(() => {});
   host.registerTopic({ name: 'object_detector/seen', kind: 2, qos: 'default', source: 'Camera' }).catch(() => {});
@@ -138,6 +152,12 @@ export function init(host) {
   const colorStat = element('div', 'stat', 'color -');
   const depthStat = element('div', 'stat', 'depth -');
   const linkStat = element('div', 'stat', '대기');
+  const particleLabel = document.createElement('label');
+  particleLabel.className = 'stat';
+  const particles = document.createElement('input');
+  particles.type = 'checkbox';
+  particles.checked = true;
+  particleLabel.append(particles, document.createTextNode(' particles'));
   // 검출 박스 토글 (object_detector/seen: RealSense 영상)
   const boxToggle = (text, topicName) => {
     const label = document.createElement('label');
@@ -158,7 +178,7 @@ export function init(host) {
     detectCount.rs = 0;
   }, 1000);
   const boxStat = element('div', 'stat', '');
-  toolbar.append(title, colorStat, depthStat, linkStat, rsBoxes.label, boxStat);
+  toolbar.append(title, colorStat, depthStat, linkStat, particleLabel, rsBoxes.label, boxStat);
   const grid = element('div', 'camera-grid');
   root.append(toolbar, grid);
   view.panel.append(root);
@@ -295,6 +315,54 @@ export function init(host) {
     linkStat.className = `stat ${level}`;
   };
 
+  // 시뮬레이터는 RGB8 raw, 실기는 JPEG를 보낸다. 둘 다 binary payload 그대로다.
+  function drawRgb(message, target) {
+    if (message.encoding !== 'rgb8' && message.encoding !== 'bgr8') {
+      return false;
+    }
+    const width = message.width;
+    const height = message.height;
+    if (target.canvas.width !== width || target.canvas.height !== height) {
+      target.canvas.width = width;
+      target.canvas.height = height;
+    }
+    const image = target.context.createImageData(width, height);
+    const pixels = image.data;
+    const data = message.data;
+    const step = message.step || width * 3;
+    const bgr = message.encoding === 'bgr8';
+    for (let y = 0; y < height; ++y) {
+      const sourceRow = y * step;
+      const targetRow = y * width * 4;
+      for (let x = 0; x < width; ++x) {
+        const source = sourceRow + x * 3;
+        const targetIndex = targetRow + x * 4;
+        pixels[targetIndex] = data[source + (bgr ? 2 : 0)];
+        pixels[targetIndex + 1] = data[source + 1];
+        pixels[targetIndex + 2] = data[source + (bgr ? 0 : 2)];
+        pixels[targetIndex + 3] = 255;
+      }
+    }
+    target.context.putImageData(image, 0, 0);
+    target.empty.style.display = 'none';
+    target.info.textContent =
+        `${width}×${height} · ${(message.data.length / 1024).toFixed(0)} KB`;
+    drawBoxes(target, COLOR_TOPIC);
+    return true;
+  }
+
+  function drawColor(message) {
+    if (!message || !message.data) {
+      color.info.textContent = '대기';
+      return;
+    }
+    if (message.encoding === 'jpeg') {
+      drawJpeg(message, color, 'color');
+    } else if (!drawRgb(message, color)) {
+      color.info.textContent = `지원하지 않는 ${message.encoding}`;
+    }
+  }
+
   function drawJpeg(message, target, label) {
     if (!message || !message.data || message.encoding !== 'jpeg') {
       target.info.textContent = message ? `지원하지 않는 ${message.encoding}` : '대기';
@@ -310,7 +378,7 @@ export function init(host) {
       }
       target.context.drawImage(bitmap, 0, 0, message.width, message.height);
       bitmap.close();
-      if (target === color) drawBoxes(target, COLOR_TOPIC);  // 검출 상자는 color 화면에만
+      drawBoxes(target, COLOR_TOPIC);
       target.empty.style.display = 'none';
       target.info.textContent =
           `${message.width}×${message.height} · ${(message.data.length / 1024).toFixed(0)} KB`;
@@ -319,6 +387,54 @@ export function init(host) {
     }).finally(() => {
       pending[label] = false;
     });
+  }
+
+  function drawDepth(message) {
+    if (message && message.data && message.encoding === '16UC1;zlib') {  // 선 위에서 zlib 으로 압축된 depth (srf topic_codec)
+      new Response(new Blob([message.data]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer()
+        .then((raw) => drawDepth({ ...message, encoding: '16UC1', data: new Uint8Array(raw) }))
+        .catch(() => { depth.info.textContent = 'depth 압축 풀기 실패'; });
+      return;
+    }
+    if (!message || !message.data || message.encoding !== '16UC1') {
+      if (message && message.encoding === 'jpeg') {
+        drawJpeg(message, depth, 'depth');
+      } else {
+        depth.info.textContent = message ? `지원하지 않는 ${message.encoding}` : '대기';
+      }
+      return;
+    }
+    const width = message.width;
+    const height = message.height;
+    if (depth.canvas.width !== width || depth.canvas.height !== height) {
+      depth.canvas.width = width;
+      depth.canvas.height = height;
+    }
+    const image = depth.context.createImageData(width, height);
+    const pixels = image.data;
+    const data = message.data;
+    const count = width * height;
+    for (let index = 0; index < count; ++index) {
+      const out = index * 4;
+      pixels[out + 3] = 255;
+      if (particles.checked) {
+        const x = index % width;
+        const y = (index / width) | 0;
+        if ((x & 1) !== 0 || (y & 1) !== 0) continue;  // 2x2 샘플 = particle
+      }
+      const offset = index * 2;
+      const mm = data[offset] | (data[offset + 1] << 8);
+      if (mm === 0) continue;  // no return = black
+      const t = Math.max(0, Math.min(1, (mm / 1000 - 0.2) / 2.8));
+      const colorIndex = Math.round(t * 255) * 3;
+      pixels[out] = DEPTH_LUT[colorIndex];
+      pixels[out + 1] = DEPTH_LUT[colorIndex + 1];
+      pixels[out + 2] = DEPTH_LUT[colorIndex + 2];
+    }
+    depth.context.putImageData(image, 0, 0);
+    depth.empty.style.display = 'none';
+    depth.info.textContent =
+        `${width}×${height} · ${(message.data.length / 1024).toFixed(0)} KB`;
   }
 
   // ---- 카메라 방향·화각: 지도(2D)에 부채꼴, 3D 에 사각뿔로 그린다 (Displays 에서 카메라별로 켜고 끈다) ----
@@ -405,26 +521,17 @@ export function init(host) {
     }
   }, { kind: 2, qos: 'latched' });
 
-  // Camera 화면을 볼 때만 영상을 빌린다 (topic/lease) — 안 보면 로봇이 Wi-Fi 로 영상을 보내지 않는다. 탭을 누르면 마지막 프레임을 바로 그린다.
-  const visible = () => view.panel.classList.contains('active') && !document.hidden;
-  const lease = () => {
-    if (!visible()) return;
-    for (const name of [COLOR_TOPIC, DEPTH_TOPIC]) {
-      host.rpc('topic/lease', { name, kind: 17, qos: 'sensor', source: 'Camera', seconds: LEASE_SECONDS }).catch(() => {});
-    }
-  };
-  setInterval(lease, 2000);
-  document.addEventListener('visibilitychange', lease);
+  // Camera 화면이 안 보이면 영상을 풀지 않는다 (fps 만 센다). 탭을 누르면 마지막 프레임을 바로 그린다.
+  const visible = () => view.panel.classList.contains('active');
   view.tab.addEventListener('click', () => {
-    setTimeout(lease, 0);  // 탭 전환 (active) 이 끝난 뒤
-    if (host.latest(COLOR_TOPIC)) drawJpeg(host.latest(COLOR_TOPIC), color, 'color');
-    if (host.latest(DEPTH_TOPIC)) drawJpeg(host.latest(DEPTH_TOPIC), depth, 'depth');
+    if (host.latest(COLOR_TOPIC)) drawColor(host.latest(COLOR_TOPIC));
+    if (host.latest(DEPTH_TOPIC)) drawDepth(host.latest(DEPTH_TOPIC));
   });
   host.onTopic(COLOR_TOPIC, (message) => {
     colorFrames += 1;
     lastColor = performance.now();
     setLink('연결', 'ok');
-    if (visible()) drawJpeg(message, color, 'color');
+    if (visible()) drawColor(message);
   });
   // object_detector: 영상마다 검출 상자 (lock on 한 것은 분홍 굵게 LOCK), AprilTag, 그리퍼 끝이 화면에 비친 자리 (노란 십자)
   host.onTopic('object_detector/seen', (message) => {
@@ -446,7 +553,7 @@ export function init(host) {
     depthFrames += 1;
     lastDepth = performance.now();
     if (!lastColor || performance.now() - lastColor > 2500) setLink('연결', 'ok');
-    if (visible()) drawJpeg(message, depth, 'depth');
+    if (visible()) drawDepth(message);
   });
 
   setInterval(() => {

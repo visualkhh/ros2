@@ -58,7 +58,6 @@ class MissionManager;
 class ObjectDetector;
 class VlaPilot;
 class NavCellPlanner;
-class VizImage;
 
 struct EngineOptions {
   std::string urdf_path;
@@ -161,7 +160,6 @@ class Engine {
   std::unique_ptr<RobotStatus> status_;
   std::unique_ptr<ObjectDetector> object_detector_;  // 카메라 영상 → 검출기 서버 → object_detector/seen
   std::unique_ptr<NavCellPlanner> nav_cell_planner_;  // 셀·게이트 → 웨이포인트 → navigate_through_poses
-  std::unique_ptr<VizImage> viz_image_;  // viz 로 보낼 영상만 JPEG · fps 제한 (…/compressed)
   std::unique_ptr<VlaPilot> vla_pilot_;  // VLA 집기 (action vla_pick — 정책 pick.vla.enabled 일 때 미션이 부른다)
   std::unique_ptr<MissionManager> mission_manager_;  // 분리수거 미션 (viz 분리수거 탭 명령)
   std::unique_ptr<srf::nodes::ResourceMonitor> resource_monitor_;
