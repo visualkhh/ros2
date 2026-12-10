@@ -31,7 +31,7 @@ track:  # 단계 1: 매니퓰레이터 오브젝트 tracking — 노란 + (그�
   pitch_deg: 60.0  # 내려다보는 각 (0 수평 · 90 바로 아래) — 닿는 것 중 이에 가까운 것
   speed: 0.5  # 팔 속도 (MoveIt 비율)
   servo: true  # MoveIt 으로 서고 가기 대신 arm_servo 로 쉬지 않고 따라간다
-  window_s: 0.6  # servo: 최근 이만큼 본 3D 가운데값으로 겨눈다
+  window_s: 0.6  # servo: 트랙이 없는 물체만 — 최근 이만큼 본 3D 가운데값으로 겨눈다 (트랙이 있으면 트랙 자리 · 확정 전엔 안 겨눔 · 지워지면 놓침)
 
 head:  # 고개 (손목 카메라 joint1 · joint4)
   pan_limit_rad: 1.4
@@ -157,7 +157,7 @@ pick:  # 집기
   finger_stuck_m: 0.010
   side_steps_m: [0.0, 0.015, -0.015, 0.03, -0.03]
   floor_check_s: 3.0
-  floor_match_m: 0.06
+  floor_match_m: 0.12  # 집은 자리 이 안의 트랙 (object_detector/tracks) 이 집은 뒤에 다시 보이면 못 집은 것
   align:  # 집기 직전 그리퍼 사이 시야로 맞추기
     enabled: true  # 그리퍼 사이 시야로 맞춘다
     max_iters: 6

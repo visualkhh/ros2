@@ -52,6 +52,10 @@ SRF_TEST(skills_continuous_stop) {
   b.finish("track", "중지", srf::Json::object(), 2.0);
   CHECK(!b.camera_busy("detect"));
   CHECK(!b.start("nope", 0.0).empty());  // 모르는 스킬
+  // 기억: 자원이 없어 팔 · 바퀴를 쓰는 스킬과 같이 돈다
+  CHECK(b.start("clear", 3.0).empty());
+  CHECK(b.start("remember", 3.0).empty());
+  CHECK(!find_skill("remember")->continuous);
 }
 
 SRF_TEST(skills_arm_poses_file) {

@@ -38,6 +38,7 @@ std::optional<std::string> parse_command(const std::string& text) {
   if (has("트래킹") || has("tracking")) return "track";  // 단계 버튼: 매니퓰레이터 오브젝트 tracking
   if (has("치우") || has("clear")) return "clear";        // 단계 버튼: 앞 막은 것 치우기
   if (has("감지") || has("detect")) return "detect";      // 검출 켜기 (중지할 때까지)
+  if (has("기억") || has("remember")) return "remember";  // 지금 자리를 "here" 로 기억
   if (has("분리수거") || has("recycle")) return "recycle";
   return std::nullopt;
 }
@@ -315,6 +316,12 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
     std::lock_guard<std::mutex> lock(mutex_);
     markers_ = m;
   }, srf::QOS_LATCHED);
+  tracks_subscription_ = subscribe<srf::msgs::String>("object_detector/tracks", [this](const srf::msgs::String& m) {
+    auto json = srf::Json::parse(m.data);
+    if (!json || !json->is_array()) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    tracks_ = std::move(*json);
+  }, srf::QOS_LATCHED);
   seen_subscription_ = subscribe<srf::msgs::String>("object_detector/seen", [this](const srf::msgs::String& m) {
     const auto json = srf::Json::parse(m.data);
     if (!json || (*json)["camera"].as_string() != "realsense") return;  // 깊이 (3D) 는 RealSense 영상만
@@ -477,6 +484,7 @@ srf::msgs::String MissionManager::run(Handle& handle) {
     return srf::msgs::String{result.dump()};
   }
   if (name == "detect") return detect(handle);
+  if (name == "remember") return remember(args);  // 팔 · 바퀴를 안 쓴다 — run_skill (generation 을 올려 도는 스킬을 멈춘다) 을 거치지 않는다
   if (name == "home") {  // 처음 위치로: 하던 것을 멈추게 하고 (팔 · 바퀴가 풀릴 때까지 10 s) 받는다
     ++generation_;
     for (int k = 0; k < 100 && !skills_.check(name).empty(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -527,13 +535,86 @@ srf::msgs::String MissionManager::detect(Handle& handle) {
   set_watch(true);
   skills_.detail("detect", "검출 켜짐 (object_detector/set_watch)");
   publish_skills();
-  while (!detect_stop_ && !handle.is_cancel_requested() && !closing_) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  // 결과 (1 s 마다): 확정 트랙 (확정 · 유지 — 후보 · 기억 마커는 빼고). 트랙 관리는 object_detector (object_marks)
+  for (int tick = 0; !detect_stop_ && !handle.is_cancel_requested() && !closing_; ++tick) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    if (tick % 10) continue;
+    srf::Json tracks;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      tracks = tracks_;
+    }
+    srf::Json out = srf::Json::object(), list = srf::Json::array();
+    int tentative = 0;
+    for (const auto& t : tracks.as_array()) {
+      const auto state = t["state"].as_string();
+      if (state == "tentative") ++tentative;
+      if (state == "confirmed" || state == "coasting") list.push(t);
+    }
+    out["count"] = static_cast<std::int64_t>(list.as_array().size());
+    out["tentative"] = static_cast<std::int64_t>(tentative);
+    out["tracks"] = std::move(list);
+    skills_.detail("detect", "확정 트랙 " + std::to_string(out["count"].as_int()) + " 개 · 후보 " + std::to_string(tentative) + " 개");
+    skills_.result("detect", std::move(out));
+  }
   result["ok"] = true;
   result["state"] = "stopped";
   result["detail"] = "감지: 중지";
   const double took = skills_.finish("detect", "중지", result, now());
   if (!skills_.camera_busy("detect")) set_watch(false);  // 트래킹 · 분리수거가 쓰는 중이면 켜 둔다
   logger().info("MissionManager: [스킬] 감지 시작 → 중지 (%.1f s)", took);
+  publish_skills();
+  return srf::msgs::String{result.dump()};
+}
+
+srf::msgs::String MissionManager::remember(const srf::Json& args) {
+  // 기억 스킬 (끝이 있는 것, 자원 없음): {"skill":"remember", "name", "x"?, "y"?, "yaw"?, "category"?} — x · y 가 없으면 지금 로봇 자리 (map)
+  //   {"skill":"remember", "name", "forget": true} 는 지운다. 결과 = 기억 목록 (object_detector 의 기억 마커)
+  srf::Json result = srf::Json::object();
+  result["command"] = "remember";
+  if (const auto why = skills_.start("remember", now()); !why.empty()) {
+    skills_.reject("remember", why, now());
+    publish_skills();
+    result["ok"] = false;
+    result["state"] = "rejected";
+    result["error"] = "거부: " + why;
+    return srf::msgs::String{result.dump()};
+  }
+  publish_skills();
+  const std::string name = args["name"].as_string("here");
+  const bool forget = args["forget"].as_bool(false);
+  std::string error;
+  srf::Json request = srf::Json::object();
+  request["name"] = name;
+  if (!forget) {
+    request["category"] = args["category"].as_string("place");
+    if (args["x"].is_number() && args["y"].is_number()) {
+      request["x"] = args["x"].as_double(), request["y"] = args["y"].as_double(), request["yaw"] = args["yaw"].as_double(0.0);
+    } else {
+      try {
+        const auto t = tf_buffer_.lookup_transform("map", "base_link").transform;
+        request["x"] = t.translation.x, request["y"] = t.translation.y, request["yaw"] = srf::tfmath::yaw_of(t.rotation);
+      } catch (const std::exception& e) {
+        error = std::string("지금 자리 (map ← base_link) 를 모른다: ") + e.what();
+      }
+    }
+  }
+  if (error.empty()) {
+    try {
+      const auto reply = call_service<srf::msgs::String, srf::msgs::String>(forget ? "object_detector/forget" : "object_detector/remember", srf::msgs::String{request.dump()});
+      const auto json = srf::Json::parse(reply.data).value_or(srf::Json::object());
+      result["memory"] = json["memory"];
+      if (!json["ok"].as_bool(false)) error = json["error"].as_string("object_detector 가 거부했다");
+    } catch (const std::exception& e) {
+      error = std::string("object_detector 에 못 물었다: ") + e.what();
+    }
+  }
+  result["name"] = name;
+  result["ok"] = error.empty();
+  result["state"] = error.empty() ? "done" : "failed";
+  result[error.empty() ? "detail" : "error"] = error.empty() ? (forget ? "잊었다: " : "기억했다: ") + name : error;
+  const double took = skills_.finish("remember", error.empty() ? "완료" : "실패", result, now());
+  logger().info("MissionManager: [스킬] 기억 %s %s → %s (%.1f s)", forget ? "지우기" : "넣기", name.c_str(), error.empty() ? "완료" : error.c_str(), took);
   publish_skills();
   return srf::msgs::String{result.dump()};
 }
@@ -1300,32 +1381,32 @@ std::optional<bool> MissionManager::holding(std::string& why) {
 }
 
 bool MissionManager::still_on_floor(const std::string& category, const srf::msgs::Point& spot) {
-  // 집은 자리 (map) 를 새 RealSense 영상 두 장으로 다시 본다: 그 종류가 아직 그 자리 (6 cm 안) 에 있으면 못 집은 것
-  int seq = -1, frames = 0, hits = 0;
+  // 집은 자리 (map) 의 트랙 (object_detector/tracks) 으로 본다: 집은 뒤에 다시 보였으면 (검출 · depth 덩어리 — 검출이 깜빡여도) 아직 있다.
+  //   그 자리 트랙이 지워졌거나 (depth 로 빈 바닥) floor_check_s 동안 다시 안 보이면 없다 (쥐었다). 예전: 새 영상 두 장에 검출이 없으면 없다 — 깜빡임에 속았다
+  //   물품 트랙은 종류가 섞일 수 있어 (object_marks: 캔 · 페트 헛갈림) 물품이면 다 본다
+  const bool item = category != "obstacle" && category != "bin";
+  const double from = now();
   const auto give_up = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(pol_.pick.floor_check_s));
-  while (frames < 2 && std::chrono::steady_clock::now() < give_up) {
-    std::vector<SeenObject> objects;
+  while (std::chrono::steady_clock::now() < give_up) {
+    srf::Json tracks;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (seen_seq_ == seq) objects.clear();
-      else {
-        if (seq >= 0) ++frames;
-        seq = seen_seq_;
-        objects = seen_;
-      }
+      tracks = tracks_;
     }
-    if (frames == 0 || objects.empty()) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-      continue;
+    bool listed = false;
+    for (const auto& t : tracks.as_array()) {
+      const auto kind = t["category"].as_string();
+      const auto& at = t["at"].as_array();
+      if (t["state"].as_string() == "memory" || at.size() < 2) continue;
+      if (item ? (kind == "obstacle" || kind == "bin") : kind != category) continue;
+      if (std::hypot(at[0].as_double() - spot.x, at[1].as_double() - spot.y) >= pol_.pick.floor_match_m) continue;
+      listed = true;
+      if (t["last_seen"].as_double() > from) return true;
     }
-    try {
-      const auto at = srf::tfmath::apply(srf::tfmath::inverse(tf_buffer_.lookup_transform("map", "base_link").transform), spot);
-      for (const auto& o : objects)
-        if (o.category == category && std::hypot(o.base.x - at.x, o.base.y - at.y) < pol_.pick.floor_match_m) ++hits;
-    } catch (const std::exception&) {
-    }
+    if (!listed) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
-  return hits > 0;
+  return false;
 }
 
 void MissionManager::skip_ghosts() {

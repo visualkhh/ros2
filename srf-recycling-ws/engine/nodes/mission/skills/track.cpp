@@ -88,6 +88,27 @@ void MissionManager::track(Handle& handle, int generation, const std::string& wa
   };
   std::optional<srf::msgs::Point> target, aimed;  // 쫓는 물체 3D 자리 (base_link) · 마지막으로 팔을 보낸 자리
   std::string category;
+  std::int64_t track_id = -1;  // 쫓는 트랙 (object_detector/tracks) — 있으면 자리 · 놓침을 트랙으로 (servo)
+  // 트랙의 상태 · 자리 (base_link, 지금 TF 로 예측). 목록에 없으면 nullopt (아직 안 올라왔거나 지워졌다)
+  const auto track_spot = [&](std::int64_t id) -> std::optional<std::pair<std::string, srf::msgs::Point>> {
+    srf::Json tracks;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      tracks = tracks_;
+    }
+    for (const auto& t : tracks.as_array()) {
+      const auto& at = t["at"].as_array();
+      if (t["id"].as_int(-2) != id || at.size() < 3) continue;
+      try {
+        const auto b = srf::tfmath::apply(srf::tfmath::inverse(tf_buffer_.lookup_transform("map", "base_link").transform),
+                                          srf::msgs::Point{at[0].as_double(), at[1].as_double(), at[2].as_double()});
+        return std::make_pair(t["state"].as_string(), b);
+      } catch (const std::exception&) {
+        return std::nullopt;
+      }
+    }
+    return std::nullopt;
+  };
   // 스킬 결과 (계속 갱신): 쫓는 물체 · 3D 자리 · 팔을 겨눴나
   // 대상 (입력 target): 트랙 id (숫자 — object_detector/seen 의 track.id) 또는 물체 마커 이름. 주면 그것만 따라간다 (다른 것으로 갈아타지 않는다 = lock on)
   std::int64_t want_id = -1;
@@ -124,6 +145,7 @@ void MissionManager::track(Handle& handle, int generation, const std::string& wa
       r["base"] = at;
     }
     r["aimed"] = aimed_now;
+    r["track"] = track_id;  // 쫓는 트랙 id (-1 = 트랙 없음)
     skills_.result("track", r);
     skills_.detail("track", !target ? (wanted.empty() ? "+ 둘레에서 고르는 중" : wanted + " 를 찾는 중") : category + " 를 쫓는다" + (aimed_now ? " (팔을 겨눴다)" : ""));
   };
@@ -138,7 +160,7 @@ void MissionManager::track(Handle& handle, int generation, const std::string& wa
       if (o.has_base && o.category != "obstacle" && o.category != "bin" && d < best_d && (wanted.empty() || is_wanted(o))) best = &o, best_d = d;
     }
     if (!best) return false;
-    target = best->base, category = best->category, aimed.reset();
+    target = best->base, category = best->category, aimed.reset(), track_id = best->track_id;
     report(false);
     logger().info("MissionManager: [트래킹] %s 를 잡았다 — 화면 (%.0f, %.0f) · + 에서 %.0f px · 3D (%.3f, %.3f, %.3f)", category.c_str(), best->cx, best->cy, best_d,
                   target->x, target->y, target->z);
@@ -177,12 +199,15 @@ void MissionManager::track(Handle& handle, int generation, const std::string& wa
   const auto cross_of = [&](const std::array<double, 2>& gripper) { return std::array<double, 2>{gripper[0] + aim_offset_px_[0], gripper[1] + aim_offset_px_[1]}; };
   if (tp.servo) {
     // track.servo: MoveIt 으로 서고 가기 대신 arm_servo 로 따라간다 — 팔이 움직이는 동안의 영상도 쓴다 (3D 는 base_link 라).
-    //   새 영상마다 최근 window_s 의 3D 가운데값, 그게 마지막으로 겨눈 자리에서 move_m 넘게 바뀌면 다시 겨눈다.
+    //   새 영상마다 대상 트랙 (object_detector/tracks) 의 자리 (본 자리 평균 · TF 로 지금 base_link) 가 마지막으로 겨눈 자리에서 move_m 넘게 바뀌면 다시 겨눈다.
+    //   트랙이 확정되기 전 (후보) 에는 겨누지 않고, 트랙이 지워지면 놓친 것 — 검출이 깜빡여도 (유지) 놓지 않는다.
+    //   트랙이 없는 물체 (마커로 안 올린 것) 만 예전처럼 최근 window_s 의 3D 가운데값 · hold_s 동안 못 보면 놓기.
     //   목표 관절은 20 Hz 로 늘 낸다 (input_timeout 전에) — 놓쳐도 마지막 자세를 지킨다. 그만두면 안 내고, arm_servo 가 서고 놓는다 (mux 가 MoveIt 으로)
     using Clock = std::chrono::steady_clock;
     std::array<double, 4> q = pose("cruise");
     std::deque<std::pair<Clock::time_point, srf::msgs::Point>> window;
-    auto last_seen = Clock::now();
+    auto last_seen = Clock::now(), acquired_at = Clock::now();
+    bool listed = false;  // 대상 트랙이 목록에 한 번 올라왔다 (그 뒤 없어지면 지워진 것)
     int seq;
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -195,13 +220,21 @@ void MissionManager::track(Handle& handle, int generation, const std::string& wa
       publish<srf::msgs::JointState>("arm_servo/joint_target", command, srf::QOS_COMMAND);  // arm_servo → joint_state_mux (40)
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
       const auto now = Clock::now();
-      if (target && now - last_seen > std::chrono::duration<double>(tp.hold_s)) {
+      std::optional<std::pair<std::string, srf::msgs::Point>> spot;
+      if (target && track_id >= 0) {
+        spot = track_spot(track_id);
+        listed = listed || spot.has_value();
+      }
+      // 트랙이 지워졌다 (보여야 할 자리에서 빈 바닥 · 오래 못 봄) · 처음 hold_s 안에 목록에 안 올라왔다 → 놓쳤다
+      const bool lost = track_id >= 0 ? !spot && (listed || now - acquired_at > std::chrono::duration<double>(tp.hold_s))
+                                      : now - last_seen > std::chrono::duration<double>(tp.hold_s);
+      if (target && lost) {
         // 마지막 자리 둘레 (match) 에서 hold_s 동안 못 봤다 → 다른 물체로 바로 튀지 않고 주행 자세로 돌아가 + 둘레에서 다시 고른다
-        logger().info("MissionManager: [트래킹] %.1f 초 동안 %s 를 못 봤다 — 놓고 주행 자세로 돌아가 다시 고른다", tp.hold_s, category.c_str());
+        if (track_id >= 0) logger().info("MissionManager: [트래킹] %s 트랙 %lld 가 지워졌다 (그 자리에 없다) — 놓고 주행 자세로 돌아가 다시 고른다", category.c_str(), static_cast<long long>(track_id));
+        else logger().info("MissionManager: [트래킹] %.1f 초 동안 %s 를 못 봤다 — 놓고 주행 자세로 돌아가 다시 고른다", tp.hold_s, category.c_str());
         report(false, false);
-        report(false, false);
-      skills_.detail("track", category + " 를 놓쳤다 → 주행 자세로 돌아가 다시 고른다");
-        target.reset(), aimed.reset(), window.clear();
+        skills_.detail("track", category + " 를 놓쳤다 → 주행 자세로 돌아가 다시 고른다");
+        target.reset(), aimed.reset(), window.clear(), track_id = -1, listed = false;
         q = pose("cruise");
       }
       std::vector<SeenObject> view;
@@ -220,22 +253,28 @@ void MissionManager::track(Handle& handle, int generation, const std::string& wa
       }
       if (!target) {
         if (!acquire(view, cross_of(*gripper))) continue;
-        window.clear();
-      } else if (const auto* best = match(view, cross_of(*gripper))) {
-        window.emplace_back(now, best->base);
-      } else {
-        continue;
+        window.clear(), acquired_at = last_seen = now, listed = false;
+        continue;  // 트랙이 목록에 오르면 (다음 장) 겨눈다
       }
-      last_seen = now;
-      if (window.empty()) window.emplace_back(now, *target);
-      while (now - window.front().first > std::chrono::duration<double>(tp.window_s)) window.pop_front();
-      std::vector<srf::msgs::Point> samples;
-      for (const auto& w : window) samples.push_back(w.second);
-      const auto mid = median(samples);
-      if (supported(samples, mid) < 2) continue;  // 한 장만 (또는 서로 다른 두 장) 보고 겨누지 않는다 — 깊이가 튄 장 하나로 팔이 튀었다 (실기 2026-12-10)
-      target = mid;
+      std::size_t used = 0;
+      if (track_id >= 0) {
+        if (!spot || spot->first == "tentative") continue;  // 확정 전에는 겨누지 않는다 — 헛 검출 한 장으로 팔이 튀지 않게
+        target = spot->second;
+      } else {
+        const auto* best = match(view, cross_of(*gripper));
+        if (!best) continue;
+        window.emplace_back(now, best->base);
+        last_seen = now;
+        while (now - window.front().first > std::chrono::duration<double>(tp.window_s)) window.pop_front();
+        std::vector<srf::msgs::Point> samples;
+        for (const auto& w : window) samples.push_back(w.second);
+        const auto mid = median(samples);
+        if (supported(samples, mid) < 2) continue;  // 한 장만 (또는 서로 다른 두 장) 보고 겨누지 않는다 — 깊이가 튄 장 하나로 팔이 튀었다 (실기 2026-12-10)
+        target = mid, used = samples.size();
+      }
       if (aimed && std::hypot(target->x - aimed->x, target->y - aimed->y, target->z - aimed->z) < tp.move_m) continue;
-      logger().info("MissionManager: [트래킹] %s 3D (%.3f, %.3f, %.3f) (%zu 장) → 팔을 겨눈다 (servo)", category.c_str(), target->x, target->y, target->z, samples.size());
+      logger().info("MissionManager: [트래킹] %s 3D (%.3f, %.3f, %.3f) (%s) → 팔을 겨눈다 (servo)", category.c_str(), target->x, target->y, target->z,
+                    track_id >= 0 ? ("트랙 " + std::to_string(track_id) + " " + spot->first).c_str() : (std::to_string(used) + " 장").c_str());
       const auto next = solve(*target);
       if (next) q = *next;
       aimed = target;  // 못 겨눠도 — move_m 넘게 바뀔 때까지 다시 풀지 않는다 (aim_joints 가 무겁다)

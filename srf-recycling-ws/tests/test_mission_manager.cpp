@@ -12,6 +12,7 @@ SRF_TEST(mission_parse_command) {
   CHECK_EQ(std::string("recycle"), parse_command("캔 분리수거해").value_or(""));  // 종류는 나누지 않는다
   CHECK_EQ(std::string("clear"), parse_command("치우기").value_or(""));
   CHECK_EQ(std::string("detect"), parse_command("감지").value_or(""));
+  CHECK_EQ(std::string("remember"), parse_command("여기 기억해").value_or(""));
   CHECK(!parse_command("안녕").has_value());
 }
 

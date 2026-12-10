@@ -150,7 +150,7 @@ struct MissionPolicy {
     double wrist_standing_deg = 88.0, wrist_lying_deg = 60.0;
     double finger_stuck_m = 0.010;
     std::vector<double> side_steps_m{0.0, 0.015, -0.015, 0.03, -0.03};
-    double floor_check_s = 3.0, floor_match_m = 0.06;
+    double floor_check_s = 3.0, floor_match_m = 0.12;  // 집은 자리 둘레 이 안의 트랙 (트랙 자리는 본 자리 평균)
     struct Align {
       bool enabled = true;               // 그리퍼 사이 시야로 맞춘다
       int max_iters = 6;

@@ -104,7 +104,7 @@ properties:
       pitch_deg: {type: number, default: 60.0, minimum: -30, maximum: 90, description: "내려다보는 각 (0 수평 · 90 바로 아래) — 닿는 것 중 이에 가까운 것"}
       speed: {type: number, default: 0.5, minimum: 0.05, maximum: 1, description: "팔 속도 (MoveIt 비율)"}
       servo: {type: boolean, default: true, description: "MoveIt 으로 서고 가기 대신 arm_servo 로 쉬지 않고 따라간다"}
-      window_s: {type: number, default: 0.6, minimum: 0.05, maximum: 10, description: "servo: 최근 이만큼 본 3D 가운데값으로 겨눈다"}
+      window_s: {type: number, default: 0.6, minimum: 0.05, maximum: 10, description: "servo: 트랙이 없는 물체만 — 최근 이만큼 본 3D 가운데값으로 겨눈다 (트랙이 있으면 트랙 자리 · 상태로)"}
   head:
     type: object
     description: "고개 (손목 카메라 joint1 · joint4)"
@@ -716,7 +716,7 @@ properties:
         maximum: 120
       floor_match_m:
         type: number
-        default: 0.06
+        default: 0.12
         minimum: 0
         maximum: 3
       align:

@@ -154,7 +154,8 @@ class MissionManager final : public srf::Node {
   };
   srf::msgs::String run(Handle& handle);  // 스킬 하나: 자원을 쥐고 → run_skill → 상태판에 끝
   srf::msgs::String run_skill(Handle& handle, const std::string& command, const std::string& text, const srf::Json& args);
-  srf::msgs::String detect(Handle& handle);  // 감지: 검출을 켜고 중지할 때까지 (지금은 set_watch 만)
+  srf::msgs::String detect(Handle& handle);  // 감지: 검출을 켜고 중지할 때까지 — 결과는 확정 트랙 (1 s 마다)
+  srf::msgs::String remember(const srf::Json& args);  // 기억: 이름 붙인 위치 마커 넣기 · 지우기 (object_detector/remember · forget)
   SkillEnd skill_track(Handle& handle, int generation, const std::string& target);  // skills/track.cpp — target: 트랙 id · 마커 이름 ("" = + 에 가장 가까운 것)
   SkillEnd skill_clear(Handle& handle, int generation);  // skills/clear.cpp
   SkillEnd skill_pose(Handle& handle, int generation, const std::string& name, srf::Json& result);  // skills/pose.cpp
@@ -173,7 +174,7 @@ class MissionManager final : public srf::Node {
   std::optional<Target> visible_target();                  // 로봇 둘레 (kSeeRange) 에 찾는 물체가 있으면
   std::optional<Target> refresh(const Target& t, double radius = 0.15);
   std::optional<bool> holding(std::string& why);  // 쥐고 있나: 전류 (있으면) · 그리퍼 위치. 모르면 nullopt (끝까지 닫혔는데 전류가 없다)
-  bool still_on_floor(const std::string& category, const srf::msgs::Point& spot);  // 새 영상 두 장에 그 종류가 그 자리 (map, 6 cm) 에 아직 보이나          // 같은 이름 마커의 새 자리 (없으면 nullopt)
+  bool still_on_floor(const std::string& category, const srf::msgs::Point& spot);  // 그 자리 (map, floor_match_m) 트랙이 집은 뒤에 다시 보였나 (object_detector/tracks)          // 같은 이름 마커의 새 자리 (없으면 nullopt)
   bool collect(Handle& handle, int generation, const Target& t, std::string& error);  // 집기 → 회수통 넣기
   bool pick(Handle& handle, int generation, const Target& t, std::string& error);
   bool vla_pick(Handle& handle, int generation, const Target& t, std::string& error);  // 둘러보는 자세에서 VLA (vla_pick) 로 집고 쥐었나 본다
@@ -230,6 +231,8 @@ class MissionManager final : public srf::Node {
   std::unique_ptr<srf::TransformListener> tf_listener_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
   srf::Subscription<srf::msgs::String> seen_subscription_;
+  srf::Subscription<srf::msgs::String> tracks_subscription_;
+  srf::Json tracks_ = srf::Json::array();  // object_detector/tracks (mutex_) — 감지 결과 · 집은 자리 다시 보기 · 트래킹
   std::vector<SeenObject> seen_;  // 마지막 RealSense 검출 (mutex_)
   int seen_seq_ = 0;
   std::vector<SeenObject> seen_view_;  // 마지막 RealSense 검출 상자 전부 (3D 없는 것도) — 그리퍼 사이 시야 맞추기 (mutex_)
