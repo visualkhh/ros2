@@ -21,6 +21,9 @@ SRC="artifacts/datasets/vla/$VERSION"
 DST="artifacts/datasets/vla/$VERSION-lerobot"
 RUN="artifacts/ml/vla/runs/smolvla-$VERSION"
 P=ml/vla/.venv/bin
+# 데이터 읽기 일꾼: 코어 수까지, 단 RAM 으로 (일꾼 하나 ~0.75 GB — 24 개면 30 GB 중 26 GB 를 써 검출 서버까지 위험했다). 8 GB 는 남긴다
+WORKERS="${WORKERS:-$(awk -v n="$(nproc)" '/MemAvailable/ {w = int(($2 / 1024 - 8192) / 1024); print (w > n ? n : (w < 2 ? 2 : w))}' /proc/meminfo)}"
+echo "[train-smolvla] WORKERS=$WORKERS"
 export HF_HOME="$PWD/artifacts/ml/hf-cache"
 [ -f "$DST/meta/info.json" ] || { rm -rf "$DST"; $P/python ml/vla/to_lerobot.py "$SRC" --out "$DST" --format "$FORMAT"; }
 # 카메라 이름 → smolvla_base 의 camera1~3 (serve_smolvla.RENAMES 와 같게): realsense = 손목, depth = 깊이 (v10 은 pi = 차체 도)
@@ -32,5 +35,5 @@ fi
 $P/lerobot-train --policy.path=lerobot/smolvla_base --policy.push_to_hub=false --policy.device=cuda \
   --dataset.repo_id=local/srf_pick --dataset.root="$DST" \
   --rename_map="$RENAME" \
-  --batch_size="$BATCH" --steps="$STEPS" --save_freq=2000 --log_freq=100 --num_workers="$(nproc)" \
+  --batch_size="$BATCH" --steps="$STEPS" --save_freq=2000 --log_freq=100 --num_workers="$WORKERS" \
   --output_dir="$RUN" --job_name="smolvla-$VERSION"
