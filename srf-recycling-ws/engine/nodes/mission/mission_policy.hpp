@@ -85,6 +85,9 @@ struct MissionPolicy {
     double push_spot_m = 0.15;
     int max_same_spot = 3;
     double box_height_m = 0.205;
+    double look_standoff_m = 0.25;  // 쓸기 직전 depth 로 잴 때 손끝을 물체에서 이만큼 (카메라가 물체 전체를 보게)
+    double look_pitch_deg = 60.0;   // 그때 내려다보는 각
+    double skill_range_m = 0.6;     // 치우기 스킬 단독: 몸 앞 이 안의 막은 것을 치운다
   } clear;
   struct Approach {
     double standoff_m = 0.40;            // 물체 가운데에서 설 거리
@@ -243,6 +246,9 @@ void visit_policy(P& p, F&& f) {
   f("clear.push_spot_m", p.clear.push_spot_m);
   f("clear.max_same_spot", p.clear.max_same_spot);
   f("clear.box_height_m", p.clear.box_height_m);
+  f("clear.look_standoff_m", p.clear.look_standoff_m);
+  f("clear.look_pitch_deg", p.clear.look_pitch_deg);
+  f("clear.skill_range_m", p.clear.skill_range_m);
   f("approach.standoff_m", p.approach.standoff_m);
   f("approach.turns_rad", p.approach.turns_rad);
   f("approach.jitter_rad", p.approach.jitter_rad);

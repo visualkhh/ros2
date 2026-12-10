@@ -287,6 +287,25 @@ properties:
         default: 0.205
         minimum: 0
         maximum: 3
+        description: "depth 로 못 잴 때 높이"
+      look_standoff_m:
+        type: number
+        default: 0.25
+        minimum: 0
+        maximum: 1
+        description: "쓸기 직전 손목 depth 로 잴 때 손끝을 물체에서 이만큼 (카메라가 물체 전체를 보게)"
+      look_pitch_deg:
+        type: number
+        default: 60.0
+        minimum: 0
+        maximum: 90
+        description: "그때 내려다보는 각 (0 수평 · 90 바로 아래)"
+      skill_range_m:
+        type: number
+        default: 0.6
+        minimum: 0
+        maximum: 3
+        description: "치우기 스킬 단독: 몸 앞 이 안의 막은 것을 치운다"
   approach:
     type: object
     description: "집으러 다가가기 (설 자리)"

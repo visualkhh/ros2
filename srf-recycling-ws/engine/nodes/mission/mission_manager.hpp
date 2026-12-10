@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "nodes/detect/perception.hpp"
 #include "nodes/nav/nav_cell_planner.hpp"
 #include "nodes/mission/mission_policy.hpp"
 #include "srf/action.hpp"
@@ -108,7 +109,8 @@ const srf::msgs::MapMarker* object_at(const srf::msgs::MapMarkers& markers, doub
 class MissionManager final : public srf::Node {
  public:
   // aim_offset: artifacts/configs/calibration/ 아래 그리퍼 조준 offset 파일 (시뮬레이터는 sim_ 것)
-  explicit MissionManager(srf::Context& context, std::string aim_offset = "offset/real_vla_gripper_offset.json");
+  // camera: 손목 RealSense 화각 (object_detector 와 같은 값 — 치우기 전 depth 로 크기를 잰다)
+  explicit MissionManager(srf::Context& context, std::string aim_offset = "offset/real_vla_gripper_offset.json", detector::CameraModel camera = {});
   ~MissionManager() override;
 
   MissionManager(const MissionManager&) = delete;
@@ -191,6 +193,9 @@ class MissionManager final : public srf::Node {
   srf::Subscription<srf::msgs::OccupancyGrid> map_subscription_;
   std::optional<srf::msgs::OccupancyGrid> map_;  // 정적 지도 (벽 · 회수통) — 라이다로 막은 것이 지도에 없으면 치울 물체
   std::optional<srf::msgs::LaserScan> scan_;
+  srf::Subscription<srf::msgs::Image> color_subscription_, depth_subscription_;
+  srf::msgs::Image color_, depth_;  // 손목 RealSense 마지막 영상 (mutex_) — 치우기 전 크기 재기
+  detector::CameraModel camera_;
   srf::Subscription<srf::msgs::JointState> joint_subscription_;
   std::optional<std::array<double, 5>> joints_;
   double grip_current_ = 0.0 / 0.0;  // 그리퍼 모터 전류 (A, joint_states effort) — 없으면 NaN

@@ -69,7 +69,10 @@ clear:  # 길을 막은 것을 팔로 치우기
   sweep_x_m: 0.17
   push_spot_m: 0.15
   max_same_spot: 3
-  box_height_m: 0.205
+  box_height_m: 0.205  # depth 로 못 잴 때 높이
+  look_standoff_m: 0.25  # 쓸기 직전 손목 depth 로 잴 때 손끝을 물체에서 이만큼
+  look_pitch_deg: 60.0  # 그때 내려다보는 각
+  skill_range_m: 0.6  # 치우기 스킬 단독: 몸 앞 이 안의 막은 것
 
 approach:  # 집으러 다가가기 (설 자리)
   standoff_m: 0.40  # 물체 가운데에서 설 거리

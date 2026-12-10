@@ -59,7 +59,10 @@ export function init(host) {
     setLevel(stepStatus, r.accepted ? `시작: ${text}` : `거부: ${r.error || '알 수 없음'}`, r.accepted ? 'ok' : 'bad');
   };
   // 1단계: 검출기를 켜고, 몸은 그대로 — 화면의 그리퍼 사이 (노란 +) 에 가장 가까운 상자를 매니퓰레이터 (joint1 · joint4) 로 따라간다
-  btn(steps, '1. 매니퓰레이터 오브젝트 tracking', () => void send('트래킹'), 'primary').title = '검출을 켜고 노란 + 에 가장 가까운 물체를 그리퍼가 바라본다 (3D, 몸은 안 움직인다). 중지로 끝낸다';  btn(steps, '중지', async () => {
+  btn(steps, '1. 매니퓰레이터 오브젝트 tracking', () => void send('트래킹'), 'primary').title = '검출을 켜고 노란 + 에 가장 가까운 물체를 그리퍼가 바라본다 (3D, 몸은 안 움직인다). 중지로 끝낸다';
+  // 2단계: 몸 앞 (0.6 m 안) 라이다로 막은 것에 붙어, 손목 depth 로 높이·폭·방향을 재고 팔로 옆으로 쓴다
+  btn(steps, '2. 앞 막은 것 치우기', () => void send('치우기'), 'primary').title = '몸 앞 0.6 m 안을 막은 것 (라이다) 에 17 cm 까지 붙고, 손목 카메라 depth 로 높이·폭·방향을 한 번 잰 뒤 팔로 옆으로 쓴다 (못 재면 라이다 폭 · 정책 높이). 한 번 하고 끝난다';
+  btn(steps, '중지', async () => {
     const r = await host.rpc('recycle/stop', {}).catch((error) => ({ success: false, message: error.message }));
     setLevel(stepStatus, r.success ? '중지 요청' : `중지: ${r.message}`, r.success ? 'warn' : 'bad');
   }, 'danger');
