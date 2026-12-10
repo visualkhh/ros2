@@ -34,5 +34,8 @@
   "grasp_min_z": 0.03,
   "grasp_min_z_lying": 0,
   "descend_dz_lying": 0,
-  "grasp_below_top": 0.045
+  "grasp_below_top": 0.045,
+  "standing_pitch": 0,
+  "lift_pull": 0.05,
+  "pet_lying_shift": 0.023
 }

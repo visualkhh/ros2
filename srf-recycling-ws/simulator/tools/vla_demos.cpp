@@ -151,7 +151,7 @@ struct TeacherConfig {
   double grasp_min_z_lying = 0.0;  // 누운 물품 (지름이 작아 더 낮게 내려간다)
   double grasp_below_top = 0.045;  // 선 물품: 윗면에서 이만큼 아래를 쥔다 (m)
   double pet_lying_shift = 0.023;  // 누운 PET: 병 가운데에서 바닥 쪽으로 이만큼 (몸통 가운데, m)
-  double standing_pitch = 75.0;    // pick-only 선 물품: 위 · 내리기 · 들기 손목 하향각 (deg)
+  double standing_pitch = 0.0;     // pick-only 선 물품: 위 · 내리기 손목 하향각 (deg) 먼저 — 0 = 안 쓴다 (75° 는 벽 옆이 조금 낫고 PET 은 흔들다 빠져 전체로 손해)
   double lift_pull = 0.05;         // pick-only: 들 때 몸 쪽으로 당기는 만큼 (m)
   double grasp_min_z = 0.0;      // 집는 높이 하한 (base_link, m): 이보다 낮은 곳은 팔이 닿지 않는다
   double align_tol_pos = 0.03;   // 누운 물품: 축 방향 standoff 지점 도착 허용 (m)
@@ -341,7 +341,7 @@ int main(int argc, char** argv) {
   const auto solve = [&](double x, double y, double z, int which, bool lying, const std::array<double, 4>& seed) {
     const double normal = which == 0 ? teacher.pregrasp_pitch : which == 1 ? teacher.descend_pitch : teacher.lift_pitch;
     std::optional<std::array<double, 4>> q;
-    for (const double p : {pick_only && !lying && which != 2 ? teacher.standing_pitch : normal, normal})
+    for (const double p : {pick_only && !lying && which != 2 && teacher.standing_pitch > 0.0 ? teacher.standing_pitch : normal, normal})
       for (const auto* s : {&seed, &reach_seed})
         if (!q) q = expert.ik(x, y, z, p, *s);
     return q;
