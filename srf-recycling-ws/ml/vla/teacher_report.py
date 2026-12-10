@@ -55,6 +55,17 @@ def main():
     table("벽 · 상자 · 수거함 바깥면까지", rows, gap, ["-100~2cm", "2~5cm", "5~1000cm"])
     table("벽 0~5 cm 의 면 종류", rows, lambda r: r["pick"]["near"] if r["pick"]["gap"] < 0.05 else None, None)
     table("벽 거리 × 모양", rows, lambda r: f"{gap(r)} · {'누움' if r['pick']['lying'] else '서 있음'}", None)
+    near = [r for r in rows if r["pick"]["gap"] < 0.05 and "wall_deg" in r["pick"]]
+    side = lambda r: f"{int(r['pick']['wall_deg'] // 45 * 45)}~{int(r['pick']['wall_deg'] // 45 * 45 + 45)}°"  # noqa: E731
+    table("벽 0~5 cm: 면 방향 (0 = 물체 너머 · 90 = 옆 · 180 = 몸 쪽) × 벽 거리 × 모양 (누운 것은 긴 축 30° 안)",
+          [r for r in near if not r["pick"]["lying"] or r["pick"]["axis_deg"] <= 30],
+          lambda r: f"{side(r)} · {gap(r)} · {'누움' if r['pick']['lying'] else '서 있음'}", None)
+    aligned = [r for r in rows if r["pick"]["lying"] and r["pick"]["axis_deg"] <= 30]
+    table("누운 것 (긴 축 30° 안): 거리", aligned, lambda r: cut(r["pick"]["r"], r_edges), [f"{lo:g}~{hi:g}" for lo, hi in zip(r_edges, r_edges[1:])])
+    table("누운 것 (긴 축 30° 안): 종류", aligned, lambda r: r["category"] + (" (찌그러짐)" if "crushed" in r["variant"] else ""), None)
+    for shape, lying in (("서 있음", False), ("누움 (30° 안)", True)):
+        s = [r for r in rows if r["pick"]["lying"] == lying and (not lying or r["pick"]["axis_deg"] <= 30) and not r["success"]]
+        print(f"\n{shape} 실패 까닭:", dict(Counter(f"{r['reason']}@{r.get('fail_phase', '')}" for r in s).most_common()))
     table("종류", rows, lambda r: r["category"] + (" (찌그러짐)" if "crushed" in r["variant"] else ""), None)
     table("물품 (variant)", rows, lambda r: r["variant"] + (" 누움" if r["pick"]["lying"] else ""), None)
     lens = sorted(r["steps"] for r in rows if r["success"])
