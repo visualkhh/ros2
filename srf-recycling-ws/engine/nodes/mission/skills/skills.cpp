@@ -18,7 +18,9 @@ const std::vector<Skill>& skill_table() {
   static const std::vector<Skill> table{
       {"recycle", "분리수거", {"팔", "바퀴", "그리퍼", "카메라"}, false},
       {"track", "트래킹", {"팔", "그리퍼", "카메라"}, true},
-      {"drive_track", "주행 트래킹", {"카메라"}, true},  // 팔 · 바퀴를 안 쥔다 — 주행 (goto · home · 조이스틱) 과 같이 돌고, 팔이 실제로 움직이면 비켜 준다 (skills/drive_track.cpp)
+      {"drive_track", "주행 트래킹", {"카메라"}, true},
+      {"grip_check", "잡기 확인", {}, true},  // 그리퍼로 쥐었나 계속 본다 — 자원 없음 (skills/grip.cpp)
+      {"place", "넣기", {"팔", "바퀴", "그리퍼", "카메라"}, false},  // 쥔 것을 그 종류 회수통에 (deliver)  // 팔 · 바퀴를 안 쥔다 — 주행 (goto · home · 조이스틱) 과 같이 돌고, 팔이 실제로 움직이면 비켜 준다 (skills/drive_track.cpp)
       {"approach", "다가가기", {"팔", "바퀴", "카메라"}, false},
       {"pick", "줍기", {"팔", "바퀴", "그리퍼", "카메라"}, false},  // 골라 다가가 집고 쥔 채 끝낸다 (놓지 않는다)
       {"clear", "치우기", {"팔", "바퀴", "그리퍼", "카메라"}, false},

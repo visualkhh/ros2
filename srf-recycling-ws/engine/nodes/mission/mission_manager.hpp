@@ -116,6 +116,9 @@ double joint1_aim(const std::array<double, 4>& q, const srf::msgs::Transform& li
 // 흔들림 줄이기 한 틱: 목표 aim 을 want 쪽으로 smooth 만큼 (저역 통과). aim 이 q 에서 deadband (rad) 안이면 그 자리,
 //   밖이면 넘은 만큼만 joint1 을 옮긴다 (한 틱 max_step 까지 — 속도 제한). 돌려줌 {다음 joint1, 다음 aim}
 std::array<double, 2> joint1_follow(double q, double aim, double want, double deadband, double smooth, double max_step);
+// 누운 것 정렬 (사용자 2026-12-10): 물체 가운데 (base_link x,y) · 긴 축 (base_link rad) · 길이 → 긴 축이 팔 방향 (joint1 축 = base_link x -arm_x) 과
+//   off_limit 넘게 어긋났으면 먼 끝을 팔 방향 선 쪽으로 미는 바닥 호 {반지름 (joint1 축에서), 시작 각, 끝 각, 어긋난 각}. 안 어긋났으면 없음
+std::optional<std::array<double, 4>> align_push_arc(double px, double py, double axis, double length, double arm_x, double off_limit, double over);
 // 한 걸음: 물체가 + 시선 위 · 카메라에서 standoff 에 오게 (+ 에 두기가 먼저 — 닿지 않으면 거리는 덜 맞춘다) 남은 오차의 gain 만큼, 관절마다 max_step 까지
 std::array<double, 4> visual_servo_step(const std::array<double, 4>& q, const srf::msgs::Transform& link5_camera, const srf::msgs::Point& obj,
                                         const std::array<double, 2>& ray, double standoff, double pitch_rad, double footprint_z, double gain, double max_step);
@@ -210,7 +213,9 @@ class MissionManager final : public srf::Node {
   bool track_tick(Tracker& tr);  // 50 ms 기다리고 한 틱 (track_see + 팔 네 관절 화면 서보). 겨눌 자리가 없으면 false (주행 자세 쪽으로)
   void track_see(Tracker& tr);   // 50 ms 기다리고 새 검출로 물체 자리 (odom) · 트랙 id 를 잇는다 — 팔은 안 움직인다 (주행 트래킹도 쓴다)
   std::array<double, 2> track_ray(const std::array<double, 2>& px) const;  // 화면 자리 (0~1000) → 광학 시선 (x/z, y/z)
-  srf::msgs::String drive_track(Handle& handle, const srf::Json& args);  // skills/drive_track.cpp — 주행 트래킹 (계속, 감지처럼 run_skill 밖: goto 와 같이 돈다)
+  srf::msgs::String drive_track(Handle& handle, const srf::Json& args);
+  srf::msgs::String grip_check(Handle& handle);  // skills/grip.cpp — 잡기 확인 (계속, 자원 없음)
+  SkillEnd skill_place(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/grip.cpp — 넣기  // skills/drive_track.cpp — 주행 트래킹 (계속, 감지처럼 run_skill 밖: goto 와 같이 돈다)
   void track_end(Tracker& tr);
   double track_lost_s(const Tracker& tr) const;  // 마지막 본 뒤 (못 봤으면 시작 뒤) 초
   std::optional<srf::msgs::Point> track_where(const Tracker& tr);  // 지금 base_link 자리 (예측)
@@ -290,6 +295,8 @@ class MissionManager final : public srf::Node {
   srf::Timer skills_timer_;            // skills/status 1 초마다
   std::atomic<bool> detect_stop_{false};
   std::atomic<bool> drive_track_stop_{false};
+  std::atomic<bool> grip_check_stop_{false};
+  std::string held_category_;  // 지금 쥔 것의 종류 (줍기 · 분리수거가 쥐면, 넣으면 비운다) — mutex_
   std::atomic<int> arm_moving_{0};                // arm() (MoveIt) 이 팔을 움직이는 중 — 주행 트래킹이 비켜 준다
   std::atomic<double> drive_track_sent_{-1e9};    // 주행 트래킹이 arm_servo 에 마지막으로 낸 때 (로봇 시간) — arm() 이 mux 가 풀릴 때까지 기다린다
   std::chrono::steady_clock::time_point joints_at_{};  // 마지막 joint_states (mutex_) — 끊겼다 다시 오면 OpenCR 가 다시 켜진 것 → 수납

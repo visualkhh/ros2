@@ -192,6 +192,24 @@ SRF_TEST(mission_visual_servo_step) {
 }
 
 // 주행 트래킹: joint1_aim 은 주행 자세 joint2~4 그대로 joint1 만으로 물체를 + 가로에 · joint1_follow 는 데드밴드 · 저역 통과 · 속도 제한
+SRF_TEST(mission_align_push_arc) {
+  using namespace srf_recycling_ws;
+  constexpr double kArmX = 0.08, kOff = 0.35, kOver = 0.09;
+  // 팔 방향 (몸 앞) 과 나란히 누움 → 밀지 않는다
+  CHECK(!align_push_arc(0.22, 0.0, 0.0, 0.12, kArmX, kOff, kOver).has_value());
+  CHECK(!align_push_arc(0.22, 0.0, 3.1, 0.12, kArmX, kOff, kOver).has_value());  // 긴 축은 π 주기
+  // 가로로 누움 (90°): 먼 끝 = 왼쪽 (+y) 끝 · 바깥에서 물체 방향 (0) 쪽으로 민다
+  const auto a = align_push_arc(0.22, 0.0, 1.57, 0.12, kArmX, kOff, kOver);
+  CHECK(a.has_value());
+  CHECK((*a)[1] > (*a)[2]);                          // 시작 각 > 끝 각 (왼쪽에서 오른쪽으로)
+  CHECK_NEAR(0.0, (*a)[2], 1e-9);                   // 끝 = 물체 방향
+  CHECK_NEAR(std::hypot(0.30, 0.06), (*a)[0], 1e-3);  // 반지름 = 먼 끝 (joint1 축에서)
+  // 반대로 비틀어진 것 (-60°): 먼 끝은 오른쪽 → 오른쪽 바깥에서 왼쪽으로
+  const auto b = align_push_arc(0.22, 0.0, -1.05, 0.12, kArmX, kOff, kOver);
+  CHECK(b.has_value());
+  CHECK((*b)[1] < (*b)[2]);
+}
+
 SRF_TEST(mission_drive_track_joint1) {
   using namespace srf_recycling_ws;
   constexpr double kPi = 3.14159265358979323846;

@@ -156,8 +156,9 @@ struct MissionPolicy {
     bool wall_scrape = true;
     double wall_gap_m = 0.12, scrape_pull_m = 0.12;
     bool lying_realign = true;           // 누운 것은 긴 축 끝으로 다시 붙는다
-    int realign_max = 2;
+    int realign_max = 3;
     double realign_off_rad = 0.35;
+    double align_len_m = 0.12, align_over_rad = 0.09;  // 누운 것 정렬: 길이를 못 쟀을 때 · 먼 끝 바깥 몇 rad 에서 밀기 시작
     double angle_confidence_min = 0.5;
     double standing_top_m = 0.08, standing_grip_below_m = 0.04, standing_max_z_m = 0.12;
     double lie_z_min_m = 0.008, lie_z_max_m = 0.03;
@@ -328,6 +329,8 @@ void visit_policy(P& p, F&& f) {
   f("pick.lying_realign", p.pick.lying_realign);
   f("pick.realign_max", p.pick.realign_max);
   f("pick.realign_off_rad", p.pick.realign_off_rad);
+  f("pick.align_len_m", p.pick.align_len_m);
+  f("pick.align_over_rad", p.pick.align_over_rad);
   f("pick.angle_confidence_min", p.pick.angle_confidence_min);
   f("pick.standing_top_m", p.pick.standing_top_m);
   f("pick.standing_grip_below_m", p.pick.standing_grip_below_m);

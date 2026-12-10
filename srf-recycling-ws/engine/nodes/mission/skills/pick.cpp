@@ -30,6 +30,10 @@ MissionManager::SkillEnd MissionManager::skill_pick(Handle& handle, int generati
   const bool ok = pick(handle, generation, t, error);
   result["took_s"] = std::round((now() - t0) * 10.0) / 10.0;
   if (!ok) return {alive(handle, generation) ? "failed" : "stopped", error};
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    held_category_ = eyed_category_.empty() ? t.category : eyed_category_;  // 넣기 · 잡기 확인이 쓴다
+  }
   return {"done", t.name + " 를 쥐었다"};
 }
 

@@ -152,9 +152,11 @@ pick:  # 집기
   wall_scrape: true
   wall_gap_m: 0.12
   scrape_pull_m: 0.12
-  lying_realign: true  # 누운 것은 긴 축 끝으로 다시 붙는다
-  realign_max: 2
+  lying_realign: true  # 누운 것이 팔 방향과 어긋났으면 팔로 먼 끝을 밀어 세로로 맞춘다 (사용자 2026-12-10)
+  realign_max: 3
   realign_off_rad: 0.35
+  align_len_m: 0.12  # 누운 것 길이를 못 쟀을 때
+  align_over_rad: 0.09  # 먼 끝 바깥 (5°) 에서 밀기 시작
   angle_confidence_min: 0.5
   standing_top_m: 0.08
   standing_grip_below_m: 0.04

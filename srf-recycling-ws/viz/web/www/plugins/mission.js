@@ -118,7 +118,7 @@ export function init(host) {
     return null;
   };
   // 실행 버튼 묶음 (사용자 2026-12-10 "카테고리 좀 나눠라") — 스킬 이름 → 묶음. 표에 없는 새 스킬은 "기타"
-  const GROUPS = [['작업', ['recycle', 'clear']], ['팔', ['track', 'drive_track', 'approach', 'pick']], ['manipulator 자세', ['pose']], ['manipulator 행동', ['look_around', 'action']], ['wheel 이동', ['goto', 'home']], ['인식', ['detect', 'remember']], ['기타', []]];
+  const GROUPS = [['작업', ['recycle', 'clear']], ['팔', ['track', 'drive_track', 'approach', 'pick', 'grip_check', 'place']], ['manipulator 자세', ['pose']], ['manipulator 행동', ['look_around', 'action']], ['wheel 이동', ['goto', 'home']], ['인식', ['detect', 'remember']], ['기타', []]];
   const groupBoxes = new Map();
   const groupOf = (skill) => {
     const name = (GROUPS.find(([, names]) => names.includes(skill)) || GROUPS[GROUPS.length - 1])[0];
