@@ -107,6 +107,13 @@ std::array<srf::msgs::Point, 2> arm_camera_tcp(const std::array<double, 4>& q, c
 //   camera_first: 카메라 광축 자세를 먼저 (트래킹 — 카메라를 물체에서 0.3 m 쯤 두면 그리퍼 축 자세에서는 물체가 화면 위 끝에 걸려 잘렸다)
 std::optional<std::array<double, 4>> aim_joints(const srf::msgs::Point& at, const srf::msgs::Point& cam, double footprint_z, double standoff, double pitch_deg,
                                                double j1_min = -2.82, double j1_max = 2.82, bool camera_first = false);
+// 화면 서보 (skills/track.cpp): 팔 q 에서 물체 obj (base_link) 가 + 시선 (ray: 광학 x/z · y/z) 에서 벗어난 각 (가로 · 세로 rad) 과 카메라 → 물체 거리.
+//   link5_camera: TF link5 → camera_color_optical_frame
+std::array<double, 3> servo_error(const std::array<double, 4>& q, const srf::msgs::Transform& link5_camera, const srf::msgs::Point& obj,
+                                  const std::array<double, 2>& ray, double footprint_z);
+// 한 걸음: 물체가 + 시선 위 · 카메라에서 standoff 에 오게 (+ 에 두기가 먼저 — 닿지 않으면 거리는 덜 맞춘다) 남은 오차의 gain 만큼, 관절마다 max_step 까지
+std::array<double, 4> visual_servo_step(const std::array<double, 4>& q, const srf::msgs::Transform& link5_camera, const srf::msgs::Point& obj,
+                                        const std::array<double, 2>& ray, double standoff, double pitch_rad, double footprint_z, double gain, double max_step);
 // 몸 앞 통로 (base_link, x > 몸 앞 끝 0.07 · |y| < half_width) 안 가장 가까운 라이다 점 (base_link). 없으면 nullopt
 std::optional<srf::msgs::Point> front_point(const srf::msgs::LaserScan& scan, const srf::msgs::Transform& base_from_scan, double half_width);
 // 지도 점 (x, y) 이 object_detector 가 올린 물체 (회수통 빼고) 둘레 (반경 radius + margin) 안이면 그 마커
@@ -156,7 +163,41 @@ class MissionManager final : public srf::Node {
   srf::msgs::String run_skill(Handle& handle, const std::string& command, const std::string& text, const srf::Json& args);
   srf::msgs::String detect(Handle& handle);  // 감지: 검출을 켜고 중지할 때까지 — 결과는 확정 트랙 (1 s 마다)
   srf::msgs::String remember(const srf::Json& args);  // 기억: 이름 붙인 위치 마커 넣기 · 지우기 (object_detector/remember · forget)
-  SkillEnd skill_track(Handle& handle, int generation, const std::string& target);  // skills/track.cpp — target: 트랙 id · 마커 이름 ("" = + 에 가장 가까운 것)
+  SkillEnd skill_track(Handle& handle, int generation, const std::string& target, srf::Json& result);  // skills/track.cpp — target: 트랙 id · 마커 이름 ("" = + 에 가장 가까운 것)
+  SkillEnd skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/approach.cpp — {target, standoff_m}
+  // 화면 서보 상태 (skills/track.cpp): 물체 자리는 odom 에 (검출 사이는 TF 로 예측), 틱마다 arm_servo/joint_target
+  struct Tracker {
+    std::string wanted;                     // 트랙 id (숫자) · 마커 이름 · "" (+ 에 가장 가까운 것)
+    std::string category;                   // hint 로 찾을 때 이 종류만
+    std::optional<srf::msgs::Point> hint;   // 처음 볼 자리 (map) — 보기 전에는 여기를 겨눈다
+    double hint_m = 0.35;
+    double standoff = 0.30;                 // 카메라 → 물체 (m)
+    std::array<double, 4> q{};              // 낸 관절
+    srf::msgs::Transform link5_camera;
+    double footprint_z = 0.0;
+    std::int64_t want_id = -1, track_id = -1;
+    bool has = false, confirmed = false, lost_now = false;  // 겨눌 자리가 있다 · 눈으로 봤다 · 지금 놓쳤다
+    srf::msgs::Point odom;                  // 물체 자리 (odom)
+    std::string category_seen;
+    std::optional<SeenObject> fresh;        // 이번 틱에 새로 본 대상 (base_link, 찍은 때)
+    double fresh_yaw = 0.0;                 // 그때 몸 방향 (odom)
+    std::array<double, 2> cross{500.0, 500.0}, last_px{0.0, 0.0}, bias{0.0, 0.0};  // bias: 상자 가운데 − 3D 투영 (화면 px)
+    std::array<double, 3> error{};  // 낸 관절로 본 남은 오차 (가로 · 세로 rad, 카메라 거리)
+    int ticks = 0;
+    std::array<double, 4> step{};  // 앞 틱에 낸 관절 걸음
+    int seq = -1;
+    std::chrono::steady_clock::time_point started{}, seen_at{}, actual_at{};
+    std::optional<std::array<double, 4>> actual;
+    int frames = 0, hits = 0, in_cross = 0, lost = 0, jumps = 0;  // 시험 숫자 (track_stats)
+    double max_speed = 0.0, speed = 0.0;  // 실제 관절 속도 최대 · 이번 틱 (rad/s)
+    bool still = false;                  // 이번 본 장: 물체 · 몸이 서 있었다
+  };
+  bool track_begin(Tracker& tr, std::string& error);
+  bool track_tick(Tracker& tr);  // 50 ms 기다리고 한 틱. 겨눌 자리가 없으면 false (주행 자세 쪽으로)
+  void track_end(Tracker& tr);
+  double track_lost_s(const Tracker& tr) const;  // 마지막 본 뒤 (못 봤으면 시작 뒤) 초
+  std::optional<srf::msgs::Point> track_where(const Tracker& tr);  // 지금 base_link 자리 (예측)
+  srf::Json track_stats(const Tracker& tr);
   SkillEnd skill_clear(Handle& handle, int generation);  // skills/clear.cpp
   SkillEnd skill_pose(Handle& handle, int generation, const std::string& name, srf::Json& result);  // skills/pose.cpp
   const std::array<double, 4>& pose(const std::string& name) const;  // poses_ 의 관절 — 없으면 예외 "자세 없음: …"
@@ -180,7 +221,10 @@ class MissionManager final : public srf::Node {
   bool vla_pick(Handle& handle, int generation, const Target& t, std::string& error);  // 둘러보는 자세에서 VLA (vla_pick) 로 집고 쥐었나 본다
   // tcp (base_link) 가 heights 높이마다 팔이 닿게: 안 닿으면 몸을 앞뒤로 (15 cm 까지) 옮기고 tcp 를 다시 잰다
   bool fit_reach(Handle& handle, int generation, srf::msgs::Point& tcp, const std::vector<double>& heights, std::string& error);
-  bool lock_on(Handle& handle, int generation, const Target& t, srf::msgs::Point& where, std::string& error);
+  // skills/approach.cpp — 화면 서보로 물체를 붙든 채 바퀴로 몸 정면 stand_x (lock_stand_x_ 또는 lockon.pick_x_m) 까지. where = 몸 앞 물체 (base_link)
+  //   align: 누운 것은 긴 축이 몸 앞 방향과 realign_off_rad 안이 되게 (멀면 실패 + lie_axis (map) — 부른 쪽이 긴 축 끝으로 다시 간다)
+  bool approach_to(Handle& handle, int generation, const Target& t, srf::msgs::Point& where, std::string& error, bool align = false, double* lie_axis = nullptr,
+                   std::int64_t track_id = -1);
   // 그리퍼 사이 시야로 맞춘다: 손 위 (height) 에서 손목 카메라 화면의 물체 상자 가운데를 손끝이 비치는 화면 자리로 오게 p (base_link) 를 고친다
   void align_between_fingers(Handle& handle, int generation, const Target& t, srf::msgs::Point& p, double height, double prefer);  // 눈 lock on 접근 → where = 몸 앞 물체 (base_link)
   bool deliver(Handle& handle, int generation, const std::string& category, std::string& error);
@@ -235,6 +279,7 @@ class MissionManager final : public srf::Node {
   srf::Json tracks_ = srf::Json::array();  // object_detector/tracks (mutex_) — 감지 결과 · 집은 자리 다시 보기 · 트래킹
   std::vector<SeenObject> seen_;  // 마지막 RealSense 검출 (mutex_)
   int seen_seq_ = 0;
+  double seen_stamp_ = 0.0;  // 그 영상을 찍은 때 (로봇 시간) — 트래킹이 그때 TF 로 3D 를 odom 에 둔다
   std::vector<SeenObject> seen_view_;  // 마지막 RealSense 검출 상자 전부 (3D 없는 것도) — 그리퍼 사이 시야 맞추기 (mutex_)
   std::optional<std::array<double, 2>> seen_gripper_;  // 그 영상에서 손끝이 비치는 화면 자리 (0~1000)
   std::mutex mutex_;
@@ -259,7 +304,7 @@ class MissionManager final : public srf::Node {
   std::map<std::pair<int, int>, double> interest_;  // 공간 관심 지도 (map 10 cm 칸) — 탐색 고개 훑기 머무름. 미션마다 비운다
   double update_interest();
   bool wall_between(const srf::msgs::Point& at);
-  void track(Handle& handle, int generation, const std::string& wanted);  // 1단계: 그리퍼 사이 (+) 에 가장 가까운 상자를 매니퓰레이터로 따라간다 (중지할 때까지)  // 몸 → at (map) 직선에 정적 지도 벽이 있나  // 지금 화면이 덮은 칸을 갱신하고 그중 가장 큰 점수를 돌려준다
+  // 몸 → at (map) 직선에 정적 지도 벽이 있나  // 지금 화면이 덮은 칸을 갱신하고 그중 가장 큰 점수를 돌려준다
   // 지도에 가는 대상을 target_object 마커 (자홍 — 카메라 LOCK 과 같은 색) 로 보인다. at 이 없으면 지운다
   void show_target(const std::optional<srf::msgs::Point>& at, const std::string& name = "");  // 가는 대상의 종류 — 가는 길 영상 추적은 이 종류만 잡는다 (옆 다른 물품으로 갈아타 오갔다)   // 대상에 가는 동안 RealSense 로 잰 그 물체 자리 (map) — lock on 이 마커 대신 여기서 시작한다  // lock on 이 멀다고 돌려준 그 물체 자리 (map) — pick() 이 cell 경로로 간다
   // 미션 단계 (recycle/status 의 phase · target): 탐색 → 대상 (마커로 고른 것으로 간다) → lockon (서서 보고 눈으로 붙든다) → 집기 → 넣기 → 귀환

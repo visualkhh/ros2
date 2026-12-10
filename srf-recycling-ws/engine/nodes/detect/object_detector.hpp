@@ -39,7 +39,7 @@
 //   지도 마커: 물품 (item_<종류>_<번호>) · 박스 (box_<번호>) 를 map_marker 에 바로 올린다 (휘발성, kind=dynamic, owner=object_detector).
 //           마커 = 트랙: 다시 보이면 자리 평균, 후보 → 확정 → 유지, 보일 자리에서 depth 로 빈 자리이거나 오래 못 보면 지운다 (object_marks.hpp).
 //           seen 의 물체마다 "track": {"id", "state" (tentative|confirmed|coasting), "confidence"} — 마커 속성 track · state · confidence 도. 회수통 구역 안 · 몸 위 · 그리퍼 둘레는 뺀다
-//   lock on: set_lock(category) — 그 종류 중 가장 큰 것에 "locked" (미션이 정한다)
+//   lock on: set_lock(트랙 id) — 그 트랙 물체에 "locked" (미션 트래킹이 쥔 것 — viz LOCK)
 namespace srf_recycling_ws {
 
 class ObjectDetector final : public srf::Node {
@@ -119,16 +119,6 @@ class ObjectDetector final : public srf::Node {
   std::deque<srf::msgs::Image> depths_;  // 최근 depth 몇 장 — color 와 시각이 가장 가까운 것을 짝짓는다 (회전 중 최신 depth 를 짝지어 빈 바닥으로 봤다)
   bool color_seen_ = false, depth_seen_ = false;
   std::optional<std::string> lock_;
-  // lock on 추적 (손목 RealSense): 한 번 본 물체는 검출기가 놓친 장에도 깊이 덩어리 (형상) 로 따라간다 — 유도탄처럼 잠근 것을 놓지 않는다
-  //   지난 자리 (map) 를 지금 영상에 투영한 둘레에서 바닥 위로 솟은 덩어리를 다시 잡는다. 3 s 동안 못 잡으면 놓는다
-  struct LockTrack {
-    bool valid = false;
-    std::string category;
-    srf::msgs::Point map;
-    double w = 0.0, h = 0.0;  // 화면 상자 크기 (0~1000)
-    std::chrono::steady_clock::time_point at;
-  };
-  LockTrack track_;  // mutex_
   detector::GripperMask gripper_mask_;
   detector::DetectIgnore ignore_realsense_;  // ignore_path_realsense 에서 (클래스별 넓이 · 버림, 마스크 덮임)
   std::atomic<bool> watching_{false};
@@ -142,7 +132,7 @@ class ObjectDetector final : public srf::Node {
   std::mutex watch_mutex_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
   srf::Subscription<srf::msgs::OccupancyGrid> map_subscription_;
-  srf::Subscription<srf::msgs::String> lock_subscription_;  // object_detector/lock (String: 종류, 빈 문자열 = 끔) — 미션이 lock on 할 때
+  srf::Subscription<srf::msgs::String> lock_subscription_;  // object_detector/lock (String: 트랙 id, 빈 문자열 = 끔) — 미션 트래킹이 쥔 것
   std::optional<srf::msgs::OccupancyGrid> map_;  // 지도 밖 · 벽 속 검출은 버린다 (mutex_)
   srf::msgs::MapMarkers markers_;  // 회수통 구역 (mutex_)
   std::mutex marks_mutex_;
