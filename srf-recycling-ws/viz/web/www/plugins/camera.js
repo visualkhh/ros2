@@ -521,11 +521,17 @@ export function init(host) {
     }
   }, { kind: 2, qos: 'latched' });
 
+  // Camera 화면이 안 보이면 영상을 풀지 않는다 (fps 만 센다). 탭을 누르면 마지막 프레임을 바로 그린다.
+  const visible = () => view.panel.classList.contains('active');
+  view.tab.addEventListener('click', () => {
+    if (host.latest(COLOR_TOPIC)) drawColor(host.latest(COLOR_TOPIC));
+    if (host.latest(DEPTH_TOPIC)) drawDepth(host.latest(DEPTH_TOPIC));
+  });
   host.onTopic(COLOR_TOPIC, (message) => {
     colorFrames += 1;
     lastColor = performance.now();
     setLink('연결', 'ok');
-    drawColor(message);
+    if (visible()) drawColor(message);
   });
   // object_detector: 영상마다 검출 상자 (lock on 한 것은 분홍 굵게 LOCK), AprilTag, 그리퍼 끝이 화면에 비친 자리 (노란 십자)
   host.onTopic('object_detector/seen', (message) => {
@@ -547,7 +553,7 @@ export function init(host) {
     depthFrames += 1;
     lastDepth = performance.now();
     if (!lastColor || performance.now() - lastColor > 2500) setLink('연결', 'ok');
-    drawDepth(message);
+    if (visible()) drawDepth(message);
   });
 
   setInterval(() => {

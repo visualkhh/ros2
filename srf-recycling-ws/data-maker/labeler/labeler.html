@@ -509,6 +509,7 @@ async function selectImage(image, auto = true) {
   try {
     await loadImage(image.key);
   } catch (error) { fail(error); return; }
+  if (state.currentKey !== image.key) return;  // 그 사이 다른 사진으로 넘어갔다 (빨리 넘길 때)
   $("frameLabel").textContent = `${image.phase} / ${image.camera} / ${image.name} · ${state.imgW}×${state.imgH}`;
   updateClassSelect();
   draw();
@@ -533,6 +534,7 @@ function loadImage(key) {
   return new Promise((resolve, reject) => {
     const image = new Image();
     image.onload = () => {
+      if (state.currentKey !== key) { resolve(); return; }  // 늦게 온 옛 사진이 지금 사진을 덮지 않게
       state.img = image;
       state.imgW = image.naturalWidth;
       state.imgH = image.naturalHeight;
@@ -1318,6 +1320,7 @@ async function autoAll() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(autoBody(image.key)),
       });
+      if (state.currentKey !== image.key) await selectImage(image, false);  // 기다리는 사이 다른 사진을 눌렀다 — 이 결과는 이 사진 것
       state.boxes = clone(data.objects);
       applyAutoDir(state.boxes);
       state.ghosts = data.dropped || [];

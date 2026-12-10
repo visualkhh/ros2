@@ -1356,7 +1356,7 @@ class Handler(BaseHTTPRequestHandler):
                     # 남은 박스와 거의 같은 자리(IoU>0.5)면 같은 물체의 중복이라 회색으로도 안 보인다
                     dropped = [obj for obj in found if not any(obj is kept or iou(obj["bbox"], kept["bbox"]) > 0.5
                                                                for kept in objects)]
-                    if body.get("polygon", True) and objects:  # 자동 라벨도 윤곽까지 — 박스마다 SAM 마스크 (사용자 2026-12-10: "사각형으로만 나온다")
+                    if body.get("polygon", True) and objects and self.server.models.sam.configured():  # 자동 라벨도 윤곽까지 (SAM 이 없으면 박스만 — 자동 라벨 전체가 실패하지 않게) — 박스마다 SAM 마스크 (사용자 2026-12-10: "사각형으로만 나온다")
                         self.server.models.sam.polygons(rgb, objects)
                     if gripper_detect and is_gripper_camera and not any(
                         str(obj.get("variant", "")) == "obstacle/gripper" for obj in objects
