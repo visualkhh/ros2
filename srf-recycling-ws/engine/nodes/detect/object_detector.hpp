@@ -55,7 +55,7 @@ class ObjectDetector final : public srf::Node {
     std::string depth_topic = "camera/depth/image_rect_raw";
     std::string camera_frame = "camera_color_optical_frame";
     std::string depth_frame = "camera_depth_optical_frame";  // D435 depth = 왼쪽 IR (RGB 에서 15 mm 옆)
-    // 거르기 (artifacts/configs/calibration/detect/<real|sim>_realsense_ignore.json, detect_ignore.hpp) — 없으면 거르지 않는다 (마스크 덮임만 0.6)
+    // 거르기 (artifacts/configs/detector/<real|sim>_realsense_ignore.json, detect_ignore.hpp) — 없으면 거르지 않는다 (마스크 덮임만 0.6)
     std::string ignore_path_realsense;
     std::string gripper_mask_path;  // 손목 RealSense 그리퍼 무시 영역 (gripper_mask.hpp) — 비면 거르지 않는다
     double tag_size = 0.08;     // 회수통 AprilTag 검은 테두리 한 변 (m) — 검출기가 태그 자세를 푼다

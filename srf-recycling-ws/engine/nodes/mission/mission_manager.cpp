@@ -20,7 +20,7 @@
 #include "../detect/object_marks.hpp"
 
 #ifndef SRF_RECYCLING_WS_CALIBRATION_DIR
-#define SRF_RECYCLING_WS_CALIBRATION_DIR "artifacts/configs/calibration"
+#define SRF_RECYCLING_WS_CALIBRATION_DIR "artifacts/configs"
 #endif
 #ifndef SRF_RECYCLING_WS_POLICY_DIR
 #define SRF_RECYCLING_WS_POLICY_DIR "artifacts/configs/policy/mission"

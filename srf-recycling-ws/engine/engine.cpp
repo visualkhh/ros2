@@ -19,7 +19,7 @@
 #include "srf/control/control_manager.hpp"
 #include "srf/util/env.hpp"
 #ifndef SRF_RECYCLING_WS_CALIBRATION_DIR
-#define SRF_RECYCLING_WS_CALIBRATION_DIR "artifacts/configs/calibration"
+#define SRF_RECYCLING_WS_CALIBRATION_DIR "artifacts/configs"
 #endif
 #include "srf/control/controller_manager.hpp"
 #include "srf/nodes/cartographer.hpp"

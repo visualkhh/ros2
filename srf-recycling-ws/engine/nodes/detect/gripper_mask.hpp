@@ -7,7 +7,7 @@
 
 // 손목 RealSense 에 비친 그리퍼 자리 — 검출 무시 영역 (ignore mask).
 //   카메라가 link5 에 붙어 있어 화면 속 그리퍼는 그리퍼 벌림 하나로만 바뀐다. 실기에서 벌림마다 재 둔 다각형
-//   (artifacts/configs/calibration/detect/real_realsense_gripper_ignore_mask.json, tools/gripper-mask/) 중 지금 벌림에 가장 가까운 것을 쓴다.
+//   (artifacts/configs/detector/real_realsense_gripper_ignore_mask.json, tools/gripper-mask/) 중 지금 벌림에 가장 가까운 것을 쓴다.
 //   사용자 2026-12-09: 그리퍼를 종이팩 · 박스로 불렀다 — 이 안에 대부분 든 검출은 버린다.
 namespace srf_recycling_ws::detector {
 

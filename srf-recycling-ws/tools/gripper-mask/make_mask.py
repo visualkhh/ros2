@@ -5,7 +5,7 @@
      팔을 앞으로 (바닥이 보이게) 두고 그리퍼를 단계마다 2.5 s 씩 세우며 제자리에서 돌린다 (viz 경유):
        VIZ_PORT=8080 SPIN=0.6 ARM='[-0.0015,-1.0,0.299,0.726]' node tools/gripper-mask/sweep.mjs '[0,0.002,0.005,0.008,0.011,0.014,0.017,0.019]' > steps.jsonl
   2) ml/vla/.venv/bin/python tools/gripper-mask/make_mask.py sweep.mcap steps.jsonl OUT.json [미리보기 폴더] --still
-     실기 → artifacts/configs/calibration/detect/real_realsense_gripper_ignore_mask.json · 시뮬레이터 → artifacts/configs/calibration/detect/sim_realsense_gripper_ignore_mask.json
+     실기 → artifacts/configs/detector/real_realsense_gripper_ignore_mask.json · 시뮬레이터 → artifacts/configs/detector/sim_realsense_gripper_ignore_mask.json
 --still: 돌리는 동안 배경은 바뀌고 그리퍼는 그대로 — 밝기 폭이 작은 픽셀 덩어리 중 화면 아래 · 오른쪽 끝에 닿은 것을
 윤곽선 그대로 (손가락 사이 틈은 비운다), 번짐만큼 넓혀 낸다. (--still 없이: 어두운 무채색 — 실기 검정 그리퍼 첫 측정 2026-12-09)
 """

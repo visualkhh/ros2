@@ -46,7 +46,7 @@ double vla_front_m(const srf::msgs::LaserScan& scan);
 
 class VlaPilot final : public srf::Node {
  public:
-  // offset_path: artifacts/configs/calibration/offset/<real|sim>_vla_gripper_offset.json — vla_joint_offset_rad (집기마다 다시 읽는다)
+  // offset_path: artifacts/configs/offset/<real|sim>_vla_gripper_offset.json — vla_joint_offset_rad (집기마다 다시 읽는다)
   explicit VlaPilot(srf::Context& context, std::string offset_path = "");
   ~VlaPilot() override;
 

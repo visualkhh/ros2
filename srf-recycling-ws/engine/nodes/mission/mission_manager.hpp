@@ -128,7 +128,7 @@ std::vector<srf::msgs::MapMarker> new_markers(const srf::msgs::MapMarkers& befor
 
 class MissionManager final : public srf::Node {
  public:
-  // aim_offset: artifacts/configs/calibration/ 아래 그리퍼 조준 offset 파일 (시뮬레이터는 sim_ 것)
+  // aim_offset: artifacts/configs/ 아래 그리퍼 조준 offset 파일 (시뮬레이터는 sim_ 것)
   // camera: 손목 RealSense 화각 (object_detector 와 같은 값 — 치우기 전 depth 로 크기를 잰다)
   explicit MissionManager(srf::Context& context, std::string aim_offset = "offset/real_vla_gripper_offset.json", detector::CameraModel camera = {});
   ~MissionManager() override;
@@ -268,7 +268,7 @@ class MissionManager final : public srf::Node {
   std::atomic<bool> holding_base_{false};  // 치우는 중: 팔이 움직이는 동안도 cmd_vel_recycle 로 세워 둔다
   bool head_held_ = false;  // 미션이 고개를 직접 쥐었다 (arm_joint_command_mission) — 다음 MoveIt 동작 전에 mux timeout (0.5 s) 만큼 놓는다
   std::string aim_offset_file_;
-  std::array<double, 2> aim_offset_px_{0.0, 0.0};  // artifacts/configs/calibration/<aim_offset_file_> (명령마다 다시 읽는다)
+  std::array<double, 2> aim_offset_px_{0.0, 0.0};  // artifacts/configs/<aim_offset_file_> (명령마다 다시 읽는다)
   std::mutex poses_mutex_;      // poses_ 바꾸기 · skills/status 읽기 (스킬 코드는 그 스킬만 바꾸니 그냥 읽는다)
   std::vector<ArmPose> poses_;  // 팔 자세 (artifacts/configs/poses/manipulator.json — 명령마다 다시 읽는다)
   SkillBoard skills_;
