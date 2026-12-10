@@ -318,7 +318,7 @@ export function init(host) {
         output[index] = value;
         target[index] = value;
         updating = true;
-        sliders[index].value = String(Math.round(value * DEG));
+        sliders[index].value = (value * DEG).toFixed(1);  // 0.1° 단위 (숫자 입력 다이얼로그가 이 값을 보여 준다)
         labels[index].textContent = `${(value * DEG).toFixed(1)}°${loadText(NAMES[index])}`;
         labels[index].style.color = loadColor(NAMES[index]);
         updating = false;
