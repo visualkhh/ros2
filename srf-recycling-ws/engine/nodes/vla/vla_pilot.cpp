@@ -11,6 +11,7 @@
 #include <set>
 
 #include "nodes/mission/mission_policy.hpp"
+#include "hardwares/realsense/align_depth.hpp"
 #include "nodes/model_config.hpp"
 #include "nodes/server_health.hpp"
 #include "srf/util/env.hpp"
@@ -38,7 +39,7 @@ srf::Json image_info(const srf::msgs::Image& image) {
 
 }  // namespace
 
-VlaRequest vla_request(const std::string& task, const std::vector<double>& state, const srf::msgs::Image& realsense, const srf::msgs::Image& pi,
+VlaRequest vla_request(const std::string& task, const std::vector<double>& state, const srf::msgs::Image& realsense, const srf::msgs::Image* pi,
                        const srf::msgs::Image& depth) {
   srf::Json info = srf::Json::object();
   info["task"] = task;
@@ -46,7 +47,7 @@ VlaRequest vla_request(const std::string& task, const std::vector<double>& state
   for (const double v : state) s.push(v);
   info["state"] = s;
   info["realsense"] = image_info(realsense);
-  info["pi"] = image_info(pi);
+  if (pi != nullptr) info["pi"] = image_info(*pi);
   info["depth"] = image_info(depth);
   const std::string boundary = "srfvla5e1b77";
   VlaRequest request;
@@ -56,7 +57,8 @@ VlaRequest vla_request(const std::string& task, const std::vector<double>& state
   };
   part("info", "application/json");
   request.body += info.dump() + "\r\n";
-  for (const auto& [name, image] : {std::pair<const char*, const srf::msgs::Image*>{"realsense", &realsense}, {"pi", &pi}, {"depth", &depth}}) {
+  for (const auto& [name, image] : {std::pair<const char*, const srf::msgs::Image*>{"realsense", &realsense}, {"pi", pi}, {"depth", &depth}}) {
+    if (image == nullptr) continue;
     part(name, "application/octet-stream");
     request.body.append(reinterpret_cast<const char*>(image->data.data()), image->data.size());
     request.body += "\r\n";
@@ -73,14 +75,55 @@ std::optional<std::vector<VlaAction>> parse_vla_reply(const std::string& body, s
   if (!rows.is_array() || rows.as_array().empty()) return error = "actions 가 없다", std::nullopt;
   std::vector<VlaAction> out;
   for (const auto& row : rows.as_array()) {
-    if (!row.is_array() || row.as_array().size() != 8) return error = "행동은 8 개씩이어야 한다", std::nullopt;
+    const std::size_t n = row.is_array() ? row.as_array().size() : 0;
+    if (n != 8 && n != 6) return error = "행동은 8 개 (v10) 또는 6 개 (pick) 씩이어야 한다", std::nullopt;
     VlaAction a{};
-    for (std::size_t i = 0; i < 8; ++i) {
+    for (std::size_t i = 0; i < n; ++i) {
       if (!row.as_array()[i].is_number()) return error = "행동 값이 숫자가 아니다", std::nullopt;
-      a[i] = row.as_array()[i].as_double();
+      a[i + 8 - n] = row.as_array()[i].as_double();  // pick 6 개는 v · w (0) 뒤로
     }
     out.push_back(a);
   }
+  return out;
+}
+
+std::vector<double> vla_pick_state(const std::array<double, 10>& joints, const std::array<double, 4>& offset, const std::array<double, 3>& target) {
+  std::vector<double> s(joints.begin(), joints.begin() + 5);
+  for (std::size_t i = 0; i < 4; ++i) s[i] -= offset[i];  // VLA 는 학습한 팔 기준으로 본다
+  s.push_back(joints[9]);  // 그리퍼 전류
+  s.insert(s.end(), target.begin(), target.end());
+  return s;
+}
+
+std::optional<srf::msgs::Image> vla_aligned_depth(const detector::Frame& frame) {
+  const auto d = detector::detect_depth(frame);
+  if (!d) return std::nullopt;
+  const auto& dc = d->depth_camera;
+  const std::size_t step = frame.depth.step > 0 ? frame.depth.step : static_cast<std::size_t>(dc.width) * 2;
+  std::vector<std::uint16_t> mm(static_cast<std::size_t>(dc.width) * static_cast<std::size_t>(dc.height));
+  for (int y = 0; y < dc.height; ++y)
+    for (int x = 0; x < dc.width; ++x) {
+      const std::size_t at = static_cast<std::size_t>(y) * step + static_cast<std::size_t>(x) * 2;
+      mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(dc.width) + static_cast<std::size_t>(x)] =
+          static_cast<std::uint16_t>(frame.depth.data[at] | (frame.depth.data[at + 1] << 8));
+    }
+  CameraExtrinsics e;  // 사원수 → 회전 행렬 (행 우선)
+  const auto& q = d->color_from_depth.rotation;
+  const double r[9] = {1 - 2 * (q.y * q.y + q.z * q.z), 2 * (q.x * q.y - q.z * q.w), 2 * (q.x * q.z + q.y * q.w),
+                       2 * (q.x * q.y + q.z * q.w), 1 - 2 * (q.x * q.x + q.z * q.z), 2 * (q.y * q.z - q.x * q.w),
+                       2 * (q.x * q.z - q.y * q.w), 2 * (q.y * q.z + q.x * q.w), 1 - 2 * (q.x * q.x + q.y * q.y)};
+  std::copy(r, r + 9, e.r);
+  e.t[0] = d->color_from_depth.translation.x, e.t[1] = d->color_from_depth.translation.y, e.t[2] = d->color_from_depth.translation.z;
+  const auto& cc = d->color;
+  const auto aligned = align_depth_to_color(mm, {dc.width, dc.height, dc.fx, dc.fy, dc.cx, dc.cy}, {cc.width, cc.height, cc.fx, cc.fy, cc.cx, cc.cy}, e);
+  srf::msgs::Image out;
+  out.header = frame.color.header;
+  out.encoding = "16UC1";
+  out.width = static_cast<std::uint32_t>(cc.width);
+  out.height = static_cast<std::uint32_t>(cc.height);
+  out.step = out.width * 2;
+  out.data.resize(aligned.size() * 2);
+  for (std::size_t i = 0; i < aligned.size(); ++i) out.data[2 * i] = aligned[i] & 0xff, out.data[2 * i + 1] = aligned[i] >> 8;
   return out;
 }
 
@@ -94,7 +137,9 @@ double vla_front_m(const srf::msgs::LaserScan& scan) {
   return best;
 }
 
-VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(context, "vla_pilot"), offset_path_(std::move(offset_path)) {
+VlaPilot::VlaPilot(srf::Context& context, std::string offset_path, detector::CameraModel camera, std::string color_frame, std::string depth_frame)
+    : Node(context, "vla_pilot"), offset_path_(std::move(offset_path)), camera_(camera), color_frame_(std::move(color_frame)), depth_frame_(std::move(depth_frame)) {
+  tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   const auto keep = [this](std::shared_ptr<const srf::msgs::Image>& slot) {
     return [this, &slot](const srf::msgs::Image& m) {
       auto copy = std::make_shared<const srf::msgs::Image>(m);
@@ -223,19 +268,36 @@ VlaPilot::~VlaPilot() {
   if (health_.joinable()) health_.join();
 }
 
-bool VlaPilot::ask(const std::string& url, const std::string& task, std::string& error) {
+bool VlaPilot::ask(const std::string& url, const std::string& task, const std::optional<std::array<double, 3>>& target, std::string& error) {
   std::shared_ptr<const srf::msgs::Image> color, depth, pi;
   std::vector<double> state;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     color = color_, depth = depth_, pi = pi_;
     if (!joints_) return error = "joint_states 가 없다", false;
-    state.assign(joints_->begin(), joints_->end());
-    for (std::size_t i = 0; i < 4; ++i) state[i] -= joint_offset_[i];  // VLA 는 학습한 팔 기준으로 본다
-    state.insert(state.end(), {odom_v_, odom_w_, front_m_});
+    if (target) {
+      state = vla_pick_state(*joints_, joint_offset_, *target);
+    } else {
+      state.assign(joints_->begin(), joints_->end());
+      for (std::size_t i = 0; i < 4; ++i) state[i] -= joint_offset_[i];  // VLA 는 학습한 팔 기준으로 본다
+      state.insert(state.end(), {odom_v_, odom_w_, front_m_});
+    }
   }
-  if (!color || !depth || !pi) return error = std::string("카메라 영상이 없다:") + (color ? "" : " realsense") + (depth ? "" : " depth") + (pi ? "" : " pi"), false;
-  Pending p{url, vla_request(task, state, *color, *pi, *depth), now()};
+  if (!color || !depth || (!target && !pi))
+    return error = std::string("카메라 영상이 없다:") + (color ? "" : " realsense") + (depth ? "" : " depth") + (target || pi ? "" : " pi"), false;
+  std::optional<srf::msgs::Image> aligned;
+  if (target) {  // pick: color 에 맞춘 depth (시범 depth_aligned 와 같게)
+    detector::Frame frame;
+    frame.color = *color, frame.depth = *depth, frame.model = camera_;
+    try {
+      frame.base_from_camera = tf_buffer_.lookup_transform("base_link", color_frame_).transform;
+      frame.base_from_depth = tf_buffer_.lookup_transform("base_link", depth_frame_).transform;
+    } catch (const std::exception& e) {
+      return error = std::string("카메라 TF 없음: ") + e.what(), false;
+    }
+    if (!(aligned = vla_aligned_depth(frame))) return error = "depth 가 16UC1 이 아니다: " + depth->encoding, false;
+  }
+  Pending p{url, target ? vla_request(task, state, *color, nullptr, *aligned) : vla_request(task, state, *color, pi.get(), *depth), now()};
   {
     std::lock_guard<std::mutex> lock(mutex_);
     pending_ = std::move(p);
@@ -244,11 +306,13 @@ bool VlaPilot::ask(const std::string& url, const std::string& task, std::string&
   return true;
 }
 
-void VlaPilot::send(const VlaAction& a) {
-  srf::msgs::Twist twist;
-  twist.linear.x = std::clamp(a[0], -kMaxV, kMaxV);
-  twist.angular.z = std::clamp(a[1], -kMaxW, kMaxW);
-  publish<srf::msgs::Twist>("cmd_vel_recycle", twist, srf::QOS_COMMAND);
+void VlaPilot::send(const VlaAction& a, bool wheels) {
+  if (wheels) {
+    srf::msgs::Twist twist;
+    twist.linear.x = std::clamp(a[0], -kMaxV, kMaxV);
+    twist.angular.z = std::clamp(a[1], -kMaxW, kMaxW);
+    publish<srf::msgs::Twist>("cmd_vel_recycle", twist, srf::QOS_COMMAND);
+  }
   srf::msgs::JointState arm;
   arm.name = {"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"};
   arm.position.resize(5);
@@ -299,6 +363,12 @@ srf::msgs::String VlaPilot::run(Handle& handle) {
   const double timeout_s = goal["timeout_s"].as_double(40.0);
   const double hz = std::clamp(goal["hz"].as_double(10.0), 1.0, 50.0);
   const double period = 1.0 / hz;
+  // 모델 꼴: 서버 /health 의 format (pick = 집기만 — 바퀴를 안 쓴다). 못 읽으면 옛 v10 꼴
+  const auto health = server_health(url);
+  const bool pick = health["format"].as_string() == "pick";
+  std::optional<std::array<double, 3>> target;
+  if (const auto& xyz = goal["target_xyz"]; pick && xyz.is_array() && xyz.as_array().size() == 3)
+    target = std::array<double, 3>{xyz.as_array()[0].as_double(), xyz.as_array()[1].as_double(), xyz.as_array()[2].as_double()};
   {
     std::lock_guard<std::mutex> lock(mutex_);
     reply_.reset();
@@ -308,8 +378,9 @@ srf::msgs::String VlaPilot::run(Handle& handle) {
   int steps = 0, requests = 0, failures = 0;
   double total_ms = 0.0;
   const auto finish = [&](bool ok, const std::string& reason, const std::string& detail = "") {
-    stop_base();
+    if (!pick) stop_base();
     result["ok"] = ok;
+    result["format"] = pick ? "pick" : "v10";
     result["reason"] = reason;
     if (!detail.empty()) result["detail"] = detail;
     result["steps"] = steps;
@@ -335,8 +406,9 @@ srf::msgs::String VlaPilot::run(Handle& handle) {
     std::lock_guard<std::mutex> lock(mutex_);
     joint_offset_ = offset;
   }
-  logger().info("VlaPilot: \"%s\" 시작 (%s, %d 칸마다 다시 묻는다, %.0f Hz, %.0f s, 관절 offset %.2f %.2f %.2f %.2f)", task.c_str(), url.c_str(), execute_steps, hz, timeout_s,
-                joint_offset_[0], joint_offset_[1], joint_offset_[2], joint_offset_[3]);
+  logger().info("VlaPilot: \"%s\" 시작 (%s, %s 꼴, %d 칸마다 다시 묻는다, %.0f Hz, %.0f s, 관절 offset %.2f %.2f %.2f %.2f)", task.c_str(), url.c_str(),
+                pick ? "pick" : "v10", execute_steps, hz, timeout_s, joint_offset_[0], joint_offset_[1], joint_offset_[2], joint_offset_[3]);
+  if (pick && !target) return finish(false, "target", "pick 모델은 goal target_xyz (base_link) 가 있어야 한다");
   std::vector<VlaAction> chunk;
   double chunk_t0 = 0.0;
   int used = execute_steps;  // 첫 바퀴에 바로 묻는다
@@ -372,7 +444,7 @@ srf::msgs::String VlaPilot::run(Handle& handle) {
       }
     }
     if (idle && !reply && used >= execute_steps) {
-      if (!ask(url, task, error)) {
+      if (!ask(url, task, target, error)) {
         if (t - t_start > 3.0) return finish(false, "camera", error);  // 켜진 직후는 첫 영상을 기다린다
       } else {
         idle = false;
@@ -381,12 +453,12 @@ srf::msgs::String VlaPilot::run(Handle& handle) {
     const auto index = static_cast<std::size_t>(std::max(0.0, std::floor((t - chunk_t0) / period + 1e-6)));  // 관측 뒤 지난 칸
     if (!chunk.empty() && index < chunk.size()) {
       const auto& a = chunk[index];
-      send(a);
+      send(a, !pick);
       ++steps;
       ++used;
       if (a[7] > 0.5) return finish(true, "done");
     } else {
-      stop_base();  // 묶음을 다 썼는데 새 것이 아직 — 바퀴만 세우고 팔은 마지막 명령에 둔다
+      if (!pick) stop_base();  // 묶음을 다 썼는데 새 것이 아직 — 바퀴만 세우고 팔은 마지막 명령에 둔다
       if (!chunk.empty()) used = execute_steps;
     }
     while (now() < tick + period) std::this_thread::sleep_for(std::chrono::milliseconds(2));  // 로봇 시간 (시뮬 배속)

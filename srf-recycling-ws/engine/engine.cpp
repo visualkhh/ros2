@@ -142,7 +142,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     detector.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
     detector.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
     object_detector_ = std::make_unique<ObjectDetector>(context_, std::move(detector));
-    vla_pilot_ = std::make_unique<VlaPilot>(context_, (std::filesystem::path(srf::env::get("SRF_RECYCLING_WS_CALIBRATION_DIR", SRF_RECYCLING_WS_CALIBRATION_DIR)) / options_.aim_offset).string());  // 영상만 들고 있다가 미션이 vla_pick 을 부를 때만 서버에 묻는다
+    vla_pilot_ = std::make_unique<VlaPilot>(context_, (std::filesystem::path(srf::env::get("SRF_RECYCLING_WS_CALIBRATION_DIR", SRF_RECYCLING_WS_CALIBRATION_DIR)) / options_.aim_offset).string(),
+                                            detector::CameraModel{options_.camera_color_hfov_deg, options_.camera_depth_hfov_deg, options_.camera_depth_vfov_deg},
+                                            options_.camera_color_frame, options_.camera_depth_frame);  // 영상만 들고 있다가 미션이 vla_pick 을 부를 때만 서버에 묻는다
   }
   mission_manager_ = std::make_unique<MissionManager>(context_, options_.aim_offset,
                                                      detector::CameraModel{options_.camera_color_hfov_deg, options_.camera_depth_hfov_deg, options_.camera_depth_vfov_deg});  // 분리수거 미션 (documents/strategy-2v.md)

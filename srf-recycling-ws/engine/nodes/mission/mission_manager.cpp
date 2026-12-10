@@ -18,6 +18,7 @@
 #include "srf/util/env.hpp"
 #include "srf/util/json.hpp"
 #include "../detect/object_marks.hpp"
+#include "../vla/vla_task.hpp"
 
 #ifndef SRF_RECYCLING_WS_CALIBRATION_DIR
 #define SRF_RECYCLING_WS_CALIBRATION_DIR "artifacts/configs/calibration"
@@ -2487,10 +2488,16 @@ bool MissionManager::vla_pick(Handle& handle, int generation, const Target& t, s
   ready.speed = pol_.pick.arm_fast;
   ready.cartesian = false;
   if (!arm(handle, generation, ready, error)) return false;
-  static const std::map<std::string, std::string> kWord{{"can", "can"}, {"pet", "plastic bottle"}, {"paper", "paper box"}};  // vla_demos category_word 중 하나
-  const auto word = kWord.find(t.category);
   srf::Json goal = srf::Json::object();
-  goal["task"] = "pick up the " + (word != kWord.end() ? word->second : t.category);
+  goal["task"] = vla_pick_task(t.category);  // 학습 지시문과 같은 문장 (vla_task.hpp)
+  try {  // 대상 가운데 (base_link) — pick 모델 state. 몸은 서 있으니 시작 때 한 번
+    // shortcut: 집는 동안 대상이 밀려도 처음 자리, 트래킹 갱신이 필요하면 vla_pilot 이 스텝마다 받게
+    const auto p = srf::tfmath::apply(tf_buffer_.lookup_transform("base_link", "map").transform, t.map);
+    auto xyz = srf::Json::array();
+    for (const double v : {p.x, p.y, p.z}) xyz.push(v);
+    goal["target_xyz"] = xyz;
+  } catch (const std::exception&) {
+  }
   goal["url"] = pol_.pick.vla.url;
   goal["execute_steps"] = pol_.pick.vla.execute_steps;
   goal["hz"] = pol_.pick.vla.hz;

@@ -11,17 +11,23 @@
 #include <thread>
 #include <vector>
 
+#include "nodes/detect/perception.hpp"
 #include "srf/action.hpp"
 #include "srf/msgs.hpp"
 #include "srf/node.hpp"
+#include "srf/tf/tf.hpp"
+#include "srf/tf/tf_ros.hpp"
 #include "srf/util/json.hpp"
 
 // VLA 집기 노드 (SmolVLA, ml/vla/serve_smolvla.py — pa200 GPU):
 //   action vla_pick (goal·feedback·result = String JSON). mission_manager 가 집기에서 부른다 (정책 pick.vla.enabled)
-//     goal   {"task": "pick up the can", "url": "http://pa200.local:8766/act", "execute_steps": 5, "timeout_s": 40, "hz": 10}
-//     result {"ok": 행동이 done 을 냈다, "reason": done|timeout|server|camera|cancel, "steps", "requests", "mean_ms"}
-//   관측: camera/color/image_raw · camera/depth/image_rect_raw · pi_camera/image_raw · joint_states · odom · scan 의 마지막 값
-//     state 13 = ml/vla/to_lerobot.py STATE_NAMES 순서 (관절 5 · 전류 5 · odom v w · 앞 ±20° 라이다 최소 (3 m 까지))
+//     goal   {"task": vla_pick_task(종류) (vla_task.hpp — 학습 지시문과 같게), "url": "http://pa200.local:8766/act", "execute_steps": 5, "timeout_s": 40, "hz": 10,
+//             "target_xyz": [x, y, z] 대상 가운데 (base_link, m — 검출 · 트래킹) — pick 모델은 꼭}
+//     result {"ok": 행동이 done 을 냈다, "reason": done|timeout|server|camera|target|cancel, "steps", "requests", "mean_ms", "format"}
+//   모델 꼴 (ml/vla/to_lerobot.py FORMATS) 은 집기를 시작할 때 서버 GET /health 의 "format" 으로 안다:
+//     pick (집기만 — 몸은 서 있다): 영상 realsense + color 에 맞춘 depth (640x360 16UC1, 여기서 TF · 화각으로 정렬) · pi 없음
+//       state 9 = 관절 4 · 그리퍼 · 그리퍼 전류 · 대상 xyz. 행동 = 관절 4 · 그리퍼 · done — 바퀴 명령 (cmd_vel_recycle) 은 아예 안 낸다
+//     v10 (그 밖): camera/color · camera/depth/image_rect_raw (raw) · pi_camera · state 13 (관절 5 · 전류 5 · odom v w · 앞 ±20° 라이다 최소 (3 m 까지)) · 바퀴도
 //   topic vla_pilot/status (String JSON, 래치): {"state": idle|running, "task", "url", "steps", "requests", "mean_ms", "req_at" epoch ms, "req_ms", "res_body" 마지막 요청 · 응답 원문, "last": 마지막 결과, "stats": {"requests", "responses", "mean_ms"} 켜진 뒤 누계,
 //                                                    "servers": {서버 주소: /health (name · models · loading)}
 //   service vla_pilot/model (String JSON {"url", "name"}): 그 서버의 모델을 바꾼다 (POST /model) — 정책 파일 (artifacts/configs/policy/mission) 의 pick.vla.url 마다, 노드가 3 s 마다 잰다} — viz 분리수거 탭
@@ -33,13 +39,17 @@ namespace srf_recycling_ws {
 
 using VlaAction = std::array<double, 8>;  // v, w, j1, j2, j3, j4, grip, done
 
-// 서버 요청 (multipart: info JSON + realsense · pi · depth 영상 그대로 — jpeg · rgb8 · 16UC1 은 서버가 푼다)
+// 서버 요청 (multipart: info JSON + realsense · pi · depth 영상 그대로 — jpeg · rgb8 · 16UC1 은 서버가 푼다). pi 가 nullptr 이면 (pick) 그 부분을 뺀다
 struct VlaRequest {
   std::string content_type, body;
 };
-VlaRequest vla_request(const std::string& task, const std::vector<double>& state, const srf::msgs::Image& realsense, const srf::msgs::Image& pi,
+VlaRequest vla_request(const std::string& task, const std::vector<double>& state, const srf::msgs::Image& realsense, const srf::msgs::Image* pi,
                        const srf::msgs::Image& depth);
-// 서버 답 {"actions": [[8 개], …]} → 행동 묶음. 틀리면 nullopt 와 error
+// pick 꼴 state 9 (to_lerobot FORMATS["pick"]): joints = 위치 5 · 전류 5 (joint1~4, gripper), offset 을 뺀 (학습 팔 기준) 관절 4 · 그리퍼 · 그리퍼 전류 · 대상 xyz
+std::vector<double> vla_pick_state(const std::array<double, 10>& joints, const std::array<double, 4>& offset, const std::array<double, 3>& target);
+// frame 의 raw depth 를 color 에 맞춘 16UC1 (color 크기, 시범 depth_aligned 와 같은 align_depth_to_color). depth 가 16UC1 이 아니면 nullopt
+std::optional<srf::msgs::Image> vla_aligned_depth(const detector::Frame& frame);
+// 서버 답 {"actions": [[8 개 v, w, j1~4, grip, done] 또는 6 개 (pick: j1~4, grip, done → v · w 0)], …]} → 행동 묶음. 틀리면 nullopt 와 error
 std::optional<std::vector<VlaAction>> parse_vla_reply(const std::string& body, std::string& error);
 // 앞 ±20° 라이다 최소 거리 (3 m 까지 — 학습 데이터와 같게). 점이 없으면 3
 double vla_front_m(const srf::msgs::LaserScan& scan);
@@ -47,7 +57,9 @@ double vla_front_m(const srf::msgs::LaserScan& scan);
 class VlaPilot final : public srf::Node {
  public:
   // offset_path: artifacts/configs/calibration/offset/<real|sim>_vla_gripper_offset.json — vla_joint_offset_rad (집기마다 다시 읽는다)
-  explicit VlaPilot(srf::Context& context, std::string offset_path = "");
+  // camera · color_frame · depth_frame: pick 모델의 depth 정렬 (object_detector 와 같은 화각 · TF 프레임)
+  explicit VlaPilot(srf::Context& context, std::string offset_path = "", detector::CameraModel camera = {},
+                    std::string color_frame = "camera_color_optical_frame", std::string depth_frame = "camera_depth_optical_frame");
   ~VlaPilot() override;
 
   VlaPilot(const VlaPilot&) = delete;
@@ -64,8 +76,9 @@ class VlaPilot final : public srf::Node {
   };
 
   srf::msgs::String run(Handle& handle);
-  bool ask(const std::string& url, const std::string& task, std::string& error);  // 지금 관측으로 요청을 넣는다 (requester_ 가 보낸다)
-  void send(const VlaAction& a);
+  // 지금 관측으로 요청을 넣는다 (requester_ 가 보낸다). target 이 있으면 pick 꼴
+  bool ask(const std::string& url, const std::string& task, const std::optional<std::array<double, 3>>& target, std::string& error);
+  void send(const VlaAction& a, bool wheels);
   void stop_base();
   // 진행을 적고 status 를 낸다 (health_ 스레드는 servers_ 만 고치고 publish_status())
   void progress(const std::string& state, const std::string& task, const std::string& url, int steps, int requests, double mean_ms);
@@ -84,6 +97,10 @@ class VlaPilot final : public srf::Node {
   std::shared_ptr<const srf::msgs::Image> color_, depth_, pi_;
   std::optional<std::array<double, 10>> joints_;  // 위치 5 · 전류 5 (joint1~4, gripper_left_joint)
   std::string offset_path_;
+  detector::CameraModel camera_;
+  std::string color_frame_, depth_frame_;
+  srf::Buffer tf_buffer_;
+  std::unique_ptr<srf::TransformListener> tf_listener_;
   std::array<double, 4> joint_offset_{};  // 실기 팔 = VLA 팔 + 이것 (joint1~4, rad) — 학습 (시뮬) 팔과 실기 팔 영점 차이를 다시 학습하지 않고 메운다
   double odom_v_ = 0.0, odom_w_ = 0.0, front_m_ = 3.0;
 
