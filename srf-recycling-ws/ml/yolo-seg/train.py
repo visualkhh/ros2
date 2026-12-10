@@ -10,6 +10,7 @@ ONNX 입력은 --export-height x imgsz (기본 384x640): D435 640x360 이 거의
 """
 import argparse
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -27,10 +28,10 @@ def main():
     parser.add_argument("--name", required=True)
     parser.add_argument("--model", default="yolo11s-seg.pt", help="사전학습 가중치 (yolo11n-seg.pt 등, 없으면 ultralytics 가 받는다) 또는 이어 학습할 best.pt")
     parser.add_argument("--epochs", type=int, default=40)
-    parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--batch", type=int, default=-1, help="-1: GPU 메모리에 맞춰 자동 (기본 풀파워)")
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--export-height", type=int, default=384, help="ONNX 입력 높이 (32 의 배수, 폭은 imgsz)")
-    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--workers", type=int, default=os.cpu_count() or 8, help="데이터 로더 프로세스 (기본 코어 전부)")
     parser.add_argument("--fraction", type=float, default=1.0, help="train 일부만 (빠른 확인용)")
     args = parser.parse_args()
     project = ROOT / "artifacts/ml/yolo-seg/runs"
@@ -38,7 +39,7 @@ def main():
     model.train(data=str(args.data), epochs=args.epochs, batch=args.batch, imgsz=args.imgsz, workers=args.workers, device=0,
                 project=str(project), name=args.name, exist_ok=True, fliplr=0.0, fraction=args.fraction, patience=10)
     best = YOLO(str(project / args.name / "weights/best.pt"))
-    metrics = best.val(data=str(args.data), split="test", imgsz=args.imgsz, batch=args.batch, project=str(project), name=args.name + "_test", exist_ok=True)
+    metrics = best.val(data=str(args.data), split="test", imgsz=args.imgsz, batch=args.batch if args.batch > 0 else 32, project=str(project), name=args.name + "_test", exist_ok=True)
     print(f"[yolo-seg] test box mAP50 {metrics.box.map50:.3f} · mask mAP50 {metrics.seg.map50:.3f} · mask mAP50-95 {metrics.seg.map:.3f}", flush=True)
     onnx = Path(best.export(format="onnx", imgsz=[args.export_height, args.imgsz]))
     out = ROOT / "artifacts/models/detector" / f"yolo_seg_{args.name}"

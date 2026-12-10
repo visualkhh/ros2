@@ -37,9 +37,7 @@ TEST_COUNT="${TEST_COUNT:-300}"
 FORCE="${FORCE:-0}"
 DEPTH="${DEPTH:-1}"
 NPROC="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
-DEFAULT_JOBS=$((NPROC / 8))
-[ "$DEFAULT_JOBS" -lt 1 ] && DEFAULT_JOBS=1
-[ "$DEFAULT_JOBS" -gt 4 ] && DEFAULT_JOBS=4
+DEFAULT_JOBS="$NPROC"  # 기본은 코어 전부 (사용자 2026-12-10: "무조건 풀파워") — 줄이려면 JOBS=N
 JOBS="${JOBS:-$DEFAULT_JOBS}"
 BIN="$SRF_RECYCLING_WS_BUILD_DIR/srf_recycling_ws_dataset"
 P="${PYTHON:-ml/.venv/bin/python}"
