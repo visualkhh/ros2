@@ -93,6 +93,11 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
     set_watch(r.data);
     return srf::msgs::SetBoolResponse{true, r.data ? "검출 보기 켬" : "검출 보기 끔"};
   });
+  create_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_depth", [this](const srf::msgs::SetBoolRequest& r) {
+    send_depth_.store(r.data);
+    publish_status(std::nullopt);
+    return srf::msgs::SetBoolResponse{true, r.data ? "검출 요청에 depth 싣기 켬" : "검출 요청에 depth 싣기 끔"};
+  });
   // 모델은 노드가 고른다 (서버에 기본 모델이 없다): 그 뒤 요청은 POST <서버>/detect/<모델>
   create_service<srf::msgs::String, srf::msgs::String>("object_detector/model", [this](const srf::msgs::String& r) {
     const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
@@ -234,6 +239,7 @@ void ObjectDetector::set_lock(std::optional<std::string> category) {
 void ObjectDetector::publish_status(std::optional<std::string> error) {
   srf::Json out = srf::Json::object();
   out["watching"] = watching_.load();
+  out["depth"] = send_depth_.load();
   {
     std::lock_guard<std::mutex> lock(mutex_);
     out["detect_url"] = options_.detect_url;
@@ -344,7 +350,7 @@ bool ObjectDetector::look(std::string& error) {
   }
   // depth_every 장마다 raw depth + 스펙을 싣는다 (WiFi 로 ~0.15 MB 더 — 시뮬 640x360 PNG) — color←depth 를 TF 로 알아야 한다
   std::optional<detector::DetectDepth> depth;
-  if (has_tf && options_.depth_every > 0 && depth_count_.fetch_add(1) % options_.depth_every == 0) depth = detector::detect_depth(frame);
+  if (has_tf && send_depth_.load() && options_.depth_every > 0 && depth_count_.fetch_add(1) % options_.depth_every == 0) depth = detector::detect_depth(frame);
   // 찍은 때 TF 묶음 → 요청 meta (서버가 그대로 돌려준다). 답이 오면 frame 에 든 이 값으로 마커를 찍는다
   if (has_tf) {
     try {

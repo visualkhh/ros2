@@ -205,6 +205,19 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
       }
     });
   }
+  rpc.add("object_detector/set_depth", [&context](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {  // Object Detector 패널 depth 체크
+    srf::Json result = srf::Json::object();
+    try {
+      const auto response = context.services().call<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>(
+          "object_detector/set_depth", srf::msgs::SetBoolRequest{params["on"].as_bool()});
+      result["success"] = response.success;
+      result["message"] = response.message;
+    } catch (const std::exception& error) {
+      result["success"] = false;
+      result["message"] = error.what();
+    }
+    return result;
+  });
   for (const char* service : {"recycle/stop", "object_detector/watch"}) {  // watch: 검출 보기 켜기/끄기 (object_detector)
   rpc.add(service, [&context, service](const srf::Json&, const srf::viz_web::WebRpc::Notify&) {
     srf::Json result = srf::Json::object();
@@ -248,6 +261,7 @@ int main(int argc, char** argv) {
   registry.add("camera", "Camera", "/plugins/camera.js");
   registry.add("recycle", "분리수거", "/plugins/recycle.js");
   registry.add("mission", "미션", "/plugins/mission.js");
+  registry.add("object_detector", "Object Detector", "/plugins/object_detector.js");
 
   // 프로젝트 플러그인이 쓰는 토픽. 코어 웹 게이트웨이는 기본 토픽만 안다.
   options.forward_topics = {

@@ -89,7 +89,7 @@ struct EngineOptions {
   double detect_min_latency = 0.0;
   double detect_item_drop_rate = 0.0;
   double detect_item_flip_rate = 0.0;
-  int detect_depth_every = 0;  // N 장마다 raw depth + 스펙을 검출 요청에 싣는다 (ObjectDetector::Options::depth_every, 0 = 끔)
+  int detect_depth_every = 1;  // N 장마다 raw depth + 스펙을 검출 요청에 싣는다 (ObjectDetector::Options::depth_every, 0 = 끔)
   double wheel_radius = 0.033;
   double wheel_separation = 0.287;
 

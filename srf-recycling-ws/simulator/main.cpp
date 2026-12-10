@@ -297,7 +297,7 @@ int main(int argc, char** argv) {
   options.camera_depth_vfov_deg = 2.0 * std::atan(std::tan(43.5 * 3.141592653589793 / 180.0) * 360.0 / 640.0) * 180.0 / 3.141592653589793;
   // 검출기 서버 (tools/detect_server.py): 실기 엔진과 같은 환경 변수
   options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", options.detect_url);
-  options.detect_depth_every = srf::env::get("SRF_RECYCLING_WS_DETECT_DEPTH_EVERY", 0);
+  options.detect_depth_every = srf::env::get("SRF_RECYCLING_WS_DETECT_DEPTH_EVERY", 1);
   // 실기 검출에 맞춘다 (2026-12-08 실기 lock on 54번 vs 시뮬 87번): 실기는 WiFi 왕복 550 ms, lock on 중 대상을 본 장 43% (시뮬 61%),
   //   본 것 중 다른 물품 종류로 부른 장 14% (시뮬 6%) → 시뮬 검출 답을 0.55 s 늦추고 물품 30% 를 버리고 8% 를 다른 물품으로 바꾼다 (--no-noise 면 끔)
   if (noisy) {
