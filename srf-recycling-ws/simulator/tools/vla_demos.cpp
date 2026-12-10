@@ -39,6 +39,7 @@
 #include "hardwares/opencr/simulator_opencr.hpp"
 #include "hardwares/realsense/align_depth.hpp"
 #include "hardwares/realsense/simulator_realsense.hpp"
+#include "nodes/vla/vla_task.hpp"
 #include "robot/arm_collision.hpp"
 #include "robot/waffle_pi_arm.hpp"
 #include "srf/manipulation/arm_chain.hpp"
@@ -127,14 +128,6 @@ bool reached(const std::array<double, 5>& q, const std::array<double, 4>& goal, 
   return grip < 0.0 || std::abs(q[4] - grip) < 0.002;
 }
 
-const char* category_word(Category c, std::mt19937& rng) {
-  static const std::vector<const char*> can{"can", "aluminum can", "drink can"};
-  static const std::vector<const char*> pet{"PET bottle", "plastic bottle"};
-  static const std::vector<const char*> paper{"paper", "paper box", "carton"};
-  const auto& words = c == Category::Can ? can : c == Category::Pet ? pet : paper;
-  return words[std::uniform_int_distribution<std::size_t>(0, words.size() - 1)(rng)];
-}
-
 // 티쳐(조교) 파라미터. ml/vla/teacher.json 에서 읽는다. 없으면 아래 기본값.
 struct TeacherConfig {
   std::array<double, 4> ready = kReady;
@@ -178,7 +171,9 @@ struct TeacherConfig {
   // --pick-only: 대상 자리 뽑기 (닿는지는 IK 가 거른다 → 닿는 범위 안에서 고르게)
   double pick_r_min = 0.10, pick_r_max = 0.50;  // 어깨 (joint1) → 물체 가운데 (m)
   double pick_bearing_max = 90.0;               // 좌우 (joint1 각) ± (deg)
-  double pick_lying_axis_max = 90.0;            // 누운 것: 긴 축과 방사 방향 사이 0~이 각 (deg)
+  double pick_lying_axis_max = 30.0;            // 누운 것: 긴 축과 방사 방향 사이 0~이 각 (deg) — 넘는 것은 다가가기 스킬이 돌아 맞춘다
+  double pick_lying_r_max = 0.31;               // 누운 것: 어깨 → 가운데 이만큼까지 (m) — 먼 것은 다가가기가 당겨 선다
+  double pick_wall_deg_max = 45.0;              // 벽 0~5 cm: 면 방향 (0 = 물체 너머 · 90 = 옆 · 180 = 몸 쪽) 이 각까지 — 옆 · 몸 쪽 벽은 다가가기가 벽을 마주 보게 선다
   double pick_wall_ratio = 0.3;                 // 대상을 벽 · 상자 · 수거함 옆 (0~5 cm) 으로 옮기는 회차 비율
   double cam_jitter_m = 0.003, cam_jitter_deg = 1.5;  // 손목 카메라 장착 오차 (렌더만)
 };
@@ -238,6 +233,8 @@ TeacherConfig load_teacher(const std::string& path) {
   t.pick_r_max = num("pick_r_max", t.pick_r_max);
   t.pick_bearing_max = num("pick_bearing_max", t.pick_bearing_max);
   t.pick_lying_axis_max = num("pick_lying_axis_max", t.pick_lying_axis_max);
+  t.pick_lying_r_max = num("pick_lying_r_max", t.pick_lying_r_max);
+  t.pick_wall_deg_max = num("pick_wall_deg_max", t.pick_wall_deg_max);
   t.pick_wall_ratio = num("pick_wall_ratio", t.pick_wall_ratio);
   t.cam_jitter_m = num("cam_jitter_m", t.cam_jitter_m);
   t.cam_jitter_deg = num("cam_jitter_deg", t.cam_jitter_deg);
@@ -945,7 +942,8 @@ int main(int argc, char** argv) {
       const double bmax = teacher.pick_bearing_max * kPi / 180.0, amax = teacher.pick_lying_axis_max * kPi / 180.0;
       const double z = grasp_height(*target);
       for (int attempt = 0; attempt < 400 && !placed; ++attempt) {
-        const double r = teacher.pick_r_min + u(rng) * (teacher.pick_r_max - teacher.pick_r_min);
+        const double r_max = target->lying ? std::min(teacher.pick_r_max, teacher.pick_lying_r_max) : teacher.pick_r_max;
+        const double r = teacher.pick_r_min + u(rng) * (r_max - teacher.pick_r_min);
         const double b = (2 * u(rng) - 1) * bmax;
         const double tx = r * std::cos(b) - teacher.shoulder_offset, ty = r * std::sin(b);
         const double axis = target->lying ? (2 * u(rng) - 1) * amax : 0.0;  // 긴 축은 양쪽이 같아 ±90° 면 다다
@@ -961,9 +959,12 @@ int main(int argc, char** argv) {
         const double c = std::cos(heading), s = std::sin(heading);
         const srf::msgs::Pose2D p{target->pose.x - (c * tx - s * ty), target->pose.y - (s * tx + c * ty), wrap(heading)};
         if (!free_spot(p) || !target_is_nearest(p) || !graspable(tx, ty, z, target->lying, reach_seed)) continue;
+        // 면이 어느 쪽인가: 방사 방향 (어깨 → 물체) 과 물체 → 면 사이 0~180° (0 = 물체 너머, 90 = 옆 — 손가락이 닫히는 쪽)
+        const auto gap = item_gap(*target, target->pose.x, target->pose.y);
+        const double wall_deg = std::round(std::abs(wrap(wall_dir(target->pose.x, target->pose.y) - (heading + std::atan2(ty, tx + teacher.shoulder_offset)))) * 180 / kPi);
+        if (gap.first < 0.05 && wall_deg > teacher.pick_wall_deg_max) continue;
         placed = true;
         teleport(p);
-        const auto gap = item_gap(*target, target->pose.x, target->pose.y);
         const auto r3 = [](double v) { return std::round(v * 1000) / 1000; };
         episode_meta = srf::Json::object();
         episode_meta["r"] = r3(r);
@@ -973,8 +974,7 @@ int main(int argc, char** argv) {
         episode_meta["xyz"] = numbers(std::array<double, 3>{tx, ty, z}.data(), 3);
         episode_meta["gap"] = r3(gap.first);
         episode_meta["near"] = gap.second;
-        // 면이 어느 쪽인가: 방사 방향 (어깨 → 물체) 과 물체 → 면 사이 0~180° (0 = 물체 너머, 90 = 옆 — 손가락이 닫히는 쪽)
-        episode_meta["wall_deg"] = std::round(std::abs(wrap(wall_dir(target->pose.x, target->pose.y) - (heading + std::atan2(ty, tx + teacher.shoulder_offset)))) * 180 / kPi);
+        episode_meta["wall_deg"] = wall_deg;
       }
       // 손목 카메라 장착 오차 (렌더만): ±cam_jitter_m · ±cam_jitter_deg
       const double jm = teacher.cam_jitter_m, ja = teacher.cam_jitter_deg * kPi / 180.0;
@@ -994,7 +994,7 @@ int main(int argc, char** argv) {
     set_arm_now({teacher.ready[0], teacher.ready[1], teacher.ready[2], teacher.ready[3], teacher.grip_open});
     for (int t = 0; t < 150; ++t) world.step(kDt);  // 지난 회차 자세에서 팔이 시작 자세로 가고 카메라 첫 프레임이 나올 때까지
 
-    run_episode(*target, std::string("pick up the ") + category_word(target->category, rng), u(rng) < dart_ratio);
+    run_episode(*target, srf_recycling_ws::vla_pick_task(srf_recycling_ws::sim::category_name(target->category)), u(rng) < dart_ratio);
     if (written % 10 == 0) {
       const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
       std::printf("[vla_demos] %d회 (성공 %d) %.1f s/회\n", written, successes, secs / written);
