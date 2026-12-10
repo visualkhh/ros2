@@ -189,3 +189,18 @@ SRF_TEST(detect_ignore_per_class) {
   CHECK_NEAR(0.6, DetectIgnore::parse(*srf::Json::parse("{}")).mask_cover, 1e-9);  // 빈 파일: 마스크 덮임 0.6, 거르지 않는다
   CHECK(!DetectIgnore::parse(*srf::Json::parse("{}")).drop("pet", "x", 1));
 }
+
+SRF_TEST(detect_ignore_max_box_area) {
+  using srf_recycling_ws::detector::DetectIgnore;
+  const auto json = srf::Json::parse(R"({"default": {"min_box_area": 6000, "max_box_area": 0},
+    "classes": {"pet": {"max_box_area": 300000}, "pet/monster_ball_soda_220ml": {"max_box_area": 500000}, "can/coca_cola_250ml": {"max_box_area": 300000}}})");
+  CHECK(json.has_value());
+  const auto d = DetectIgnore::parse(*json);
+  CHECK(d.drop("can", "coca_cola_250ml", 750000));                 // 큰 상자 (손목 화면 75%) 버림
+  CHECK(!d.drop("can", "coca_cola_250ml", 300000));                // 같으면 받는다
+  CHECK(!d.drop("bin", "can", 900000));                            // default 0 = 끔
+  CHECK(!d.drop("pet", "monster_ball_soda_220ml", 400000));         // 클래스 500000 이 종류 300000 보다 먼저
+  CHECK(d.drop("pet", "monster_ball_soda_220ml_bare", 400000));     // 종류 전체 300000
+  CHECK(d.drop("pet", "monster_ball_soda_220ml_bare", 5000));       // min 은 그대로
+  CHECK(!DetectIgnore::parse(*srf::Json::parse("{}")).drop("pet", "x", 1e6));  // 키 없음 = 끔
+}

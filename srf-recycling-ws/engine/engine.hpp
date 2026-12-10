@@ -66,8 +66,8 @@ struct EngineOptions {
   std::string schedule_dir;    // <dir>/schedule.yaml (작업 목록) + <dir>/<이름>.log (회차 기록). 빈 문자열 = 저장 안 함
   std::string map_state_file;  // 마지막 지도·위치 (maps/map.json). 빈 문자열 = 저장 안 함
   std::string aim_offset = "offset/real_vla_gripper_offset.json";  // artifacts/configs/calibration/ 의 그리퍼 조준 offset (시뮬레이터는 sim_)
-  std::string detect_ignore_realsense = "object_detect/real_realsense_ignore.json";  // artifacts/configs/calibration/ 의 카메라별 검출 거르기 (클래스별 넓이 · 버림, 시뮬레이터는 sim_)
-  std::string gripper_mask = "object_detect/real_realsense_gripper_ignore_mask.json";  // artifacts/configs/calibration/ 의 손목 RealSense 그리퍼 무시 영역 (시뮬레이터는 따로 잰 것)
+  std::string detect_ignore_realsense = "detect/real_realsense_ignore.json";  // artifacts/configs/calibration/ 의 카메라별 검출 거르기 (클래스별 넓이 · 버림, 시뮬레이터는 sim_)
+  std::string gripper_mask = "detect/real_realsense_gripper_ignore_mask.json";  // artifacts/configs/calibration/ 의 손목 RealSense 그리퍼 무시 영역 (시뮬레이터는 따로 잰 것)
   std::string map_restore = "map_and_pose";  // 켤 때: map_and_pose (실기) | map (시뮬레이터: 위치는 출발 마커) | off
   std::string startup_map;     // 켤 때 이 지도를 강제 (--map). 빈 문자열 = 마지막 지도
   std::string default_map;     // 마지막 지도가 없을 때
