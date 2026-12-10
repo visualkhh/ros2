@@ -142,9 +142,11 @@ export function init(host) {
   body.append(servoWrapper);
   servoBox.addEventListener('change', () => { servo = servoBox.checked; servoUntil = 0; });
 
+  const JOINT_ROW = 'padding:6px 0;border-bottom:1px solid #2c3440';  // 관절 줄마다 간격 · 구분선 (사용자 2026-12-10: 헷갈린다)
   for (let index = 0; index < 4; ++index) {
     const wrapper = document.createElement('div');
     wrapper.className = 'field';
+    wrapper.style.cssText = JOINT_ROW;
     const label = document.createElement('label');
     label.textContent = `joint${index + 1}`;
     const range = document.createElement('input');
@@ -187,6 +189,7 @@ export function init(host) {
 
   const gripperWrapper = document.createElement('div');
   gripperWrapper.className = 'field';
+  gripperWrapper.style.cssText = JOINT_ROW;
   const gripperLabel = document.createElement('label');
   gripperLabel.textContent = 'gripper';
   const gripper = document.createElement('input');
