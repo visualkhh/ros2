@@ -751,6 +751,14 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
     const auto e = skill_clear(handle, generation);
     return finish(e.state, e.detail);
   }
+  if (command == "goto") {
+    const auto e = skill_goto(handle, generation, args, result);
+    return finish(e.state, e.detail);
+  }
+  if (command == "look_around") {
+    const auto e = skill_look_around(handle, generation, result);
+    return finish(e.state, e.detail);
+  }
 
   // 분리수거해 — 켜진 직후면 지도 마커 (탐색 점) 가 아직 안 왔을 수 있다: 20 s 까지 기다린다
   auto route = search_route(markers);
