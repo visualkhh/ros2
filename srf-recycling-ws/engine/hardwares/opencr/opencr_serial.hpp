@@ -110,6 +110,7 @@ class OpenCrSerial final : public OpenCrDevice {
   std::mutex arm_command_mutex_;
   std::array<double, 5> last_arm_target_{};
   bool has_arm_target_ = false;
+  StaleArmCommand stale_arm_;  // 토크를 바꾼 뒤 컨트롤러가 다시 쓰는 옛 명령 거르기 (arm_command_mutex_)
   std::chrono::steady_clock::time_point last_arm_write_{};
 
   std::mutex command_mutex_;

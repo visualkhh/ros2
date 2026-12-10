@@ -37,6 +37,25 @@ struct GyroBias {
   }
 };
 
+// 토크를 켜고 끌 때 컨트롤러가 붙들고 있던 옛 팔 명령 (수납 자세 등) 은 버린다 — 토크를 켜면 지금 자세에서 걸려야지 옛 자세로 가면 안 된다 (사용자 2026-12-10).
+//   컨트롤러는 마지막 명령을 50 ms 마다 다시 쓴다. mark(i): 그 관절의 마지막 입력을 옛 것으로. filter: 옛 것과 같은 값은 NaN (안 보냄), 달라지면 (새 명령) 그때부터 통과
+struct StaleArmCommand {
+  static constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+  std::array<double, 5> last{kNaN, kNaN, kNaN, kNaN, kNaN};
+  std::array<double, 5> stale{kNaN, kNaN, kNaN, kNaN, kNaN};
+  void mark(std::size_t i) { stale[i] = last[i]; }
+  std::array<double, 5> filter(std::array<double, 5> position) {
+    for (std::size_t i = 0; i < position.size(); ++i) {
+      if (!std::isfinite(position[i])) continue;
+      last[i] = position[i];
+      if (!std::isfinite(stale[i])) continue;
+      if (std::abs(position[i] - stale[i]) <= (i == 4 ? 0.0005 : 0.001)) position[i] = kNaN;
+      else stale[i] = kNaN;
+    }
+    return position;
+  }
+};
+
 // C,<left rad/s>,<right rad/s>
 std::string format_command(double left, double right);
 std::string error_text(int code);

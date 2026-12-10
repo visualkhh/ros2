@@ -91,10 +91,13 @@ void OpenCrSerial::disconnect() {
   close_fd();
 }
 
-void OpenCrSerial::write_arm(const std::array<double, 5>& position) {
+void OpenCrSerial::write_arm(const std::array<double, 5>& command) {
   const auto now = std::chrono::steady_clock::now();
+  std::array<double, 5> position;
   {
     std::lock_guard<std::mutex> lock(arm_command_mutex_);
+    position = stale_arm_.filter(command);
+    if (std::none_of(position.begin(), position.end(), [](double v) { return std::isfinite(v); })) return;  // 옛 명령뿐 — 펌웨어가 지금 자세를 쥔다
     bool same = has_arm_target_;
     for (std::size_t i = 0; i < position.size() && same; ++i) {
       if (!std::isfinite(position[i])) {
@@ -151,11 +154,12 @@ void OpenCrSerial::buzzer(int frequency_hz, int duration_ms) {
 }
 
 void OpenCrSerial::set_arm_torque(bool enabled) {
-  if (!enabled) {
-    // 토크를 끄면 유지 목표도 버린다. 다시 켰을 때 옛 목표로 튀지 않게.
+  {
+    // 켜고 끌 때 유지 목표와 컨트롤러의 옛 명령을 버린다 — 켜면 지금 자세에서 토크가 걸린다 (펌웨어가 지금 자세를 목표로)
     std::lock_guard<std::mutex> lock(arm_command_mutex_);
     has_arm_target_ = false;
     last_arm_target_.fill(std::numeric_limits<double>::quiet_NaN());
+    for (std::size_t i = 0; i < 5; ++i) stale_arm_.mark(i);
   }
   (void)write_command(enabled ? "AT,1" : "AT,0");
 }
@@ -167,7 +171,7 @@ void OpenCrSerial::set_arm_torque_joints(const std::array<int, 5>& on) {
     std::lock_guard<std::mutex> lock(arm_command_mutex_);
     for (std::size_t i = 0; i < on.size(); ++i) {
       line += on[i] < 0 ? "," : on[i] ? ",1" : ",0";
-      if (on[i] >= 0) last_arm_target_[i] = std::numeric_limits<double>::quiet_NaN();
+      if (on[i] >= 0) last_arm_target_[i] = std::numeric_limits<double>::quiet_NaN(), stale_arm_.mark(i);
     }
     has_arm_target_ = std::any_of(last_arm_target_.begin(), last_arm_target_.end(), [](double v) { return std::isfinite(v); });
   }
