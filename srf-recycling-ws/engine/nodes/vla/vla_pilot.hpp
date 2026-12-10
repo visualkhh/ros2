@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "nodes/detect/perception.hpp"
+#include "nodes/vla/vla_wire.hpp"
 #include "srf/action.hpp"
 #include "srf/msgs.hpp"
 #include "srf/node.hpp"
@@ -37,20 +38,8 @@
 //     새 묶음이 오면 관측을 찍은 뒤 지난 칸만큼 건너뛰어 갈아탄다 (서버 왕복 0.3 s 동안 멈추지 않게)
 namespace srf_recycling_ws {
 
-using VlaAction = std::array<double, 8>;  // v, w, j1, j2, j3, j4, grip, done
-
-// 서버 요청 (multipart: info JSON + realsense · pi · depth 영상 그대로 — jpeg · rgb8 · 16UC1 은 서버가 푼다). pi 가 nullptr 이면 (pick) 그 부분을 뺀다
-struct VlaRequest {
-  std::string content_type, body;
-};
-VlaRequest vla_request(const std::string& task, const std::vector<double>& state, const srf::msgs::Image& realsense, const srf::msgs::Image* pi,
-                       const srf::msgs::Image& depth);
-// pick 꼴 state 9 (to_lerobot FORMATS["pick"]): joints = 위치 5 · 전류 5 (joint1~4, gripper), offset 을 뺀 (학습 팔 기준) 관절 4 · 그리퍼 · 그리퍼 전류 · 대상 xyz
-std::vector<double> vla_pick_state(const std::array<double, 10>& joints, const std::array<double, 4>& offset, const std::array<double, 3>& target);
 // frame 의 raw depth 를 color 에 맞춘 16UC1 (color 크기, 시범 depth_aligned 와 같은 align_depth_to_color). depth 가 16UC1 이 아니면 nullopt
 std::optional<srf::msgs::Image> vla_aligned_depth(const detector::Frame& frame);
-// 서버 답 {"actions": [[8 개 v, w, j1~4, grip, done] 또는 6 개 (pick: j1~4, grip, done → v · w 0)], …]} → 행동 묶음. 틀리면 nullopt 와 error
-std::optional<std::vector<VlaAction>> parse_vla_reply(const std::string& body, std::string& error);
 // 앞 ±20° 라이다 최소 거리 (3 m 까지 — 학습 데이터와 같게). 점이 없으면 3
 double vla_front_m(const srf::msgs::LaserScan& scan);
 

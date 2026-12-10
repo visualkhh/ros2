@@ -41,6 +41,8 @@
 #include "hardwares/realsense/align_depth.hpp"
 #include "hardwares/realsense/simulator_realsense.hpp"
 #include "nodes/vla/vla_task.hpp"
+#include "nodes/vla/vla_wire.hpp"
+#include "srf/util/http.hpp"
 #include "robot/arm_collision.hpp"
 #include "robot/waffle_pi_arm.hpp"
 #include "srf/manipulation/arm_chain.hpp"
@@ -264,12 +266,16 @@ int main(int argc, char** argv) {
   double dart_ratio = 0.5;
   int max_steps = static_cast<int>(35.0 / kActionPeriod);  // 35초
   std::string teacher_path = "ml/vla/teacher.json";
+  std::string policy_url;  // --policy: 조교 대신 VLA 서버가 몬다 (닫힌 루프 평가)
+  int policy_steps = 5;
   const srf::Args args(argc, argv, {"--view", "--pick-only", "--eval"});
   if (args.help()) {
     std::cout << "usage: srf_recycling_ws_vla_demos --out DIR [--episodes 20] [--seed 1] [--camera 640x360]\n"
                  "       [--dart 0.5 (잡음 넣는 회차 비율)] [--max-steps 350]\n"
                  "       [--teacher ml/vla/teacher.json (조교 파라미터)] [--view (카메라 창으로 보기)]\n"
-                 "       [--pick-only (몸은 서 있고 팔로만 집기)] [--eval (영상 없이 episodes.jsonl 만 — 조교 시험)]\n";
+                 "       [--pick-only (몸은 서 있고 팔로만 집기)] [--eval (영상 없이 episodes.jsonl 만 — 조교 시험)]\n"
+                 "       [--policy http://host:port/act (--pick-only: 조교 대신 serve_smolvla pick 모델이 몬다 — 같은 장면 · 자리로 성공률, episodes.jsonl 만)]\n"
+                 "       [--policy-steps 5 (묶음에서 이만큼 쓰고 다시 묻는다 — 엔진 execute_steps)]\n";
     return 0;
   }
   try {
@@ -286,6 +292,8 @@ int main(int argc, char** argv) {
     view = args.flag("--view");
     pick_only = args.flag("--pick-only");
     eval_only = args.flag("--eval");
+    policy_url = args.get("--policy", policy_url);
+    policy_steps = std::max(1, args.get("--policy-steps", policy_steps));
   } catch (const std::invalid_argument& error) {
     std::cerr << error.what() << "\n";
     return 2;
@@ -297,6 +305,10 @@ int main(int argc, char** argv) {
     }
   }
 
+  if (!policy_url.empty() && (!pick_only || eval_only)) {
+    std::cerr << "--policy 는 --pick-only 와 (영상이 있어야 하니) --eval 없이\n";
+    return 2;
+  }
   const TeacherConfig teacher = load_teacher(teacher_path);
 
   QWidget view_window;
@@ -888,6 +900,100 @@ int main(int argc, char** argv) {
     index.flush();
     return success;
   };
+  // --policy: 조교 대신 VLA 서버가 몬다. 관측 = 학습 (to_lerobot pick 꼴) 과 같게: rgb · color 에 맞춘 depth · state 9 (대상 xyz 는 진실값 + 회차마다 2 cm 치우침 · 스텝마다 5 mm 흔들림).
+  //   done 을 내면 조교처럼 joint1 을 흔들어 보고 그래도 쥐고 있으면 성공. 서버 왕복 동안 시뮬은 멈춰 기다린다 (속도와 무관한 성공률)
+  const auto run_policy = [&](const RecyclableItem& item, const std::string& instruction) -> bool {
+    char name[64];
+    std::snprintf(name, sizeof(name), "%06d", written + 1);
+    const std::array<double, 3> bias{gauss(rng) * 0.02, gauss(rng) * 0.02, gauss(rng) * 0.02};
+    std::string reason = "timeout", detail;
+    std::vector<srf_recycling_ws::VlaAction> chunk;
+    std::size_t used = 0;
+    int k = 0, requests = 0;
+    Action act;
+    act.joints = {commanded[0], commanded[1], commanded[2], commanded[3]};
+    act.gripper = commanded[4];
+    for (; k < max_steps; ++k) {
+      if (chunk.empty() || used >= static_cast<std::size_t>(policy_steps) || used >= chunk.size()) {
+        const auto status = opencr.arm_status();
+        const auto local = Base(robot->pose).local(item.pose.x, item.pose.y);
+        const double center = std::max(0.02, item.z + item.height / 2) - kBaseLinkZ;
+        std::array<double, 10> joints{};
+        for (std::size_t i = 0; i < 5; ++i) joints[i] = status.position[i], joints[5 + i] = status.current[i];
+        const std::array<double, 3> target{local[0] + bias[0] + gauss(rng) * 0.005, local[1] + bias[1] + gauss(rng) * 0.005, center + bias[2] + gauss(rng) * 0.005};
+        const auto color = camera.snapshot_color();
+        const auto depth = camera.snapshot_depth();
+        if (!color || !depth || static_cast<int>(depth->width) != depth_k.width || static_cast<int>(depth->height) != depth_k.height) {
+          reason = "camera";
+          break;
+        }
+        srf::msgs::Image rgb, aligned;
+        rgb.encoding = "rgb8", rgb.width = color->width, rgb.height = color->height, rgb.step = color->width * 3;
+        for (std::uint32_t y = 0; y < color->height; ++y)
+          rgb.data.insert(rgb.data.end(), color->data.begin() + y * color->step, color->data.begin() + y * color->step + color->width * 3);
+        std::vector<std::uint16_t> mm(static_cast<std::size_t>(depth_k.width) * static_cast<std::size_t>(depth_k.height));
+        for (int y = 0; y < depth_k.height; ++y)
+          std::memcpy(mm.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(depth_k.width), depth->data.data() + static_cast<std::size_t>(y) * depth->step,
+                      static_cast<std::size_t>(depth_k.width) * 2);
+        const auto a16 = srf_recycling_ws::align_depth_to_color(mm, depth_k, color_k, color_from_depth);
+        aligned.encoding = "16UC1", aligned.width = static_cast<std::uint32_t>(color_k.width), aligned.height = static_cast<std::uint32_t>(color_k.height);
+        aligned.step = aligned.width * 2;
+        aligned.data.resize(a16.size() * 2);
+        std::memcpy(aligned.data.data(), a16.data(), aligned.data.size());  // little-endian
+        const auto request = srf_recycling_ws::vla_request(instruction, srf_recycling_ws::vla_pick_state(joints, {}, target), rgb, nullptr, aligned);
+        const auto response = srf::http::post(policy_url, request.content_type, request.body, 30.0);
+        ++requests;
+        auto next = srf_recycling_ws::parse_vla_reply(response.body, detail);
+        if (!next) {
+          reason = "server";
+          if (detail.empty()) detail = response.error;
+          break;
+        }
+        chunk = std::move(*next);
+        used = 0;
+      }
+      const auto& a = chunk[used++];
+      act.joints = {a[2], a[3], a[4], a[5]};
+      act.gripper = a[6];
+      execute(act);
+      if (a[7] > 0.5) {
+        reason = "done";
+        break;
+      }
+    }
+    bool success = false;
+    if (reason == "done") {  // 조교 shake 와 같게: joint1 ± shake_amp 를 shake_count 번 (한 끝까지 3 스텝씩) 흔들고도 쥐고 있나
+      const auto center = act.joints;
+      for (int s = 0; s < teacher.shake_count; ++s)
+        for (const double off : {teacher.shake_amp, -teacher.shake_amp, 0.0})
+          for (int t = 1; t <= 3; ++t) {
+            Action shake = act;
+            shake.joints[0] = center[0] + off * t / 3.0;
+            execute(shake);
+          }
+      success = robot->holding();
+      reason = success ? "ok" : "lost_on_shake";
+    }
+    ++written;
+    successes += success ? 1 : 0;
+    srf::Json summary = srf::Json::object();
+    summary["episode"] = name;
+    summary["instruction"] = instruction;
+    summary["category"] = srf_recycling_ws::sim::category_name(item.category);
+    summary["variant"] = item.variant;
+    summary["lying"] = item.lying;
+    summary["success"] = success;
+    summary["reason"] = reason;
+    if (!detail.empty()) summary["detail"] = detail;
+    summary["hz"] = 1.0 / kActionPeriod;
+    summary["steps"] = k;
+    summary["requests"] = requests;
+    summary["policy"] = policy_url;
+    summary["pick"] = episode_meta;
+    index << summary.dump() << "\n";
+    index.flush();
+    return success;
+  };
   int physics_errors = 0;
   for (int e = 0; written < episodes; ++e) try {
     // ---- 장면 ----
@@ -1002,7 +1108,9 @@ int main(int argc, char** argv) {
     set_arm_now({teacher.ready[0], teacher.ready[1], teacher.ready[2], teacher.ready[3], teacher.grip_open});
     for (int t = 0; t < 150; ++t) world.step(kDt);  // 지난 회차 자세에서 팔이 시작 자세로 가고 카메라 첫 프레임이 나올 때까지
 
-    run_episode(*target, srf_recycling_ws::vla_pick_task(srf_recycling_ws::sim::category_name(target->category)), u(rng) < dart_ratio);
+    const std::string instruction = srf_recycling_ws::vla_pick_task(srf_recycling_ws::sim::category_name(target->category));
+    if (policy_url.empty()) run_episode(*target, instruction, u(rng) < dart_ratio);
+    else run_policy(*target, instruction);
     if (written % 10 == 0) {
       const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
       std::printf("[vla_demos] %d회 (성공 %d) %.1f s/회\n", written, successes, secs / written);
