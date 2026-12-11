@@ -64,6 +64,8 @@ srf::msgs::MapMarker map_marker(const Mark& m) {
   marker.properties = {{"color", color}, {"category", m.category}, {"label", m.label}, {"seen", std::to_string(m.seen)}, {"misses", std::to_string(m.misses)},
                        {"track", std::to_string(m.id)}, {"state", m.state}, {"confidence", std::to_string(std::round(m.confidence * 100.0) / 100.0).substr(0, 4)},
                        {"radius", m.category == "obstacle" ? "0.25" : "0.10"}};
+  if (!m.pose.empty()) marker.properties.push_back({"pose", m.pose});  // standing | lying — 누운 것은 orientation 이 긴 축 (viz 가 축 선으로 그린다)
+  if (m.length > 0.0) marker.properties.push_back({"length", std::to_string(std::round(m.length * 1000.0) / 1000.0).substr(0, 5)});
   return marker;
 }
 
@@ -106,7 +108,7 @@ MarkChanges merge_marks(std::vector<Mark>& marks, int& next_id, const std::vecto
     }
     if (best == marks.size()) {
       Mark m;
-      m.id = next_id++, m.category = s.category, m.label = s.label, m.at = s.at, m.yaw = s.yaw, m.scale = s.scale;
+      m.id = next_id++, m.category = s.category, m.label = s.label, m.at = s.at, m.yaw = s.yaw, m.scale = s.scale, m.pose = s.pose, m.length = s.length;
       m.votes = {{s.category, 1}};
       m.last_seen = stamp;
       m.frames = 0;  // 아래에서 이 장을 센다
@@ -123,7 +125,9 @@ MarkChanges merge_marks(std::vector<Mark>& marks, int& next_id, const std::vecto
     const double w = std::min(m.seen, 10);
     m.at = {(w * m.at.x + s.at.x) / (w + 1.0), (w * m.at.y + s.at.y) / (w + 1.0), s.at.z};
     m.label = s.label;
-    m.yaw = s.yaw;
+    if (s.yaw_known || m.pose.empty()) m.yaw = s.yaw;  // 잰 방향만 덮는다 (모르는 장의 0 으로 지우지 않게)
+    if (!s.pose.empty()) m.pose = s.pose;
+    if (s.length > 0.0) m.length = s.length;
     if (s.scale.x > 0.0) m.scale = s.scale;
     ++m.seen;
     ++m.votes[s.category];

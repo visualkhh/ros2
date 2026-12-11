@@ -28,6 +28,8 @@ struct Mark {
   srf::msgs::Vector3 at;  // 지도 (map) — 물체 가운데
   double yaw = 0.0;       // 지도에서 긴 축 (박스는 본 방향)
   srf::msgs::Vector3 scale;
+  std::string pose;       // 물품: standing | lying ("" = 모른다) — 누운 것은 yaw 가 긴 축 (사용자 2026-12-11: 마커에 방향까지)
+  double length = 0.0;    // 누운 것의 긴 축 길이 (m, 0 = 모른다)
   int seen = 1;    // 검출로 본 수
   int misses = 0;  // 보여야 할 자리에서 잇달아 놓친 장 수 (검출도 depth 덩어리도 없음)
   std::map<std::string, int> votes;  // 종류별로 본 횟수 — 가장 많은 것이 category
@@ -53,6 +55,9 @@ struct Sighting {
   srf::msgs::Vector3 scale;  // 0 이면 모른다 (Pi: 깊이가 없다) — 있던 크기를 둔다
   int object = -1;           // seen JSON objects 안 번호 (object_detector 가 트랙 id 를 붙인다)
   bool solid = false;        // 박스: depth 덩어리가 박스만 하다 (물품을 박스로 부른 것이 아니다)
+  std::string pose;          // standing | lying | "" (모른다)
+  bool yaw_known = false;    // yaw 를 잰 것 (depth 긴 축 · 검출 화면 각도) — 아니면 마커의 yaw 를 두고 덮지 않는다
+  double length = 0.0;
 };
 
 // 트랙 규칙 (object_detector Options.track)

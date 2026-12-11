@@ -27,6 +27,9 @@ namespace {
 
 constexpr double kDeg = 3.14159265358979323846 / 180.0;
 constexpr double kItemRadius = 0.033;  // 물품: 깊이 보이는 면 → 중심
+constexpr double kStandingTopM = 0.08;       // 윗면이 이보다 높으면 서 있다 (mission pick.standing_top_m 과 같은 값)
+constexpr double kLyingElongation = 1.6;     // depth 발자국 긴/짧은 축 비가 이만큼이면 긴 축을 믿는다 (pick.lying_elongation)
+constexpr double kAngleConfidenceMin = 0.5;  // 검출 화면 각도를 믿는 신뢰도 (pick.angle_confidence_min)
 constexpr double kItemMaxSize = 0.25;  // 물품 실제 크기 위 끝 (m) — 넘으면 박스를 잘못 본 것
 
 srf::Json numbers(std::initializer_list<double> values, int digits) {
@@ -551,6 +554,21 @@ bool ObjectDetector::look(std::string& error) {
           const double w = std::clamp(shape->footprint[0], 0.03, 0.25);
           s.scale = {w, shape->elongation > 1.5 ? std::max(0.03, w / shape->elongation) : w, std::clamp(shape->footprint[1], 0.03, 0.25)};
         }
+        // 서 있나 누웠나 (사용자 2026-12-11: 마커에 방향까지): 덩어리 가운데 높이로 윗면 (base_link 바닥 -0.01) — 8 cm 넘으면 서 있다 (캔 선 10 · 누움 5 cm)
+        s.pose = 2.0 * shape->center.z + 0.01 >= kStandingTopM ? "standing" : "lying";
+        o["pose"] = s.pose;
+        if (shape->pixels > 0 && shape->elongation >= kLyingElongation) {  // depth 덩어리가 길쭉하다 — 그 긴 축
+          s.yaw_known = true;
+          s.length = std::max(shape->footprint[0], shape->footprint[1]);
+        } else if (s.pose == "lying" && d.image_angle_deg && d.image_angle_confidence >= kAngleConfidenceMin) {
+          // 덩어리로 못 잼 → 검출 모델의 화면 각도를 물체 높이 바닥면으로 투영 (상자 가운데와 그 축으로 30 화소 옮긴 점)
+          const double a = *d.image_angle_deg * kDeg, cx = 0.5 * (d.bbox[0] + d.bbox[2]), cy = 0.5 * (d.bbox[1] + d.bbox[3]);
+          const double w = std::max(1.0, static_cast<double>(frame.color.width)), h = std::max(1.0, static_cast<double>(frame.color.height));
+          const auto f0 = detector::floor_point(frame, cx, cy, shape->center.z);
+          const auto f1 = detector::floor_point(frame, cx + 30.0 * std::cos(a) * 1000.0 / w, cy + 30.0 * std::sin(a) * 1000.0 / h, shape->center.z);
+          if (f0 && f1) s.yaw = std::atan2(f1->y - f0->y, f1->x - f0->x), s.yaw_known = true;
+        }
+        if (s.yaw_known) o["axis_yaw"] = std::round(s.yaw / kDeg * 10.0) / 10.0;
         // 물품이 이렇게 클 수 없다 (박스를 잘못 본 것) · 이 장의 박스 위 — 마커로는 올리지 않는다
         if (on_box(d, shape->center)) o["on_box"] = true;
         else if (std::max(shape->footprint[0], shape->footprint[1]) <= kItemMaxSize) sightings.push_back(s);
