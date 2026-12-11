@@ -192,7 +192,7 @@ pick:  # 집기
     attempts: 3  # VLA 로 이만큼 해 보고 못 쥐면 스크립트 집기 (fallback)
   planner:  # 스크립트 집기 전에 쥘 곳을 누구에게 묻나 — 집기 한 번에 한 번 (사용자 2026-12-11)
     mode: script  # script = lock on 이 잰 그대로 · claude = 손목 영상 한 장을 Claude 서버에 보내 물체 상자 · 선/누움을 받는다
-    url: http://10.42.0.31:8769/claude/claude-opus-5-5/vla  # ml/cloude_ai_server.py (PC) — POST /<provider>/<model>/vla
+    url: http://10.42.0.31:8769/claude/claude-opus-5-5/vla  # ml/cloude/cloude_ai_server.py (PC) — POST /<provider>/<model>/vla
     timeout_s: 30.0
 
 deliver:  # 회수통에 넣기

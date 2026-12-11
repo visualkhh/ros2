@@ -89,9 +89,46 @@ export function init(host) {
       host.toast?.(`VLA 서버 실패: ${error.message}`);
     }
   });
+  // Claude 로 쥘 곳 (줍기 (Claude)): PC 의 ml/cloude/cloude_ai_server.py 서버 · 모델 — 고르면 로봇 model.json (planner.url) 에 남는다
+  const plannerServer = select(row(body, 'Claude 서버'));
+  const plannerModel = select(row(body, 'Claude 모델'));
+  plannerServer.title = 'Claude 쥘 곳 서버 (vla_pilot 이 3 s 마다 /health 로 잰다)';
+  plannerModel.title = '줍기 (Claude) 가 손목 영상을 보낼 모델 (<provider>/<model>) — 키가 있는 제공자만';
+  let planner = {};
+  const plannerSave = async () => {
+    if (!plannerServer.value || !plannerModel.value) return;
+    try {
+      const r = await host.rpc('vla_pilot/model', { planner_url: `${plannerServer.value}/${plannerModel.value}/vla` });
+      host.toast?.(r.ok ? `Claude → ${plannerModel.value}` : `Claude 서버 실패: ${r.error || '?'}`);
+    } catch (error) {
+      host.toast?.(`Claude 서버 실패: ${error.message}`);
+    }
+  };
+  const plannerFill = (want) => {  // 고른 서버의 모델 목록 (want: 고를 모델, 목록에 없어도 넣는다)
+    const h = (planner.servers || {})[plannerServer.value] || {};
+    const models = Array.isArray(h.models) ? [...h.models] : [];
+    if (want && !models.includes(want)) models.unshift(want);
+    if (plannerModel.options.length !== models.length || [...plannerModel.options].some((o, i) => o.value !== models[i]))
+      plannerModel.replaceChildren(...models.map((m) => new Option(m, m)));
+    plannerModel.value = want || models[0] || '';
+    plannerServer.title = h.ok ? `${Math.round(h.ms)} ms` : `닿지 않음 · ${h.error || '?'}`;
+    plannerServer.classList.toggle('bad', !h.ok);
+  };
+  plannerServer.addEventListener('change', () => { plannerFill(''); plannerSave(); });
+  plannerModel.addEventListener('change', plannerSave);
   host.onTopic('vla_pilot/status', (message) => {
     let s;
     try { s = JSON.parse(message.data); } catch { return; }
+    planner = s.planner && typeof s.planner === 'object' ? s.planner : {};
+    if (document.activeElement !== plannerServer && document.activeElement !== plannerModel) {
+      let origin = '', name = '';
+      try { const u = new URL(planner.chosen); origin = u.origin; name = u.pathname.replace(/^\/|\/vla$/g, ''); } catch { /* 아직 없음 */ }
+      const purls = Object.keys(planner.servers || {});
+      if (plannerServer.options.length !== purls.length || [...plannerServer.options].some((o, i) => o.value !== purls[i]))
+        plannerServer.replaceChildren(...purls.map((u) => new Option(u.replace(/^https?:\/\//, ''), u)));
+      plannerServer.value = purls.includes(origin) ? origin : purls.includes(plannerServer.value) ? plannerServer.value : purls[0] || '';
+      plannerFill(plannerServer.value === origin ? name : plannerModel.value);
+    }
     const urls = Object.keys(rows.servers());
     let chosen = '';
     try { chosen = s.chosen ? new URL(s.chosen).origin : ''; } catch { chosen = ''; }

@@ -154,6 +154,12 @@ VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(contex
   create_service<srf::msgs::String, srf::msgs::String>("vla_pilot/model", [this](const srf::msgs::String& r) {
     const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
     std::string error;
+    if (req["planner_url"].is_string()) {  // Claude 쥘 곳 서버 · 모델 ({"planner_url": ".../<provider>/<model>/vla"}) — model.json planner.url, 줍기 (Claude) 가 쓴다 (사용자 2026-12-11)
+      srf::Json out = srf::Json::object();
+      out["ok"] = set_configured_value("planner", "url", req["planner_url"].as_string(), error);
+      if (!error.empty()) out["error"] = error;
+      return srf::msgs::String{out.dump()};
+    }
     if (req["name"].as_string().empty()) {  // 서버만 고른다 ({"url"}) — 다시 켜도 이 서버 (model.json vla.url), 집기도 이 서버로 (사용자 2026-12-11)
       srf::Json out = srf::Json::object();
       out["ok"] = set_configured_value("vla", "url", req["url"].as_string(), error);
@@ -182,12 +188,23 @@ VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(contex
       if (const auto chosen = configured_value("vla", "url"); !chosen.empty()) urls.insert(chosen);  // viz 에서 고른 서버
       const std::string dir = srf::env::get("SRF_RECYCLING_WS_POLICY_DIR", SRF_RECYCLING_WS_POLICY_DIR);
       std::error_code ec;
+      std::set<std::string> planner_urls;  // Claude 쥘 곳 서버: 정책 파일들의 pick.planner.url + model.json 에 고른 것
+      if (const auto chosen = configured_value("planner", "url"); !chosen.empty()) planner_urls.insert(chosen);
+      std::string planner_default;
       for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
         if (entry.path().extension() != ".yaml" || entry.path().stem() == "schema") continue;
         try {
-          urls.insert(load_mission_policy(dir, entry.path().stem().string()).policy.pick.vla.url);
+          const auto policy = load_mission_policy(dir, entry.path().stem().string()).policy;
+          urls.insert(policy.pick.vla.url);
+          planner_urls.insert(policy.pick.planner.url);
+          if (entry.path().stem() == srf::env::get("SRF_MISSION_POLICY", "default")) planner_default = policy.pick.planner.url;
         } catch (const std::exception&) {
         }
+      }
+      srf::Json planners = srf::Json::object();
+      for (const auto& url : planner_urls) {
+        auto h = server_health(url);
+        planners[h["url"].as_string()] = std::move(h);
       }
       srf::Json servers = srf::Json::object();
       const std::string want = configured_model("vla");
@@ -205,6 +222,8 @@ VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(contex
       }
       lock.lock();
       servers_ = servers.dump();
+      planner_servers_ = planners.dump();
+      planner_default_ = planner_default;
       lock.unlock();
       publish_status();
       lock.lock();
@@ -285,6 +304,11 @@ void VlaPilot::publish_status() {
     out["servers"] = srf::Json::parse(servers_).value_or(srf::Json::object());
     out["model"] = configured_model("vla");  // 로봇이 쓸 모델 (model.json) — 서버의 name 은 그 서버가 마지막에 올린 것이라 다를 수 있다
     out["chosen"] = configured_value("vla", "url");  // viz 에서 고른 서버 (model.json) — 없으면 "" (정책 파일의 서버)
+    srf::Json planner = srf::Json::object();  // Claude 쥘 곳: 서버마다 /health · 집기가 쓸 주소 (model.json planner.url, 없으면 정책)
+    planner["servers"] = srf::Json::parse(planner_servers_).value_or(srf::Json::object());
+    const auto planner_chosen = configured_value("planner", "url");
+    planner["chosen"] = planner_chosen.empty() ? planner_default_ : planner_chosen;
+    out["planner"] = planner;
     out["req_at"] = req_at_ms_;
     out["req_ms"] = req_ms_;
     out["res_body"] = res_body_;

@@ -14,5 +14,5 @@ artifacts/models/sam/
 MUJOCO_LOG.TXT
 tools/.ort-cuda12/
 
-# cloude_ai_server.py 키 (ml/.env.example 참고)
-ml/.env
+# cloude_ai_server.py 키 (ml/cloude/.env.example 참고)
+ml/cloude/.env

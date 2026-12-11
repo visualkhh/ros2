@@ -8,12 +8,12 @@
                                   "what", "confidence", "reason"}, "ms"} — 엔진이 bbox 를 depth 로 3D 로 바꿔 스크립트 집기로 쥔다 (사용자 2026-12-11)
                                   본문: {"image": base64, "media_type": "image/jpeg", "category": "can|pet|paper", "width", "height"}
 
-키는 ml/.env 에서 읽는다 (ml/.env.example 참고, .env 는 git 에 안 올린다).
+키는 ml/cloude/.env 에서 읽는다 (ml/cloude/.env.example 참고, .env 는 git 에 안 올린다).
     claude   → Anthropic Messages API (ANTHROPIC_API_KEY)
     opencode → OpenCode Zen 의 OpenAI 호환 chat completions (OPENCODE_API_KEY) — Zen 은 모든 텍스트 모델을 이 API 로 번역해 준다
 
 Run on the PC:
-    srf-recycling-ws/ml/.venv/bin/python srf-recycling-ws/ml/cloude_ai_server.py --host 0.0.0.0 --port 8769
+    srf-recycling-ws/ml/.venv/bin/python srf-recycling-ws/ml/cloude/cloude_ai_server.py --host 0.0.0.0 --port 8769
 """
 import argparse
 import json
@@ -182,6 +182,13 @@ class Handler(BaseHTTPRequestHandler):
         return provider, model
 
     def do_GET(self):
+        if self.path.rstrip("/") == "/health":  # 로봇 vla_pilot 이 3 s 마다 본다 — models 는 "<provider>/<model>" (키 있는 제공자만, 밖으로 안 나간다)
+            keyed = [p for p in PROVIDERS if os.environ.get(PROVIDERS[p]["key"])]
+            body = {"ok": bool(keyed), "name": "cloude_ai_server", "models": [f"{p}/{m}" for p in keyed for m in PROVIDERS[p]["models"]]}
+            if not keyed:
+                body["error"] = "키 없음 — ml/cloude/.env 에 ANTHROPIC_API_KEY · OPENCODE_API_KEY"
+            self._reply(200, body)
+            return
         route = self._route()
         if route is None:
             return
@@ -210,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
         key_name = PROVIDERS[provider]["key"]
         key = os.environ.get(key_name, "")
         if not key:
-            self._reply(401, {"ok": False, "error": f"{key_name} 가 없다 — ml/.env 에 넣는다 (ml/.env.example 참고)"})
+            self._reply(401, {"ok": False, "error": f"{key_name} 가 없다 — ml/cloude/.env 에 넣는다 (ml/cloude/.env.example 참고)"})
             return
         try:
             payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")

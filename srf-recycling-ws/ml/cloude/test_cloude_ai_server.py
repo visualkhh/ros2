@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """cloude_ai_server 자체 시험 — 키 없이, 외부 API 를 부르지 않는다.
 
-    python3 srf-recycling-ws/ml/test_cloude_ai_server.py
+    python3 srf-recycling-ws/ml/cloude/test_cloude_ai_server.py
 """
 import json
 import os
@@ -40,6 +40,8 @@ def main():
             assert r["models"] and "prompt" in r["request"], r
             status, r = request(base, f"/{provider}/claude-opus-5-5", {"prompt": "hi"})
             assert status == 401 and not r["ok"] and "_API_KEY" in r["error"], r
+        status, r = request(base, "/health")  # 키가 없으면 ok false · 모델 없음
+        assert status == 200 and not r["ok"] and r["models"] == [] and "키" in r["error"], r
         status, r = request(base, "/nope")
         assert status == 404, r
         os.environ["ANTHROPIC_API_KEY"] = "test-not-a-real-key"  # 키가 있으면 닫힌 포트로 가서 502

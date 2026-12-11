@@ -2321,7 +2321,7 @@ bool MissionManager::grab_frame(Handle& handle, int generation, detector::Frame&
 }
 
 std::optional<bool> MissionManager::claude_plan(Handle& handle, int generation, const Target& t, srf::msgs::Point& p) {
-  // 손목 카메라 한 장을 Claude 서버 (ml/cloude_ai_server.py POST /claude/<model>/vla) 에 보내 쥘 물체 상자 · 선/누움을 받는다 (사용자 2026-12-11).
+  // 손목 카메라 한 장을 Claude 서버 (ml/cloude/cloude_ai_server.py POST /claude/<model>/vla) 에 보내 쥘 물체 상자 · 선/누움을 받는다 (사용자 2026-12-11).
   //   상자는 object_detector 와 같은 locate_shape 로 depth 덩어리 → 3D (base_link). 못 받거나 못 재면 lock on 이 잰 그대로 (nullopt)
   detector::Frame frame;
   std::string why;
@@ -2341,7 +2341,9 @@ std::optional<bool> MissionManager::claude_plan(Handle& handle, int generation, 
   body["height"] = static_cast<std::int64_t>(frame.color.height);
   publish_status("running", "recycle", t.name + " Claude 에게 쥘 곳을 묻는다");
   const auto t0 = now();
-  const auto r = srf::http::post_json(pol_.pick.planner.url, body.dump(), pol_.pick.planner.timeout_s);
+  const auto chosen = configured_value("planner", "url");  // viz VLA 패널에서 고른 서버 · 모델 (model.json) — 없으면 정책
+  const std::string url = chosen.empty() ? pol_.pick.planner.url : chosen;
+  const auto r = srf::http::post_json(url, body.dump(), pol_.pick.planner.timeout_s);
   const auto reply = srf::Json::parse(r.body).value_or(srf::Json::object());
   if (!r.ok || !reply["ok"].as_bool()) {
     logger().warn("MissionManager: [Claude] %s 답 실패 (%.1f s): %s %s — 스크립트 그대로", t.name.c_str(), now() - t0, r.error.c_str(),
