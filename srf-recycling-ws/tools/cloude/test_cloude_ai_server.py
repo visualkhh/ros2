@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """cloude_ai_server 자체 시험 — 키 없이, 외부 API 를 부르지 않는다.
 
-    python3 srf-recycling-ws/ml/cloude/test_cloude_ai_server.py
+    python3 srf-recycling-ws/tools/cloude/test_cloude_ai_server.py
 """
 import json
 import os

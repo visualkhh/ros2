@@ -89,7 +89,7 @@ export function init(host) {
       host.toast?.(`VLA 서버 실패: ${error.message}`);
     }
   });
-  // Claude 로 쥘 곳 (줍기 (Claude)): PC 의 ml/cloude/cloude_ai_server.py 서버 · 모델 — 고르면 로봇 model.json (planner.url) 에 남는다
+  // Claude 로 쥘 곳 (줍기 (Claude)): PC 의 tools/cloude/cloude_ai_server.py 서버 · 모델 — 고르면 로봇 model.json (planner.url) 에 남는다
   const plannerServer = select(row(body, 'Claude 서버'));
   const plannerModel = select(row(body, 'Claude 모델'));
   plannerServer.title = 'Claude 쥘 곳 서버 (vla_pilot 이 3 s 마다 /health 로 잰다)';

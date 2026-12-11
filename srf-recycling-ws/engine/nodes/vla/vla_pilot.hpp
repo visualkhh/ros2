@@ -74,7 +74,7 @@ class VlaPilot final : public srf::Node {
   std::string last_ = "null";                 // 마지막 결과 JSON (mutex_)
   std::set<std::string> applied_;             // model.json 모델을 올리라고 보낸 "서버|모델" (health 스레드만)
   std::string servers_ = "{}";                // 정책 파일의 VLA 서버마다 /health (mutex_)
-  std::string planner_servers_ = "{}";        // Claude 쥘 곳 서버 (ml/cloude/cloude_ai_server.py) 마다 /health (mutex_)
+  std::string planner_servers_ = "{}";        // Claude 쥘 곳 서버 (tools/cloude/cloude_ai_server.py) 마다 /health (mutex_)
   std::string planner_default_;               // 지금 정책의 pick.planner.url (model.json 에 고른 것이 없을 때 집기가 쓰는 것)
   std::thread health_;                        // 3 s 마다 서버 /health — 브라우저가 아니라 로봇이 닿는지
 
