@@ -125,6 +125,8 @@ class ObjectDetector final : public srf::Node {
   std::atomic<bool> closing_{false};
   std::string status_error_;           // mutex_
   std::string server_ = "null";        // 마지막 /health 결과 JSON (mutex_)
+  std::string servers_ = "{}";         // 고를 수 있는 검출기 서버마다 /health (mutex_) — 실행 옵션의 서버 · 이 PC · 고른 서버
+  std::string default_base_;           // 실행 옵션 (SRF_RECYCLING_WS_DETECT_URL) 의 서버
   Rate rate_rs_;  // mutex_ 로 지킨다
   std::mutex watch_mutex_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;

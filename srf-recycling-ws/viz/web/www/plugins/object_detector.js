@@ -47,6 +47,17 @@ export function watchToggle(host, parent, reply) {
 // 검출 · Detect 서버 · 모델 · 요청 · 통계 · 응답 — object_detector/status 로 채운다
 export function detectRows(host, body) {
   const detectRow = row(body, '검출');
+  // 서버 고르기: 로봇 model.json (detector.url) 에 남는다 — 다시 켜도 그 서버 (사용자 2026-12-11)
+  const serverSelect = select(row(body, '서버'));
+  serverSelect.title = '검출기 서버 — 실행 옵션의 서버 · 이 PC (127.0.0.1) · 고른 서버 (object_detector 가 3 s 마다 /health 로 잰다)';
+  serverSelect.addEventListener('change', async () => {
+    try {
+      const r = await host.rpc('object_detector/model', { url: serverSelect.value });
+      host.toast?.(r.ok ? `Detect 서버 → ${serverSelect.value.replace(/^https?:\/\//, '')}` : `Detect 서버 실패: ${r.error || '?'}`);
+    } catch (error) {
+      host.toast?.(`Detect 서버 실패: ${error.message}`);
+    }
+  });
   const serverRow = row(body, 'Detect 서버');
   const detectModel = select(row(body, 'Detect 모델'));
   const detectReqRow = row(body, 'Detect 요청');
@@ -64,6 +75,11 @@ export function detectRows(host, body) {
     let s;
     try { s = JSON.parse(message.data); } catch { return; }
     showServer(serverRow, s.server, s.model || '');
+    const bases = Object.keys(s.servers || {});
+    if (bases.length && document.activeElement !== serverSelect && (serverSelect.options.length !== bases.length || serverSelect.value !== s.chosen)) {
+      serverSelect.replaceChildren(...bases.map((b) => new Option(`${b.replace(/^https?:\/\//, '')}${s.servers[b]?.ok ? '' : ' (끊김)'}`, b)));
+      serverSelect.value = s.chosen;
+    }
     // 모델은 로봇 (노드) 이 고른다 — 서버에 기본 모델이 없다. 안 골랐으면 맨 위 "고르세요"
     const names = ['', ...(Array.isArray(s.server?.models) ? s.server.models : [])];
     const model = s.model || '';

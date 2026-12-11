@@ -26,6 +26,7 @@ export function vlaRows(host, body, opts) {
   const resBody = textArea(body, 'VLA 응답');
   let running = null;
   let servers = {};
+  let saved = '';  // 로봇 model.json 의 모델 (vla_pilot/status model)
   const refresh = () => {
     if (running) setLevel(vlaRow, running, 'warn');
     else setLevel(vlaRow, ...opts.idle());
@@ -40,14 +41,16 @@ export function vlaRows(host, body, opts) {
     else if (h.ok && h.error) setLevel(serverRow, `${serverRow.textContent} · 바꾸기 실패: ${h.error}`, 'bad');
     if (opts.off?.() && !h.ok) serverRow.classList.remove('bad');
     const names = Array.isArray(h.models) ? h.models : [];
-    if (document.activeElement !== model && (model.options.length !== names.length || model.value !== h.name)) {
+    const want = names.includes(saved) ? saved : h.name;  // 저장된 모델 — 서버가 마지막에 올린 것 (h.name) 이 아니라
+    if (document.activeElement !== model && (model.options.length !== names.length || model.value !== want)) {
       model.replaceChildren(...names.map((name) => new Option(name, name)));
-      model.value = h.name;
+      model.value = want;
     }
   };
   host.onTopic('vla_pilot/status', (message) => {
     let s;
     try { s = JSON.parse(message.data); } catch { return; }
+    saved = s.model || '';
     setLevel(reqRow, ago(s.req_at, s.req_ms));
     if (s.res_body) {
       try {  // 행동 50 개를 한 줄씩: [v, w, j1~4, grip, done]

@@ -19,6 +19,7 @@
 #include "srf/util/json.hpp"
 #include "nodes/model_config.hpp"
 #include "nodes/server_health.hpp"
+#include <set>
 
 namespace srf_recycling_ws {
 
@@ -42,8 +43,14 @@ srf::Json box_json(const std::array<double, 4>& b) { return numbers({b[0], b[1],
 ObjectDetector::ObjectDetector(srf::Context& context, Options options)
     : Node(context, "object_detector"), options_(std::move(options)), gripper_mask_(options_.gripper_mask_path) {
   tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
-  // 쓸 모델: model.json 이 있으면 그것 (서버에 기본 모델이 없다 — 주소 끝 /detect/<모델>)
-  if (const auto model = configured_model("detector"); !model.empty()) options_.detect_url = server_base(options_.detect_url) + "/detect/" + model;
+  // 쓸 서버 · 모델: model.json 이 있으면 그것 (viz 에서 고른 것 — 다시 켜도 그대로. 서버에 기본 모델이 없다 — 주소 끝 /detect/<모델>)
+  default_base_ = server_base(options_.detect_url);
+  {
+    const auto chosen = configured_value("detector", "url");
+    const std::string base = chosen.empty() ? default_base_ : server_base(chosen);
+    if (const auto model = configured_model("detector"); !model.empty()) options_.detect_url = base + "/detect/" + model;
+    else if (!chosen.empty()) options_.detect_url = base + "/detect";
+  }
   const auto load_ignore = [this](const std::string& path, const char* camera) {
     detector::DetectIgnore d;
     if (path.empty()) return d;
@@ -96,8 +103,22 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
   // 모델은 노드가 고른다 (서버에 기본 모델이 없다): 그 뒤 요청은 POST <서버>/detect/<모델>
   create_service<srf::msgs::String, srf::msgs::String>("object_detector/model", [this](const srf::msgs::String& r) {
     const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
-    const std::string name = req.contains("name") ? req["name"].as_string() : "";
     srf::Json out = srf::Json::object();
+    if (req["url"].is_string() && !req.contains("name")) {  // 서버만 바꾼다 ({"url"}) — 모델은 그대로, model.json detector.url 에 남긴다 (사용자 2026-12-11)
+      const std::string base = server_base(req["url"].as_string());
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto at = options_.detect_url.find("/detect/");
+        options_.detect_url = base + (at == std::string::npos ? std::string("/detect") : options_.detect_url.substr(at));
+      }
+      std::string error;
+      out["ok"] = set_configured_value("detector", "url", base, error);
+      if (!error.empty()) out["error"] = error;
+      out["url"] = base;
+      publish_status(std::nullopt);
+      return srf::msgs::String{out.dump()};
+    }
+    const std::string name = req.contains("name") ? req["name"].as_string() : "";
     const bool valid = !name.empty() && std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-' || c == '.'; });
     out["ok"] = valid;
     if (!valid) {
@@ -175,10 +196,20 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
   publish_status("");
   health_ = std::thread([this] {
     while (!closing_.load()) {
-      const auto health = server_health(detect_url()).dump();
+      // 고를 수 있는 서버: 실행 옵션의 서버 · 이 PC (시뮬레이터와 서버를 한 PC 에서) · 지금 쓰는 서버
+      const std::string current = server_base(detect_url());
+      std::set<std::string> bases{default_base_, "http://127.0.0.1:8768", current};
+      srf::Json all = srf::Json::object();
+      std::string health = "null";
+      for (const auto& base : bases) {
+        auto h = server_health(base);
+        if (base == current) health = h.dump();
+        all[base] = std::move(h);
+      }
       {
         std::lock_guard<std::mutex> lock(mutex_);
         server_ = health;
+        servers_ = all.dump();
       }
       publish_status(std::nullopt);
       for (int i = 0; i < 30 && !closing_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -242,6 +273,8 @@ void ObjectDetector::publish_status(std::optional<std::string> error) {
     if (error) status_error_ = *error;
     out["error"] = status_error_;
     out["server"] = srf::Json::parse(server_).value_or(srf::Json());
+    out["servers"] = srf::Json::parse(servers_).value_or(srf::Json::object());
+    out["chosen"] = server_base(options_.detect_url);  // 지금 쓰는 서버
     srf::Json rate = srf::Json::object(), round = srf::Json::object();
     rate["realsense"] = rate_rs_.shown_rate;
     round["realsense"] = rate_rs_.shown_ms;

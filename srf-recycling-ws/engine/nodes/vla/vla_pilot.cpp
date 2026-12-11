@@ -283,6 +283,7 @@ void VlaPilot::publish_status() {
     out = progress_;
     out["last"] = srf::Json::parse(last_).value_or(srf::Json());
     out["servers"] = srf::Json::parse(servers_).value_or(srf::Json::object());
+    out["model"] = configured_model("vla");  // 로봇이 쓸 모델 (model.json) — 서버의 name 은 그 서버가 마지막에 올린 것이라 다를 수 있다
     out["chosen"] = configured_value("vla", "url");  // viz 에서 고른 서버 (model.json) — 없으면 "" (정책 파일의 서버)
     out["req_at"] = req_at_ms_;
     out["req_ms"] = req_ms_;
