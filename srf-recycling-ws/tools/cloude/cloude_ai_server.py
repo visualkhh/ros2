@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -43,6 +44,22 @@ PROVIDERS = {
 }
 # 거절 (stop_reason refusal) 이 나면 서버가 다른 모델로 다시 돌리는 기능을 받는 모델
 FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"}
+CALLS = []  # 최근 제공자 호출 시각 (time.monotonic) — 시간당 상한 (.env MAX_CALLS_PER_HOUR, 기본 30, 사용자 2026-12-11: API 호출이 마구 나가면 안 된다)
+CALLS_LOCK = threading.Lock()
+
+
+def take_call():
+    """상한 안이면 한 번 쓰고 ""; 넘으면 왜 (부르지 않는다)."""
+    limit = int(os.environ.get("MAX_CALLS_PER_HOUR", "30") or 30)
+    with CALLS_LOCK:
+        now = time.monotonic()
+        CALLS[:] = [t for t in CALLS if now - t < 3600.0]
+        if len(CALLS) >= limit:
+            return f"시간당 호출 상한 {limit} 번을 넘었다 (MAX_CALLS_PER_HOUR, {round(3600 - (now - CALLS[0]))} s 뒤 풀린다)"
+        CALLS.append(now)
+        return ""
+
+
 USES = ("llm", "vlm", "vla")  # 쓰임새 — 모델은 .env <PROVIDER>_<USE>_MODEL
 REQUEST_EXAMPLE = {
     "llm": {"prompt": "캔과 페트병을 어떻게 나눠?", "system": "(선택) 시스템 프롬프트", "max_tokens": 1024,
@@ -122,15 +139,28 @@ def chat(provider, model, payload, key, timeout):
 
 
 VLA_SYSTEM = (
-    "You are the grasp planner of a small recycling robot (TurtleBot3 + OpenMANIPULATOR-X, 4-DOF arm, no wrist roll). "
-    "The image is from the wrist RealSense camera looking down at the floor in front of the robot. "
-    "The robot's own two black gripper fingers may appear at the bottom of the image: they are never the target. "
-    "Find the single recyclable item the robot should pick now (prefer the given category, else the closest item to the image bottom center). "
-    "Answer with ONE JSON object only, no prose, no code fence: "
-    '{"bbox": [x0, y0, x1, y1], "pose": "standing" | "lying", "what": "<short name>", "confidence": 0.0-1.0, "reason": "<one short sentence>"} '
-    "bbox is the tight box around the item in image coordinates normalized to 0-1000 (x right, y down). "
-    "pose: standing = upright (can/bottle on its base, box on its end), lying = on its side. "
-    'If no item is visible, answer {"bbox": null, "pose": null, "what": "none", "confidence": 0.0, "reason": "..."}.'
+    "You control the grasp of a small recycling robot: TurtleBot3 Waffle Pi base + OpenMANIPULATOR-X 4-DOF arm (no wrist roll). "
+    "You get ONE wrist RealSense color image and the robot state (JSON, all at the image time). You answer ONCE with everything the robot needs; it will not ask again.\n"
+    "Frames: base_link x forward, y left, z up (m). Camera optical frame: x right, y down, z forward. state.camera gives base_from_camera "
+    "(translation + quaternion xyzw) and pinhole fx fy cx cy in image pixels, so pixel -> ray -> base_link is computable. state.floor_z is the floor height in base_link.\n"
+    "Arm kinematics (exact, from the URDF). Let ry(x, z, t) = (x*cos t + z*sin t, -x*sin t + z*cos t). In the arm plane (r forward from the joint1 axis, z up): "
+    "upper arm = ry(0.024, 0.128, q2); forearm = ry(0.124, 0, q2+q3); pitch p = q2+q3+q4; gripper tip = upper + forearm + ry(0.126, 0, p). "
+    "In base_link: tip.x = -0.080 + r*cos(q1), tip.y = r*sin(q1), tip.z = 0.1775 + floor_z + z. "
+    "q1 = 0 points straight forward (+ = left). +q2 leans the arm forward, +q3 bends the elbow down, +q4 pitches the gripper down; p is the gripper pitch below horizontal "
+    "(lying items: p ~ 1.05 rad from the side-top; standing items: p ~ 1.54 rad from above). Limits: state.arm.joint_limits_rad. "
+    "Gripper value = finger position: state.arm.gripper_open (open, 6.5 cm span) / state.arm.gripper_closed (closed). "
+    "state.arm.named_poses_rad are poses tuned by hand on this robot (good references). state.joints_rad and state.gripper_tip are the current arm.\n"
+    "The robot's own two black gripper fingers may appear at the image bottom: never the target. Pick the item at state.lockon_target (pixel_0_1000 / base_link) "
+    "if it is visible, else the item of the given category closest to the image bottom center.\n"
+    "Answer with ONE JSON object only, no prose, no code fence:\n"
+    '{"bbox": [x0, y0, x1, y1], "pose": "standing" | "lying", "xyz": [x, y, z], "twist": {"turn_deg": 0.0, "forward_m": 0.0}, '
+    '"joints": [[q1, q2, q3, q4, grip], ...], "what": "<short name>", "confidence": 0.0-1.0, "reason": "<one short sentence>"}\n'
+    "bbox: tight box around the item, image coords normalized 0-1000 (x right, y down). xyz: item center in base_link (m) before the twist. "
+    "twist runs first: turn in place about the base_link origin (+ = left), then straight forward (m, negative = back). Keep |turn_deg| <= 15 and |forward_m| <= 0.06; "
+    "use 0 when the item is already reachable. joints run next, in order, for the body AFTER the twist: "
+    "1) pre-grasp 4-6 cm above/behind the grasp point, gripper open; 2) descend to the grasp point (lying: item center height; standing: ~4 cm below its top), open; "
+    "3) same arm joints, gripper closed; 4) lift ~5 cm, closed. The gripper tip must stay above floor_z + 0.008 at every step. "
+    'If no item is visible, answer {"bbox": null, "pose": null, "xyz": null, "twist": null, "joints": [], "what": "none", "confidence": 0.0, "reason": "..."}.'
 )
 
 
@@ -156,8 +186,10 @@ def image_messages(provider, image, media, text):
 
 
 def plan_messages(provider, payload):
-    """엔진 본문 (image base64 · category) → 제공자 형식 messages."""
+    """엔진 본문 (image base64 · category · state) → 제공자 형식 messages. state (TF · 관절 · 카메라 · lock on 대상) 는 글로 붙인다."""
     text = f"Target category: {payload.get('category') or 'any'}. Image {payload.get('width', '?')}x{payload.get('height', '?')}."
+    if isinstance(payload.get("state"), dict):
+        text += "\nRobot state (JSON):\n" + json.dumps(payload["state"], ensure_ascii=False, separators=(",", ":"))
     return image_messages(provider, payload.get("image") or "", payload.get("media_type") or "image/jpeg", text)
 
 
@@ -241,6 +273,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict):
                 raise ValueError("body 는 JSON object 여야 한다")
             payload.pop("model", None)  # 모델은 .env 로만
+            if over := take_call():
+                self._reply(429, {"ok": False, "error": over})
+                return
             t0 = time.perf_counter()
             if use == "vla":  # 쥘 계획: 영상 한 장 → plan (raw 는 영상이 없어 작다)
                 body = {"messages": plan_messages(provider, payload), "system": VLA_SYSTEM, "max_tokens": 1024}

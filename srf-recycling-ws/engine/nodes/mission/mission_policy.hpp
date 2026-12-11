@@ -187,8 +187,10 @@ struct MissionPolicy {
     } vla;
     struct Planner {                     // 스크립트 집기 전에 쥘 곳을 누구에게 묻나 (사용자 2026-12-11)
       std::string mode = "script";       // script = lock on 이 잰 그대로 · claude = 손목 영상을 Claude 서버에 보내 물체 상자 · 선/누움을 받는다
-      std::string url = "http://10.42.0.31:8769/claude/vla";  // tools/cloude/cloude_ai_server.py (PC)
+      std::string url = "http://10.42.0.31:8769/opencode/vla";  // tools/cloude/cloude_ai_server.py (PC) — 기본 opencode (Muse Spark 1.3)
       double timeout_s = 30.0;
+      double max_turn_deg = 15.0;        // AI 가 준 몸 돌기 · 앞으로 가 이보다 크면 AI 관절을 안 쓴다 (lock on 이 이미 세웠다 — 미세 조정만)
+      double max_forward_m = 0.06;
     } planner;
   } pick;
   struct Deliver {
@@ -373,6 +375,8 @@ void visit_policy(P& p, F&& f) {
   f("pick.planner.mode", p.pick.planner.mode);
   f("pick.planner.url", p.pick.planner.url);
   f("pick.planner.timeout_s", p.pick.planner.timeout_s);
+  f("pick.planner.max_turn_deg", p.pick.planner.max_turn_deg);
+  f("pick.planner.max_forward_m", p.pick.planner.max_forward_m);
   f("deliver.bin_stop_m", p.deliver.bin_stop_m);
   f("deliver.square_back_m", p.deliver.square_back_m);
   f("deliver.over_margin_m", p.deliver.over_margin_m);

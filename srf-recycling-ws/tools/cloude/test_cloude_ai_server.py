@@ -60,6 +60,11 @@ def main():
         # 쥘 계획 (/vla): 영상이 없으면 400, 답 JSON 은 코드 울타리가 붙어도 읽고 bbox 를 0~1000 · 작은 값 먼저로
         status, r = request(base, "/claude/vla", {"category": "can"})
         assert status == 400 and "image" in r["error"], r
+        m = cloude_ai_server.plan_messages("opencode", {"image": "AAAA", "category": "can", "state": {"joints_rad": [0, 0, 0, 0, 0.01]}})
+        assert m[0]["content"][0]["type"] == "image_url" and '"joints_rad":[0,0,0,0,0.01]' in m[0]["content"][1]["text"], m
+        os.environ["MAX_CALLS_PER_HOUR"] = "1"  # 상한: 위에서 이미 불렀다 → 429, 제공자를 안 부른다
+        status, r = request(base, "/claude/llm", {"prompt": "hi"})
+        assert status == 429 and "상한" in r["error"], r
         plan = cloude_ai_server.parse_plan('```json\n{"bbox": [700, 50, 400, 1200], "pose": "lying", "what": "can"}\n```')
         assert plan["bbox"] == [400.0, 50.0, 700.0, 1000.0] and plan["pose"] == "lying", plan
         assert cloude_ai_server.parse_plan('{"bbox": null, "pose": "x"}') == {"bbox": None, "pose": None}

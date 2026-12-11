@@ -246,8 +246,19 @@ class MissionManager final : public srf::Node {
   bool vla_pick(Handle& handle, int generation, const Target& t, const srf::msgs::Point& at, std::string& error);
   // 팔이 선 뒤의 손목 color · depth 한 쌍 + 그 시각 TF (locate_shape 에 넣는 꼴)
   bool grab_frame(Handle& handle, int generation, detector::Frame& frame, std::string& why);
-  // Claude 서버에 손목 영상 → 쥘 물체 상자 · 선/누움. 상자를 depth 로 재면 p (base_link) 를 고친다. 답: 서 있나 (모르면 nullopt)
-  std::optional<bool> claude_plan(Handle& handle, int generation, const Target& t, srf::msgs::Point& p);  // at = lock on 이 잰 물체 가운데 (base_link)  // 둘러보는 자세에서 VLA (vla_pick) 로 집고 쥐었나 본다
+  // AI 서버 (tools/cloude/cloude_ai_server.py POST /<provider>/vla) 한 번의 답: 몸 미세 조정 (돌고 → 앞으로) 다음 팔 관절 차례 (j1~j4 · 그리퍼)
+  struct AiPlan {
+    std::optional<bool> standing;                // 서 있나 (모르면 nullopt)
+    double turn_rad = 0.0, forward_m = 0.0;      // 먼저 제자리에서 돌고 (+ 왼쪽) 앞으로
+    std::vector<std::array<double, 5>> joints;   // 그다음 이 차례로 (준비 → 내려가기 → 쥐기 → 들기)
+  };
+  // 손목 영상 + 지금 상태 (TF · 관절 · 카메라 · lock on 대상) 를 한 번 보낸다 (사용자 2026-12-11: 호출 한 번에 다 받는다).
+  //   상자를 depth 로 재면 p (base_link) 를 고친다 — AI 관절로 못 집으면 스크립트 집기가 그 p 로
+  AiPlan claude_plan(Handle& handle, int generation, const Target& t, srf::msgs::Point& p);
+  // AI 답대로 몸을 움직이고 관절 차례를 밟아 쥔다 (범위 · 바닥 검사에 걸리면 움직이지 않고 false). 몸을 움직였으면 p 를 새 몸 기준으로 고친다
+  bool claude_grasp(Handle& handle, int generation, const Target& t, const AiPlan& plan, srf::msgs::Point& p, std::string& error);
+  // 쥔 뒤: 들고 가는 자세 (carry) 로 옮기고 쥐었나 본다 (그리퍼 · 전류, 모르면 집은 자리를 다시 본다)
+  bool carry_and_check(Handle& handle, int generation, const Target& t, const srf::msgs::Point& pick_spot, std::string& error);
   // tcp (base_link) 가 heights 높이마다 팔이 닿게: 안 닿으면 몸을 앞뒤로 (15 cm 까지) 옮기고 tcp 를 다시 잰다
   bool fit_reach(Handle& handle, int generation, srf::msgs::Point& tcp, const std::vector<double>& heights, std::string& error);
   // skills/approach.cpp — 화면 서보로 물체를 붙든 채 바퀴로 몸 정면 stand_x (lock_stand_x_ 또는 lockon.pick_x_m) 까지. where = 몸 앞 물체 (base_link)

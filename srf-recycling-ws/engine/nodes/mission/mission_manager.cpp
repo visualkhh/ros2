@@ -1781,7 +1781,22 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
   }
   // 2-4) Claude 로 쥘 곳 (정책 pick.planner.mode = claude, 사용자 2026-12-11): 물체 자리 (p) · 선/누움을 Claude 가 본 대로
   std::optional<bool> planned_standing;
-  if (pol_.pick.planner.mode == "claude") planned_standing = claude_plan(handle, generation, t, p);
+  // API 호출을 아끼려고 (사용자 2026-12-11) 물체마다 첫 시도에만 묻는다 — 다시 집을 때는 스크립트가 잰 그대로
+  if (pol_.pick.planner.mode == "claude" && attempt == 0) {
+    const auto ai = claude_plan(handle, generation, t, p);
+    planned_standing = ai.standing;
+    if (!ai.joints.empty()) {
+      std::string why;
+      if (claude_grasp(handle, generation, t, ai, p, why)) {
+        logger().info("MissionManager: [Claude] %s AI 관절로 쥐었다", t.name.c_str());
+        return true;
+      }
+      if (!alive(handle, generation)) return error = "중지", false;
+      logger().warn("MissionManager: [Claude] %s AI 관절로 못 쥐었다 (%s) → 스크립트 집기", t.name.c_str(), why.c_str());
+      std::string ignore;
+      (void)release(handle, generation, ignore);  // 손을 펴고 위로 — 스크립트가 처음부터
+    }
+  } else if (pol_.pick.planner.mode == "claude") logger().info("MissionManager: [Claude] %s 다시 집기 (%d) — Claude 에 안 묻는다 (첫 시도만)", t.name.c_str(), attempt);
   if (!alive(handle, generation)) return error = "중지", false;
   // 3) 쥔다: 위로 열고 들어가 → 내려가 → 닫고 → 든다. 높이는 depth 로 잰 물체 높이 (누운 것 가운데 · 선 것은 윗면 4 cm 아래)
   double floor_z = 0.0;
@@ -1899,6 +1914,11 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
   if (!arm(handle, generation, close, error)) return false;
   // 쥔 손목 각 그대로 든다 — 기본 60° 로 들면 서 있는 것 (88° 로 쥠) 을 쥔 채 손목을 비틀어 손가락 사이에서 빠졌다 (SIM_DEBUG_GRASP, 2026-12-09)
   if (!arm_to(handle, generation, {p.x, p.y, z + pol_.pick.pre_grasp_m}, -1.0, pol_.pick.arm_sweep, error, prefer)) return false;
+  return carry_and_check(handle, generation, t, pick_spot, error);
+}
+
+bool MissionManager::carry_and_check(Handle& handle, int generation, const Target& t, const srf::msgs::Point& pick_spot, std::string& error) {
+  std::optional<std::array<double, 5>> q;
   // 집은 뒤: 들고 가는 자세 (carry — 고개 조금 들고 그리퍼 닫은 채, 사용자 2026-12-11)
   srf::msgs::moveit::MoveGroupGoal carry;
   carry.joint_goal = {pose("carry")[0], pose("carry")[1], pose("carry")[2], pose("carry")[3]};
@@ -2320,18 +2340,19 @@ bool MissionManager::grab_frame(Handle& handle, int generation, detector::Frame&
   return true;
 }
 
-std::optional<bool> MissionManager::claude_plan(Handle& handle, int generation, const Target& t, srf::msgs::Point& p) {
+MissionManager::AiPlan MissionManager::claude_plan(Handle& handle, int generation, const Target& t, srf::msgs::Point& p) {
   // 손목 카메라 한 장을 Claude 서버 (tools/cloude/cloude_ai_server.py POST /vla) 에 보내 쥘 물체 상자 · 선/누움을 받는다 (사용자 2026-12-11).
   //   상자는 object_detector 와 같은 locate_shape 로 depth 덩어리 → 3D (base_link). 못 받거나 못 재면 lock on 이 잰 그대로 (nullopt)
+  AiPlan out;
   detector::Frame frame;
   std::string why;
   if (!grab_frame(handle, generation, frame, why)) {
     logger().warn("MissionManager: [Claude] %s 영상을 못 잡았다: %s — 스크립트 그대로", t.name.c_str(), why.c_str());
-    return std::nullopt;
+    return out;
   }
   if (frame.color.encoding != "jpeg") {
     logger().warn("MissionManager: [Claude] 손목 영상이 jpeg 가 아니다 (%s) — 스크립트 그대로", frame.color.encoding.c_str());
-    return std::nullopt;
+    return out;
   }
   srf::Json body = srf::Json::object();
   body["image"] = srf::base64::encode(frame.color.data);
@@ -2339,7 +2360,49 @@ std::optional<bool> MissionManager::claude_plan(Handle& handle, int generation, 
   body["category"] = t.category;
   body["width"] = static_cast<std::int64_t>(frame.color.width);
   body["height"] = static_cast<std::int64_t>(frame.color.height);
-  publish_status("running", "recycle", t.name + " Claude 에게 쥘 곳을 묻는다");
+  // 지금 상태 (사용자 2026-12-11: AI 가 스스로 계산하게 TF · 관절 · 카메라 · lock on 대상을 같이) — 모두 영상을 찍은 시각, base_link (x 앞 · y 왼 · z 위, m)
+  const auto arr = [](std::initializer_list<double> v) {
+    auto a = srf::Json::array();
+    for (const double x : v) a.push(x);
+    return a;
+  };
+  const auto xyz = [&](double x, double y, double z) { return arr({x, y, z}); };
+  srf::Json state = srf::Json::object();
+  state["frame"] = "base_link: x forward, y left, z up (m). camera optical: x right, y down, z forward";
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (joints_) state["joints_rad"] = arr({(*joints_)[0], (*joints_)[1], (*joints_)[2], (*joints_)[3], (*joints_)[4]});  // joint1~4 · gripper
+  }
+  const double fx = frame.color.width / 2.0 / std::tan(frame.model.color_hfov_deg * kPi / 360.0);
+  const auto& c = frame.base_from_camera;
+  srf::Json camera = srf::Json::object();
+  camera["base_from_camera_t"] = xyz(c.translation.x, c.translation.y, c.translation.z);
+  camera["base_from_camera_q_xyzw"] = arr({c.rotation.x, c.rotation.y, c.rotation.z, c.rotation.w});
+  camera["hfov_deg"] = frame.model.color_hfov_deg;
+  camera["fx_fy_cx_cy_px"] = arr({fx, fx, frame.color.width / 2.0, frame.color.height / 2.0});
+  state["camera"] = camera;
+  try {
+    const auto e = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation;
+    state["gripper_tip"] = xyz(e.x, e.y, e.z);
+    state["floor_z"] = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
+  } catch (const std::exception&) {
+  }
+  srf::Json target = srf::Json::object();  // lock on 이 depth 로 잰 물체 가운데 — 여러 개 보이면 이것을 집는다
+  target["base_link"] = xyz(p.x, p.y, p.z);
+  if (const auto px = detector::project(frame, srf::msgs::Vector3{p.x, p.y, p.z})) target["pixel_0_1000"] = arr({(*px)[0], (*px)[1]});
+  state["lockon_target"] = target;
+  // 팔: 관절 범위 · 그리퍼 값 · 이름 붙은 자세 (사용자가 맞춘 값 — 관절 계산의 기준)
+  srf::Json arm = srf::Json::object();
+  arm["joint_limits_rad"] = srf::Json::parse(R"({"joint1":[-2.82,2.82],"joint2":[-1.79,1.57],"joint3":[-0.94,1.38],"joint4":[-1.79,2.04]})").value_or(srf::Json::object());
+  arm["gripper_open"] = pol_.pick.grip_open;
+  arm["gripper_closed"] = pol_.pick.grip_closed;
+  srf::Json named = srf::Json::object();
+  for (const char* name : {"pick_lying_ready", "pick_standing_ready", "carry", "cruise"})
+    if (const ArmPose* rp = find_pose(poses_, name)) named[name] = arr({rp->joints[0], rp->joints[1], rp->joints[2], rp->joints[3]});
+  arm["named_poses_rad"] = named;
+  state["arm"] = arm;
+  body["state"] = state;
+  publish_status("running", "recycle", t.name + " AI 에게 쥘 곳을 묻는다");
   const auto t0 = now();
   const auto chosen = configured_value("planner", "url");  // viz VLA 패널에서 고른 서버 · 모델 (model.json) — 없으면 정책
   const std::string url = chosen.empty() ? pol_.pick.planner.url : chosen;
@@ -2348,25 +2411,105 @@ std::optional<bool> MissionManager::claude_plan(Handle& handle, int generation, 
   if (!r.ok || !reply["ok"].as_bool()) {
     logger().warn("MissionManager: [Claude] %s 답 실패 (%.1f s): %s %s — 스크립트 그대로", t.name.c_str(), now() - t0, r.error.c_str(),
                   reply["error"].as_string().substr(0, 200).c_str());
-    return std::nullopt;
+    return out;
   }
   const auto& plan = reply["plan"];
   logger().info("MissionManager: [Claude] %s 답 (%.1f s, %s): %s", t.name.c_str(), now() - t0, reply["model"].as_string().c_str(), plan.dump().c_str());
-  std::optional<bool> standing;
+  std::optional<bool>& standing = out.standing;
   if (plan["pose"].as_string() == "standing") standing = true;
   if (plan["pose"].as_string() == "lying") standing = false;
+  // 몸 미세 조정 · 관절 차례 (claude_grasp 가 검사하고 밟는다)
+  out.turn_rad = plan["twist"]["turn_deg"].as_double() * kPi / 180.0;
+  out.forward_m = plan["twist"]["forward_m"].as_double();
+  for (const auto& step : plan["joints"].as_array()) {
+    const auto& s = step.as_array();
+    if (s.size() != 5) {
+      logger().warn("MissionManager: [Claude] %s 관절 한 칸이 다섯 수가 아니다 — AI 관절은 안 쓴다", t.name.c_str());
+      out.joints.clear();
+      break;
+    }
+    out.joints.push_back({s[0].as_double(), s[1].as_double(), s[2].as_double(), s[3].as_double(), s[4].as_double()});
+  }
   const auto& b = plan["bbox"].as_array();
-  if (b.size() != 4) return standing;
+  if (b.size() != 4) return out;
   const std::array<double, 4> bbox{b[0].as_double(), b[1].as_double(), b[2].as_double(), b[3].as_double()};
+  // AI 가 상태값으로 계산한 자리 (base_link) — depth 로 상자를 못 재면 이것을 쓴다 (손이 닿는 범위 안일 때만)
+  std::optional<srf::msgs::Point> ai_at;
+  if (const auto& a = plan["xyz"].as_array(); a.size() == 3) {
+    const srf::msgs::Point q{a[0].as_double(), a[1].as_double(), a[2].as_double()};
+    if (std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && q.x > 0.0 && q.x < 0.6 && std::abs(q.y) < 0.5 && q.z > -0.05 && q.z < 0.3) ai_at = q;
+    logger().info("MissionManager: [Claude] %s AI 계산 자리 (%.3f, %.3f, %.3f)%s · lock on (%.3f, %.3f, %.3f)", t.name.c_str(), q.x, q.y, q.z,
+                  ai_at ? "" : " — 범위 밖, 안 쓴다", p.x, p.y, p.z);
+  }
   const auto found = detector::locate_shape(frame, bbox, 0.0);
   if (!found) {
+    if (ai_at) {
+      logger().warn("MissionManager: [Claude] %s 상자 (%.0f %.0f %.0f %.0f) 를 depth 로 못 쟀다 — AI 계산 자리로", t.name.c_str(), bbox[0], bbox[1], bbox[2], bbox[3]);
+      p = *ai_at;
+      return out;
+    }
     logger().warn("MissionManager: [Claude] %s 상자 (%.0f %.0f %.0f %.0f) 를 depth 로 못 쟀다 — lock on 자리 그대로", t.name.c_str(), bbox[0], bbox[1], bbox[2], bbox[3]);
-    return standing;
+    return out;
   }
   logger().info("MissionManager: [Claude] %s 자리 lock on (%.3f, %.3f, %.3f) → Claude 상자 depth (%.3f, %.3f, %.3f) · %s", t.name.c_str(), p.x, p.y, p.z,
                 found->center.x, found->center.y, found->center.z, standing ? (*standing ? "서 있다" : "누웠다") : "선/누움 모름");
   p.x = found->center.x, p.y = found->center.y, p.z = found->center.z;
-  return standing;
+  return out;
+}
+
+bool MissionManager::claude_grasp(Handle& handle, int generation, const Target& t, const AiPlan& plan, srf::msgs::Point& p, std::string& error) {
+  // 먼저 다 검사한다 (움직이기 전에): 몸 조정 한도 · 관절 범위 · 그리퍼 값 · 손끝이 바닥 아래로 안 가나 (FK)
+  if (plan.joints.empty()) return error = "AI 관절이 없다", false;
+  if (std::abs(plan.turn_rad) > pol_.pick.planner.max_turn_deg * kPi / 180.0 || std::abs(plan.forward_m) > pol_.pick.planner.max_forward_m)
+    return error = "몸 조정이 한도 밖 (돌기 " + std::to_string(plan.turn_rad * 180.0 / kPi) + "° · 앞 " + std::to_string(plan.forward_m) + " m)", false;
+  double footprint_z = 0.0;
+  try {
+    footprint_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
+  } catch (const std::exception&) {
+  }
+  for (std::size_t k = 0; k < plan.joints.size(); ++k) {
+    const auto& q = plan.joints[k];
+    const bool in = std::all_of(q.begin(), q.end(), [](double v) { return std::isfinite(v); }) && std::abs(q[0]) <= 2.82 && q[1] >= -kPi * 0.57 &&
+                    q[1] <= kPi * 0.5 && q[2] >= -kPi * 0.3 && q[2] <= kPi * 0.44 && q[3] >= -kPi * 0.57 && q[3] <= kPi * 0.65 &&
+                    q[4] >= pol_.pick.grip_closed - 0.005 && q[4] <= pol_.pick.grip_open + 0.005;
+    if (!in) return error = "관절 " + std::to_string(k + 1) + " 번째가 범위 밖", false;
+    const auto tip = arm_camera_tcp({q[0], q[1], q[2], q[3]}, srf::msgs::Point{}, footprint_z)[1];
+    if (tip.z < footprint_z + 0.005) return error = "관절 " + std::to_string(k + 1) + " 번째 손끝이 바닥 아래 (" + std::to_string(tip.z) + ")", false;
+  }
+  // 몸: 제자리에서 돌고 → 앞으로 (천천히). p 도 새 몸 기준으로 (스크립트로 넘어가면 그 p 로 집는다)
+  if (std::abs(plan.turn_rad) > 1e-3) {
+    if (!turn(handle, generation, plan.turn_rad, pol_.search.body_turn_speed)) return error = "몸 돌기 실패", false;
+    const double cs = std::cos(-plan.turn_rad), sn = std::sin(-plan.turn_rad);
+    p = srf::msgs::Point{cs * p.x - sn * p.y, sn * p.x + cs * p.y, p.z};
+  }
+  if (std::abs(plan.forward_m) > 1e-3) {
+    constexpr double kSpeed = 0.04;
+    const double until = now() + std::abs(plan.forward_m) / kSpeed;
+    while (alive(handle, generation) && now() < until) {
+      base(plan.forward_m > 0.0 ? kSpeed : -kSpeed);
+      sim_sleep(0.05);
+    }
+    base(0.0);
+    p.x -= plan.forward_m;
+  }
+  if (!alive(handle, generation)) return error = "중지", false;
+  // 팔: 관절 차례대로 (그리퍼도 그 값으로)
+  srf::msgs::Point pick_spot = t.map;  // 집는 자리 (map) — 든 뒤 다시 볼 곳
+  try {
+    pick_spot = srf::tfmath::apply(tf_buffer_.lookup_transform("map", "base_link").transform, srf::msgs::Point{p.x, p.y, 0.0});
+  } catch (const std::exception&) {
+  }
+  for (std::size_t k = 0; k < plan.joints.size(); ++k) {
+    const auto& q = plan.joints[k];
+    logger().info("MissionManager: [Claude] %s 관절 %zu/%zu (%.3f, %.3f, %.3f, %.3f) 그리퍼 %.3f", t.name.c_str(), k + 1, plan.joints.size(), q[0], q[1], q[2], q[3], q[4]);
+    srf::msgs::moveit::MoveGroupGoal g;
+    g.joint_goal = {q[0], q[1], q[2], q[3]};
+    g.grip = q[4];
+    g.speed = pol_.pick.arm_sweep;
+    g.cartesian = false;
+    if (!arm(handle, generation, g, error)) return false;
+  }
+  return carry_and_check(handle, generation, t, pick_spot, error);
 }
 
 bool MissionManager::vla_pick(Handle& handle, int generation, const Target& t, const srf::msgs::Point& at, std::string& error) {
