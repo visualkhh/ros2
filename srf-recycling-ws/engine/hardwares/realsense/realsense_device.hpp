@@ -29,7 +29,8 @@ class RealSenseDevice final : public RealSenseCamera {
     int depth_decimation = 4;  // 640x480 -> 160x120 16UC1
     bool enable_color = true;
     bool enable_depth = true;
-    // depth 후처리 (librealsense): spatial · temporal 로 잔구멍 · 떨림을 줄이고 hole-filling (둘레에서 가장 먼 값) 으로 구멍을 메운다 (사용자 2026-12-11)
+    // depth 후처리 (librealsense): spatial · temporal 로 잔구멍 · 떨림을 줄인다 (사용자 2026-12-11).
+    //   hole-filling 은 쓰지 않는다 — 너무 가까워 못 잰 그리퍼 · 바로 앞 바닥을 둘레의 먼 값 (3 m) 으로 채워 없는 거리를 지어냈다 (실기 2026-12-11)
     bool depth_filter = true;
     // 비우면 첫 장치를 쓴다. 여러 대일 때만 지정한다.
     std::string serial;
