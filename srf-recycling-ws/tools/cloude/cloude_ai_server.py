@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -217,6 +218,8 @@ def chat(provider, model, payload, key, timeout):
         text = "".join(b.get("text", "") for b in raw.get("content", []) if b.get("type") == "text")
         return text, raw.get("stop_reason"), raw
     body["messages"] = ([{"role": "system", "content": system}] if system else []) + messages
+    if provider == "opencode-go":  # Go 는 대화마다 세션 id 를 요구한다 (없으면 400 MissingSessionID) — 한 번 부르는 것이 한 대화
+        hdrs["x-opencode-session"] = str(body.pop("session", None) or uuid.uuid4())
     raw = call(base_url(provider) + PROVIDERS[provider]["chat"], hdrs, body, timeout)
     choice = (raw.get("choices") or [{}])[0]
     return (choice.get("message") or {}).get("content") or "", choice.get("finish_reason"), raw
@@ -382,7 +385,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             t0 = time.perf_counter()
             if use == "vla":  # 쥘 계획: 영상 한 장 → plan (raw 는 영상이 없어 작다)
-                body = {"messages": plan_messages(provider, payload), "system": VLA_SYSTEM, "max_tokens": 1024}
+                body = {"messages": plan_messages(provider, payload), "system": VLA_SYSTEM, "max_tokens": 8000}  # 추론 모델 (muse-spark) 은 생각에 토큰을 먼저 쓴다 — 80 에 답이 비었다 (2026-12-11)
                 text, stop_reason, raw = chat(provider, model, body, key, self.timeout_s)
                 self._raw, self._text = raw, text
                 self._reply(200, {"ok": True, "provider": provider, "model": model, "plan": parse_plan(text), "text": text,
