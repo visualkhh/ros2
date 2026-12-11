@@ -16,7 +16,9 @@
 #include <fstream>
 #include <sstream>
 
+#include "srf/util/base64.hpp"
 #include "srf/util/env.hpp"
+#include "srf/util/http.hpp"
 #include "srf/util/json.hpp"
 #include "../detect/object_marks.hpp"
 
@@ -734,6 +736,11 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
     if (const auto v = vla ? vla : (arg("vla") == "on" ? std::optional<bool>(true) : arg("vla") == "off" ? std::optional<bool>(false) : std::nullopt)) {
       pol_.pick.vla.enabled = *v;
       logger().info("MissionManager: [정책] 명령이 pick.vla.enabled=%s 로 덮어씀", *v ? "true" : "false");
+    }
+    // "planner": "claude"|"script" (또는 planner=claude) — 스크립트 집기 전에 쥘 곳을 Claude 서버에 물을지 (사용자 2026-12-11)
+    if (const auto planner = arg("planner"); planner && (*planner == "claude" || *planner == "script")) {
+      pol_.pick.planner.mode = *planner;
+      logger().info("MissionManager: [정책] 명령이 pick.planner.mode=%s 로 덮어씀", planner->c_str());
     }
     result["policy"] = pol_.name;
   }
@@ -1772,6 +1779,10 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
     error.clear();
     if (!approach_to(handle, generation, t, p, error)) return false;  // VLA 가 몸 · 팔을 움직였다 — 물체 자리 (p) 를 다시 잰다
   }
+  // 2-4) Claude 로 쥘 곳 (정책 pick.planner.mode = claude, 사용자 2026-12-11): 물체 자리 (p) · 선/누움을 Claude 가 본 대로
+  std::optional<bool> planned_standing;
+  if (pol_.pick.planner.mode == "claude") planned_standing = claude_plan(handle, generation, t, p);
+  if (!alive(handle, generation)) return error = "중지", false;
   // 3) 쥔다: 위로 열고 들어가 → 내려가 → 닫고 → 든다. 높이는 depth 로 잰 물체 높이 (누운 것 가운데 · 선 것은 윗면 4 cm 아래)
   double floor_z = 0.0;
   try {
@@ -1784,7 +1795,7 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
   bool re_aimed = false;  // 손가락이 물체 위에 얹혀 옆으로 비켜 본 적이 있다
   const double top = 2.0 * std::max(p.z, 0.0);
   const bool long_shape = width > 0.0 && length / width >= pol_.pick.lying_elongation;
-  const bool standing = top > pol_.pick.standing_top_m && !(long_shape && top <= pol_.pick.standing_max_z_m);
+  const bool standing = planned_standing ? *planned_standing : top > pol_.pick.standing_top_m && !(long_shape && top <= pol_.pick.standing_max_z_m);
   // 얇게 눌린 것 (윗면 3 cm 아래): 3 cm 높이로는 손가락이 위로 미끄러져 빈손 (seed 7 종이팩 6번) → 두 번째부터 1.6 cm 로
   // 누운 것은 깊게 (사용자 지시 2026-12-07: 바닥 것을 못 집는다): 가운데보다 5 mm 아래 (base_link 0.8~3 cm = 바닥 위 1.8~4 cm),
   //   못 집었으면 다음엔 8 mm 위로 (엇갈아 본다)
@@ -2279,6 +2290,81 @@ void MissionManager::align_between_fingers(Handle& handle, int generation, const
     logger().info("MissionManager: [집기 시야] %s 화면 오차 (%.0f, %.0f) → 손끝 %+.1f, %+.1f cm", t.name.c_str(), du, dv, cx * 100.0, cy * 100.0);
     p.x = next.x, p.y = next.y;
   }
+}
+
+bool MissionManager::grab_frame(Handle& handle, int generation, detector::Frame& frame, std::string& why) {
+  const double still = now();  // 팔이 선 뒤 찍은 color · depth 한 쌍 (3 s 까지 기다린다)
+  for (int k = 0; k < 30 && frame.color.width == 0 && alive(handle, generation); ++k) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (color_.header.stamp > still && depth_.header.stamp > still) frame.color = color_, frame.depth = depth_;
+    }
+    if (frame.color.width == 0) sim_sleep(0.1);
+  }
+  if (frame.color.width == 0) return why = "팔이 선 뒤 영상이 안 왔다", false;
+  frame.model = camera_;
+  try {  // object_detector::look 과 같게: 영상 시각의 TF (없으면 가장 최근)
+    const auto tf_at = [&](const std::string& child) {
+      try {
+        return tf_buffer_.lookup_transform("base_link", child, frame.color.header.stamp).transform;
+      } catch (const std::exception&) {
+        return tf_buffer_.lookup_transform("base_link", child).transform;
+      }
+    };
+    frame.base_from_camera = tf_at("camera_color_optical_frame");
+    frame.base_from_depth = tf_at("camera_depth_optical_frame");
+    frame.gripper_z = tf_at("end_effector_link").translation.z;
+  } catch (const std::exception& e) {
+    return why = std::string("카메라 TF: ") + e.what(), false;
+  }
+  return true;
+}
+
+std::optional<bool> MissionManager::claude_plan(Handle& handle, int generation, const Target& t, srf::msgs::Point& p) {
+  // 손목 카메라 한 장을 Claude 서버 (ml/cloude/cloude_ai_server.py POST /claude/<model>/vla) 에 보내 쥘 물체 상자 · 선/누움을 받는다 (사용자 2026-12-11).
+  //   상자는 object_detector 와 같은 locate_shape 로 depth 덩어리 → 3D (base_link). 못 받거나 못 재면 lock on 이 잰 그대로 (nullopt)
+  detector::Frame frame;
+  std::string why;
+  if (!grab_frame(handle, generation, frame, why)) {
+    logger().warn("MissionManager: [Claude] %s 영상을 못 잡았다: %s — 스크립트 그대로", t.name.c_str(), why.c_str());
+    return std::nullopt;
+  }
+  if (frame.color.encoding != "jpeg") {
+    logger().warn("MissionManager: [Claude] 손목 영상이 jpeg 가 아니다 (%s) — 스크립트 그대로", frame.color.encoding.c_str());
+    return std::nullopt;
+  }
+  srf::Json body = srf::Json::object();
+  body["image"] = srf::base64::encode(frame.color.data);
+  body["media_type"] = "image/jpeg";
+  body["category"] = t.category;
+  body["width"] = static_cast<std::int64_t>(frame.color.width);
+  body["height"] = static_cast<std::int64_t>(frame.color.height);
+  publish_status("running", "recycle", t.name + " Claude 에게 쥘 곳을 묻는다");
+  const auto t0 = now();
+  const auto r = srf::http::post_json(pol_.pick.planner.url, body.dump(), pol_.pick.planner.timeout_s);
+  const auto reply = srf::Json::parse(r.body).value_or(srf::Json::object());
+  if (!r.ok || !reply["ok"].as_bool()) {
+    logger().warn("MissionManager: [Claude] %s 답 실패 (%.1f s): %s %s — 스크립트 그대로", t.name.c_str(), now() - t0, r.error.c_str(),
+                  reply["error"].as_string().substr(0, 200).c_str());
+    return std::nullopt;
+  }
+  const auto& plan = reply["plan"];
+  logger().info("MissionManager: [Claude] %s 답 (%.1f s, %s): %s", t.name.c_str(), now() - t0, reply["model"].as_string().c_str(), plan.dump().c_str());
+  std::optional<bool> standing;
+  if (plan["pose"].as_string() == "standing") standing = true;
+  if (plan["pose"].as_string() == "lying") standing = false;
+  const auto& b = plan["bbox"].as_array();
+  if (b.size() != 4) return standing;
+  const std::array<double, 4> bbox{b[0].as_double(), b[1].as_double(), b[2].as_double(), b[3].as_double()};
+  const auto found = detector::locate_shape(frame, bbox, 0.0);
+  if (!found) {
+    logger().warn("MissionManager: [Claude] %s 상자 (%.0f %.0f %.0f %.0f) 를 depth 로 못 쟀다 — lock on 자리 그대로", t.name.c_str(), bbox[0], bbox[1], bbox[2], bbox[3]);
+    return standing;
+  }
+  logger().info("MissionManager: [Claude] %s 자리 lock on (%.3f, %.3f, %.3f) → Claude 상자 depth (%.3f, %.3f, %.3f) · %s", t.name.c_str(), p.x, p.y, p.z,
+                found->center.x, found->center.y, found->center.z, standing ? (*standing ? "서 있다" : "누웠다") : "선/누움 모름");
+  p.x = found->center.x, p.y = found->center.y, p.z = found->center.z;
+  return standing;
 }
 
 bool MissionManager::vla_pick(Handle& handle, int generation, const Target& t, const srf::msgs::Point& at, std::string& error) {

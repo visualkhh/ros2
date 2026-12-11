@@ -163,7 +163,7 @@ export function init(host) {
         : k.name === 'action'
           ? (s.actions || []).map((a) => [`action:${a.name}`, a.title, { skill: 'action', name: a.name }])  // 팔 행동 (manipulator.json actions)
           : [[k.name, k.title, k.name === 'goto' ? gotoGoal : { skill: k.name }],
-             ...(k.name === 'pick' ? [['pick:vla', `${k.title} (VLA)`, { skill: 'pick', vla: true }]] : [])];  // 쥐는 것을 VLA 서버에 (pick.vla.url)
+             ...(k.name === 'pick' ? [['pick:vla', `${k.title} (VLA)`, { skill: 'pick', vla: true }], ['pick:claude', `${k.title} (Claude)`, { skill: 'pick', planner: 'claude' }]] : [])];  // 쥐는 것을 VLA 서버에 (pick.vla.url)
       for (const [key, label, goal] of goals) {
         const b = runButton(key, label, goal);
         const busy = k.state === '사용중';

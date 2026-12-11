@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""cloude_server 자체 시험 — 키 없이, 외부 API 를 부르지 않는다.
+"""cloude_ai_server 자체 시험 — 키 없이, 외부 API 를 부르지 않는다.
 
-    python3 srf-recycling-ws/ml/test_cloude_server.py
+    python3 srf-recycling-ws/ml/cloude/test_cloude_ai_server.py
 """
 import json
 import os
@@ -15,7 +15,7 @@ from http.server import ThreadingHTTPServer
 os.environ.update(ANTHROPIC_API_KEY="", OPENCODE_API_KEY="",
                   ANTHROPIC_BASE_URL="http://127.0.0.1:9", OPENCODE_BASE_URL="http://127.0.0.1:9")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import cloude_server  # noqa: E402
+import cloude_ai_server  # noqa: E402
 
 
 def request(base, path, body=None):
@@ -28,7 +28,7 @@ def request(base, path, body=None):
 
 
 def main():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), cloude_server.Handler)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), cloude_ai_server.Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
@@ -47,6 +47,12 @@ def main():
         assert status == 502 and "연결 실패" in r["error"], r
         status, r = request(base, "/claude/claude-opus-5-5", {})
         assert status == 400 and "prompt" in r["error"], r
+        # 쥘 계획 (/vla): 영상이 없으면 400, 답 JSON 은 코드 울타리가 붙어도 읽고 bbox 를 0~1000 · 작은 값 먼저로
+        status, r = request(base, "/claude/claude-opus-5-5/vla", {"category": "can"})
+        assert status == 400 and "image" in r["error"], r
+        plan = cloude_ai_server.parse_plan('```json\n{"bbox": [700, 50, 400, 1200], "pose": "lying", "what": "can"}\n```')
+        assert plan["bbox"] == [400.0, 50.0, 700.0, 1000.0] and plan["pose"] == "lying", plan
+        assert cloude_ai_server.parse_plan('{"bbox": null, "pose": "x"}') == {"bbox": None, "pose": None}
     finally:
         server.shutdown()
     print("ok")

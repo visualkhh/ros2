@@ -4,17 +4,22 @@
     GET  /                      제공자 목록
     GET  /{provider}            쓸 수 있는 모델 · 보낼 요청 형식 (provider: claude | opencode)
     POST /{provider}/{model}    그 모델로 호출 → {"ok", "text", "stop_reason", "raw"}
+    POST /{provider}/{model}/vla  손목 카메라 영상 한 장 → 어디를 · 어떻게 쥘지 {"ok", "plan": {"bbox" [x0,y0,x1,y1] 0~1000, "pose" standing|lying,
+                                  "what", "confidence", "reason"}, "ms"} — 엔진이 bbox 를 depth 로 3D 로 바꿔 스크립트 집기로 쥔다 (사용자 2026-12-11)
+                                  본문: {"image": base64, "media_type": "image/jpeg", "category": "can|pet|paper", "width", "height"}
 
-키는 ml/.env 에서 읽는다 (ml/.env.example 참고, .env 는 git 에 안 올린다).
+키는 ml/cloude/.env 에서 읽는다 (ml/cloude/.env.example 참고, .env 는 git 에 안 올린다).
     claude   → Anthropic Messages API (ANTHROPIC_API_KEY)
     opencode → OpenCode Zen 의 OpenAI 호환 chat completions (OPENCODE_API_KEY) — Zen 은 모든 텍스트 모델을 이 API 로 번역해 준다
 
 Run on the PC:
-    srf-recycling-ws/ml/.venv/bin/python srf-recycling-ws/ml/cloude_server.py --host 0.0.0.0 --port 8769
+    srf-recycling-ws/ml/.venv/bin/python srf-recycling-ws/ml/cloude/cloude_ai_server.py --host 0.0.0.0 --port 8769
 """
 import argparse
 import json
 import os
+import re
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -113,6 +118,49 @@ def chat(provider, model, payload, key, timeout):
     return (choice.get("message") or {}).get("content") or "", choice.get("finish_reason"), raw
 
 
+VLA_SYSTEM = (
+    "You are the grasp planner of a small recycling robot (TurtleBot3 + OpenMANIPULATOR-X, 4-DOF arm, no wrist roll). "
+    "The image is from the wrist RealSense camera looking down at the floor in front of the robot. "
+    "The robot's own two black gripper fingers may appear at the bottom of the image: they are never the target. "
+    "Find the single recyclable item the robot should pick now (prefer the given category, else the closest item to the image bottom center). "
+    "Answer with ONE JSON object only, no prose, no code fence: "
+    '{"bbox": [x0, y0, x1, y1], "pose": "standing" | "lying", "what": "<short name>", "confidence": 0.0-1.0, "reason": "<one short sentence>"} '
+    "bbox is the tight box around the item in image coordinates normalized to 0-1000 (x right, y down). "
+    "pose: standing = upright (can/bottle on its base, box on its end), lying = on its side. "
+    'If no item is visible, answer {"bbox": null, "pose": null, "what": "none", "confidence": 0.0, "reason": "..."}.'
+)
+
+
+def plan_messages(provider, payload):
+    """엔진 본문 (image base64 · category) → 제공자 형식 messages."""
+    image, media = payload.get("image") or "", payload.get("media_type") or "image/jpeg"
+    if not image:
+        raise ValueError("image (base64) 가 없다")
+    text = f"Target category: {payload.get('category') or 'any'}. Image {payload.get('width', '?')}x{payload.get('height', '?')}."
+    if provider == "claude":
+        content = [{"type": "image", "source": {"type": "base64", "media_type": media, "data": image}}, {"type": "text", "text": text}]
+    else:
+        content = [{"type": "image_url", "image_url": {"url": f"data:{media};base64,{image}"}}, {"type": "text", "text": text}]
+    return [{"role": "user", "content": content}]
+
+
+def parse_plan(text):
+    """모델 답 (JSON 하나, 코드 울타리가 붙어도) → plan dict. bbox 는 0~1000 네 수로 맞춘다."""
+    m = re.search(r"\{.*\}", text or "", re.S)
+    if not m:
+        raise ValueError(f"답에 JSON 이 없다: {text[:200]!r}")
+    plan = json.loads(m.group(0))
+    box = plan.get("bbox")
+    if box is not None:
+        if not (isinstance(box, list) and len(box) == 4):
+            raise ValueError(f"bbox 는 네 수: {box!r}")
+        x0, y0, x1, y1 = (max(0.0, min(1000.0, float(v))) for v in box)
+        plan["bbox"] = [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
+    if plan.get("pose") not in ("standing", "lying", None):
+        plan["pose"] = None
+    return plan
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout_s = 120.0
 
@@ -154,18 +202,28 @@ class Handler(BaseHTTPRequestHandler):
         if route is None:
             return
         provider, model = route
+        vla = model.endswith("/vla")
+        model = model[: -len("/vla")] if vla else model
         if not model:
             self._reply(404, {"ok": False, "error": f"POST /{provider}/{{model}} 로 보낸다 (모델 목록은 GET /{provider})"})
             return
         key_name = PROVIDERS[provider]["key"]
         key = os.environ.get(key_name, "")
         if not key:
-            self._reply(401, {"ok": False, "error": f"{key_name} 가 없다 — ml/.env 에 넣는다 (ml/.env.example 참고)"})
+            self._reply(401, {"ok": False, "error": f"{key_name} 가 없다 — ml/cloude/.env 에 넣는다 (ml/cloude/.env.example 참고)"})
             return
         try:
             payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
             if not isinstance(payload, dict):
                 raise ValueError("body 는 JSON object 여야 한다")
+            if vla:  # 쥘 계획: 영상 한 장 → plan (raw 는 영상이 없어 작다)
+                t0 = time.perf_counter()
+                body = {"messages": plan_messages(provider, payload), "system": VLA_SYSTEM, "max_tokens": 1024}
+                text, stop_reason, raw = chat(provider, model, body, key, self.timeout_s)
+                plan = parse_plan(text)
+                self._reply(200, {"ok": True, "provider": provider, "model": model, "plan": plan, "text": text,
+                                  "stop_reason": stop_reason, "ms": round((time.perf_counter() - t0) * 1000)})
+                return
             text, stop_reason, raw = chat(provider, model, payload, key, self.timeout_s)
         except urllib.error.HTTPError as error:  # 제공자 오류는 상태 코드 그대로
             self._reply(error.code, {"ok": False, "error": error.read().decode("utf-8", "replace")})
@@ -193,8 +251,8 @@ def main():
     load_env(args.env)
     Handler.timeout_s = max(1.0, args.timeout)
     for name, p in PROVIDERS.items():
-        print(f"[cloude_server] {name}: key={'있음' if os.environ.get(p['key']) else '없음'} base={base_url(name)}", flush=True)
-    print(f"[cloude_server] ready http://{args.host}:{args.port}/", flush=True)
+        print(f"[cloude_ai_server] {name}: key={'있음' if os.environ.get(p['key']) else '없음'} base={base_url(name)}", flush=True)
+    print(f"[cloude_ai_server] ready http://{args.host}:{args.port}/", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 
 

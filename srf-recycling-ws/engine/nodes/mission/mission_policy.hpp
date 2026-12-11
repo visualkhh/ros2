@@ -185,6 +185,11 @@ struct MissionPolicy {
       double start_m = 0.15;             // lock on 이 이 거리 (물체 가운데, base_link) 에 서서 VLA 에 넘긴다 (0 = lockon.pick_x_m) — pick 학습은 어깨에서 0.10~0.50 m, 실기 0.22 는 멀었다 (사용자 2026-12-11)
       int attempts = 3;                  // VLA 로 이만큼 해 보고 못 쥐면 스크립트 집기 (fallback) (사용자 2026-12-11)
     } vla;
+    struct Planner {                     // 스크립트 집기 전에 쥘 곳을 누구에게 묻나 (사용자 2026-12-11)
+      std::string mode = "script";       // script = lock on 이 잰 그대로 · claude = 손목 영상을 Claude 서버에 보내 물체 상자 · 선/누움을 받는다
+      std::string url = "http://10.42.0.31:8769/claude/claude-opus-5-5/vla";  // ml/cloude/cloude_ai_server.py (PC)
+      double timeout_s = 30.0;
+    } planner;
   } pick;
   struct Deliver {
     double bin_stop_m = 0.17;
@@ -365,6 +370,9 @@ void visit_policy(P& p, F&& f) {
   f("pick.vla.fallback", p.pick.vla.fallback);
   f("pick.vla.start_m", p.pick.vla.start_m);
   f("pick.vla.attempts", p.pick.vla.attempts);
+  f("pick.planner.mode", p.pick.planner.mode);
+  f("pick.planner.url", p.pick.planner.url);
+  f("pick.planner.timeout_s", p.pick.planner.timeout_s);
   f("deliver.bin_stop_m", p.deliver.bin_stop_m);
   f("deliver.square_back_m", p.deliver.square_back_m);
   f("deliver.over_margin_m", p.deliver.over_margin_m);

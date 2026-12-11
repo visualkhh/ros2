@@ -156,35 +156,8 @@ bool MissionManager::clear_aside(Handle& handle, int generation, const Blocker& 
     look.cartesian = false;
     if (!arm(handle, generation, look, why)) return std::nullopt;
     looked = true;
-    const double still = now();  // 팔이 선 뒤 찍은 color · depth 한 쌍 (3 s 까지 기다린다)
     detector::Frame frame;
-    for (int k = 0; k < 30 && frame.color.width == 0 && alive(handle, generation); ++k) {
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (color_.header.stamp > still && depth_.header.stamp > still) frame.color = color_, frame.depth = depth_;
-      }
-      if (frame.color.width == 0) sim_sleep(0.1);
-    }
-    if (frame.color.width == 0) {
-      why = "팔이 선 뒤 영상이 안 왔다";
-      return std::nullopt;
-    }
-    frame.model = camera_;
-    try {  // object_detector::look 과 같게: 영상 시각의 TF (없으면 가장 최근)
-      const auto tf_at = [&](const std::string& child) {
-        try {
-          return tf_buffer_.lookup_transform("base_link", child, frame.color.header.stamp).transform;
-        } catch (const std::exception&) {
-          return tf_buffer_.lookup_transform("base_link", child).transform;
-        }
-      };
-      frame.base_from_camera = tf_at("camera_color_optical_frame");
-      frame.base_from_depth = tf_at("camera_depth_optical_frame");
-      frame.gripper_z = tf_at("end_effector_link").translation.z;
-    } catch (const std::exception& e) {
-      why = std::string("카메라 TF: ") + e.what();
-      return std::nullopt;
-    }
+    if (!grab_frame(handle, generation, frame, why)) return std::nullopt;
     std::array<double, 4> bbox{1e9, 1e9, -1e9, -1e9};
     for (const double x : {front_at.x, front_at.x + 0.15})
       for (const double y : {y_lo, y_hi})

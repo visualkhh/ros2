@@ -243,7 +243,11 @@ class MissionManager final : public srf::Node {
   bool still_on_floor(const std::string& category, const srf::msgs::Point& spot);  // 그 자리 (map, floor_match_m) 트랙이 집은 뒤에 다시 보였나 (object_detector/tracks)          // 같은 이름 마커의 새 자리 (없으면 nullopt)
   bool collect(Handle& handle, int generation, const Target& t, std::string& error);  // 집기 → 회수통 넣기
   bool pick(Handle& handle, int generation, const Target& t, std::string& error);
-  bool vla_pick(Handle& handle, int generation, const Target& t, const srf::msgs::Point& at, std::string& error);  // at = lock on 이 잰 물체 가운데 (base_link)  // 둘러보는 자세에서 VLA (vla_pick) 로 집고 쥐었나 본다
+  bool vla_pick(Handle& handle, int generation, const Target& t, const srf::msgs::Point& at, std::string& error);
+  // 팔이 선 뒤의 손목 color · depth 한 쌍 + 그 시각 TF (locate_shape 에 넣는 꼴)
+  bool grab_frame(Handle& handle, int generation, detector::Frame& frame, std::string& why);
+  // Claude 서버에 손목 영상 → 쥘 물체 상자 · 선/누움. 상자를 depth 로 재면 p (base_link) 를 고친다. 답: 서 있나 (모르면 nullopt)
+  std::optional<bool> claude_plan(Handle& handle, int generation, const Target& t, srf::msgs::Point& p);  // at = lock on 이 잰 물체 가운데 (base_link)  // 둘러보는 자세에서 VLA (vla_pick) 로 집고 쥐었나 본다
   // tcp (base_link) 가 heights 높이마다 팔이 닿게: 안 닿으면 몸을 앞뒤로 (15 cm 까지) 옮기고 tcp 를 다시 잰다
   bool fit_reach(Handle& handle, int generation, srf::msgs::Point& tcp, const std::vector<double>& heights, std::string& error);
   // skills/approach.cpp — 화면 서보로 물체를 붙든 채 바퀴로 몸 정면 stand_x (lock_stand_x_ 또는 lockon.pick_x_m) 까지. where = 몸 앞 물체 (base_link)
