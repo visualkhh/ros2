@@ -75,67 +75,90 @@ export function vlaRows(host, body, opts) {
 
 export function init(host) {
   const body = host.addPanel('VLA');
-  // 서버 = 집기 방식 (사용자 2026-12-11): 스크립트 · VLA 서버 (pa200, 정책 파일의 pick.vla.url) · AI 서버 (PC tools/cloude/cloude_ai_server.py, 제공자마다)
+  // 서버 = 집기 방식 (사용자 2026-12-11): 스크립트 · VLA 서버 (pa200, 정책 파일의 pick.vla.url) · <ip:port>-cloude-ai (PC tools/cloude/cloude_ai_server.py)
+  //   VLA 서버면 아래에 VLA 모델, cloude-ai 면 모델 대신 제공자 (claude · opencode — 모델은 tools/cloude/.env 의 <PROVIDER>_VLA_MODEL, 글로만 보인다)
   //   고르면 로봇 model.json 에 남는다 (planner.mode · vla.url · planner.url) — 다시 켜도 그대로, 줍기 · 분리수거가 그것으로 (명령의 vla · planner 가 이긴다)
-  //   AI 는 모델을 못 고른다 (tools/cloude/.env 의 <PROVIDER>_VLA_MODEL) — AI 모델 줄은 보기만
   const serverSelect = select(row(body, '서버'));
-  serverSelect.title = '집기 방식 — VLA 서버 · AI 서버 (vla_pilot 이 3 s 마다 /health 로 잰다) · 스크립트';
-  let mode = '';      // 로봇 model.json planner.mode: script | vla | claude | "" (정책대로)
+  serverSelect.title = '집기 방식 — VLA 서버 · cloude-ai 서버 (vla_pilot 이 3 s 마다 /health 로 잰다) · 스크립트';
   let planner = {};   // vla_pilot/status planner: servers · chosen · mode
   const vlaBase = () => (serverSelect.value.startsWith('vla|') ? serverSelect.value.slice(4) : null);
+  const aiBase = () => (serverSelect.value.startsWith('ai|') ? serverSelect.value.slice(3) : null);
   const rows = vlaRows(host, body, { url: vlaBase, idle: () => ['대기', ''], off: () => !vlaBase() });
-  const aiModel = row(body, 'AI 모델');  // 보기만
-  const aiField = aiModel.closest('.field');
-  const show = () => {
+  const providerSelect = select(row(body, '제공자'));
+  providerSelect.title = 'cloude-ai 가 부를 제공자 — 모델은 그 서버의 tools/cloude/.env 로만 정한다';
+  const providerField = providerSelect.closest('.field');
+  const host_ = (u) => u.replace(/^https?:\/\//, '');
+  const chosenAi = () => (typeof planner.chosen === 'string' ? planner.chosen.match(/^(.*)\/([^/]+)\/vla$/) : null);  // [, base, provider]
+  const fillProviders = () => {  // 고른 cloude-ai 서버의 제공자들 (키 · VLA 모델이 있는 것) — 글: "opencode · muse-spark-1.3"
+    const base = aiBase();
     rows.modelField.hidden = !vlaBase();
-    const at = serverSelect.value.startsWith('ai|') ? serverSelect.value.slice(3).match(/^(.*)\/([^/]+)\/vla$/) : null;
-    aiField.hidden = !at;
-    if (!at) return;
-    const h = (planner.servers || {})[at[1]] || {};
-    const model = ((h.models || {})[at[2]] || {}).vla;
-    setLevel(aiModel, h.ok && model ? `${model} · ${Math.round(h.ms)} ms` : `${model || '-'} · ${h.ok ? `${at[2].toUpperCase()}_VLA_MODEL 없음 (tools/cloude/.env)` : h.error || '닿지 않음'}`, h.ok && model ? 'ok' : 'bad');
+    providerField.hidden = !base;
+    if (!base) return;
+    const h = (planner.servers || {})[base] || {};
+    const models = h.models && typeof h.models === 'object' ? h.models : {};
+    const opts = Object.entries(models).filter(([, m]) => m && m.vla).map(([p, m]) => [p, `${p} · ${m.vla}`]);
+    const c = chosenAi();
+    const want = c && c[1] === base ? c[2] : providerSelect.value;
+    if (want && !opts.some((o) => o[0] === want)) opts.unshift([want, `${want} · ${h.ok ? '키 · 모델 없음' : '닿지 않음'}`]);
+    if (document.activeElement !== providerSelect) {
+      if (providerSelect.options.length !== opts.length || [...providerSelect.options].some((o, i) => o.value !== opts[i][0] || o.text !== opts[i][1]))
+        providerSelect.replaceChildren(...opts.map(([v, t]) => new Option(t, v)));
+      providerSelect.value = want || (opts[0] || [''])[0];
+    }
+    providerSelect.title = h.ok ? `${Math.round(h.ms)} ms — 모델은 tools/cloude/.env` : `닿지 않음 · ${h.error || '?'}`;
+    providerSelect.classList.toggle('bad', !h.ok || !(models[providerSelect.value] || {}).vla);
   };
-  const save = async (req, label) => {
+  const save = async (req) => {
     const r = await host.rpc('vla_pilot/model', req);
     if (!r.ok) throw new Error(r.error || '?');
-    return label;
+  };
+  const saveAi = async () => {
+    if (!aiBase() || !providerSelect.value) return;
+    await save({ planner_url: `${aiBase()}/${providerSelect.value}/vla` });
+    await save({ pick_mode: 'claude' });
   };
   serverSelect.addEventListener('change', async () => {
     const v = serverSelect.value;
-    show();
+    fillProviders();
     rows.refresh();
     try {
-      if (v.startsWith('vla|')) await save({ url: `${v.slice(4)}/act` }), await save({ pick_mode: 'vla' });
-      else if (v.startsWith('ai|')) await save({ planner_url: v.slice(3) }), await save({ pick_mode: 'claude' });
+      if (vlaBase()) await save({ url: `${vlaBase()}/act` }), await save({ pick_mode: 'vla' });
+      else if (aiBase()) await saveAi();
       else await save({ pick_mode: v });  // script · "" (정책대로)
       host.toast?.(`서버 → ${serverSelect.selectedOptions[0]?.text || v}`);
     } catch (error) {
       host.toast?.(`서버 바꾸기 실패: ${error.message}`);
     }
   });
+  providerSelect.addEventListener('change', async () => {
+    try {
+      await saveAi();
+      host.toast?.(`제공자 → ${providerSelect.selectedOptions[0]?.text || providerSelect.value}`);
+    } catch (error) {
+      host.toast?.(`제공자 바꾸기 실패: ${error.message}`);
+    }
+  });
   host.onTopic('vla_pilot/status', (message) => {
     let s;
     try { s = JSON.parse(message.data); } catch { return; }
     planner = s.planner && typeof s.planner === 'object' ? s.planner : {};
-    mode = ['script', 'vla', 'claude'].includes(planner.mode) ? planner.mode : '';
+    const mode = ['script', 'vla', 'claude'].includes(planner.mode) ? planner.mode : '';
     const opts = [['', '정책대로'], ['script', '스크립트 (서버 안 씀)']];
-    for (const u of Object.keys(rows.servers())) opts.push([`vla|${u}`, `${u.replace(/^https?:\/\//, '')} · VLA`]);
-    for (const [base, h] of Object.entries(planner.servers || {}))  // 키가 있고 VLA 모델을 정한 제공자만
-      for (const [provider, m] of Object.entries(h.models && typeof h.models === 'object' ? h.models : {}))
-        if (m && m.vla) opts.push([`ai|${base}/${provider}/vla`, `${base.replace(/^https?:\/\//, '')} · AI ${provider}`]);
+    for (const u of Object.keys(rows.servers())) opts.push([`vla|${u}`, `${host_(u)} · VLA`]);
+    const aiBases = new Set(Object.keys(planner.servers || {}));
+    const c = chosenAi();
+    if (c) aiBases.add(c[1]);  // 지금은 안 닿아도 고른 것은 보인다
+    for (const b of aiBases) opts.push([`ai|${b}`, `${host_(b)}-cloude-ai`]);
     let vlaChosen = '';
     try { vlaChosen = s.chosen ? new URL(s.chosen).origin : ''; } catch { vlaChosen = ''; }
-    const aiChosen = typeof planner.chosen === 'string' ? planner.chosen : '';
-    if (aiChosen && !opts.some((o) => o[0] === `ai|${aiChosen}`))  // 지금은 안 닿아도 고른 것은 보인다
-      opts.push([`ai|${aiChosen}`, `${aiChosen.replace(/^https?:\/\//, '').replace(/\/vla$/, '').replace(/\/([^/]+)$/, ' · AI $1')}`]);
     const vlaOpt = opts.find((o) => o[0] === `vla|${vlaChosen}`) || opts.find((o) => o[0].startsWith('vla|'));
-    const want = mode === 'vla' ? vlaOpt?.[0] || '' : mode === 'claude' ? `ai|${aiChosen}` : mode;
+    const want = mode === 'vla' ? vlaOpt?.[0] || '' : mode === 'claude' && c ? `ai|${c[1]}` : mode;
     if (document.activeElement !== serverSelect) {
       if (serverSelect.options.length !== opts.length || [...serverSelect.options].some((o, i) => o.value !== opts[i][0]))
         serverSelect.replaceChildren(...opts.map(([v, t]) => new Option(t, v)));
       serverSelect.value = want;
     }
-    show();
+    fillProviders();
     rows.refresh();
   });
 }
