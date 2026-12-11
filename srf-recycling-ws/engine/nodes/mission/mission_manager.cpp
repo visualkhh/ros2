@@ -473,30 +473,7 @@ bool MissionManager::arm_pose(Handle& handle, int generation, const std::array<d
   }
   goal.speed = pol_.pick.arm_fast;
   goal.cartesian = false;
-  // 접는 자세 (수납 · 주행: joint2 뒤로) 로 갈 때 — 한꺼번에 돌면 그리퍼 모터가 joint2 쪽에 걸려 joint4 에 부하 (실기 2026-12-11)
-  std::optional<std::array<double, 5>> now_q;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    now_q = joints_;
-  }
-  // 사람이 팔을 한 번 들었다 놓듯이: joint2 · 3 · 4 를 위로 든 자세를 거쳐 접는다 (사용자 2026-12-11 — 손목만 위로 돌리면 접힌 채로는 joint2 에 걸렸다: 켜짐 수납 joint4 -0.80 부하)
-  if (goal.joint_goal[1] < pol_.pick.fold_joint2_rad && now_q) {
-    double far = 0.0;
-    for (int i = 0; i < 4; ++i) far = std::max(far, std::abs((*now_q)[i] - goal.joint_goal[i]));
-    if (far > 0.2) {
-      // 1) 팔을 쭉 뻗어 그리퍼까지 하늘로 — joint2 · 3 을 올리면서 joint4 는 절반만 따라가고, 그다음 joint4 마저
-      // 2) joint2 · 3 을 접고 (손목 그대로) 3) 맨 마지막에 joint4 로 그리퍼가 앞을 본다 (사용자 2026-12-11)
-      srf::msgs::moveit::MoveGroupGoal up = goal;
-      up.grip = -1.0;
-      up.joint_goal = {(*now_q)[0], pol_.pick.fold_up_joint2_rad, pol_.pick.fold_up_joint3_rad, 0.5 * ((*now_q)[3] + pol_.pick.fold_wrist_rad)};
-      if (!arm(handle, generation, up, error)) return false;
-      up.joint_goal[3] = pol_.pick.fold_wrist_rad;
-      if (!arm(handle, generation, up, error)) return false;
-      // joint2 · 3 을 접는 동안 손목은 하늘 자세 그대로 — joint4 가 먼저 돌면 그리퍼가 먼저 내려가 joint3 이 내리다 걸렸다 (실기 2026-12-11: j3 2.0 A · j4 1.6 A 과부하)
-      up.joint_goal = {goal.joint_goal[0], goal.joint_goal[1], goal.joint_goal[2], pol_.pick.fold_wrist_rad};
-      if (!arm(handle, generation, up, error)) return false;
-    }  // 마지막에 joint4 (그리퍼 앞) · 그리퍼
-  }
+  // 수납 · 주행 자세도 바로 간다 — 중간에 팔을 하늘로 뻗던 단계는 뺐다 (사용자 2026-12-11: 그리퍼 조립을 바로잡아 걸림이 없어졌다)
   return arm(handle, generation, goal, error);
 }
 
