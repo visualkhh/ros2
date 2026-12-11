@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Claude · OpenCode API 게이트웨이. 경로 변수로 제공자를 고른다.
+"""Claude · OpenCode API 게이트웨이. 경로로 제공자 · 쓰임새를 고르고, 모델은 tools/cloude/.env 로만 정한다 (부르는 쪽이 못 바꾼다, 사용자 2026-12-11).
 
-    GET  /                      제공자 목록
-    GET  /{provider}            쓸 수 있는 모델 · 보낼 요청 형식 (provider: claude | opencode)
-    POST /{provider}/{model}    그 모델로 호출 → {"ok", "text", "stop_reason", "raw"}
-    GET  /health                쥘 곳 모델 (.env VLA_MODEL) · 키가 있나 — 로봇 vla_pilot 이 3 s 마다 본다
-    POST /vla                   손목 카메라 영상 한 장 → 어디를 · 어떻게 쥘지 (모델은 .env VLA_MODEL 로만 정한다, 부르는 쪽이 못 바꾼다) {"ok", "plan": {"bbox" [x0,y0,x1,y1] 0~1000, "pose" standing|lying,
-                                  "what", "confidence", "reason"}, "ms"} — 엔진이 bbox 를 depth 로 3D 로 바꿔 스크립트 집기로 쥔다 (사용자 2026-12-11)
+    GET  /                      제공자마다 키가 있나 · 쓰임새별 모델
+    GET  /health                로봇 vla_pilot 이 3 s 마다 본다 — models: {provider: {llm, vlm, vla}} (키 있는 제공자만)
+    GET  /{provider}            그 제공자가 쓸 수 있는 모델 목록 · 쓰임새별 모델 · 보낼 형식 (provider: claude | opencode)
+    POST /{provider}/llm        글 → 글. 본문 {"prompt" 또는 "messages", "system"?, ...} → {"ok", "model", "text", "stop_reason", "raw"}
+    POST /{provider}/vlm        영상 + 글 → 글. 본문 {"image": base64, "media_type"?, "prompt", "system"?} → {"ok", "model", "text", "stop_reason"}
+    POST /{provider}/vla        손목 카메라 영상 한 장 → 어디를 · 어떻게 쥘지 {"ok", "model", "plan": {"bbox" [x0,y0,x1,y1] 0~1000, "pose" standing|lying,
+                                  "what", "confidence", "reason"}, "ms"} — 엔진이 bbox 를 depth 로 3D 로 바꿔 스크립트 집기로 쥔다
                                   본문: {"image": base64, "media_type": "image/jpeg", "category": "can|pet|paper", "width", "height"}
 
-키 · VLA_MODEL ("<provider>/<model>") 은 tools/cloude/.env 에서 읽는다 (tools/cloude/.env.example 참고, .env 는 git 에 안 올린다).
-    claude   → Anthropic Messages API (ANTHROPIC_API_KEY)
-    opencode → OpenCode Zen 의 OpenAI 호환 chat completions (OPENCODE_API_KEY) — Zen 은 모든 텍스트 모델을 이 API 로 번역해 준다
+tools/cloude/.env (tools/cloude/.env.example 참고, git 에 안 올린다):
+    키      ANTHROPIC_API_KEY (claude → Anthropic Messages API) · OPENCODE_API_KEY (opencode → OpenCode Zen 의 OpenAI 호환 chat completions)
+    모델    <PROVIDER>_<쓰임새>_MODEL — CLAUDE_LLM_MODEL · CLAUDE_VLM_MODEL · CLAUDE_VLA_MODEL · OPENCODE_LLM_MODEL · OPENCODE_VLM_MODEL · OPENCODE_VLA_MODEL
 
 Run on the PC:
     srf-recycling-ws/tools/.venv/bin/python srf-recycling-ws/tools/cloude/cloude_ai_server.py --host 0.0.0.0 --port 8769
@@ -37,16 +38,17 @@ PROVIDERS = {
     "opencode": {
         "key": "OPENCODE_API_KEY",
         "base": ("OPENCODE_BASE_URL", "https://opencode.ai/inference"),
-        "models": ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-5.5", "gemini-3.5-flash", "kimi-k3", "glm-5.3"],
+        "models": ["muse-spark-1.3", "claude-opus-5-5", "claude-sonnet-5-5", "gpt-5.5", "gemini-3.5-flash", "kimi-k3", "glm-5.3"],
     },
 }
 # 거절 (stop_reason refusal) 이 나면 서버가 다른 모델로 다시 돌리는 기능을 받는 모델
 FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"}
+USES = ("llm", "vlm", "vla")  # 쓰임새 — 모델은 .env <PROVIDER>_<USE>_MODEL
 REQUEST_EXAMPLE = {
-    "prompt": "캔과 페트병을 어떻게 나눠?",
-    "system": "(선택) 시스템 프롬프트",
-    "max_tokens": 1024,
-    "_note": "prompt 대신 messages: [{role, content}, ...] 를 줘도 된다. 그 밖의 필드는 그대로 제공자 API 로 넘어간다.",
+    "llm": {"prompt": "캔과 페트병을 어떻게 나눠?", "system": "(선택) 시스템 프롬프트", "max_tokens": 1024,
+            "_note": "prompt 대신 messages: [{role, content}, ...] 를 줘도 된다. 그 밖의 필드는 그대로 제공자 API 로 넘어간다."},
+    "vlm": {"image": "<base64>", "media_type": "image/jpeg", "prompt": "이 사진에 무엇이 있어?", "system": "(선택)"},
+    "vla": {"image": "<base64 jpeg>", "media_type": "image/jpeg", "category": "can", "width": 640, "height": 360},
 }
 
 
@@ -132,27 +134,31 @@ VLA_SYSTEM = (
 )
 
 
-def vla_model():
-    """.env VLA_MODEL ("<provider>/<model>", 기본 claude/claude-opus-5-5) → (provider, model, error)."""
-    provider, _, model = os.environ.get("VLA_MODEL", "claude/claude-opus-5-5").strip().partition("/")
-    if provider not in PROVIDERS or not model:
-        return provider, model, f"VLA_MODEL 은 <provider>/<model> ({' | '.join(PROVIDERS)}) — tools/cloude/.env"
-    if not os.environ.get(PROVIDERS[provider]["key"]):
-        return provider, model, f"키 없음 — tools/cloude/.env 에 {PROVIDERS[provider]['key']}"
-    return provider, model, ""
+def env_model(provider, use):
+    """.env <PROVIDER>_<USE>_MODEL → 모델 이름 ("" = 안 정했다)."""
+    return os.environ.get(f"{provider.upper()}_{use.upper()}_MODEL", "").strip()
 
 
-def plan_messages(provider, payload):
-    """엔진 본문 (image base64 · category) → 제공자 형식 messages."""
-    image, media = payload.get("image") or "", payload.get("media_type") or "image/jpeg"
+def configured(provider):
+    """{"key_set", "llm", "vlm", "vla"} — 그 제공자에 .env 로 정한 것."""
+    return {"key_set": bool(os.environ.get(PROVIDERS[provider]["key"])), **{use: env_model(provider, use) for use in USES}}
+
+
+def image_messages(provider, image, media, text):
+    """영상 한 장 + 글 → 제공자 형식 messages (claude: image 블록, opencode: image_url data URL)."""
     if not image:
         raise ValueError("image (base64) 가 없다")
-    text = f"Target category: {payload.get('category') or 'any'}. Image {payload.get('width', '?')}x{payload.get('height', '?')}."
     if provider == "claude":
         content = [{"type": "image", "source": {"type": "base64", "media_type": media, "data": image}}, {"type": "text", "text": text}]
     else:
         content = [{"type": "image_url", "image_url": {"url": f"data:{media};base64,{image}"}}, {"type": "text", "text": text}]
     return [{"role": "user", "content": content}]
+
+
+def plan_messages(provider, payload):
+    """엔진 본문 (image base64 · category) → 제공자 형식 messages."""
+    text = f"Target category: {payload.get('category') or 'any'}. Image {payload.get('width', '?')}x{payload.get('height', '?')}."
+    return image_messages(provider, payload.get("image") or "", payload.get("media_type") or "image/jpeg", text)
 
 
 def parse_plan(text):
@@ -186,66 +192,69 @@ class Handler(BaseHTTPRequestHandler):
 
     def _route(self):
         parts = self.path.split("?", 1)[0].strip("/").split("/", 1)
-        provider, model = parts[0], (parts[1] if len(parts) > 1 else "")
+        provider, use = parts[0], (parts[1] if len(parts) > 1 else "")
         if provider and provider not in PROVIDERS:
             self._reply(404, {"ok": False, "error": f"모르는 제공자: {provider} ({' | '.join(PROVIDERS)})"})
             return None
-        return provider, model
+        return provider, use
 
     def do_GET(self):
         if self.path.rstrip("/") == "/health":  # 로봇 vla_pilot 이 3 s 마다 본다 (밖으로 안 나간다)
-            provider, model, error = vla_model()
-            body = {"ok": not error, "name": "cloude_ai_server", "model": f"{provider}/{model}"}
-            if error:
-                body["error"] = error
+            models = {p: {use: c[use] for use in USES} for p in PROVIDERS if (c := configured(p))["key_set"]}
+            body = {"ok": any(any(m.values()) for m in models.values()), "name": "cloude_ai_server", "models": models}
+            if not body["ok"]:
+                body["error"] = "키 · 모델 없음 — tools/cloude/.env (ANTHROPIC_API_KEY · CLAUDE_VLA_MODEL …)"
             self._reply(200, body)
             return
         route = self._route()
         if route is None:
             return
-        provider, model = route
+        provider, use = route
         if not provider:
-            self._reply(200, {"ok": True, "providers": list(PROVIDERS)})
-        elif model:
-            self._reply(405, {"ok": False, "error": f"POST /{provider}/{model} 로 보낸다 (형식은 GET /{provider})"})
+            self._reply(200, {"ok": True, "providers": {p: configured(p) for p in PROVIDERS}})
+        elif use:
+            self._reply(405, {"ok": False, "error": f"POST /{provider}/{use} 로 보낸다 (형식은 GET /{provider})"})
         else:
             models, live, error = list_models(provider)
-            self._reply(200, {"ok": True, "provider": provider, "key_set": bool(os.environ.get(PROVIDERS[provider]["key"])),
-                              "live": live, "note": error, "models": models,
-                              "endpoint": f"POST /{provider}/{{model}}", "request": REQUEST_EXAMPLE,
-                              "response": {"ok": True, "text": "...", "stop_reason": "...", "raw": "제공자 원본 응답"}})
+            self._reply(200, {"ok": True, "provider": provider, **configured(provider), "live": live, "note": error, "models": models,
+                              "endpoints": {use: f"POST /{provider}/{use}" for use in USES}, "request": REQUEST_EXAMPLE})
 
     def do_POST(self):
-        vla = self.path.rstrip("/") == "/vla"
-        if vla:  # 쥘 곳: 모델은 .env VLA_MODEL
-            provider, model, error = vla_model()
-            if error:
-                self._reply(401 if "키" in error else 500, {"ok": False, "error": error})
-                return
-        else:
-            route = self._route()
-            if route is None:
-                return
-            provider, model = route
-        if not model:
-            self._reply(404, {"ok": False, "error": f"POST /{provider}/{{model}} 로 보낸다 (모델 목록은 GET /{provider})"})
+        route = self._route()
+        if route is None:
+            return
+        provider, use = route
+        if use not in USES:
+            self._reply(404, {"ok": False, "error": f"POST /{provider or '{provider}'}/{{{' | '.join(USES)}}} 로 보낸다 — 모델은 tools/cloude/.env 로 정한다"})
             return
         key_name = PROVIDERS[provider]["key"]
         key = os.environ.get(key_name, "")
         if not key:
             self._reply(401, {"ok": False, "error": f"{key_name} 가 없다 — tools/cloude/.env 에 넣는다 (tools/cloude/.env.example 참고)"})
             return
+        model = env_model(provider, use)
+        if not model:
+            self._reply(503, {"ok": False, "error": f"{provider.upper()}_{use.upper()}_MODEL 이 없다 — tools/cloude/.env 에 정한다"})
+            return
         try:
             payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
             if not isinstance(payload, dict):
                 raise ValueError("body 는 JSON object 여야 한다")
-            if vla:  # 쥘 계획: 영상 한 장 → plan (raw 는 영상이 없어 작다)
-                t0 = time.perf_counter()
+            payload.pop("model", None)  # 모델은 .env 로만
+            t0 = time.perf_counter()
+            if use == "vla":  # 쥘 계획: 영상 한 장 → plan (raw 는 영상이 없어 작다)
                 body = {"messages": plan_messages(provider, payload), "system": VLA_SYSTEM, "max_tokens": 1024}
                 text, stop_reason, raw = chat(provider, model, body, key, self.timeout_s)
-                plan = parse_plan(text)
-                self._reply(200, {"ok": True, "provider": provider, "model": model, "plan": plan, "text": text,
+                self._reply(200, {"ok": True, "provider": provider, "model": model, "plan": parse_plan(text), "text": text,
                                   "stop_reason": stop_reason, "ms": round((time.perf_counter() - t0) * 1000)})
+                return
+            if use == "vlm":  # 영상 + 글 → 글
+                body = {"messages": image_messages(provider, payload.get("image") or "", payload.get("media_type") or "image/jpeg",
+                                                   payload.get("prompt") or "Describe this image."),
+                        "system": payload.get("system"), "max_tokens": payload.get("max_tokens", 2048)}
+                text, stop_reason, raw = chat(provider, model, body, key, self.timeout_s)
+                self._reply(200, {"ok": True, "provider": provider, "model": model, "text": text, "stop_reason": stop_reason,
+                                  "ms": round((time.perf_counter() - t0) * 1000)})
                 return
             text, stop_reason, raw = chat(provider, model, payload, key, self.timeout_s)
         except urllib.error.HTTPError as error:  # 제공자 오류는 상태 코드 그대로
@@ -258,7 +267,7 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(400, {"ok": False, "error": f"bad request: {error}"})
             return
         self._reply(200, {"ok": True, "provider": provider, "model": model, "text": text,
-                          "stop_reason": stop_reason, "raw": raw})
+                          "stop_reason": stop_reason, "raw": raw, "ms": round((time.perf_counter() - t0) * 1000)})
 
     def log_message(self, fmt, *args):
         pass
@@ -274,7 +283,8 @@ def main():
     load_env(args.env)
     Handler.timeout_s = max(1.0, args.timeout)
     for name, p in PROVIDERS.items():
-        print(f"[cloude_ai_server] {name}: key={'있음' if os.environ.get(p['key']) else '없음'} base={base_url(name)}", flush=True)
+        c = configured(name)
+        print(f"[cloude_ai_server] {name}: key={'있음' if c['key_set'] else '없음'} " + " ".join(f"{u}={c[u] or '-'}" for u in USES) + f" base={base_url(name)}", flush=True)
     print(f"[cloude_ai_server] ready http://{args.host}:{args.port}/", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 

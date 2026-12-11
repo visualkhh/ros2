@@ -845,8 +845,8 @@ properties:
             description: "script = lock on 이 잰 그대로 · claude = 손목 영상을 Claude 서버에 보내 물체 상자 · 선/누움을 받는다"
           url:
             type: string
-            default: "http://10.42.0.31:8769/vla"
-            description: "tools/cloude/cloude_ai_server.py POST /vla (모델은 서버 .env VLA_MODEL)"
+            default: "http://10.42.0.31:8769/claude/vla"
+            description: "tools/cloude/cloude_ai_server.py POST /<provider>/vla (모델은 서버 tools/cloude/.env <PROVIDER>_VLA_MODEL)"
           timeout_s:
             type: number
             default: 30.0

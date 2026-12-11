@@ -187,7 +187,7 @@ struct MissionPolicy {
     } vla;
     struct Planner {                     // 스크립트 집기 전에 쥘 곳을 누구에게 묻나 (사용자 2026-12-11)
       std::string mode = "script";       // script = lock on 이 잰 그대로 · claude = 손목 영상을 Claude 서버에 보내 물체 상자 · 선/누움을 받는다
-      std::string url = "http://10.42.0.31:8769/vla";  // tools/cloude/cloude_ai_server.py (PC)
+      std::string url = "http://10.42.0.31:8769/claude/vla";  // tools/cloude/cloude_ai_server.py (PC)
       double timeout_s = 30.0;
     } planner;
   } pick;
