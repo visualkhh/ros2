@@ -3,6 +3,7 @@
 
     GET  /                      제공자마다 키가 있나 · 쓰임새별 모델
     GET  /health                로봇 vla_pilot 이 3 s 마다 본다 — models: {provider: {llm, vlm, vla}} (키 있는 제공자만)
+    GET  /usage                 오늘 · 최근 1 시간 호출 수 · 입력/출력 토큰 (artifacts/logs/cloude_usage.jsonl — 호출마다 한 줄)
     GET  /{provider}            그 제공자가 쓸 수 있는 모델 목록 · 쓰임새별 모델 · 보낼 형식 (provider: claude | opencode)
     POST /{provider}/llm        글 → 글. 본문 {"prompt" 또는 "messages", "system"?, ...} → {"ok", "model", "text", "stop_reason", "raw"}
     POST /{provider}/vlm        영상 + 글 → 글. 본문 {"image": base64, "media_type"?, "prompt", "system"?} → {"ok", "model", "text", "stop_reason"}
@@ -14,13 +15,13 @@ tools/cloude/.env (tools/cloude/.env.example 참고, git 에 안 올린다):
     키      ANTHROPIC_API_KEY (claude → Anthropic Messages API) · OPENCODE_API_KEY (opencode → OpenCode Zen 의 OpenAI 호환 chat completions)
     모델    <PROVIDER>_<쓰임새>_MODEL — CLAUDE_LLM_MODEL · CLAUDE_VLM_MODEL · CLAUDE_VLA_MODEL · OPENCODE_LLM_MODEL · OPENCODE_VLM_MODEL · OPENCODE_VLA_MODEL
 
-Run on the PC:
-    srf-recycling-ws/tools/.venv/bin/python srf-recycling-ws/tools/cloude/cloude_ai_server.py --host 0.0.0.0 --port 8769
+Run on the PC: ./tools/run-cloude.sh (정지 ./tools/stop-cloude.sh) — 로그 artifacts/logs/cloude_ai_server.log, 호출 기록 artifacts/logs/cloude_usage.jsonl
 """
 import argparse
 import json
 import os
 import re
+import sys
 import threading
 import time
 import urllib.error
@@ -28,6 +29,51 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import server_log  # noqa: E402  (tools/server_log.py — 다른 AI 서버와 같은 한 줄 형식, stderr → artifacts/logs/cloude_ai_server.log)
+
+# 호출 기록 (사용자 2026-12-11: 얼마나 부르고 얼마나 받았나 볼 수 있게) — 한 줄 JSON, 제공자를 부른 요청 · 상한에 걸린 요청 모두
+USAGE_LOG = os.path.join(os.path.dirname(os.path.dirname(HERE)), "artifacts", "logs", "cloude_usage.jsonl")
+
+
+def usage_summary():
+    """usage 로그 → 오늘 · 최근 1 시간: 호출 수 · 입력/출력 토큰 (제공자/쓰임새별)."""
+    today, out = time.strftime("%Y-%m-%d"), {"ok": True, "log": USAGE_LOG, "today": {}, "last_hour": {}}
+    hour_ago = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 3600))
+    try:
+        lines = open(USAGE_LOG, encoding="utf-8").read().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        for span, ok in (("today", e.get("at", "").startswith(today)), ("last_hour", e.get("at", "") >= hour_ago)):
+            if ok:
+                s = out[span].setdefault(f"{e.get('provider')}/{e.get('use')}", {"calls": 0, "ok": 0, "in_tokens": 0, "out_tokens": 0})
+                s["calls"] += 1
+                s["ok"] += e.get("status") == 200
+                s["in_tokens"] += e.get("in_tokens") or 0
+                s["out_tokens"] += e.get("out_tokens") or 0
+    return out
+
+
+def tokens(raw):
+    """제공자 답의 usage → (입력, 출력) 토큰 (모르면 None)."""
+    usage = (raw or {}).get("usage") or {}
+    return usage.get("input_tokens", usage.get("prompt_tokens")), usage.get("output_tokens", usage.get("completion_tokens"))
+
+
+def record(entry):
+    """호출 한 번을 usage 로그 (jsonl) 와 서버 로그 (stderr) 에 남긴다. 키 · 영상은 안 남긴다."""
+    server_log.log("cloude_ai_server", "CALL", **entry)
+    try:
+        os.makedirs(os.path.dirname(USAGE_LOG), exist_ok=True)
+        with CALLS_LOCK, open(USAGE_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+    except OSError as error:
+        server_log.log("cloude_ai_server", "ERROR", error=f"usage 로그: {error}")
 
 # 키 없이도 GET 이 답하도록 둔 목록. 키가 있으면 (opencode 는 키 없이도) 실제 목록으로 바꾼다.
 PROVIDERS = {
@@ -214,6 +260,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout_s = 120.0
 
     def _reply(self, status, obj):
+        self._status, self._error = status, obj.get("error", "") if isinstance(obj, dict) else ""
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -238,6 +285,9 @@ class Handler(BaseHTTPRequestHandler):
                 body["error"] = "키 · 모델 없음 — tools/cloude/.env (ANTHROPIC_API_KEY · CLAUDE_VLA_MODEL …)"
             self._reply(200, body)
             return
+        if self.path.rstrip("/") == "/usage":  # 오늘 · 최근 1 시간 호출 수와 토큰 (usage 로그에서)
+            self._reply(200, usage_summary())
+            return
         route = self._route()
         if route is None:
             return
@@ -252,6 +302,20 @@ class Handler(BaseHTTPRequestHandler):
                               "endpoints": {use: f"POST /{provider}/{use}" for use in USES}, "request": REQUEST_EXAMPLE})
 
     def do_POST(self):
+        self._status, self._error, self._call, self._raw, self._text = 0, "", None, None, ""
+        t0 = time.perf_counter()
+        try:
+            self._post()
+        finally:
+            if self._call:  # 제공자 · 쓰임새 · 모델까지 정해진 요청만 (경로 · 키 · 모델 오류는 안 센다)
+                tin, tout = tokens(self._raw)
+                with CALLS_LOCK:
+                    hour = len(CALLS)
+                record({"at": time.strftime("%Y-%m-%d %H:%M:%S"), **self._call, "status": self._status, "ms": round((time.perf_counter() - t0) * 1000),
+                        "in_tokens": tin, "out_tokens": tout, "reply_chars": len(self._text or ""), "calls_last_hour": hour,
+                        **({"error": str(self._error)[:300]} if self._error else {})})
+
+    def _post(self):
         route = self._route()
         if route is None:
             return
@@ -268,8 +332,10 @@ class Handler(BaseHTTPRequestHandler):
         if not model:
             self._reply(503, {"ok": False, "error": f"{provider.upper()}_{use.upper()}_MODEL 이 없다 — tools/cloude/.env 에 정한다"})
             return
+        length = int(self.headers.get("Content-Length", "0"))
+        self._call = {"provider": provider, "use": use, "model": model, "request_bytes": length}
         try:
-            payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+            payload = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(payload, dict):
                 raise ValueError("body 는 JSON object 여야 한다")
             payload.pop("model", None)  # 모델은 .env 로만
@@ -280,6 +346,7 @@ class Handler(BaseHTTPRequestHandler):
             if use == "vla":  # 쥘 계획: 영상 한 장 → plan (raw 는 영상이 없어 작다)
                 body = {"messages": plan_messages(provider, payload), "system": VLA_SYSTEM, "max_tokens": 1024}
                 text, stop_reason, raw = chat(provider, model, body, key, self.timeout_s)
+                self._raw, self._text = raw, text
                 self._reply(200, {"ok": True, "provider": provider, "model": model, "plan": parse_plan(text), "text": text,
                                   "stop_reason": stop_reason, "ms": round((time.perf_counter() - t0) * 1000)})
                 return
@@ -288,10 +355,12 @@ class Handler(BaseHTTPRequestHandler):
                                                    payload.get("prompt") or "Describe this image."),
                         "system": payload.get("system"), "max_tokens": payload.get("max_tokens", 2048)}
                 text, stop_reason, raw = chat(provider, model, body, key, self.timeout_s)
+                self._raw, self._text = raw, text
                 self._reply(200, {"ok": True, "provider": provider, "model": model, "text": text, "stop_reason": stop_reason,
                                   "ms": round((time.perf_counter() - t0) * 1000)})
                 return
             text, stop_reason, raw = chat(provider, model, payload, key, self.timeout_s)
+            self._raw, self._text = raw, text
         except urllib.error.HTTPError as error:  # 제공자 오류는 상태 코드 그대로
             self._reply(error.code, {"ok": False, "error": error.read().decode("utf-8", "replace")})
             return
@@ -320,7 +389,7 @@ def main():
     for name, p in PROVIDERS.items():
         c = configured(name)
         print(f"[cloude_ai_server] {name}: key={'있음' if c['key_set'] else '없음'} " + " ".join(f"{u}={c[u] or '-'}" for u in USES) + f" base={base_url(name)}", flush=True)
-    print(f"[cloude_ai_server] ready http://{args.host}:{args.port}/", flush=True)
+    print(f"[cloude_ai_server] ready http://{args.host}:{args.port}/ — 호출 기록 {USAGE_LOG}", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 
 

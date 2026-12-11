@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -17,6 +18,9 @@ os.environ.update(ANTHROPIC_API_KEY="", OPENCODE_API_KEY="", CLAUDE_LLM_MODEL="c
                   ANTHROPIC_BASE_URL="http://127.0.0.1:9", OPENCODE_BASE_URL="http://127.0.0.1:9")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cloude_ai_server  # noqa: E402
+import tempfile  # noqa: E402
+
+cloude_ai_server.USAGE_LOG = os.path.join(tempfile.mkdtemp(), "cloude_usage.jsonl")  # 실제 기록을 더럽히지 않게
 
 
 def request(base, path, body=None):
@@ -65,6 +69,18 @@ def main():
         os.environ["MAX_CALLS_PER_HOUR"] = "1"  # 상한: 위에서 이미 불렀다 → 429, 제공자를 안 부른다
         status, r = request(base, "/claude/llm", {"prompt": "hi"})
         assert status == 429 and "상한" in r["error"], r
+        # 호출 기록: 키 · 모델이 정해진 요청만 한 줄씩 (위 502 · 400 · 400 · 429), 키 오류 (401) · 모델 없음 (503) 은 안 센다
+        for _ in range(50):  # 답을 보낸 뒤에 적는다 — 잠깐 기다린다
+            lines = [json.loads(x) for x in open(cloude_ai_server.USAGE_LOG, encoding="utf-8")]
+            if len(lines) >= 4:
+                break
+            time.sleep(0.02)
+        assert [x["status"] for x in lines] == [502, 400, 400, 429], lines
+        assert lines[0]["provider"] == "claude" and lines[0]["use"] == "llm" and lines[0]["model"] == "claude-opus-5-5" and "error" in lines[0], lines[0]
+        status, r = request(base, "/usage")
+        assert status == 200 and r["today"]["claude/llm"]["calls"] == 3 and r["today"]["claude/vla"]["calls"] == 1, r
+        assert cloude_ai_server.tokens({"usage": {"input_tokens": 5, "output_tokens": 7}}) == (5, 7)
+        assert cloude_ai_server.tokens({"usage": {"prompt_tokens": 2, "completion_tokens": 3}}) == (2, 3)
         plan = cloude_ai_server.parse_plan('```json\n{"bbox": [700, 50, 400, 1200], "pose": "lying", "what": "can"}\n```')
         assert plan["bbox"] == [400.0, 50.0, 700.0, 1000.0] and plan["pose"] == "lying", plan
         assert cloude_ai_server.parse_plan('{"bbox": null, "pose": "x"}') == {"bbox": None, "pose": None}
