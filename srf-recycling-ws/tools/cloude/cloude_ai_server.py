@@ -4,11 +4,12 @@
     GET  /                      제공자 목록
     GET  /{provider}            쓸 수 있는 모델 · 보낼 요청 형식 (provider: claude | opencode)
     POST /{provider}/{model}    그 모델로 호출 → {"ok", "text", "stop_reason", "raw"}
-    POST /{provider}/{model}/vla  손목 카메라 영상 한 장 → 어디를 · 어떻게 쥘지 {"ok", "plan": {"bbox" [x0,y0,x1,y1] 0~1000, "pose" standing|lying,
+    GET  /health                쥘 곳 모델 (.env VLA_MODEL) · 키가 있나 — 로봇 vla_pilot 이 3 s 마다 본다
+    POST /vla                   손목 카메라 영상 한 장 → 어디를 · 어떻게 쥘지 (모델은 .env VLA_MODEL 로만 정한다, 부르는 쪽이 못 바꾼다) {"ok", "plan": {"bbox" [x0,y0,x1,y1] 0~1000, "pose" standing|lying,
                                   "what", "confidence", "reason"}, "ms"} — 엔진이 bbox 를 depth 로 3D 로 바꿔 스크립트 집기로 쥔다 (사용자 2026-12-11)
                                   본문: {"image": base64, "media_type": "image/jpeg", "category": "can|pet|paper", "width", "height"}
 
-키는 tools/cloude/.env 에서 읽는다 (tools/cloude/.env.example 참고, .env 는 git 에 안 올린다).
+키 · VLA_MODEL ("<provider>/<model>") 은 tools/cloude/.env 에서 읽는다 (tools/cloude/.env.example 참고, .env 는 git 에 안 올린다).
     claude   → Anthropic Messages API (ANTHROPIC_API_KEY)
     opencode → OpenCode Zen 의 OpenAI 호환 chat completions (OPENCODE_API_KEY) — Zen 은 모든 텍스트 모델을 이 API 로 번역해 준다
 
@@ -131,6 +132,16 @@ VLA_SYSTEM = (
 )
 
 
+def vla_model():
+    """.env VLA_MODEL ("<provider>/<model>", 기본 claude/claude-opus-5-5) → (provider, model, error)."""
+    provider, _, model = os.environ.get("VLA_MODEL", "claude/claude-opus-5-5").strip().partition("/")
+    if provider not in PROVIDERS or not model:
+        return provider, model, f"VLA_MODEL 은 <provider>/<model> ({' | '.join(PROVIDERS)}) — tools/cloude/.env"
+    if not os.environ.get(PROVIDERS[provider]["key"]):
+        return provider, model, f"키 없음 — tools/cloude/.env 에 {PROVIDERS[provider]['key']}"
+    return provider, model, ""
+
+
 def plan_messages(provider, payload):
     """엔진 본문 (image base64 · category) → 제공자 형식 messages."""
     image, media = payload.get("image") or "", payload.get("media_type") or "image/jpeg"
@@ -182,11 +193,11 @@ class Handler(BaseHTTPRequestHandler):
         return provider, model
 
     def do_GET(self):
-        if self.path.rstrip("/") == "/health":  # 로봇 vla_pilot 이 3 s 마다 본다 — models 는 "<provider>/<model>" (키 있는 제공자만, 밖으로 안 나간다)
-            keyed = [p for p in PROVIDERS if os.environ.get(PROVIDERS[p]["key"])]
-            body = {"ok": bool(keyed), "name": "cloude_ai_server", "models": [f"{p}/{m}" for p in keyed for m in PROVIDERS[p]["models"]]}
-            if not keyed:
-                body["error"] = "키 없음 — tools/cloude/.env 에 ANTHROPIC_API_KEY · OPENCODE_API_KEY"
+        if self.path.rstrip("/") == "/health":  # 로봇 vla_pilot 이 3 s 마다 본다 (밖으로 안 나간다)
+            provider, model, error = vla_model()
+            body = {"ok": not error, "name": "cloude_ai_server", "model": f"{provider}/{model}"}
+            if error:
+                body["error"] = error
             self._reply(200, body)
             return
         route = self._route()
@@ -205,12 +216,17 @@ class Handler(BaseHTTPRequestHandler):
                               "response": {"ok": True, "text": "...", "stop_reason": "...", "raw": "제공자 원본 응답"}})
 
     def do_POST(self):
-        route = self._route()
-        if route is None:
-            return
-        provider, model = route
-        vla = model.endswith("/vla")
-        model = model[: -len("/vla")] if vla else model
+        vla = self.path.rstrip("/") == "/vla"
+        if vla:  # 쥘 곳: 모델은 .env VLA_MODEL
+            provider, model, error = vla_model()
+            if error:
+                self._reply(401 if "키" in error else 500, {"ok": False, "error": error})
+                return
+        else:
+            route = self._route()
+            if route is None:
+                return
+            provider, model = route
         if not model:
             self._reply(404, {"ok": False, "error": f"POST /{provider}/{{model}} 로 보낸다 (모델 목록은 GET /{provider})"})
             return

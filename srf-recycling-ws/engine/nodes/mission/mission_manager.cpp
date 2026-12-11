@@ -2321,7 +2321,7 @@ bool MissionManager::grab_frame(Handle& handle, int generation, detector::Frame&
 }
 
 std::optional<bool> MissionManager::claude_plan(Handle& handle, int generation, const Target& t, srf::msgs::Point& p) {
-  // 손목 카메라 한 장을 Claude 서버 (tools/cloude/cloude_ai_server.py POST /claude/<model>/vla) 에 보내 쥘 물체 상자 · 선/누움을 받는다 (사용자 2026-12-11).
+  // 손목 카메라 한 장을 Claude 서버 (tools/cloude/cloude_ai_server.py POST /vla) 에 보내 쥘 물체 상자 · 선/누움을 받는다 (사용자 2026-12-11).
   //   상자는 object_detector 와 같은 locate_shape 로 depth 덩어리 → 3D (base_link). 못 받거나 못 재면 lock on 이 잰 그대로 (nullopt)
   detector::Frame frame;
   std::string why;
