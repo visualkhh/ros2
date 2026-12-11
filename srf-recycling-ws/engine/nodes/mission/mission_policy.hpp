@@ -159,6 +159,7 @@ struct MissionPolicy {
     double wall_gap_m = 0.12, scrape_pull_m = 0.12;
     bool lying_realign = true;           // 누운 것은 긴 축 끝으로 다시 붙는다
     int realign_max = 3;
+    std::string realign_mode = "move";   // move = 몸을 긴 축 끝으로 옮겨 다시 붙는다 (사용자 2026-12-11: 밀면 캔이 굴러간다) · push = 팔로 먼 끝을 밀어 세로로
     double realign_off_rad = 0.35;
     double align_len_m = 0.12, align_over_rad = 0.09, align_wrist_deg = 45.0;
     double angle_confidence_min = 0.5;
@@ -339,6 +340,7 @@ void visit_policy(P& p, F&& f) {
   f("pick.scrape_pull_m", p.pick.scrape_pull_m);
   f("pick.lying_realign", p.pick.lying_realign);
   f("pick.realign_max", p.pick.realign_max);
+  f("pick.realign_mode", p.pick.realign_mode);
   f("pick.realign_off_rad", p.pick.realign_off_rad);
   f("pick.align_len_m", p.pick.align_len_m);
   f("pick.align_over_rad", p.pick.align_over_rad);

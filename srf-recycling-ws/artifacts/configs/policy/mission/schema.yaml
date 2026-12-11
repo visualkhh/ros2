@@ -665,6 +665,11 @@ properties:
         type: integer
         default: 3
         minimum: 0
+      realign_mode:
+        type: string
+        default: "move"
+        enum: ["move", "push"]
+        description: "move = 노드가 긴 축 끝 (쥘 수 있는 자리) 을 계산해 몸을 옮겨 다시 붙는다 · push = 팔로 먼 끝을 밀어 세로로"
       realign_off_rad:
         type: number
         default: 0.35

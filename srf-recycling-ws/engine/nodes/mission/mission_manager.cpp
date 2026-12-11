@@ -1747,6 +1747,24 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
     logger().info("MissionManager: [집기] %s 누움 (윗면 %.3f) — 긴 축 (%s) 팔 방향과 %.0f°", t.name.c_str(), 2.0 * p.z, how,
                   arc ? (*arc)[3] * 180.0 / kPi : std::remainder(axis_base - std::atan2(p.y, p.x + kArmYawX), kPi) * 180.0 / kPi);
     if (!arc) break;
+    if (pol_.pick.realign_mode == "move") {
+      // 몸을 긴 축 끝으로 (사용자 2026-12-11: 밀면 캔이 굴러간다 → 노드가 쥘 수 있는 자리를 계산해 간다):
+      //   긴 축 (base_link) → map, 물체 가운데 (지금 잰 p) → map. 1) 의 approach (누움) 가 긴 축 두 끝 중 가까운 쪽 뒤 standoff 에 세운다 → 다시 lock on
+      double axis_map = axis_base;
+      srf::msgs::Point at_map = t.map;
+      try {
+        const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;
+        axis_map = axis_base + srf::tfmath::yaw_of(tf.rotation);
+        at_map = srf::tfmath::apply(tf, srf::msgs::Point{p.x, p.y, 0.0});
+      } catch (const std::exception&) {
+      }
+      logger().info("MissionManager: [정렬] %s 긴 축 끝으로 몸을 옮긴다 — 물체 map (%.2f, %.2f), 긴 축 map %.0f°", t.name.c_str(), at_map.x, at_map.y, axis_map * 180.0 / kPi);
+      publish_status("running", "recycle", t.name + " (누움) 긴 축 끝으로 간다");
+      if (!approach(true, at_map, axis_map)) return false;
+      if (!alive(handle, generation)) return error = "중지", false;
+      if (!approach_to(handle, generation, t, p, error)) return false;  // 다시 붙들고 잰다
+      continue;
+    }
     const auto [r, a0, a1, rel] = *arc;
     const double hook_z = std::max(0.012, std::max(p.z, 0.0));  // 물체 가운데 높이 (바닥 위 낮게)
     const auto at = [&](double a, double z) { return srf::msgs::Point{-kArmYawX + r * std::cos(a), r * std::sin(a), z}; };
