@@ -1,60 +1,44 @@
 # TODO
 
-## 실제 데이터 수집 (RealSense + Pi 카메라) — 2026-12-03 회사에서
+2026-12-11 문서 전면 갱신 때 소스코드를 직접 읽고 정리했다. 위에서부터 중요한 순.
 
-### 목적
-시뮬레이터 합성 데이터로 학습한 검출기·VLM·VLA 는 실제 카메라에서 떨어질 가능성이 크다 (배경·조명·렌즈 차이; 실제 이미지로 평가한 적은 아직 없음).
-그래서 **실제 로봇 카메라로 현장을 돌아다니며 찍은 데이터**로 학습·평가하는 게 최종 목표다.
-오늘(내일 작업)의 목표는 **일단 찍어서 모으는 것 + 라벨링 방식 확정** 까지다. 학습은 그다음.
+## 1. 발제 필수 범위 중 아직 없는 것 ([documents/brief.md](documents/brief.md))
+- [ ] **VLM 대상 선택 · 보류**: 발제는 "VLM 으로 대상 선택, 정상·모호·부재 시험, 모호·부재면 보류하고 후속 동작 차단"을 필수로 한다.
+  지금 엔진은 VLM 을 부르지 않는다 (명령은 단어 규칙, 대상은 검출기 + 거리). 시뮬레이터 `ambiguous` 장면도 불확실 물품을 없앤 뒤로는 대상 없는 장면과 비슷하다.
+- [ ] **VLA 원출력 기록**: 원출력 → 변환 → 범위 검사 → 실행 여부를 회차마다 남겨야 한다 (`vla_pilot` 로그·bag 확인).
+- [ ] **회차 bag**: 영상·지시·모델 원출력·TF·실행 상태를 같은 회차로 (`srf_recycling_ws_real --record` MCAP 이 있다 — 발제 ⑪ 재계산이 되는지 확인).
 
-### 데이터는 두 갈래다 (원본은 하나로 모은다)
-| 용도 | 필요한 것 | 비고 |
-|---|---|---|
-| 검출기 / VLM (`ml/detector/train.py`, `ml/vlm`) | 사진 + 물체별 **클래스·네모 박스(bbox)** | 누끼(세그먼테이션) 불필요. 시간 순서 불필요 |
-| VLA (`ml/vla`) | 시간 순서 에피소드: 매 스텝 상태 29개 + 행동 9개 (+ 사진은 VLM 특징 추출용) | 행동 정답 = **사람이 teleop 으로 집기·놓기 시연한 기록**. 돌아다니며 찍기만 한 건 VLA 에 못 씀 |
+## 2. 실기 집기 (진행 중)
+- [ ] VLA 집기 실기 성공 — 최근: joint1 offset ±0.05 둘 다 실패 → 원인은 닫는 때가 늦은 것, `execute_steps` 5 → 2, 그리퍼 열림 17.5 mm.
+- [ ] `artifacts/configs/ml/model.json` 의 `vla=smolvla-v10/020000` 은 state 13 꼴인데 `vla_pilot` 은 state 9 를 보낸다 → 이대로 켜면 서버가 400. 실기에서 쓰는 런과 맞춘다.
+- [ ] 쥠 판정 전류 `hold_current_a` 0.30 A 를 실기 Dynamixel 로 다시 잰다.
 
-→ 한 번의 녹화에서 두 가지를 같이 남기면 둘 다 만들 수 있다. (아래 "녹화 폴더 구조")
+## 3. 실제 데이터 (시뮬레이터 → 실물 차이)
+시뮬레이터 합성 데이터로 학습한 검출기·VLA 를 실제 카메라 이미지로 평가한 적이 아직 없다.
+- [ ] `data-maker` 로 실기 RealSense color·depth 모으기 ([data-maker/README.md](data-maker/README.md)). Pi 카메라 토픽은 엔진에 없으므로 `PI_CAMERA=0` (`--no-pi`) 로 돌린다.
+- [ ] 라벨러 (`data-maker/run-labeler.sh`) 로 상자 그리기 — 클래스 이름은 `ml/detector/train.py` `CLASSES` 와 같게. 날짜·위치가 다른 장면은 test 로 따로.
+- [ ] 실사진 세션 (`artifacts/data-maker/session_*`) 이 라벨러 목록에 바로 안 뜬다 (라벨러는 `labeling/` 만, 가져오기는 `engines/` 만) → 가져오는 길을 만든다.
+- [ ] 실기 VLA 시범: teleop 이나 스크립트 집기를 상태·행동·영상을 같은 시각표로 기록 → `ml/vla/to_lerobot.py` 꼴 (state 9 / action 6).
 
-### 내일 할 일 (순서대로)
-1. **카메라 확인**
-   - [ ] RealSense(컬러 + 깊이)와 Pi 카메라가 엔진에서 토픽으로 나오는지 확인 (`engine/sensors/realsense`, `engine/sensors/picamera`).
-   - [ ] 컬러 해상도·fps, 깊이 정렬(깊이가 컬러에 맞춰져 있는지) 기록.
-   - [ ] 어느 카메라를 학습에 쓸지 정하기. 검출·`locate()` 는 **깊이가 필요하니 RealSense 가 기준**. Pi 카메라(차체 정면)는 **멀리 있는 수거함·상자 찾기**에 쓴다 — 손목 RealSense 는 아래를 보고, 물건을 쥐고 있으면 그 물건에 가린다.
-2. **찍기 (로봇을 움직이며)**
-   - [ ] 실제 작업 위치·카메라 높이·조명에서 찍는다. 거리·각도·가림·조명을 다양하게 섞는다.
-   - [ ] 물체가 여러 개 + 방해물 + 회수통/태그가 같이 보이는 장면을 많이. (빈 배경에 물체만 찍지 않는다 — 학습 때와 현장 분포가 달라져 감지율이 떨어진다.)
-   - [ ] 클래스마다 최소 수십 장, 부족한 클래스는 더. 처음 한 번 돌려 보고 모자란 쪽을 다시 찍는 식으로.
-   - [ ] **평가용은 따로**: 날짜·위치가 다른 장면은 학습에 쓰지 않고 test 로 빼 둔다 (같은 장면을 쪼개면 성능이 부풀려진다).
-3. **라벨링 (네모 박스만)**
-   - [ ] 도구 고르기: CVAT / Label Studio / labelImg 중 하나 → COCO 또는 YOLO 형식으로 내보내기.
-   - [ ] 클래스 이름은 `ml/detector/train.py` 의 `CLASSES` 와 정확히 같게 (다르면 `load_rows` 가 그 박스를 버린다). 실물과 다르면 `CLASSES` 를 먼저 정한다.
-   - [ ] 규칙: 보이는 물체는 **빠짐없이** 그린다 (안 그리면 "없음"으로 학습됨). 박스는 빡빡하게. 많이 가려진 물체(30% 초과)는 그리지 않거나 표시.
-   - [ ] 회수통·AprilTag 도 손으로 그린다 (시뮬레이터에서는 지도 마커로 자동이었음). 태그는 6픽셀 미만이면 학습에서 빠진다.
-4. **VLA 시연 녹화 (가능하면 시험 삼아 1~2회)**
-   - [ ] teleop 으로 집기 → 옮기기 → 놓기 한 회차를 하면서 상태·행동을 같은 시각표로 기록할 수 있는지 확인.
-   - [ ] 실제 로봇에서 읽히는지 확인: 팔 관절 위치·**속도·전류**, odom, 라이다 앞 거리. (없으면 `ml/vla/data.py` 의 `STATE_NAMES` 정의를 바꿔야 해서 영향이 큼 → 먼저 확인.)
-   - [ ] 사진과 상태·행동의 **시각이 어긋나지 않는지** (한 곳에서 같은 시각표로 기록).
+## 4. 코드와 어긋난 것 (분석 중 발견, 고치지 않음)
+- [ ] VLA (`tools/vla_server.py`) 와 VLM 서버가 둘 다 8766 — 한 PC 에서 같이 못 켠다. `stop-vla-server.sh` 주석은 8765.
+- [ ] `ml/vla/setting-venv.sh` · `train-smolvla.sh` · `artifacts/configs/policy/mission/vla-local.yaml` 주석이 없는 `serve_smolvla.py` 를 가리킨다.
+- [ ] `data-maker/make-vlm-data.sh` 가 없는 빌드 대상 `srf_recycling_ws_real_steps` 를 부른다. `./build.sh data-engine` 은 `srf_recycling_ws_real` 을 빌드한다.
+- [ ] `data-maker/run-maker.sh` · `stop-maker.sh` 가 `build/` 만 봐서 맥 (`build-mac/`) 에서 안 뜬다. maker `--help` 기본값 (0.05 · 1.0) 이 코드 (0.12 · 0.6) 와 다르다.
+- [ ] data-maker 팔 명령이 `arm_joint_command` 에 직접 간다 — 엔진에서는 `joint_state_mux` 출력 토픽이라 겹칠 수 있다 (실기 확인).
+- [ ] 낡은 주석: `vla_pilot.hpp` "state 13", `run.cpp` 사용법의 카메라 5/2 Hz (실제 60/30), `run.hpp` `--disable llm/vlm/vla`, `opencr_serial.hpp` 팔 감시 500 ms (펌웨어 1500 ms)·"M 줄 안 씀",
+  `engine.cpp` "네 관절 ±180°" (joint4 −1.79~2.04), `viz/web` depth "424x240", `mission_manager.hpp` · `goto.cpp` "막은 것은 팔로 치운다", `data_maker.hpp` "14단계" (실제 18).
+- [ ] URDF 관절 한계는 펼친 파일에서 손으로 고쳤다 — xacro 를 다시 펼치면 옛 한계로 돌아간다 ([description README](engine/description/turtlebot3_manipulation_description/README.md)).
+- [ ] 마커 `bin_3x` 높이 0.25 m 와 시뮬레이터 회수통 0.16 m 가 다르다.
+- [ ] `sim/edit add category:"unknown"` 이면 부품 없는 물품을 만들고 `parts[0]` 에 접근한다 (크래시 위험).
+- [ ] `deliver.square_back_m` 은 정의만 있고 쓰이지 않는다.
 
-### 녹화 폴더 구조 (제안)
-```
-recordings/<날짜_회차>/
-  meta.json          과제, 성공 여부, 장면 메모
-  frames/NNNN_color.png, NNNN_depth.png
-  steps.jsonl        시각 + 상태 + 행동   (VLA 원본)
-  labels.jsonl       박스를 단 프레임만    (검출기/VLM 원본: image, width, height, objects[{variant,bbox,...}])
-```
-여기서 변환 스크립트 둘 → `VLM/검출기 데이터셋`, `VLA 에피소드`.
-
-### 정해야 할 것 (내일 결정)
-- [ ] VLA 행동 시연: 사람이 teleop 으로 직접 시연 vs 실제 로봇에서 스크립트 교사(scripted_grasp)를 돌려 기록. (후자는 교사가 실제에서 믿을 만하게 집어야 쓸 수 있음)
-- [ ] VLA 상태 입력 중 실제 로봇에서 안 나오는 항목이 있는지 → 있으면 상태 정의 변경.
-- [ ] `대상 xyz / 바구니 xyz` 는 "박스 + 깊이 → `locate()`" 값을 그때 그대로 기록할지 (학습·실행 때 같은 방식이 되게).
-- [ ] 실제 데이터용 `labels.jsonl` 최소 형식(클래스 + bbox 만)을 `load_rows` 가 받게 할지.
-
-### 아직 없는 것 (만들어야 함)
-- 녹화(기록) 노드: 기존 토픽을 구독해 위 폴더 구조로 저장. (엔진 노드로 만드는 게 기존 구조에 맞음)
-- 라벨 도구 출력(COCO/YOLO) → `labels.jsonl` 변환 스크립트.
-- 녹화 → VLA 에피소드(`episodes.jsonl` + `steps.jsonl`) 변환 스크립트.
-
-### 참고
-- 시험 결과(2026-12-02): 시뮬레이터에서 VLM v7 / VLA v7 로 viz-web AI 시나리오 시험 — 발견한 문제는 대화 기록 참조 (모델 정책이 같은 navigate 반복, 탐사 후 시설 지도 복귀 안 됨 등).
+## 5. 지울 것 — 옛 선별장 홀 흔적 (효과 없음)
+- [ ] `SceneConfig::distractors/people/forklifts` 와 이를 넘기는 `--distractors/--people/--forklifts` (시뮬레이터·snapshot·`recycling/reset`·`dataset.cpp`), 효과 없는 `--arm`.
+- [ ] `simulator/world/agents.{hpp,cpp}` (Worker · Forklift), 호출 버튼 (`CallButtonSpec` · `touch` · `request_supply/empty` · `start_next_job`), `cell_state`·`wheelie_drop` 등 빈 필드, 컨베이어 (`add_conveyor_render` · `conveyor_items_`).
+- [ ] 수거함 상태 램프가 옛 홀 자리 (x 8.585) 에 그려진다 (`recycling_world.cpp` 1396 근처).
+- [ ] 거의 안 쓰는 절차 텍스처 (`render/textures.cpp` 의 concrete · wheelie · crate · sign …), 늘 빈 `BinSpec::texture`.
+- [ ] 받는 곳 없는 `sim_graspable` 토픽 · `sim/deck_free` 서비스, 읽지 않는 `detector/*_picam_ignore.json`, 쓰지 않는 `EngineOptions.schedule_dir`.
+- [ ] 옛 지도 `artifacts/maps/map_2026112*` (지금 미로와 맞지 않음).
+- [ ] `ml/*.sh` (`make-vla-data.sh` 등) — `ml/vla`·`ml/vlm` 스크립트의 옛 사본. 옛 VLA 헤드 코드 (`ml/vla/data.py` 등) 는 지금 시범 꼴을 못 읽는다.
+- [ ] Pi 카메라를 쓰지 않는다면 `data-maker` 기본 `pi_required=true` 와 `run-engine.sh` 의 `--pi-camera-*` 도.

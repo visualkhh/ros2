@@ -1,45 +1,34 @@
-# ml/llm — 사람 말 → task 목록
+# ml/llm — Ollama 게이트웨이 (학습 없음)
 
-학습하지 않는다. Ollama 모델(기본 `gemma3:4b`) + 어휘 설명·예시(few-shot) + **JSON 스키마 강제**.
-모델을 돌리는 곳은 PC 의 `tools/llm_server.py`(:8767), 프롬프트 조립·검증·재시도는 엔진 `engine/nodes/llm` 과 coordinator 다. 로봇(Pi)은 모델을 돌리지 않는다.
+**목표**: 로봇이 PC 의 언어 모델(Ollama)에 말을 걸 때, Ollama 에 바로 붙지 않고 게이트웨이 한 곳을 거치게 한다.
+그래야 ① 쓸 모델을 PC 쪽에서 한 번에 정하고 ② 요청·응답을 한 로그에 남기고 ③ 나중에 문서 검색(RAG) 같은 것을 끼울 자리가 생긴다.
+모델은 학습하지 않는다 — 이 폴더에는 문서만 있고 코드는 `tools/llm_server.py` 다.
 
-## 입력 · 출력 (action `llm/plan`)
+**지금 엔진은 LLM 을 부르지 않는다** (engine · viz · tests 어디에도 `:8767` · `/api/chat` 호출이 없다). 서버만 따로 켤 수 있다.
+큰 상용 모델에 글을 묻는 길은 따로 있다: `tools/cloude` 의 `POST /<provider>/llm` ([tools/cloude/README.md](../../tools/cloude/README.md)).
 
-| 입력 | 어디서 |
-|---|---|
-| 사람 문장 | goal.text |
-| 할 수 있는 task (이름·종류·설명·인자·예시) | `engine/nodes/ai/vocabulary.cpp` 표 하나 — 프롬프트·스키마·검사가 모두 이 표에서 나온다 |
-| 카메라 최신 영상 | 노드가 붙인다 (gemma3 는 영상을 본다) |
-| 로봇이 아는 것: 장소(지도 마커), VLM 이 본 물체, 지금 job, 스케줄, 센서 요약 | `robot_context` → `context_prompt()` |
-| 지난 job 5개 (문장 · task · 결과) | goal.history (coordinator) |
-| 지난 답이 거부된 이유 | goal.rejected (검사에서 떨어지면 한 번 다시 묻는다) |
-| 재계획이면: 끝낸 task · 실패 이유 · 시도한 step · 남은 task | coordinator |
-
-출력: `{"tasks":[{"task": 이름, ...인자}, ...]}`. 여러 일은 task 목록 순서가 곧 순서다.
-질문·인사·할 수 없는 일은 `reply` task 로 말로만 답한다. "멈춰" 도 단어 매칭이 아니라 LLM 이 `stop` task 로 만든다.
-
-## task 어휘
-
-| task | 종류 |
-|---|---|
-| sort (target: can·pet·paper·all …), press (supply·empty) | **vision** — VLM 이 step 을 만든다 |
-| reply · stop · go_to · remember_place · save_map · explore · drive · arm_preset · buzzer · dance · hide · approach · schedule_* | direct — coordinator 가 바로 실행한다 |
-
-인자·예시 전체는 `vocabulary.cpp` 가 정본이고 화면(`coordinator/vocabulary`)에서도 본다. 어휘를 고치면 프롬프트·스키마·검사가 같이 바뀐다.
-
-## 모델 바꾸기
-
-- 게이트웨이 페이지 http://PC:8767/ (Ollama 에 받아 둔 모델 목록)
-- 엔진 서비스 `llm/models` · `llm/model {"name"}` — viz AI 패널의 "LLM model"
-- 시작 때: `tools/llm_server.py --model qwen2.5:7b`
-- 로그: `artifacts/logs/llm_server.log` (요청·응답 전부)
-
-## 회귀 시험 (실제 모델)
+## 켜기 · 끄기
 
 ```bash
-./run-llm-server.sh &&
-SRF_RECYCLING_WS_LLM_LIVE=http://127.0.0.1:8767 ./build/srf_recycling_ws_tests
+ollama pull gemma3:4b                 # PC 에 Ollama (기본 http://127.0.0.1:11434)
+./run-llm-server.sh                   # :8767, tools/.venv — 정지 ./stop-llm-server.sh, 상태 ./status-ai-servers.sh llm
 ```
 
-gemma3:4b, 8 문장 모두 통과 (캔 분리수거 · 분리수거 후 리필 = task 2개 · 통이 차면 비우기 요청 · 비우기 요청 · 50센티 전진 · 날씨 = reply · 매일 9시 = schedule_add · 춤).
-문장 대부분이 어휘 예시와 같거나 가까워서 외운 몫이 크다 — 예시에 없는 말투로 시험을 늘려야 한다. 재계획은 실패 이유별 안내문이 있어야 `[press empty, sort can]` 같은 답이 나온다.
+| 환경변수 | 기본 | 뜻 |
+|---|---|---|
+| `SRF_RECYCLING_WS_LLM_MODEL` | `gemma3:4b` | 시작 모델 |
+| `SRF_RECYCLING_WS_OLLAMA_BACKEND` | `http://127.0.0.1:11434` | Ollama 주소 |
+| `SRF_RECYCLING_WS_LLM_NUM_CTX` | 8192 | 요청에 `options.num_ctx` 가 없으면 넣는다 |
+| `SRF_RECYCLING_WS_LLM_NUM_GPU` | (없음) | 주면 `options.num_gpu` 로 — 0 이면 GPU 를 안 쓴다 (다른 서버와 GPU 메모리를 나눌 때) |
+
+## 경로
+
+| 경로 | 하는 일 |
+|---|---|
+| `GET /health` | `{"ok", "service": "srf-llm-gateway", "model", "backend", "backend_ok", "backend_error", "rag"}` |
+| `GET /models` · `POST /model {"name"}` · `GET /` | Ollama 에 받아 둔 모델 목록 · 모든 요청에 쓸 모델 바꾸기 · 고르는 페이지 |
+| `GET /api/tags` | 게이트웨이가 정한 모델 **하나만** 보여 준다 (로봇이 모델을 고르지 못하게) |
+| `POST /api/chat` | Ollama `/api/chat` 그대로 전달. 요청의 `model` 은 무시하고 게이트웨이 모델로 바꾼다 |
+| `POST /rag/query` | 아직 없다 (501). 끼울 자리는 `rag_context()` |
+
+로그: `artifacts/logs/llm_server.log` (`tools/server_log.py` 한 줄 형식, 메시지 전부).

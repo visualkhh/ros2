@@ -1,3 +1,5 @@
+> **지난 기록.** 이 시험 때의 구조(coordinator · LLM · VLM · 작업 매트 선별장)는 지금 코드에 없다. 지금 구조는 [README.md](README.md).
+
 # 재활용 미션 통합 시험 기록 — 2026-11-29
 
 발제 문서: [brief.md](brief.md) · 미션 명세 초안: [mission.md](mission.md)

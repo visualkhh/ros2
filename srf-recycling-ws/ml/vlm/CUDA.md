@@ -1,67 +1,40 @@
-# Ubuntu + NVIDIA GPU 로 VLM 학습
+# VLM 을 NVIDIA GPU (Ubuntu) 에서 학습하기
 
-Mac CPU 학습은 8,000장 × 4 epoch 에 약 8시간 걸린다. **RTX 5060(CUDA)** 에서는 같은 데이터를 훨씬 빠르게 돌린다.
+**목표**: 데이터는 어느 PC 에서 만들든, 학습만 CUDA PC 로 옮겨 빨리 끝낸다. (CPU 로는 수 시간 걸리는 일을 GPU 로 줄인다.)
 
-## 0. 준비물
-- Ubuntu + NVIDIA 드라이버 (`nvidia-smi` 정상)
-- Python 3.12
-- Mac에서 만든 데이터셋 `srf-recycling-ws/artifacts/datasets/vlm/v3` (751MB, 8000 train / 400 val / 100 test)
+## 1. 환경 (CUDA PC)
 
-## 1. 데이터 복사 (Mac에서)
-```bash
-rsync -av --progress srf-recycling-ws/artifacts/datasets/vlm/v3 \
-    work:~/ros2/srf-recycling-ws/artifacts/datasets/vlm/
-```
-USB/클라우드면 `artifacts/datasets/vlm/v3` 폴더를 같은 위치에 두면 된다.
-JSONL 안의 이미지 경로는 Mac 절대 경로라서, 학습 스크립트가 **현재 머신 경로로 자동 수정**한다.
-
-## 2. CUDA PyTorch + venv (Ubuntu)
 ```bash
 cd ~/ros2/srf-recycling-ws
-git pull
-./ml/setting-venv.sh --cuda     # ml/.venv + torch cu128 + ml/requirements.txt
-source ml/.venv/bin/activate
+./ml/setting-venv.sh --cuda      # ml/.venv + torch cu128 (TORCH_INDEX_URL 로 바꾼다) + onnxruntime-gpu + ml/requirements.txt
+ml/.venv/bin/python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+```
 
-python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
-```
-`torch.cuda.is_available()`가 False거나 커널 이미지 오류가 나면:
+`nvidia-smi` 가 없으면 스크립트가 CPU 로 내려간다 (`--cpu` 와 같다).
+
+## 2. 데이터 옮기기
+
 ```bash
-./ml/setting-venv.sh --cuda     # TORCH_INDEX_URL 로 nightly/cu128 지정 가능
-# 또는: TORCH_INDEX_URL=https://download.pytorch.org/whl/nightly/cu128 ./ml/setting-venv.sh --cuda
+rsync -av srf-recycling-ws/artifacts/datasets/vlm/v3 <CUDA-PC>:~/ros2/srf-recycling-ws/artifacts/datasets/vlm/
 ```
-GPU가 없으면 `./ml/setting-venv.sh --cpu` 또는 그냥 `./ml/setting-venv.sh`(auto)로 CPU fallback.
+
+jsonl 안의 이미지 경로는 만든 PC 의 절대 경로다. `train-cuda.sh` 가 시작할 때 `…/artifacts/datasets/vlm/<폴더>/` 뒤 부분만 남겨 **이 PC 의 경로로 고쳐 쓴다**.
 
 ## 3. 학습
+
 ```bash
-cd ~/ros2/srf-recycling-ws
 ./ml/vlm/train-cuda.sh
-```
-- 결과: `artifacts/ml/vlm/runs/v3-cuda/{adapter,merged,report.html,metrics.csv,test.txt}`
-- 진행 로그: `s/샘플`, epoch 마다 `판단 정답률 (select/hold)`.
-- 8,000장 × 4 epoch, RTX 5060이면 보통 **20~40분** (CPU 이미지 전처리가 일부 병목).
-
-## 4. 서버로 띄우기
-```bash
-SRF_RECYCLING_WS_VLM_MODEL=$PWD/artifacts/ml/vlm/runs/v3-cuda/merged ./run-vlm-server.sh
-# 상태: curl http://127.0.0.1:8766/health
-```
-로봇/Mac이 이 PC의 VLM을 쓰게 하려면:
-```bash
-export SRF_RECYCLING_WS_VLM_URL=http://<이-PC-IP>:8766/query
+#   VLM_DATA=artifacts/datasets/vlm/v3   VLM_OUT=artifacts/ml/vlm/runs/v3-cuda
+#   VLM_EPOCHS=4  VLM_ACCUM=8  VLM_RANK=16  VLM_DEVICE=auto
 ```
 
-## 5. 모델을 Mac으로 가져오기
+하는 일: CUDA 확인 → 경로 고치기 → `train.py` → `evaluate.py` (test) → `<VLM_OUT>/{adapter,merged,metrics.csv,report.html,test.txt}`.
+ONNX 는 만들지 않는다 — 필요하면 `ml/.venv/bin/python ml/vlm/export_onnx.py --model <VLM_OUT>/merged --out <VLM_OUT>/onnx`.
+
+## 4. 서버로
+
 ```bash
-# Ubuntu → Mac
-rsync -av artifacts/ml/vlm/runs/v3-cuda/merged \
-    mac:~/ros2/srf-recycling-ws/artifacts/ml/vlm/runs/v3-cuda/
-```
-Mac에서:
-```bash
-SRF_RECYCLING_WS_VLM_MODEL=$PWD/artifacts/ml/vlm/runs/v3-cuda/merged ./run-vlm-server.sh
+SRF_RECYCLING_WS_VLM_MODEL=$PWD/artifacts/ml/vlm/runs/v3-cuda/merged ./run-vlm-server.sh    # :8766, curl http://127.0.0.1:8766/health
 ```
 
-## 참고
-- `--device cuda`는 `ml/vlm/train.py` 기본 지원이다. 스크립트가 자동으로 넘긴다.
-- 학습 데이터/모델은 git에 올리지 않는다 (`artifacts/datasets`, `artifacts/models` ignore).
-- select가 여전히 `absent`로 쏠리면 속도가 아니라 **데이터/프롬프트/라벨** 문제다. `test.txt`의 유형별 판단 정답률과 bbox IoU를 먼저 본다.
+`artifacts/models/vlm/` 에 ONNX 폴더가 하나라도 있으면 `run-vlm.sh` 는 그것을 먼저 쓴다 → torch 모델을 쓰려면 그 폴더가 없거나 `SRF_RECYCLING_WS_VLM_ONNX` 를 비워 두고 이름도 주지 않아야 한다.

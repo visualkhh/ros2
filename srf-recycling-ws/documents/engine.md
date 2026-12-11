@@ -1,10 +1,10 @@
-# 엔진 (engine/) — 노드 구성과 아키텍처
+# 엔진 (engine/) — 빌드 · 실행 · 노드 구성
 
-[문서 목차](README.md) · AI 층(LLM·VLM·VLA·coordinator)의 책임과 흐름은 [software-architecture](software-architecture/README.md) 와 [ai-redesign](ai-redesign.md), 모델 학습은 [ml/CONCEPTS.md](../ml/CONCEPTS.md).
+[문서 목차](README.md) · 미션 흐름은 [mission.md](mission.md) · 장비 설정은 [setup.md](setup.md) · 주소는 [network.md](network.md).
 
-엔진은 **로봇 한 대를 움직이는 모든 노드를 한 프로세스에서 조립**하는 라이브러리다.
-실기(`srf_recycling_ws_real`)와 시뮬레이터(`srf_recycling_ws_simulator`)가 **같은 `Engine` 클래스**를 쓰고, 다른 것은 주입하는 하드웨어(OpenCR · 라이다 · 카메라)뿐이다.
-그래서 시뮬레이터에서 돌아가는 Nav2 · MoveIt · coordinator · LLM/VLM/VLA 연결이 그대로 실기에서 돈다.
+엔진은 **로봇 한 대를 움직이는 노드 전부를 한 프로세스 안에 조립**하는 C++ 코드다 (`engine/engine.cpp` 의 `Engine` 클래스).
+목표는 "시뮬레이터에서 돈 코드가 그대로 실기에서 돈다" 이다. 그래서 실기 실행 파일(`srf_recycling_ws_real`)과 시뮬레이터(`srf_recycling_ws_simulator`)가 **같은 `Engine`** 을 쓰고, 바뀌는 것은 넣어 주는 장치(OpenCR · 라이다 · 카메라) 구현뿐이다.
+노드 · 토픽 · 서비스 · 액션은 자체 로봇 프레임워크 SRF(`../srf`, ROS 2 와 같은 개념을 ROS 없이 구현)의 것을 쓴다.
 
 ---
 
@@ -12,388 +12,375 @@
 
 ```mermaid
 flowchart TB
-  subgraph UI["사람 · 화면"]
-    VIZ["viz web (브라우저)<br/>AI 탭 · 지도 · 카메라"]
-    CLI["CLI · 스케줄러"]
-  end
-
-  subgraph AI["AI 층 (엔진 노드 · 모델 서버는 별도 프로세스)"]
-    PI["prompt_input"]
-    CO["coordinator<br/>(job 여럿 동시에)"]
-    LLM["llm"]
-    VLM["vlm"]
-    VLA["vla"]
-    CTX["ai_context"]
-    OM["object_marker"]
-  end
-
-  subgraph SKILL["스킬 노드 (모델이 필요 없는 것)"]
-    NAV["Nav2<br/>planner · controller · bt_navigator · costmap"]
-    MV["MoveIt<br/>planner · executor · group"]
-    EXP["explore (frontier)"]
-    SCH["scheduler"]
-    NB["nav_behavior<br/>hide · approach"]
-    PK["pick_place"]
-  end
-
-  subgraph STATE["상태 추정 · 지도"]
-    EKF["ekf"]
-    CART["cartographer (SLAM)"]
-    MAP["map_server · map_saver<br/>map_marker · map_catalog"]
-    TF["robot_state_publisher (TF)"]
-  end
-
-  subgraph MOTION["제어 · 안전"]
-    MUX["twist_mux"] --> SM["velocity_smoother"] --> CM["collision_monitor"]
-    CTRL["controller_manager<br/>diff_drive · joint_trajectory · arm_command"]
-  end
-
-  subgraph HW["하드웨어 (실기 ↔ 시뮬레이터 교체)"]
+  subgraph HW["장치 (실기 ↔ 시뮬레이터 교체)"]
     OCR["OpenCR<br/>바퀴 · 팔 · IMU · 부저"]
     LDS["LDS-03 라이다"]
-    RS["RealSense D435"]
+    RS["손목 RealSense D435"]
   end
+  subgraph IO["Sensor / Control 층"]
+    SM["SensorManager<br/>imu · scan · camera"]
+    CM["ControlManager + controller_manager"]
+  end
+  subgraph EST["위치 · 지도"]
+    EKF["ekf_filter_node"]
+    CART["cartographer_node"]
+    MAP["map_server · map_saver · map_marker · map_catalog"]
+  end
+  subgraph NAV["주행 (Nav2 구현)"]
+    N2["costmap · planner · controller · behavior · bt_navigator · explore"]
+    NC["nav_cell_planner"]
+  end
+  subgraph ARM["팔"]
+    MV["moveit_planner · moveit_executor · move_group"]
+    SV["arm_servo"]
+    JM["joint_state_mux"]
+  end
+  subgraph APP["분리수거"]
+    MM["mission_manager"]
+    OD["object_detector"]
+    VP["vla_pilot"]
+  end
+  SAFE["twist_mux → velocity_smoother → collision_monitor"]
+  SRV["검출기 서버 · VLA 서버 (HTTP, 별도 프로세스)"]
+  VIZ["viz (브라우저) — peer 9000"]
 
-  SERV["모델 서버 (PC)<br/>llm_server · vlm_server · vla_server"]
-
-  VIZ <--> PI
-  CLI --> PI
-  SCH --> CO
-  PI --> CO
-  CO --> LLM & VLM & VLA
-  CO --> NAV & MV & EXP & NB
-  LLM & VLM & VLA -. HTTP .-> SERV
-  CTX --> LLM
-  CTX --> VLM
-  OM --> MAP
-  VLM --> OM
-  NAV --> MUX
-  VLA --> MUX
-  VLA --> CTRL
-  MV --> CTRL
-  CM --> CTRL
-  CTRL --> OCR
-  OCR --> EKF
-  LDS --> CART
-  EKF --> CART
-  CART --> NAV
-  RS --> VLM
-  RS --> VLA
-  OCR --> CTRL
+  OCR & LDS & RS --> SM
+  CM <--> OCR
+  SM --> EKF & CART & OD & VP & MM
+  EKF --> CART --> MAP
+  MM --> NC --> N2 --> SAFE --> CM
+  MM --> MV --> JM --> CM
+  MM --> SV --> JM
+  MM --> VP
+  OD & VP -. HTTP .-> SRV
+  VIZ <--> MM
 ```
 
 ---
 
-## 2. 실기와 시뮬레이터 — 하드웨어만 바뀐다
+## 2. 빌드
+
+빌드 입구는 `build.sh` 하나다. 경로는 `paths.sh` 가 정한다 — 맥은 `build-mac/` (`../srf/build-mac`), 리눅스(Pi · PC)는 `build/` (`../srf/build`). 맥 빌드 폴더를 따로 둔 까닭은 저장소의 `build/` 가 리눅스(도커) CMake 캐시일 수 있어서다.
+
+| 명령 | 만드는 것 | 어디서 |
+|---|---|---|
+| `./build.sh` | Pi: 로봇 + `srf` 명령 · PC/맥: 로봇 + `srf` 명령 + 시뮬레이터 + viz-web | 모두 |
+| `./build.sh robot` | `srf_recycling_ws_real` (실기 엔진) | 모두 |
+| `./build.sh data-engine` | `robot` 과 같다 — 데이터 수집은 같은 바이너리를 `--profile data-maker` 로 쓴다 | 모두 |
+| `./build.sh simulator` | `srf_recycling_ws_simulator` · `_snapshot` · `_dataset` · `_vla_demos` · `_data_maker` | PC · 맥 (Qt6 필요) |
+| `./build.sh tests` | `srf_core_tests` · `srf_simulator_tests` · `srf_bag_tests` · `srf_recycling_ws_tests` | 모두 |
+| `./build.sh viz-web` | `srf_recycling_ws_viz_web` | PC · 맥 |
+| `./build.sh tools` | `srf` 명령 (`srf bag` · `srf topic`) | 모두 |
+
+- 환경 변수: `SRF_RECYCLING_WS_JOBS` (병렬 수, Pi 기본 2), `SRF_RECYCLING_WS_PULL=1` (빌드 전 `git pull --ff-only`), `SRF_RECYCLING_WS_REALSENSE_ROOT` (librealsense2 설치 위치).
+- CMake 4.x 면 `build.sh` 가 `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` 를 붙인다 (오래된 의존성의 `cmake_minimum_required` 가 막히지 않게).
+- `CMakeLists.txt` 는 `../srf/engine` 을 하위 프로젝트로 넣어 `srf::core` 를 만든다. **RealSense** 는 librealsense2 와 libjpeg 를 둘 다 찾았을 때만 들어간다 (`SRF_RECYCLING_WS_HAS_REALSENSE`). 없으면 카메라 없이 빌드되고 실행 때 카메라가 꺼진다 (`engine/run.cpp:364`).
+- **ROS 2 브리지**는 선택이다: `-DSRF_RECYCLING_WS_WITH_ROS2=ON` 으로 빌드해야 `--ros2` 가 동작한다.
+- 바이너리에는 기본 경로가 박힌다 (`CMakeLists.txt` 의 `target_compile_definitions`): URDF · SRDF · `artifacts/maps` · `artifacts/configs/policy/mission` · `artifacts/configs` · `artifacts/models`.
+- 시뮬레이터 · 데이터 도구 타깃은 리눅스 ARM(Pi)에서는 만들지 않는다.
+
+### Pi 로 크로스 빌드 · 배포 (`tools/cross/`)
+
+Pi(`pak`, Ubuntu 26.04 arm64)에서 직접 빌드하면 느려서, PC(x86)에서 도커로 크로스 컴파일해 바이너리만 올린다.
+
+| 스크립트 | 하는 일 |
+|---|---|
+| `tools/cross/build-pi.sh` | 도커 이미지(`Dockerfile`, Ubuntu 26.04 + aarch64 툴체인 `aarch64.cmake`) 안에서 `./build.sh robot && ./build.sh tools` → `build-aarch64/srf_recycling_ws_real.stripped`. librealsense2 는 Pi 의 `/usr/local`(소스 빌드)에서 처음 한 번 `~/.cache/srf-cross/pi` 로 가져온다 |
+| `tools/cross/deploy-pi.sh` | 바이너리 · `srf` · `engine/description` · `artifacts/maps`(이미 있으면 안 덮음) · `artifacts/configs`(Pi 쪽이 더 새 파일이면 안 덮음) 와 `run.sh` 를 `PI_HOST:PI_ROOT/srf-recycling-ws/` 에 놓는다 |
+| `tools/cross/ship-pak.sh [ref]` | 커밋된 코드(`origin/main` 기본)를 따로 체크아웃 → 크로스 빌드 → 배포 → Pi 엔진을 다시 켜고 로그에 `ObjectDetector: ready` 가 뜨는지 확인 |
+
+- 기본값: `PI_HOST=pak`, `PI_ROOT=/home/pak/srf-robot`. 소스를 컨테이너 안 `PI_ROOT` 경로에 붙여 빌드하므로, 바이너리에 박힌 기본 경로가 Pi 에서도 맞는다.
+- Pi 의 `run.sh` 는 `SRF_RECYCLING_WS_DETECT_URL` (기본 `http://pa200.local:8768/detect`), `SRF_RECYCLING_WS_POLICY_DIR` · `SRF_RECYCLING_WS_CONFIG_DIR` · `SRF_RECYCLING_WS_CALIBRATION_DIR` 를 정하고 `./build/srf_recycling_ws_real "$@"` 를 실행한다.
+
+---
+
+## 3. 실행
+
+### 실기 — `srf_recycling_ws_real`
+
+`engine/main.cpp` → `run_engine(argc, argv, "full")` (`engine/run.cpp`). 순서:
+
+1. 인자 · 환경 변수를 읽는다 (인자 > 환경 변수 > 기본값).
+2. `srf::Context` 를 만든다: 실행 스레드 10개, 실제 시계(`SystemTimeSource`), peer 네트워크 `0.0.0.0:9000`.
+3. (선택) `--record` 녹화기와 `--ros2` 브리지를 **노드보다 먼저** 켠다 — 생성 중 latched 토픽(`map` · `tf_static`)도 담으려고.
+4. 장치를 만든다: `OpenCrSerial` · `Lds03Device` · `RealSenseDevice`.
+5. `Engine` 을 만들고 `start()` → Ctrl+C(SIGINT/SIGTERM)까지 10 ms 마다 `log_status()` (5 초마다 SLAM · EKF 상태 출력).
+
+| 인자 | 환경 변수 | 기본 | 뜻 |
+|---|---|---|---|
+| `--opencr PORT` | `OPENCR_PORT` | `/dev/opencr` | OpenCR 시리얼 |
+| `--lidar PORT` | `LIDAR_PORT` | `/dev/tb3_lidar`, 없으면 `/dev/ttyUSB0` | LDS-03 시리얼 |
+| `--port N` | `SRF_RECYCLING_WS_SERVER_PORT` | 9000 | viz 가 붙는 peer 포트 (0 = 끔) |
+| `--maps DIR` | `SRF_RECYCLING_WS_MAPS_DIR` | `artifacts/maps` | 지도 폴더 |
+| `--map NAME` | — | 마지막 지도 (`maps/map.json`) | 켤 때 쓸 지도 |
+| `--slam` | — | 끔 (`idle`) | cartographer 를 `mapping` 으로 |
+| `--no-lidar` · `--no-camera` | `SRF_RECYCLING_WS_CAMERA=0` | 켬 | 장치 끄기 |
+| `--profile full\|data-maker` | `SRF_RECYCLING_WS_PROFILE` | `full` | 노드 조합 (아래) |
+| `--disable` · `--enable` 이름,… | `SRF_RECYCLING_WS_DISABLE` · `_ENABLE` | — | `lidar camera slam map nav2 collision moveit arm status resource_monitor robot_state_publisher` 중 끄고 켜기 (enable 이 나중) |
+| `--scan-topic` · `--imu-topic` | `SRF_RECYCLING_WS_SCAN_TOPIC` · `_IMU_TOPIC` | `scan` · `imu` | 센서 토픽 이름 |
+| `--scan-rate` · `--imu-rate` | — | 10 · 50 Hz | 센서 읽는 주기 |
+| `--camera-width/height` | — | 640×360 | D435 depth 스트림 |
+| `--camera-color-width/height` | — | 640×360 | D435 color 스트림 (검출기 입력, 16:9) |
+| `--camera-fps` | — | 30 | 두 스트림 공통 |
+| `--camera-rate` · `--camera-depth-rate` | `SRF_RECYCLING_WS_CAMERA_RATE` · `_DEPTH_RATE` | 60 · 30 Hz | 새 프레임 확인 주기 · depth 발행 상한 |
+| `--camera-quality` · `--camera-color-decimation` · `--camera-depth-decimation` | — | 70 · 1 · 1 | JPEG 품질 · 축소 배율 |
+| `--camera-serial` | `SRF_RECYCLING_WS_CAMERA_SERIAL` | 첫 장치 | D435 가 여러 대일 때 |
+| `--executor-threads N` | `SRF_RECYCLING_WS_EXECUTOR_THREADS` | 10 | 0~64 |
+| `--token T` | `SRF_RECYCLING_WS_TOKEN` | 없음 | 같은 토큰의 peer 만 붙는다 |
+| `--no-announce` | `SRF_RECYCLING_WS_ANNOUNCE=0` | 알림 | UDP 9099 로 위치를 알리지 않는다 (`srf discover` 에 안 보임) |
+| `--record PATH` | — | — | 모든 토픽을 MCAP 으로 녹화 (`srf bag info/play`) |
+| `--ros2` · `--ros2-namespace NS` | `SRF_RECYCLING_WS_ROS2` · `_ROS2_NAMESPACE` | 끔 | ROS 2 브리지 (ROS `/cmd_vel` 은 `cmd_vel_teleop` 으로 들어온다) |
+| — | `SRF_RECYCLING_WS_DETECT_URL` | `http://127.0.0.1:8768/detect` | 검출기 서버 주소 |
+| — | `SRF_RECYCLING_WS_CONFIG_DIR` · `_CALIBRATION_DIR` · `_POLICY_DIR` | 빌드 때 박힌 `artifacts/configs…` | 설정 파일 위치 |
+
+- peer 네트워크: viz 텔레옵은 `cmd_vel` 로 보내지만 로봇은 `cmd_vel_teleop` 으로 받는다 (`receive_remap`). 느린 Wi-Fi 에서 카메라 큰 프레임이 명령을 막지 않게 32 KiB 넘는 메시지는 조각내고 송신 버퍼를 128 KiB 로 둔다 (`engine/run.cpp:281-287`).
+- 실기는 켤 때 **마지막 지도와 위치**를 이어 받는다 (`map_restore = map_and_pose`, 파일 `artifacts/maps/map.json`). `--slam` 이면 이어 받지 않는다.
+- 정지: Pi 에서 `./stop.sh` — `build/srf_recycling_ws_real`(과 `_data_engine`)에 SIGINT, 5 초 안에 안 끝나면 SIGKILL.
+
+### data-maker 프로필
+
+학습 데이터 수집용 최소 조합이다. `--profile data-maker` 를 주면 라이다 · SLAM · 지도 · Nav2 · 충돌 감시 · MoveIt · 자원 감시를 끄고 바퀴 · 팔 · 카메라 · 로봇 상태 · TF 만 남긴다 (`engine/run.cpp:395-409`). `data-maker/engines/engine-pi/main.cpp` 는 같은 함수를 기본 프로필 `data-maker` 로 부르는 실행 파일(`srf_recycling_ws_data_engine`)이다.
+
+### 시뮬레이터 — `srf_recycling_ws_simulator`
+
+`./run-simulator.sh` (먼저 `./build.sh simulator`). `simulator/main.cpp` 가 시뮬레이터 장치(`SimulatorOpenCr` · `SimulatorLds` · `SimulatorRealSense`)를 만들어 **같은 `Engine`** 에 넣는다. 엔진 쪽에서 실기와 다른 점만:
+
+| | 실기 (`engine/run.cpp`) | 시뮬레이터 (`simulator/main.cpp:236, 275-319`) |
+|---|---|---|
+| 시계 | `SystemTimeSource` | `SimulatedTimeSource` (월드 스텝이 시간을 민다 · 배속) |
+| 지도 복원 | `map_and_pose` (지도 + 위치) | `map` (위치는 출발 마커), 기본 지도 `recycling_facility` |
+| 설정 파일 | `real_*` | `sim_*` (그리퍼 마스크 · 검출 거르기 · VLA offset) |
+| 검출 | 그대로 | 실기에 맞추려고 검출 답을 0.55 s 늦추고 물품 30 % 버림 · 8 % 다른 물품으로 (`--no-noise` 면 끔) |
+
+---
+
+## 4. 장치 → Sensor / Control 층
+
+장치 클래스는 **물리 연결만** 맡고, 토픽 발행은 Sensor 층, 명령 쓰기는 Control 층이 맡는다. 그래야 장치 구현만 갈아 끼워 실기 ↔ 시뮬레이터를 바꿀 수 있다.
+
+| 인터페이스 (`engine/hardwares/`) | 실기 구현 | 논리 층 | 하는 일 |
+|---|---|---|---|
+| `OpenCrDevice` (`opencr/opencr_device.hpp`) | `OpenCrSerial` (`opencr/opencr_serial.cpp`) | `OpenCrControl` (`controls/opencr/`) · `OpenCrImu` (`sensors/opencr/`) · `robot_status` | 바퀴 속도 · 팔 위치 명령, 바퀴 · 팔 상태, IMU, 부저 |
+| `LdsDevice` (`lds03/lds_device.hpp`) | `Lds03Device` (`lds03/lds03_device.cpp`) | `Lds03Sensor` (`sensors/lds03/`) | 360 빔 `LaserScan` |
+| `RealSenseCamera` (`realsense/realsense_camera.hpp`) | `RealSenseDevice` (`realsense/realsense_device.cpp`) | `RealSenseSensor` (`sensors/realsense/`) | color(JPEG) · depth(16UC1 mm) |
+
+### OpenCR (`OpenCrSerial`)
+
+- USB 시리얼 115200, 한 줄짜리 ASCII 프로토콜 (펌웨어 쪽은 [firmware/opencr/README.md](../firmware/opencr/README.md)).
+  - 보냄: `C,<좌>,<우>` (바퀴 rad/s, 20 ms 마다) · `A,<j1>,<j2>,<j3>,<j4>,<그리퍼 m>` (빈칸 = 유지) · `AT,…` (팔 토크) · `AR,…` (팔 재부팅) · `B,<Hz>,<ms>` (부저).
+  - 받음: `S` (바퀴 위치 · 속도 · 전류 · 온도 · 배터리) · `I` (IMU) · `M` (팔 위치 · 속도 · 전류 · 온도) · `F` (팔 에러) · `E` (바퀴 에러). 모르는 줄은 버린다.
+- 읽기 스레드가 포트를 비동기로 열고, 끊기면 1 초마다 다시 연다.
+- `Twist` → 바퀴 속도 역기구학 (바퀴 반지름 0.033 m · 간격 0.287 m, 바퀴 상한 7.8 rad/s, 좌우 부호 −1 — `engine/run.cpp:73-75, 339`).
+- 0.5 s 동안 바퀴 명령이 없으면 0 을 보낸다 (펌웨어 감시와 별개로 한 번 더).
+- 팔 목표는 300 ms 마다 다시 보낸다. 펌웨어는 `A` 가 끊기면 "지금 자세 유지" 로 목표를 덮어쓰는데, 그러면 중력으로 처진 자세가 새 목표가 되어 팔이 계속 내려앉기 때문이다.
+- 토크를 켜고 끌 때 컨트롤러가 붙들고 있던 옛 팔 명령은 버린다 (`StaleArmCommand`) — 토크를 켜면 지금 자세에서 걸려야지 옛 자세로 튀면 안 되므로.
+- 자이로 바이어스 보정 (`GyroBias`): 바퀴가 0.5 s 넘게 서 있으면 자이로 값을 천천히 따라가 뺀다. 펌웨어가 부팅 때 한 번 잰 값이 틀리면 서 있어도 방향이 계속 돌기 때문이다.
+- `OpenCrControl` 은 상태(`wheel_*/position·velocity`, `joint1~4 · gripper_*/position·velocity·effort`)를 내보내고, 팔 명령은 컨트롤러가 처음 값을 쓰기 전에는 NaN 이라 **켜자마자 팔이 0 자세로 튀지 않는다**. 팔은 50 ms 마다, 바퀴 `C` 줄과 팔 유지는 `write` 끝의 `tick()` 한 곳에서 보낸다.
+
+### LDS-03 (`Lds03Device`)
+
+- 230400 baud, 시작 명령 `AA 55 F0 0F`. USB2LDS 는 DTR 을 내려야 데이터를 보낸다.
+- 패킷 체크섬을 확인하고 한 바퀴를 360 빔(거리 0.05~12 m)으로 모은다. 각도 방향은 뒤집는다(`reverse`).
+- 로봇 몸이 찍힌 점(base_link 기준 x −0.21~0.075, y ±0.17 상자 안, 라이다 장착 x = 0.060)은 지운다.
+- 발행 프레임 `base_scan`, 1 초 넘게 스캔이 없으면 끊긴 것으로 본다.
+
+### RealSense D435 (`RealSenseDevice`)
+
+- 손목(link5 브라켓)에 단 D435. librealsense2 로 color RGB8 · depth Z16 을 받는다. 실행 기본은 둘 다 640×360 @ 30 fps (`engine/run.cpp:192-199`).
+- 워커 스레드가 color 를 JPEG 로, depth 를 16UC1(mm) 로 미리 만들어 두고, Sensor 층은 최신 것만 복사해 간다 (소비자 스레드에서 인코딩하지 않는다).
+- 프레임 시각은 찍은 시각이다 — 영상과 그때의 팔 자세(TF)를 맞추려고.
+- `RealSenseSensor` 가 `camera/color/image_raw` (`camera_color_optical_frame`) · `camera/depth/image_rect_raw` (`camera_depth_optical_frame`) 로 발행하고, 1 초마다 `diagnostics` 에 상태(`RealSense D435`)를 낸다.
+- depth → color 정렬 함수 `engine/hardwares/realsense/align_depth.hpp` 는 시뮬레이터 도구 · 테스트가 쓴다.
+
+### Pi 카메라
+
+차체 앞 Pi 카메라는 URDF 에 자리(`pi_camera_link`)만 있다. **엔진에는 Pi 카메라 드라이버 · 토픽이 없다** (데이터 도구 `simulator/tools/dataset.cpp --sensor picam` 만 쓴다).
+
+---
+
+## 5. 노드 목록
+
+괄호 없는 이름이 SRF 노드 이름이다. `EngineOptions` (`engine/engine.hpp`) 의 `enable_*` 로 켜고 끈다.
+
+| 노드 | 출처 | 켜는 조건 | 하는 일 |
+|---|---|---|---|
+| (SensorManager) | srf | 늘 | IMU 50 Hz · 라이다 10 Hz · 카메라 60 Hz 확인 → `imu` · `scan` · `camera/*` |
+| (ControlManager) | srf | 늘 | 장치 읽기/쓰기 50 Hz + `controller_manager.update` 100 Hz |
+| `controller_manager` | srf | 늘 | `joint_state_broadcaster` · `diff_drive_controller` (+ 팔: `joint_trajectory_controller` · `arm_command_controller`) |
+| `robot_status` | `engine/nodes/status/` | `status` | OpenCR · 라이다 진단, `arm_status`, 팔 토크 · 정지 · 리셋, 부저 · 멜로디. 켤 때 팔 토크를 켠다 (팔이 중력으로 떨어지지 않게) |
+| `resource_monitor` | srf | `resource_monitor` | 이 장비 CPU · RAM · GPU → `diagnostics` (1 초) |
+| `robot_state_publisher` | srf | `robot_state_publisher` | URDF → TF |
+| `ekf_filter_node` | srf | 늘 | 바퀴 직진 · 회전 속도 + IMU 자이로 → `odom → base_footprint` TF (50 Hz) |
+| `cartographer_node` | srf | `map` | 스캔 매칭: `--slam` 이면 지도 만들기, 아니면 위치만 (`idle`) → `map → odom` TF |
+| `map_server` · `map_saver` | srf | `map` | `artifacts/maps/` 지도 읽기 · 쓰기 |
+| `map_marker` | srf | `map` | 지도 마커 · 구역 (`markers.yaml`) |
+| `map_catalog` | srf | `map` | 지도 목록 · 전환 · 저장, 마지막 지도 · 위치 복원 |
+| `global_costmap` · `local_costmap` | srf (Nav2) | `nav2` | 정적 지도 · 라이다 장애물 · keepout · 팽창 · 속도 구역 / 몸 둘레 1×1 m |
+| `planner_server` | srf (Nav2) | `nav2` | NavFn · ThetaStar · Smac2D · SmacHybrid |
+| `controller_server` | srf (Nav2) | `nav2` | RegulatedPurePursuit → `cmd_vel_nav` (50 Hz) |
+| `behavior_server` | srf (Nav2) | `nav2` | 회전 · 후진 복구 → `cmd_vel_nav` |
+| `bt_navigator` | srf (Nav2) | `nav2` | `navigate_to_pose` · `navigate_through_poses`. 1 초마다 재계획, 복구 3번 |
+| `explore` | srf | `nav2` | 프론티어 탐사 |
+| `nav_cell_planner` | `engine/nodes/nav/` | `nav2` | 미로 셀 · 게이트 → 웨이포인트 → `navigate_through_poses` |
+| `moveit_planner` · `moveit_executor` · `move_group` | srf (MoveIt) | `moveit` | 팔 계획 · 실행 (`move_action`) |
+| `joint_state_mux` | srf | `arm` | 팔 관절 명령 중 우선순위 높은 하나 → `arm_joint_command` |
+| `arm_servo` | srf | `arm` | 바뀌는 목표를 속도 · 가속 한계로 부드럽게 따라감 → mux (40) |
+| `twist_mux` | srf | 늘 | 바퀴 명령 우선순위 → `cmd_vel_mux` |
+| `velocity_smoother` | srf | 늘 | 가속 · 속도 제한 → `cmd_vel_smoothed` (충돌 감시 끄면 `cmd_vel`) |
+| `collision_monitor` | srf | `collision` | 라이다 앞 다각형 감속 · 정지 → `cmd_vel` |
+| `object_detector` | `engine/nodes/detect/` | `camera` | 손목 영상 → 검출기 서버(HTTP) → `object_detector/seen` · `tracks` |
+| `vla_pilot` | `engine/nodes/vla/` | `camera` | 액션 `vla_pick` — 미션이 부를 때만 VLA 서버에 묻고 바퀴 · 팔을 움직인다 |
+| `mission_manager` | `engine/nodes/mission/` | 늘 | 분리수거 미션 · 스킬 (액션 `recycle`, viz 분리수거 탭) — [mission.md](mission.md) |
+
+---
+
+## 6. 바퀴 명령 체인
+
+바퀴를 움직이려는 쪽이 여럿이라 **우선순위로 하나만 통과**시키고, 부드럽게 만든 뒤 충돌을 거른다 (`engine/engine.cpp:401-448`).
 
 ```mermaid
 flowchart LR
-  subgraph REAL["실기 (srf_recycling_ws_real)"]
-    R1["OpenCrSerial<br/>/dev/opencr"] 
-    R2["LDS-03 (시리얼)"]
-    R3["RealSense (librealsense)"]
-  end
-  subgraph SIM["시뮬레이터 (srf_recycling_ws_simulator)"]
-    S0["월드: 24×14 m 선별장<br/>사람 · 지게차 · 컨베이어 · 물품"]
-    S1["SimulatorOpenCr"]
-    S2["SimulatorLds"]
-    S3["SimulatorRealSense<br/>(렌더 RGB-D)"]
-    S0 --> S1 & S2 & S3
-  end
-  I["OpenCrDevice · LdsDevice · RealSenseCamera<br/>공통 인터페이스"]
-  E["Engine<br/>(노드 조립 · 같은 코드)"]
-  R1 & R2 & R3 --> I
-  S1 & S2 & S3 --> I
-  I --> E
+  N["Nav2 controller · behavior<br/>(mission_manager 도)<br/>cmd_vel_nav · 우선 10 · 0.3 s"] --> M
+  R["mission_manager · vla_pilot<br/>cmd_vel_recycle · 우선 50 · 0.5 s"] --> M
+  T["사람 (viz · ROS 2)<br/>cmd_vel_teleop · 우선 100 · 0.5 s"] --> M
+  M["twist_mux<br/>→ cmd_vel_mux"] --> S["velocity_smoother<br/>0.26 m/s · 1.0 rad/s<br/>가속 0.5 m/s² · 2.0 rad/s²<br/>→ cmd_vel_smoothed"]
+  S --> C["collision_monitor<br/>→ cmd_vel"]
+  C --> D["diff_drive_controller"] --> O["OpenCR 바퀴"]
 ```
 
-| | 실기 | 시뮬레이터 |
-|---|---|---|
-| 시간 | `SystemTimeSource` (실제 시계) | `SimulatedTimeSource` (월드 스텝이 민다 · 배속 가능) |
-| 하드웨어 | 시리얼 OpenCR · LDS-03 · D435 | `simulator/hardwares/*` 가 월드 상태에서 같은 값을 만든다 |
-| 물체 위치 | `grasp_detector` 가 D435 에서 찾는다 | 월드가 직접 낸다 (`sim_graspable`) |
-| 연결 | peer 포트 9000 (웹 viz 가 접속) | 같은 포트 + Qt 진실 화면 |
-| 시험 | — | 데이터 공장 (`dataset.cpp`) · 조교 (`vla_demos.cpp`) 로 학습 데이터도 만든다 |
+- 각 입력은 timeout 안에 새 명령이 없으면 빠진다 → 보내던 노드가 죽으면 바퀴가 선다.
+- 회전 상한 1.0 rad/s: 빠른 회전이 위치 추정을 깨서 모든 회전을 여기서 묶는다.
+- `collision_monitor`: 정지 다각형은 몸 앞 6 cm (x 0~0.13, y ±0.14), 감속 다각형은 몸 앞 20 cm (x 0~0.27, y ±0.17, 0.6 배). 미로는 벽이 늘 가까워 회전은 줄이지 않는다 (`slowdown_rotation=false`). 텔레옵 중과 `cmd_vel_recycle`(물체에 붙는 걸음) 동안은 감시하지 않는다 — 대상 자체를 장애물로 보고 세우기 때문이다.
 
 ---
 
-## 3. 프레임워크 기본기 (srf)
+## 7. 팔 명령 체인
 
-엔진 노드는 모두 `srf::Node` 이고, 같은 `srf::Context` 를 공유한다. ROS 2 와 같은 개념을 ROS 없이 구현한 것이다 (`--ros2` 로 브리지도 가능).
-
-| 개념 | 설명 |
-|---|---|
-| **Context** | 실행기(스레드 풀) · 토픽/서비스 레지스트리 · 타이머 · 파라미터 · 시간 원천 · peer 네트워크를 한 묶음으로 가진다 |
-| **Topic** | 발행/구독. QoS: `DEFAULT` · `SENSOR_DATA`(최신만) · `LATCHED`(마지막 값을 새 구독자에게도) · `KEEP_ALL` |
-| **Service** | 요청 → 응답 (짧은 호출). 예 `buzzer/melody`, `map_marker/upsert`, `prompt/cancel_goal` |
-| **Action** | goal → feedback → result, cancel 가능한 긴 작업. 예 `llm/plan`, `vlm/step`, `vla/execute`, `coordinator/task`. 서버는 `workers` 수만큼 goal 을 동시에 실행 (기본 1) |
-| **Timer** | 주기 콜백. 시뮬레이션 시간에서는 시간이 갱신되는 순간 그 스레드에서 판정한다 |
-| **Parameter** | 노드마다 선언 (`max_steps`, `max_replans`, `parallel_tasks` …). 런타임 변경 가능 |
-| **TF** | 좌표 변환 버퍼. `map → odom → base_footprint → base_link → …` |
-
-### 시간과 배속
+컨트롤러를 바꿔 끼우지 않고, 관절 명령 토픽 여럿 중 **우선순위가 높고 살아 있는 하나**를 `joint_state_mux` 가 고른다 (`engine/engine.cpp:149-201`).
 
 ```mermaid
 flowchart LR
-  W["월드 스텝 (100 Hz)"] -->|"time.set(t)"| T["SimulatedTimeSource"]
-  T -->|"리스너로 즉시"| TM["TimerManager<br/>(노드 타이머)"]
-  T -->|"리스너로 즉시"| SM["SensorManager<br/>IMU 50 · 라이다 10 · 카메라 5 Hz"]
-  T -->|"리스너로 즉시"| CM["ControlManager<br/>읽기/쓰기 50 Hz · 제어 훅 100 Hz"]
-  SM --> TP["토픽 발행"]
-  CM --> CTRLM["controller_manager.update"]
+  MV["MoveIt executor"] --> JT["joint_trajectory_controller<br/>→ arm_joint_command_moveit (10)"]
+  TR["mission 트래킹 스킬<br/>arm_servo/joint_target"] --> SV["arm_servo<br/>→ arm_joint_command_servo (40)"]
+  MS["mission_manager · vla_pilot<br/>arm_joint_command_mission (50)"]
+  TP["viz 손 조작<br/>arm_joint_command_teleop (100)"]
+  JT & SV & MS & TP --> MUX["joint_state_mux<br/>→ arm_joint_command"]
+  MUX --> AC["arm_command_controller<br/>(forward command, 늘 켬)"] --> O["OpenCR A 줄 → 팔"]
 ```
 
-- 시뮬레이션에서는 **시간이 갱신될 때마다** 타이머·센서·제어가 그 시각에 맞춰 같은 스레드에서 돈다 (실제 시간으로 폴링하지 않는다). 그래서 배속과 상관없이 월드와 한 스텝씩 맞물린다.
-- 배속의 상한은 계산 속도다. 시뮬레이터의 속도 governor 가 SLAM 스캔이 밀리면(`slam_lag`) 배속을 낮춘다.
-- 센서·제어 매니저가 예전에는 1 ms 실제 시간 폴링이라 배속이 높으면(≈10× 이상) 샘플을 건너뛰어 위치 추정이 깨졌다.
+- 관절: `joint1~4` + `gripper_left_joint` (그리퍼는 손가락 하나 m, −0.010 = 끝까지 닫기 ~ 0.019).
+- 관절 한계 (`engine/nodes/mission/mission_policy.hpp:25-26`): joint1~3 ±π, joint4 −1.79~2.04 rad. MoveIt 과 `arm_servo` 가 같이 쓴다.
+- MoveIt 파라미터: 관절 속도 0.35 rad/s · 가속 1.0, 직선 이동 0.08 m/s, 끝점 최저 높이 base_link 기준 −0.005 m (바닥 위 5 mm 까지 — 바닥 물체를 집으려고). 이름 붙은 자세는 `artifacts/configs/poses/manipulator.json` 에서 읽는다.
 
 ---
 
-## 4. 노드 목록
-
-`EngineOptions` 의 `enable_*` 로 켜고 끈다. 괄호는 노드 이름(= 소스 위치).
-
-### 4-1. 하드웨어 · 센서 · 제어
-
-| 노드 | 하는 일 | 주요 입출력 |
-|---|---|---|
-| `SensorManager` | IMU(50 Hz) · 라이다(10 Hz) · 카메라(color 5 Hz, depth 2 Hz)를 각자 주기로 읽는다 | → `imu`, `scan`, `camera/color/image_raw`, `camera/depth/image_rect_raw` |
-| `ControlManager` | 바퀴·팔 장치 읽기/쓰기(50 Hz) + 제어 훅(100 Hz) | → `controller_manager.update` |
-| `controller_manager` | `joint_state_broadcaster` · `diff_drive_controller` · `joint_trajectory_controller`(MoveIt 용) · `arm_command_controller`(VLA 용, 평소 꺼짐) | `cmd_vel` → 바퀴 · `odom` · `joint_states` · `arm_joint_command` |
-| `robot_status` | 배터리·팔 온도·진단, 팔 토크/정지/리셋, 부저 | 서비스 `arm/set_torque` · `arm/stop` · `arm/reset` · `buzzer/melody` |
-| `robot_state_publisher` | URDF → TF (`engine/description`) | → `tf`, `tf_static` |
-
-### 4-2. 상태 추정 · 지도
-
-| 노드 | 하는 일 | 주요 입출력 |
-|---|---|---|
-| `ekf_filter_node` | 바퀴 속도(직진·회전) + IMU 자이로를 합쳐 `odom → base` (50 Hz) | `odom`, `imu` → `tf` |
-| `cartographer_node` | 라이다 스캔 매칭으로 SLAM (`mapping`) 또는 위치 추정(`idle`) | `scan` → `map`, `map → odom` TF, `slam_status` |
-| `map_server` · `map_saver` | 지도 파일(`artifacts/maps/`) 읽기·쓰기 | `map` |
-| `map_marker` | **`markers.yaml` 을 쓰는 유일한 노드.** 마커·구역의 단일 소유자 | 서비스 `map_marker/upsert` · `remove` → `map_markers`(래치) |
-| `map_catalog` | 지도 목록·전환·저장, 시작 위치 복원, 마지막 지도 기억 | `map_name`, 지도 서비스 |
-| `object_marker` | VLM 이 본 물체·바구니·매트를 **움직이는 마커**(`kind=dynamic`, `owner=object_marker`)로 유지, 깊이로 확인해 틀리면 지운다 | `vlm/objects` → `map_marker` 서비스 |
-
-### 4-3. 내비게이션 (Nav2 구현)
-
-| 노드 | 하는 일 |
-|---|---|
-| `global_costmap` · `local_costmap` | 라이다 장애물 + 부풀림 (로봇 반경 0.22 m) |
-| `planner_server` | NavFn · ThetaStar · Smac2D · SmacHybrid 플러그인 |
-| `controller_server` | 경로 추종 RegulatedPurePursuit. 출력 `cmd_vel_nav` |
-| `behavior_server` | 후진·회전 등 복구 동작 (`cmd_vel_nav`) |
-| `bt_navigator` | `NavigateToPose` action. 1 초마다 재계획, 막히면 복구 3번 |
-| `explore` (frontier) | SLAM 지도의 프론티어를 따라 탐사 |
-| `nav_behavior` | `nav/hide`(벽 뒤로) · `nav/approach`(앞 0.28 m 까지 접근) |
-
-### 4-4. 팔 · 집기
-
-| 노드 | 하는 일 |
-|---|---|
-| `move_group` · `moveit_planner` · `moveit_executor` | 팔 프리셋(home/stow)·궤적 계획과 `joint_trajectory_controller` 실행 |
-| `pick_place` | 시뮬레이터의 graspable 물체를 MoveIt 으로 집고 내려놓는 보조 (`pick/command`, `pick/status`) |
-| `grasp_detector` | **실기 전용.** D435 에서 집을 물체를 찾아 `sim_graspable`(odom 좌표)로 발행 |
-
-### 4-5. AI 층
-
-| 노드 | 하는 일 | 입출력 |
-|---|---|---|
-| `prompt_input` | 사람 말의 입구. 해석하지 않는다. 작업 목록·**실행 기록 `[Work, …]`** 을 보관 | 서비스 `prompt/submit` · `preview` · `cancel` · `cancel_goal` · `stop` · `history`, 토픽 `prompt/status` · `prompt/jobs` |
-| `coordinator` | job 을 끝까지 해내는 지휘자 (모델이 아니다). 검증·이력·재시도·취소·재계획, **job 여러 개를 자원 기준으로 동시에** | action `coordinator/task` · `preview`, 서비스 `coordinator/stop`, 토픽 `coordinator/job` `[job,…]` · `coordinator/status` · `coordinator/vocabulary` |
-| `llm` | 문장 → task 목록 | action `llm/plan` → Ollama 게이트웨이 (HTTP) |
-| `vlm` | 영상 + 상태 → step / 보이는 물체 | action `vlm/step` · `vlm/detect`, 토픽 `vlm/objects` → SmolVLM2 서버 (HTTP) |
-| `vla` | 영상 + 지시 → 바퀴·팔 행동 (4 Hz) | action `vla/execute`, 서비스 `vla/stop` → VLA 서버 (HTTP), `cmd_vel_vla` · `arm_joint_command` |
-| `ai_context` | 하드웨어·TF·지도·마커·**하는 중인 job 들**·스케줄을 JSON 한 덩어리로 | → `robot_context` (LLM/VLM 프롬프트) |
-| `scheduler` | 정해진 시각에 `coordinator/task` 로 문장을 보낸다 (cron · `@in 10m` 같은 일회성). coordinator 의 `schedule_*` task 가 `scheduler/<method>` 서비스로 등록·수정·삭제·조회한다 | 서비스 `scheduler/*`, 토픽 `scheduler/status`(래치) |
-
----
-
-## 5. 이동 명령 체인과 안전
-
-바퀴를 움직이려는 출처는 셋이고, **우선순위로 하나만 통과**한 뒤 부드럽게 만들고 충돌을 거른다.
-
-```mermaid
-flowchart LR
-  N["Nav2 / behavior<br/>cmd_vel_nav<br/>우선순위 10"] --> M
-  V["VLA (마지막 접근)<br/>cmd_vel_vla<br/>우선순위 50"] --> M
-  T["수동 조종<br/>cmd_vel_teleop<br/>우선순위 100"] --> M
-  M["twist_mux<br/>cmd_vel_mux"] --> S["velocity_smoother<br/>가속 0.5 m/s² · 속도 0.26 m/s<br/>cmd_vel_smoothed"]
-  S --> C["collision_monitor<br/>라이다 앞 폴리곤 감속·정지"]
-  C -->|"cmd_vel"| D["diff_drive_controller"]
-  D --> O["OpenCR → 바퀴"]
-  V -. "cmd_vel_vla 는 충돌 감시를 끈다<br/>(대신 vla 가 앞 0.10 m 에서 스스로 멈춤)" .-> C
-```
-
-- 각 입력은 `timeout`(0.3~0.5 s) 안에 새 명령이 없으면 무시된다 → 노드가 죽으면 바퀴가 선다.
-- VLA 의 마지막 접근(집기·놓기·버튼)은 일부러 목표 가까이(≤0.06 m/s) 가므로 충돌 감시가 목표를 장애물로 보고 세우지 않게 `ignore_topics=[cmd_vel_vla]` 로 뺐다. 대신 `vla` 노드가 앞 라이다 0.10 m 안이면 전진을 멈춘다.
-- **안전은 모델 밖에서**: 정지·관절 한계·속도·작업 영역·충돌·시간 제한은 엔진 노드가 소유한다. 모델 출력은 언제나 후보다.
-- 비상 정지는 화면 버튼 `prompt/stop` → `coordinator/stop` (모든 job 취소 + 바퀴 0 + vla/pick/nav 정지).
-
-### 팔 제어 — 두 경로
-
-```mermaid
-flowchart LR
-  MV["MoveIt<br/>(프리셋 · 궤적)"] --> JT["joint_trajectory_controller"]
-  VLA["VLA<br/>(4 Hz 관절 행동)"] --> AC["arm_command_controller<br/>(forward command)"]
-  JT --> OCR["OpenCR → 팔"]
-  AC --> OCR
-  SW["controller_manager/switch_controller"] -. "둘 중 하나만 활성" .-> JT
-  SW -.-> AC
-```
-
-coordinator 가 `switch_arm()` 으로 VLA 가 팔을 쥘 때는 `arm_command_controller`, MoveIt 일 때는 `joint_trajectory_controller` 로 바꾼다. **이동 중에는 팔을 움직이지 않는다** (팔이 라이다 앞을 가려 충돌 감시·Nav2 가 막힌다) — 그래서 병렬 판단에서 이동 task 는 팔도 쥔 것으로 본다 (§7).
-
----
-
-## 6. 한 문장이 실행되는 흐름
-
-```mermaid
-sequenceDiagram
-  autonumber
-  participant U as 사람 / viz
-  participant PI as prompt_input
-  participant CO as coordinator
-  participant L as llm
-  participant V as vlm
-  participant A as vla
-  participant N as Nav2
-
-  U->>PI: prompt/submit "캔 분리수거해"
-  PI->>CO: coordinator/task goal
-  CO->>L: llm/plan (문장 · 지난 job · robot_context)
-  L-->>CO: tasks [sort can]
-  Note over CO: 어휘 검사 → 쓸 자원 쥐기 (겹치는 job 은 취소)
-  loop vision task 마다 (최대 60 step)
-    CO->>V: vlm/step (task · 이력 · 영상)
-    V-->>CO: steps → 첫 step 만
-    alt navigate
-      CO->>N: NavigateToPose
-    else pick · place · press
-      CO->>A: vla/execute (영상 · 깊이 · 상태 · 지시문)
-    end
-    CO-->>CO: 결과를 이력에 → 새 영상으로 다시 묻는다
-  end
-  CO-->>PI: done / failed / cancelled (+ 기록)
-  PI-->>U: prompt/status · prompt/jobs
-```
-
-- 실패 처리는 모두 coordinator: 응답 없음 → 재시도 3번 · 어휘 밖 → 이유를 붙여 다시 묻기 · VLM 이 어휘 밖 → 규칙으로 대신 · 같은 step 3번 실패 → task 중단 · task 실패 → LLM 재계획(최대 2번). 모두 job 의 events 와 Work 기록에 남는다.
-- 물체 3D 위치는 VLM bbox 가 아니라 **깊이 덩어리**의 중심이다. Nav2 는 대상 근처까지만 가고, 마지막 접근은 VLA 가 바퀴로 한다.
-
----
-
-## 7. job 여럿을 동시에
-
-서로 무관한 요청은 같이 한다 (분리수거 중에 "비프음으로 노래해"). 무관한지는 **쓰는 자원이 안 겹치는가** 로 정한다.
-
-```mermaid
-flowchart TB
-  NEW["새 문장 → llm/plan 으로 task 목록"] --> RES["task 들이 쓸 자원<br/>base · arm · speaker · map"]
-  RES --> Q{"하던 job 이 쥔 자원과 겹치나?"}
-  Q -- "안 겹침" --> PAR["바로 쥐고 같이 한다 (병렬)"]
-  Q -- "겹침" --> PRE["하던 job 을 취소(선점) → 놓을 때까지 기다림 → 새 job 시작"]
-  PAR --> RUN["각자 따로 실행 · 따로 실패 · 따로 취소"]
-  PRE --> RUN
-```
-
-| task | 쓰는 자원 |
-|---|---|
-| `sort` · `press` · `go_to` · `drive` · `dance` · `hide` · `approach` | `base` + `arm` (이동·VLA 는 팔 자세도 쥔다) |
-| `explore` | `base` + `arm` + `map` |
-| `remember_place` | `base` + `map` (지금 자리를 기억하므로 바퀴가 움직이면 안 된다) |
-| `arm_preset` | `arm` |
-| `buzzer` | `speaker` |
-| `save_map` | `map` |
-| `reply` · `schedule_*` | 없음 (물리 동작이 아니다) |
-| `stop` · 모르는 이름 | 전부 (모두 멈춘다 · 안전한 쪽) |
-
-- 표의 정본은 `engine/nodes/ai/vocabulary.cpp` 의 `resources()` 하나다 (어휘와 같은 파일).
-- 한 번에 **최대 4개** job (`coordinator/task` 서버 워커 수). 넘으면 먼저 끝나는 것을 기다린다.
-- 계획이 나오기 **전**(LLM 이 생각하는 동안)에는 하던 일이 계속된다. 즉시 정지는 `prompt/stop` 버튼이다.
-- 취소: `prompt/cancel_goal`(goal_id 하나) · `prompt/cancel`(하던 것 전부) · `prompt/stop`(비상 정지).
-- **job 안의 병렬**(한 문장의 task 여럿을 동시에)은 파라미터 `parallel_tasks` (기본 꺼짐). 자원이 안 겹쳐도 "넣고 나서 노래해" 처럼 순차를 뜻할 수 있어서, 어느 것이 동시인지 모델이 말해 주는 방법이 정해질 때까지 켜지 않았다.
-
-### 실행 기록 — Work 계층
-
-`coordinator/job` 은 `[job, …]` 배열이고 각 job 은 **Work** 의 재귀 구조(`work` 안에 다음 Work)로 기록된다. `work` 가 배열이면 병렬이다.
+## 8. 위치 추정 · TF
 
 ```text
-[ job "캔 분리수거해"  (running)                      ← 요청 순서
-    └ plan   계획 (LLM gemma3:4b)
-       └ task  sort target=can
-          └ step navigate work_mat_approach   ✓
-             └ step pick category=can         ✗ (attempt 1)
-                └ step pick category=can      ✓ (attempt 2)
-  job "비프음으로 노래해" (done)                        ← 동시에 돈 두 번째
-    └ plan → task buzzer melody=beep → step …
-]
+map ──(cartographer_node)──▶ odom ──(ekf_filter_node)──▶ base_footprint ──(robot_state_publisher, URDF)──▶ base_link → base_scan · imu_link · link1~5 · camera_* · pi_camera_*
 ```
 
-`prompt/history` 서비스가 이 배열을 요청 순서(오래된 것 → 최신)로 돌려주고, viz AI 탭은 job 마다 트리와 "이 작업만 취소" 버튼을 그린다. 자세한 스키마는 [ai-redesign §4-3](ai-redesign.md).
+- `diff_drive_controller` 는 `odom` 토픽만 내고 TF 는 내지 않는다 (`publish_tf=false`). TF 는 EKF 가 낸다.
+- EKF 는 바퀴의 **속도**(직진 · 회전)와 IMU 자이로만 쓴다. 바퀴 각도를 그대로 믿으면 미끄러질 때 방향이 계속 틀어지기 때문이다.
+- cartographer 는 예상 위치에서 벗어난 만큼 점수를 크게 깎는다 (`translation/rotation_delta_cost_weight=4.0`) — 사람 · 물건에 스캔 매칭이 끌려가지 않게.
 
 ---
 
-## 8. 지도와 마커의 소유권
+## 9. 주요 토픽 · 서비스 · 액션
 
-```mermaid
-flowchart LR
-  subgraph owners["마커를 만드는 쪽"]
-    H["사람 · viz"]
-    CO["coordinator<br/>remember_place · save_map"]
-    OM["object_marker<br/>(owner=object_marker)"]
-    EX["explore<br/>(start 마커)"]
-  end
-  MM["map_marker<br/>markers.yaml 의 유일한 작성자"]
-  H & CO & OM & EX -- "서비스 upsert / remove" --> MM
-  MM --> PUB["map_markers (래치)"]
-  PUB --> CO & VLA["vla"] & VLM["vlm"] & CTX["ai_context"] & NAVN["Nav2 목표"]
-  MC["map_catalog<br/>지도 목록 · 전환 · 복원"] --> MM
-```
+엔진 기반부(장치 · 상태)가 내는 것:
 
-- 마커 구분값: `kind=dynamic` 은 움직이거나 치워질 수 있는 것, `owner` 가 그 마커를 책임지는 노드다. 노드는 **자기 것만** 검증·삭제한다.
-- 저장은 `.tmp` 에 쓰고 rename, 동시에 저장하지 않게 뮤텍스가 직렬화한다.
-- `*_approach` 마커: 매트·바구니·패널 중심은 로봇이 들어갈 수 없어 앞 접근 자세를 따로 둔다 (`navigate` 는 `_approach` 가 있으면 그리로 간다).
+| 이름 | 종류 | 누가 | 내용 |
+|---|---|---|---|
+| `imu` | 토픽 Imu | OpenCrImu | 50 Hz 확인 (펌웨어 20 Hz), `imu_link` |
+| `scan` | 토픽 LaserScan | Lds03Sensor | 10 Hz, `base_scan` |
+| `camera/color/image_raw` · `camera/depth/image_rect_raw` | 토픽 Image | RealSenseSensor | JPEG · 16UC1 mm |
+| `odom` · `joint_states` | 토픽 | controller_manager | 바퀴 오도메트리 · 관절 상태 |
+| `diagnostics` | 토픽 | robot_status · RealSenseSensor · resource_monitor | OpenCR · LDS-03 · D435 · 장비 자원 |
+| `arm_status` | 토픽 String | robot_status | `present=…;err=…` 팔 요약 (0.5 s) |
+| `cmd_vel_teleop` · `cmd_vel_nav` · `cmd_vel_recycle` → `cmd_vel` | 토픽 Twist | §6 | 바퀴 명령 체인 |
+| `arm_joint_command_*` → `arm_joint_command` | 토픽 JointState | §7 | 팔 명령 체인 |
+| `arm/set_torque` | 서비스 SetBool | robot_status | 팔 토크 전체 |
+| `arm/set_torque_joints` | 서비스 String | robot_status | `"1,0,,1,"` = joint1~4 · 그리퍼 (1 켬 · 0 끔 · 빈칸 그대로) |
+| `arm/stop` · `arm/reset` | 서비스 | robot_status | 지금 자세로 멈춤 · 모터 재부팅 (`all` · 관절 번호 · `gripper`) |
+| `buzzer` · `buzzer/melody` | 서비스 | robot_status | 삑 (Hz · ms) · 이름 있는 멜로디 |
+| `buzzer/play` | 토픽 String | → robot_status | 멜로디 이름 (미션이 단계마다 낸다) |
 
----
+분리수거 노드가 내는 것 (자세한 것은 담당 문서):
 
-## 9. 주기 한눈에
-
-| 무엇 | 주기 |
-|---|---|
-| 월드 스텝 (시뮬레이터) | 100 Hz |
-| 제어 훅 (`controller_manager.update`) | 100 Hz |
-| 바퀴·팔 장치 읽기/쓰기 | 50 Hz |
-| IMU · EKF | 50 Hz |
-| 속도 평활기 | 100 Hz |
-| Nav2 controller | 50 Hz |
-| 라이다 | 10 Hz |
-| 카메라 color / depth | 5 Hz / 2 Hz |
-| VLA 행동 | 4 Hz (청크 8 스텝) |
-| VLM 주기 관찰 | 5 초 (탐사 중 3 초) |
-| 물체 마커 깊이 확인 | 2 Hz |
+| 이름 | 종류 | 노드 |
+|---|---|---|
+| `recycle` | 액션 (String) | mission_manager — 분리수거 · 스킬 명령 |
+| `recycle/status` · `skills/status` | 토픽 (latched) | mission_manager |
+| `recycle/stop` · `recycle/policies` · `skills/stop` | 서비스 | mission_manager |
+| `object_detector/seen` · `tracks` · `status`, `camera/fov` | 토픽 | object_detector |
+| `object_detector/watch` · `set_watch` · `model` · `remember` · `forget` | 서비스 | object_detector |
+| `object_detector/lock` | 토픽 (입력) | object_detector |
+| `vla_pick` | 액션 | vla_pilot |
+| `vla_pilot/status` · `vla_pilot/model` | 토픽 · 서비스 | vla_pilot |
+| `nav_cell/plan` · `goto` · `preview` · `cancel` | 서비스 | nav_cell_planner |
+| `navigate_through_poses` · `compute_path_through_poses` · `move_action` | 액션 (srf) | bt_navigator · planner_server · move_group |
 
 ---
 
-## 10. 폴더 지도
+## 10. 설정 파일 (`artifacts/configs/`)
+
+위치는 환경 변수로 바꿀 수 있다 (`SRF_RECYCLING_WS_CONFIG_DIR` · `SRF_RECYCLING_WS_CALIBRATION_DIR` 는 `artifacts/configs`, `SRF_RECYCLING_WS_POLICY_DIR` 는 `artifacts/configs/policy/mission`). 다시 학습하지 않고 고칠 값들을 코드 밖에 둔 것이다.
+
+| 파일 | 읽는 쪽 | 언제 | 내용 |
+|---|---|---|---|
+| `ml/model.json` | object_detector · vla_pilot (`engine/nodes/model_config.hpp`) | 켤 때 · viz 에서 고르면 노드가 고쳐 쓴다 | `{"detector":{"model"}, "vla":{"model","url"}}` 쓸 모델 |
+| `poses/manipulator.json` | 엔진(MoveIt 자세) · mission | 엔진 켤 때 · 미션 명령마다 | 이름 붙은 팔 자세(`stow` · `cruise` · `carry` · `home` · 집기 준비)와 동작(밀치기 등) |
+| `policy/mission/*.yaml` | mission_manager · vla_pilot | 명령마다 | 미션 정책 (`default` · `vla` · `vla-local`, 형식 `schema.yaml`) |
+| `detector/real_realsense_ignore.json` (`sim_…`) | object_detector | 켤 때 | 클래스별 상자 넓이로 헛 검출 거르기 |
+| `detector/real_realsense_gripper_ignore_mask.json` (`sim_…`) | object_detector | 켤 때 | 손목 화면에서 그리퍼가 비치는 영역 (그리퍼 열림별 다각형) |
+| `offset/real_vla_gripper_offset.json` (`sim_…`) | mission_manager · vla_pilot | 명령마다 | lock on 조준 offset (px), VLA 관절 offset (rad) |
+| `detector/real_picam_ignore.json` (`sim_…`) | — | — | Pi 카메라용. 지금 엔진은 읽지 않는다 |
+
+엔진 안의 값(Nav2 · MoveIt · 충돌 감시 · 컨트롤러 파라미터)은 파일이 아니라 `engine/engine.cpp` 에 코드로 있다.
+
+`engine/nodes/server_health.hpp` 는 검출기 · VLA 서버의 `GET /health` 를 노드가 직접 찔러 그 노드의 status 토픽에 싣는 함수다 — viz 가 브라우저에서 서버에 붙으면 "로봇이 서버에 닿는가" 를 알 수 없어서.
+
+---
+
+## 11. 주기
+
+| 무엇 | 주기 | 근거 |
+|---|---|---|
+| 제어 훅 (`controller_manager.update`) | 100 Hz | `control_period 0.01` |
+| 장치 읽기 · 쓰기 (OpenCR) | 50 Hz | `control_read/write_period 0.02` |
+| OpenCR → `S` · `I` · `M` 줄 | 20 Hz | 펌웨어 `STATUS_HZ` |
+| IMU 센서 확인 · EKF | 50 Hz | `imu_period` · `frequency` |
+| 라이다 | 10 Hz | `scan_period` |
+| 카메라 확인 / depth 발행 상한 | 60 Hz / 30 Hz (스트림 30 fps) | `engine/run.cpp:190-196` |
+| Nav2 controller | 50 Hz | `controller_frequency` |
+| velocity_smoother | 100 Hz | `frequency` |
+| local costmap | 10 Hz | `update_frequency` |
+| robot_status 진단 / `arm_status` | 1 s / 0.5 s | `robot_status.cpp` |
+
+---
+
+## 12. 폴더 지도
 
 ```text
 engine/
-├── engine.hpp · engine.cpp     Engine: 옵션 → 노드 조립 · start/stop
-├── main.cpp                    실기 실행 파일 (장치 연결 · peer 포트 · ROS 2 브리지)
-├── hardwares/                  장치 인터페이스 + 실기 구현 (opencr · lds03 · realsense)
-├── sensors/  controls/         장치 → 논리 Sensor / Control 어댑터
-├── description/                URDF · 메시 (turtlebot3 waffle + OpenMANIPULATOR-X)
-├── ml/                         엔진 안의 ONNX 실행 보조
+├── main.cpp                 실기 실행 파일 입구 → run_engine(…, "full")
+├── run.cpp · run.hpp        인자 · 환경 변수 → Context · 장치 · Engine (실기)
+├── engine.cpp · engine.hpp  Engine: 옵션 → 노드 조립 · start / stop
+├── hardwares/               장치 인터페이스 + 실기 구현 (opencr · lds03 · realsense · serial)
+├── sensors/                 장치 → Sensor (opencr IMU · lds03 · realsense)
+├── controls/opencr/         장치 → Control (바퀴 · 팔 명령 인터페이스)
+├── description/             URDF · SRDF · 메시 (turtlebot3_manipulation_description)
 └── nodes/
-    ├── ai/                     어휘 · 규칙 정책 · 자원 표 (vocabulary · step_policy)
-    ├── ai_context/             robot_context 조립 · 프롬프트 글
-    ├── prompt_input/           말의 입구 · 작업 목록 · 실행 기록
-    ├── coordinator/            job 지휘 (coordinator · _steps · _tasks)
-    ├── llm/ vlm/ vla/          모델 서버를 부르는 층
-    ├── object_marker/          본 물체 → 지도 마커
-    ├── pick_place/ grasp_detector/   집기 보조 (시뮬레이터 / 실기)
-    ├── nav_behavior/           hide · approach
-    └── robot_status/           배터리·팔 온도·부저 서비스
+    ├── status/              robot_status
+    ├── model_config.hpp     artifacts/configs/ml/model.json 읽기 · 쓰기
+    ├── server_health.hpp    AI 서버 /health 확인
+    ├── mission/             mission_manager · 스킬 · 정책
+    ├── detect/              object_detector
+    ├── nav/                 nav_cell_planner
+    └── vla/                 vla_pilot
+firmware/opencr/             OpenCR 펌웨어 (바퀴 · 팔 · IMU · 부저)
+tools/cross/                 Pi 크로스 빌드 · 배포
 ```
 
-공용 노드(Ekf · Cartographer · Nav2 · MoveIt · map · scheduler · twist_mux · velocity_smoother · collision_monitor)는 `../srf/engine/core/nodes/` 에 있고 이 워크스페이스와 `srf-default-ws` 가 같이 쓴다.
+공용 노드(EKF · Cartographer · Nav2 · MoveIt · 지도 · twist_mux · velocity_smoother · collision_monitor · joint_state_mux · arm_servo · resource_monitor)는 `../srf/engine` 에 있다.

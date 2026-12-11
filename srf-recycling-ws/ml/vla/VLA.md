@@ -1,85 +1,58 @@
-# VLA — step → 행동 벡터
+# VLA — 손목 영상 + 팔 상태 → 집는 팔 동작
 
-VLA 는 **강화학습이 아니라 모방학습(behavior cloning)** 이다. 시뮬레이터 안의 스크립트 조교(teacher)가 진실값으로 만든 행동을 그대로 따라 하도록 작은 헤드를 학습한다.
-VLM 과의 차이: VLM 은 "무엇을 할지"를 글로 내고, VLA 는 "지금 0.25 초 동안 바퀴·팔을 어떻게 움직일지"를 숫자로 낸다.
+**목표**: 물체 앞에 선 로봇이 "pick up the can" 같은 한 줄 지시와 손목 RealSense 영상만 보고, 팔 관절·그리퍼를 0.1 초마다 어떻게 움직일지 스스로 정한다.
+스크립트 집기는 "물체가 여기 있다"는 3D 추정 하나에 기대어 한 번에 움직인다. 추정이 몇 cm 틀리면 빗나간다.
+VLA 는 움직이는 동안에도 계속 영상을 다시 보고 고치므로, 위치 추정이 조금 틀려도 따라잡을 수 있다 — 이것이 VLA 를 두는 까닭이다.
 
-## 1. 엔진에서 하는 일
+비유: 스크립트 집기는 "눈 감고 외운 자리로 손 뻗기", VLA 는 "보면서 손을 맞춰 가기".
 
-`vla/execute` (goal `{"step", "instruction"?}`, feedback 4 Hz): coordinator 가 VLM 이 고른 step(pick · place · press)을 넘기면 vla 노드가
-4 Hz 로 관측을 PC 의 `tools/vla_server.py`(:8765 `/act`)에 보내고 앞으로 **8 스텝**(2 초) 행동 묶음을 받아 실행한다.
-지시문은 step 에서 `ai::vla_instruction` 이 만든다 (학습 데이터와 글자까지 같다). `vla/stop` 으로 멈춘다. 서버 로그 `artifacts/logs/vla_server.log`.
+## 1. 모델 — SmolVLA (Hugging Face LeRobot)
 
-- **모델 밖 안전**: 출력은 언제나 후보다. vla 노드가 속도·관절 한계로 자르고, 앞 라이다 0.10 m 안이면 전진을 멈춘다. 접근 중에는 충돌 감시(`collision_monitor`)를 `ignore_topics=[cmd_vel_vla]` 로 끈다 (목표 자체를 장애물로 보고 세워서).
-- **현재 런타임의 실제 분담**: 바퀴 접근은 결정적 어댑터가 덮어쓰고, 마지막 집기·놓기는 스크립트 IK 가 맡는 부분이 있다. 학습한 헤드를 닫힌 루프로 시험한 적은 없다 (§6).
-- pick 끝에는 흔들어서 쥐고 있는지 확인하고(`held`), 놓쳤으면 실패로 돌려보내 VLM 이 다시 고르게 한다. 쥔 채 이동할 때 팔은 위로 올린다.
-- 모델 교체: `vla/models` · `vla/model` · viz 패널 · 서버 페이지. 헤드만 바뀌고 VLM 특징 추출기는 그대로.
+- 사전학습된 `lerobot/smolvla_base` 를 우리 시범으로 **이어 학습**한다 (`ml/vla/train-smolvla.sh`).
+- **모방학습**이다. 보상·강화학습이 없고, 시뮬레이터 안의 조교(teacher)가 한 행동을 그대로 따라 하도록 배운다 → [teacher.md](teacher.md).
+- 한 번 물으면 앞으로 **50 칸 (10 Hz 로 5 초치)** 행동 묶음을 낸다 (`engine/nodes/vla/vla_pilot.hpp`).
 
-## 2. 입력과 출력
+## 2. 입력과 출력 — 꼴(format) 두 가지
 
-**출력** (스텝마다 9개 × 청크 8): `v`(m/s) · `w`(rad/s) · `j1..j4`(rad, 절대 목표) · `gripper`(m, 0.019 열림 ~ −0.005 닫힘) · `buzzer`(0/1) · `arm_speed`(rad/s). 실기 `OpenCrDevice` 명령과 1:1.
+모델이 받는 것의 순서·크기는 `ml/vla/to_lerobot.py` 의 `FORMATS` 한 곳에서 정한다. 서버도 이 표를 import 한다 (학습과 실행이 어긋나지 않게).
 
-**입력**
-| 입력 | 어디서 |
+| 꼴 | 카메라 | state | action |
+|---|---|---|---|
+| **pick** (지금, `--pick-only` 시범) | `realsense` 손목 color 640×360 · `depth` color 에 맞춘 깊이 640×360 | **9**: j1~j4 · grip(그리퍼 위치) · cur_grip(그리퍼 전류) · target_x·y·z (대상 가운데, base_link, m) | **6**: j1~j4 · grip · done |
+| v10 (옛 꼴, `smolvla-v10`) | realsense 640×360 · pi 400×300 · depth 424×240 | 13: 관절 5 · 전류 5 · odom v·w · 앞 라이다 최소 | 8: v · w · j1~j4 · grip · done |
+
+- **그리퍼 전류**를 넣는 까닭: 쥐었는지는 영상보다 전류가 확실하다 (조교도 전류 0.5 A 이상 + 쥠으로 닫기 끝을 판정한다).
+- **대상 xyz** 를 넣는 까닭: 같은 종류가 여럿 보일 때 "어느 것" 인지 알려 준다. 실기에서는 검출·트래킹 값이라 틀리므로, 학습 때 일부러 잡음(회차 치우침 σ 2 cm + 스텝 σ 5 mm)을 섞는다.
+- **depth** 는 3채널 그림으로 바꿔 넣는다: 가까울수록 밝게, 2 m 이상·값 없음은 0 (`DEPTH_FAR_MM = 2000`).
+- 지시문은 `pick up the <종류 단어>` (can · aluminum can · drink can · PET bottle · plastic bottle · paper · paper box · carton 중 하나, `vla_demos.cpp category_word`).
+- **done**: 조교가 끝났다고 한 칸에서 1. 엔진은 0.5 를 넘으면 집기를 끝낸다.
+
+## 3. 서버 — `tools/vla_server.py` (:8766, `ml/vla/.venv`)
+
+| 경로 | 하는 일 |
 |---|---|
-| 지시 문장 + RGB | step → `vla_instruction`, D435 color 424×240 |
-| 깊이 | 16UC1 mm → 32×24 격자(768) |
-| 상태 29개 (순서 고정, `data.py`) | odom v·w · 팔 위치 j1-4·그리퍼 · 팔 속도 ×5 · 팔 전류 ×5 · 손끝 x,y,z,하향각,yaw · 앞 장애물 거리 · 대상 xyz · 바구니 xyz |
+| `GET /health` | `{"ok", "models": ["<run>/<step>" …], "loaded": [{"name","format","state"}], "name", "loading", "error"}` |
+| `POST /load/<run>/<step>` | 뒤에서 불러오기 시작 (바로 답한다) — 엔진이 model.json 의 모델을 미리 올린다 |
+| `POST /act/<run>/<step>` | multipart: `info` JSON `{"task", "state": [...], "realsense": {"encoding": jpeg\|rgb8\|bgr8, "width", "height"}, "depth": {"encoding": 16UC1\|jpeg, …}}` + 영상 파트 `realsense` · `depth` (v10 은 `pi` 도) → `{"actions": [[v, w, j1, j2, j3, j4, grip, done] × 50], "ms"}`. 아직 안 올라왔으면 503 |
 
-전류는 쥐었나·걸렸나를 알려 준다 (시뮬레이터에서 그리퍼가 쥐면 0.05 → 0.45). 대상 xyz 는 VLM 검출 → 깊이 덩어리 → TF → base_link 이고, 바구니 xyz 는 지도 마커 → TF 다.
-넣지 않는 것: map/odom 자세(로봇 기준 상대 위치면 충분), 카메라→base TF(고정), 모터 온도·에러(안전 계층).
+- 모델 꼴은 체크포인트의 **행동 길이**로 안다 (6 = pick, 8 = v10). state 개수가 꼴과 다르면 400.
+- 답은 **늘 8 칸**이다. pick 꼴은 앞에 v, w = 0 을 붙인다 (몸은 서 있다) — 엔진이 한 가지 꼴만 읽으면 되게.
+- 체크포인트 목록: `artifacts/ml/vla/runs/<run>/checkpoints/<step>/pretrained_model/model.safetensors` 가 있는 것. GPU 에 최대 2 개까지 올려 두고 오래 안 쓴 것부터 내린다.
+- `--dump DIR` 을 주면 요청마다 받은 영상·state·행동을 `.npz` 로 남긴다 (학습 프레임과 비교용).
 
-## 3. 구조 — VLM 을 얼리고 헤드만 학습
+## 4. 엔진에서 — `vla_pilot` 노드 (action `vla_pick`)
 
-```
-RGB + 지시 ─▶ [얼린 SmolVLM2 (ml/vlm 의 merged)] ─▶ 마지막 토큰 hidden 576 ┐
-깊이 격자 768 ──────────────────────────────────────────────────────────────┼─▶ LayerNorm(576+29+128) → 384 → 384 → 8×9
-상태 29 (정규화) ───────────────────────────────────────────────────────────┘
-```
+1. `mission_manager` 가 lock on 으로 물체 앞 `pick.vla.start_m` (기본 0.15 m) 에 선 뒤 `vla_pick` 을 부른다 (정책 `pick.vla.enabled`).
+2. 노드는 손목 color · depth · joint_states 최신 값으로 state 9 를 만들어 `POST <서버>/act/<model.json 의 vla>` 한다.
+3. 받은 50 칸을 10 Hz 로 실행하되, `execute_steps` 칸(기본 2)을 쓰면 다시 묻는다. 묻는 동안 남은 칸을 이어 실행해 멈추지 않는다.
+4. 관절은 한계 안으로 자르고, `artifacts/configs/offset/<real|sim>_vla_gripper_offset.json` 의 `vla_joint_offset_rad` 만큼 보낼 때 더하고 state 에서는 뺀다 — 시뮬 팔과 실기 팔의 영점 차이를 다시 학습하지 않고 메운다.
+5. done · 시간 초과(40 s) · 서버 오류로 끝나고, `pick.vla.attempts` (3) 번 못 쥐면 스크립트 집기로 돌아간다 (`pick.vla.fallback`).
 
-- VLM 가중치를 고치지 않는다. `features.py` 가 스텝마다 VLM 특징(576)과 깊이 격자를 미리 계산해 회차마다 `features.npz` 에 두고, 학습은 이 특징으로 작은 헤드만 돌린다 (CPU 로도 빠르다, 추론은 수 ms).
-- **VLM 을 다시 학습하면 특징이 달라진다.** 특징을 다시 뽑아 헤드를 다시 학습한다 (`features.npz` 는 VLM 경로로 구분된다). VLM v4 특징과 v5 특징에서 점수가 거의 같았다 (0.076 → 0.073 rad).
-- 손실: 연속값은 smooth L1, 부저는 BCE. 입출력은 물리 범위로 정규화한다.
+서버 주소는 정책 `pick.vla.url` (기본 `http://pa200.local:8766/act`, `vla-local.yaml` 은 `127.0.0.1`), 모델은 viz VLA 패널에서 고르면 `artifacts/configs/ml/model.json` 의 `vla.model` 에 적힌다.
 
-## 4. 시범 데이터 — 조교
+## 5. 알고 있는 한계
 
-`simulator/tools/vla_demos.cpp` (`srf_recycling_ws_vla_demos`, 헤드리스, ≈4 s/회). 조교가 진실값으로 닫힌 루프 제어를 하며 4 Hz 마다 관측·행동을 기록한다.
-명령은 실기와 같은 `OpenCrDevice`(SimulatorOpenCr)로, 영상은 `SimulatorRealSense` 로 내서 엔진이 받는 값과 같은 형식이다. 팔 충돌·쥐기·놓기·낙하·바구니 판정은 시뮬레이터 물리 그대로.
-조교 파라미터와 단계는 **[teacher.md](teacher.md)** (`teacher.json`).
-
-| 회차 | 단계 |
-|---|---|
-| pick | reach(팔 앞으로 뻗기) → approach → pregrasp → descend → close → lift → **shake**(흔들어 확인) → carry |
-| place | (접은 팔·쥔 채 시작) approach → over_bin → open → retreat |
-| press | above_press → press → release → retreat |
-
-- 무작위: 장면·대상 종류·물품 수·누움/섬·방해물·사람·지게차·시작 위치/방향·팔 시작 자세, 대상 위치 추정 오차(편향 + 잡음).
-- DART(`--dart`): 일부 회차는 스텝의 30 % 에서 실행 행동에 잡음을 넣고 라벨은 깨끗한 행동으로 둔다 → 틀어졌을 때 되돌아오는 법.
-- 출력: `episodes.jsonl`(회차 요약) + `episodes/<번호>_<종류>/{rgb/*.jpg, depth/*.png, steps.jsonl}`. `steps.jsonl` 한 줄 = `state`(입력) · `action`(정답) · `truth`(채점용) · `phase`.
-- v5: 200 회차 → 성공 144 (pick 87 · place 50 · press 7), 실패 56 (place `stuck` 35 · press `stuck` 12 · pick `ik` 6 · `stuck` 3). 학습에는 성공만 쓴다 — **press 7회는 적다**. 위치 `artifacts/datasets/vla/v5/` (1.2 GB).
-
-## 5. 학습 · 평가 · 내보내기
-
-```bash
-VERSION=v5 VLM_MODEL=artifacts/ml/vlm/runs/v5/merged ./ml/train-vla.sh    # 시범(없으면 생성) → 특징 → 학습 → test → ONNX
-```
-- 회차 단위로 train/val/test 80/10/10 분할(이름 해시)해서 같은 회차의 비슷한 프레임이 양쪽에 섞이지 않는다. val 손실이 가장 좋은 `head.pt` 를 고르고, **test 는 마지막에만** 쓴다.
-- `evaluate.py`: v·ω·관절·그리퍼 오차, 그리퍼 열림/닫힘·부저 일치, phase 별 관절 오차. `export_onnx.py`: `vla_head.onnx`(물리 단위 출력) + `vla_head.json`(순서·정규화).
-
-## 6. 결과 (test 회차, 한 스텝 행동 오차)
-
-| 실행 | test 스텝 | 관절 오차 | 그리퍼 일치 | 부저 일치 | 비고 |
-|---|---|---|---|---|---|
-| v3 | 633 | 0.087 rad | 98.3 % | 98.3 % | 예전 조교 |
-| v4 | 477 | 0.099 | 98.1 | 98.1 | |
-| v5 | 1110 | 0.076 | 96.1 | 98.6 | 새 조교(뻗기·흔들기) + VLM v4 특징 |
-| **v5-vlm5** | 1110 | **0.073** | 96.4 | 98.8 | VLM v5 특징. 배포 중 (`artifacts/models/vla/v5-onnx`) |
-
-v5-vlm5 phase 별 관절 오차: reach 0.088 · approach 0.053 · pregrasp 0.077 · descend 0.095 · close 0.091 · lift 0.076 · shake 0.093 · carry 0.085 · over_bin 0.070 · retreat 0.049.
-점수가 다른 데이터·조교에서 나온 것은 서로 비교하지 않는다.
-
-## 7. 알고 있는 한계
-
-- **닫힌 루프로 시험한 적이 없다.** 위 점수는 한 스텝 행동이 조교와 얼마나 같은가이고, 헤드로 pick 을 시켜 성공률을 잰 적이 없다. 조교를 정책으로 바꿔 끼워 채점하는 것이 다음 일이다.
-- 조교 place 의 약 절반이 `over_bin` 에서 막힌다(`stuck`). 학습 데이터에서 성공 회차만 쓰므로 place 샘플이 적다. press 는 7 회뿐이다.
-- VLM 이 대상 위치를 몇 cm 틀리게 준다 (깊이 덩어리 추정 오차 7~9 cm). 시범에는 이 오차를 일부러 넣었다.
-- 실기 "쥐었나"는 그리퍼 열림 문턱 하나다 (전류도 같이 보게 고칠 것). 실물 시연(텔레옵) 데이터 없음.
+- 시범은 **시뮬레이터에서만** 나온다. 실기 시연 데이터는 없다 — 영상·물리 차이를 offset 과 잡음으로만 메운다.
+- 시범의 대상은 팔이 닿는 자리(어깨에서 0.10~0.50 m, 좌우 ±90°)에서 뽑는다. 이 밖에서 넘기면 배운 적 없는 상황이다.
+- 조교가 실패한 회차는 학습에서 빠진다. 조교가 자주 실패하는 구간(`teacher-eval.sh` 표의 `!`)은 시범이 적다.
+- 저장소의 `artifacts/configs/ml/model.json` 은 `vla.model = smolvla-v10/020000` (v10 꼴, state 13) 인데, `vla_pilot` 은 pick 꼴 state 9 를 보낸다 → 이대로 VLA 집기를 켜면 서버가 400 을 낸다. pick 꼴 체크포인트를 골라야 한다.

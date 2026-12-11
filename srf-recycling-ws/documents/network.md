@@ -1,95 +1,78 @@
-# 네트워크 — 장비 · 주소 · 무선
+# 네트워크 — 장비 · 주소 · 포트
 
-## 지금 구성 (2026-12-09~): pa200 핫스팟
+목표: 로봇(pak) · GPU 서버(pa200) · 개발 PC 가 같은 무선망에서 서로 이름으로 찾고, 필요한 포트로만 붙는다.
 
-PA_Group1 공유기에서 pak 무선 손실이 컸다 (ping 4~12 %, TCP 재전송 ~35 %, viz 가 7 s 마다 끊김).
-그래서 **pa200 이 유선으로 인터넷을 받고, 무선 카드로 AP (핫스팟) 를 띄운다.** pak 과 개발 PC 는 이 AP 에 붙는다.
-바꾼 뒤 pak → pa200 ping 손실 0 % (40/40, 1400 B 30/30).
-
-```
- 인터넷 ─ 유선 ─ pa200 (enp129s0, DHCP)
-                   │ NetworkManager "Hotspot" (wlp128s20f3 = 10.42.0.1, NAT · DHCP · DNS)
-                   │ SSID pa200 · 2.4 GHz ch 1 · WPA2/WPA3 (비밀번호는 pa200 의 Hotspot 설정 · pak netplan)
-          ┌────────┴────────┐
-        pak (wlan0)      개발 PC (wlp128s20f3)
-        10.42.0.203      10.42.0.31
+```text
+                 브라우저
+                    │ HTTP + WebSocket :8080
+ 개발 PC ── srf_recycling_ws_viz_web ── SRF TCP :9000 ──┐
+   │  (data-maker 도 :9000 으로)                         │
+   │  cloude_ai_server :8769 ◀── (집기 방식 cloude-ai)── pak (로봇 엔진 srf_recycling_ws_real :9000, UDP 9099 알림)
+   │                                                     │  검출 POST :8768 /detect/<모델>
+ pa200 ── detect_server :8768 ◀──────────────────────────┤
+       └─ vla_server    :8766 ◀── VLA POST /act/<run>/<step> ┘
 ```
 
-| 장비 | 이 AP 에서 주소 | 이름 |
+## 포트 (코드 근거)
+
+| 포트 | 누가 연다 | 누가 붙나 | 근거 |
+|---|---|---|---|
+| TCP **9000** | 로봇 엔진 · 시뮬레이터 (SRF 서버) | 웹 Viz 게이트웨이 · data-maker | `engine/run.cpp` (`--port`, `SRF_RECYCLING_WS_SERVER_PORT`) · `simulator/main.cpp` |
+| UDP **9099** | 로봇 엔진이 1 초마다 브로드캐스트 (이름·포트) | `srf discover` · `--robot auto` | `../srf/engine/include/srf/net/net_peer.hpp` (`discovery_port`) · 끄기 `--no-announce` |
+| TCP **8080** | 웹 Viz 게이트웨이 (`0.0.0.0`) — HTTP 와 WebSocket `/ws` 같은 포트 | 브라우저 | `run-viz-web.sh` · `../srf/viz/web/include/srf/viz_web/viz_web.hpp` |
+| TCP **8768** | 검출기 서버 `tools/detect_server.py` (`0.0.0.0`) | 로봇 엔진 `object_detector` 노드 · 시뮬레이터 | `tools/run-detect.sh` · `engine/engine.hpp` (`detect_url`) |
+| TCP **8766** | VLA 서버 `tools/vla_server.py` (`0.0.0.0`) | 로봇 엔진 `vla_pilot` 노드 | `tools/run-vla.sh` · 정책 `pick.vla.url` |
+| TCP **8769** | AI API 게이트웨이 `tools/cloude/cloude_ai_server.py` (PC) | 로봇 엔진 (집기 방식 cloude-ai) | `tools/run-cloude.sh` · 정책 `pick.planner.url` |
+| TCP **7860** | 라벨러 (`127.0.0.1` — 이 컴퓨터에서만) | 브라우저 | `data-maker/labeler/labeler.py` |
+
+AI 서버가 붙는 주소는 `SRF_RECYCLING_WS_AI_BIND`(기본 `0.0.0.0`) 로 바꾼다.
+같은 SRF 토큰을 쓰려면 엔진 `--token`(또는 `SRF_RECYCLING_WS_TOKEN`)과 게이트웨이 `--token` 을 맞춘다 (비우면 인증 없음).
+
+## 주소 · 이름 (코드에 박힌 기본값)
+
+| 어디 | 기본값 | 바꾸는 곳 |
 |---|---|---|
-| pa200 (AP · 검출기 8768 · VLA 8766) | 10.42.0.1 (고정, 게이트웨이) | pa200.local |
-| pak (로봇) | 10.42.0.203 (DHCP — 바뀔 수 있다) | pak.local |
-| 개발 PC (viz-web) | 10.42.0.31 (DHCP) | |
+| 웹 Viz → 로봇 | `pak.local:9000` | `SRF_RECYCLING_WS_VIZ_HOST` · `SRF_RECYCLING_WS_VIZ_PORT` (`run-viz-web.sh`) |
+| data-maker → 로봇 | `pak.local:9000` | `ROBOT` (`data-maker/maker/run-maker.sh`) |
+| 로봇 → 검출기 | `http://pa200.local:8768/detect` | `SRF_RECYCLING_WS_DETECT_URL` (`tools/cross/deploy-pi.sh` 가 만든 `run.sh`). 엔진 코드 기본은 `http://127.0.0.1:8768/detect` |
+| 로봇 → VLA | `http://pa200.local:8766/act` | 정책 `pick.vla.url` (`artifacts/configs/policy/mission/default.yaml`, `vla-local.yaml` 은 `127.0.0.1:8766`) |
+| 로봇 → AI API 게이트웨이 | `http://10.42.0.31:8769/opencode-go/vla` | 정책 `pick.planner.url` (`default.yaml` · `engine/nodes/mission/mission_policy.hpp`) |
+| PC → pak (ssh · rsync) | ssh 이름 `pak`, 자리 `/home/pak/srf-robot` | `PI_HOST` · `PI_ROOT` (`tools/cross/*.sh`) |
 
-- **이름**: 이 AP 는 mDNS 를 넘긴다 — `/etc/hosts` 에 적지 않고 `.local` 로 붙는다 (avahi).
-  PA_Group1 때 적은 `192.168.10.6/7` 줄은 개발 PC · pa200 · pak (`/etc/hosts` 와 cloud-init 템플릿
-  `/etc/cloud/templates/hosts.debian.tmpl` 둘 다) 에서 주석 처리했다. pak 은 템플릿까지 고쳐야 한다 — 부팅마다 hosts 를 다시 쓴다.
-- **pak 의 AP 순위** (`/usr/local/sbin/wifi-priority.sh`): pa200 20 > PA_Group1 10 > KANT_15F 0.
-  순위는 *연결할 AP 를 고를 때만* 쓰인다 — pa200 AP 가 잠깐 꺼지면 (pa200 재부팅 · 핫스팟 재시작 · 랜선 다시 꽂기)
-  pak 은 PA_Group1 로 넘어가고, pa200 이 살아나도 **스스로 돌아오지 않는다.** 그러면 개발 PC (pa200 AP) 에서 pak 이 안 보인다
-  → pak 을 껐다 켠다 (부팅 때 pa200 을 먼저 고른다).
-- 개발 PC 에서 viz: `./run-viz-web.sh` 는 `pak.local:9000` 에 붙는다.
-- 처음 IP 로 ssh 하면 `Host key verification failed` — `ssh -o StrictHostKeyChecking=accept-new pa200@10.42.0.1` 로 한 번 받는다.
+- `pak.local` · `pa200.local` 은 mDNS(avahi)나 `/etc/hosts` 로 풀려야 한다. **pak 에서 `pa200.local` 이 풀려야** 검출·VLA 가 된다.
+- `10.42.0.31` 은 개발 PC 의 주소를 **IP 로 박아 둔 것**이다 (DHCP 라 바뀔 수 있다). 바뀌면 정책 파일의 `pick.planner.url` 을 고친다.
+- 웹 Viz 와 라벨러 브라우저는 AI 서버에 직접 붙지 않는다. 서버 상태는 로봇 노드가 재서 토픽으로 알린다.
 
-### AP 에 붙은 기기 보기 (pa200 에서)
+## 무선 구성 (장비 쪽 설정 — 이 저장소 코드 밖)
+
+아래는 장비에 해 둔 설정이라 저장소 코드로는 확인할 수 없다. 코드에 남은 흔적은 `10.42.0.31`(pa200 핫스팟 대역의 PC 주소) 하나다.
+
+목표: pak 무선이 끊기지 않게 한다. 공유기(PA_Group1)에서는 pak 손실이 커서(viz 가 몇 초마다 끊김), **pa200 이 유선으로 인터넷을 받고 무선 카드로 AP(핫스팟)를 띄운다.** pak 과 개발 PC 는 이 AP 에 붙는다.
+
+```text
+ 인터넷 ─ 유선 ─ pa200 (enp129s0)
+                   │ NetworkManager "Hotspot" (wlp128s20f3 = 10.42.0.1, NAT · DHCP · DNS)
+                   │ SSID pa200 · 2.4 GHz
+          ┌────────┴────────┐
+        pak (wlan0)      개발 PC
+        10.42.0.203      10.42.0.31     (둘 다 DHCP)
+```
+
+| 장비 | 주소 | 이름 | 무선 MAC |
+|---|---|---|---|
+| pa200 (AP · 검출기 · VLA) | 10.42.0.1 (게이트웨이) | pa200.local | `08:eb:21:05:c8:5a` |
+| pak (로봇) | 10.42.0.203 (DHCP) | pak.local | `2c:cf:67:47:1e:a1` (유선 eth0 `2c:cf:67:47:1e:a0`, 평소 안 꽂음) |
+| 개발 PC | 10.42.0.31 (DHCP) | | `ec:ed:04:4d:e0:13` |
+
+- 이 AP 에서는 mDNS 가 넘어가 `.local` 이름이 바로 풀린다 (`/etc/hosts` 에 적지 않는다). pak 의 `/etc/hosts` 는 cloud-init 이 부팅마다 다시 쓰므로, 고칠 때는 `/etc/cloud/templates/hosts.debian.tmpl` 도 같이 고친다.
+- pak 무선 설정: `/etc/netplan/50-cloud-init.yaml`. netplan 에 AP 순위 키가 없어서 `/usr/local/sbin/wifi-priority.sh` 가 wpa_supplicant 직전에 순위를 넣는다 (pa200 > PA_Group1 > KANT_15F).
+  순위는 **붙을 AP 를 고를 때만** 쓰인다 → pa200 AP 가 잠깐 꺼지면 pak 은 다른 AP 로 넘어가고 **스스로 돌아오지 않는다.** 그때는 pak 을 다시 켠다.
+- 처음 IP 로 ssh 하면 `Host key verification failed` → `ssh -o StrictHostKeyChecking=accept-new pa200@10.42.0.1` 로 한 번 받는다.
+
+AP 에 붙은 기기 보기 (pa200 에서):
 
 ```bash
-sudo cat /var/lib/NetworkManager/dnsmasq-wlp128s20f3.leases   # 받아간 IP · MAC · 이름 (끊긴 기기도 lease 가 남는다)
-ip neigh show dev wlp128s20f3                                  # 지금 답하는 기기 (REACHABLE · STALE)
-nmcli -t -f NAME,DEVICE con show --active                      # Hotspot 이 wlp128s20f3 에 떠 있나
-sudo apt install iw && iw dev wlp128s20f3 station dump         # 붙은 기기마다 신호 · 속도 · 붙은 시간 (iw 는 기본 설치 안 됨)
+sudo cat /var/lib/NetworkManager/dnsmasq-wlp128s20f3.leases   # 받아간 IP · MAC · 이름 (끊긴 기기도 남는다)
+ip neigh show dev wlp128s20f3                                  # 지금 답하는 기기
+nmcli -t -f NAME,DEVICE con show --active                      # Hotspot 이 떠 있나
 ```
-- lease 줄: `만료시각 MAC IP 이름 client-id` — pak 은 `2c:cf:67:47:1e:a1`, 개발 PC 는 `ec:ed:04:4d:e0:13`.
-- lease 에 있는데 `ip neigh` 에 없거나 `FAILED` 면 지금은 안 붙어 있다 (위의 "스스로 돌아오지 않는다").
-
-### PA_Group1 로 되돌리기
-
-pa200: 핫스팟 끄기 (`nmcli con down Hotspot`) → 무선을 PA_Group1 에 다시 붙인다. pak 은 pa200 AP 가 없으면 PA_Group1 로 붙는다.
-개발 PC · pa200 · pak (템플릿 포함) 의 `/etc/hosts` 주석을 푼다. pak netplan 원본: `/etc/netplan/50-cloud-init.yaml.bak-before-pa200`.
-
-## PA_Group1 (2026-12-08 까지)
-
-| 장비 | 이름 | 무선 MAC | 유선 MAC | 주소 (2026-12-08, PA_Group1) |
-|---|---|---|---|---|
-| 로봇 Pi 4 | pak | `2c:cf:67:47:1e:a1` (wlan0) | `2c:cf:67:47:1e:a0` (eth0) | 192.168.10.6 |
-| GPU PC (검출기 · VLA 학습 · 추론) | pa200 | `08:eb:21:05:c8:5a` (wlp128s20f3) | `e8:97:44:cf:a3:70` (enp129s0) | 192.168.10.7 |
-
-- AP: **PA_Group1** (5 GHz, 192.168.10.0/24, 게이트웨이 192.168.10.1). 전에 쓰던 PA_Group3_5G (10.2.170.x) 는 뺐다
-- 주소는 DHCP — 공유기에서 무선 MAC 으로 예약해 둔다 (예약 전엔 바뀔 수 있다)
-- `.local` 이름은 이 AP 에서 mDNS 로 안 풀리므로 `/etc/hosts` 에 적어 둔다 (pak · pa200 · 개발 PC 모두):
-  `192.168.10.6 pak.local pak`, `192.168.10.7 pa200.local pa200`.
-  pak 의 /etc/hosts 는 cloud-init 이 부팅마다 다시 쓰므로 `/etc/cloud/templates/hosts.debian.tmpl` 에도 같은 줄을 넣었다
-- 로봇 → 검출기: `SRF_RECYCLING_WS_DETECT_URL` 기본값 `http://pa200.local:8768/detect` (tools/cross/deploy-pi.sh)
-- 로봇 → VLA: 정책 `pick.vla.url` 기본값 `http://pa200.local:8766/act` (tools/vla_server.py)
-
-## 로봇 Pi (pak, Raspberry Pi 4)
-
-| 인터페이스 | MAC | 비고 |
-|---|---|---|
-| eth0 (유선) | `2c:cf:67:47:1e:a0` | 평소 안 꽂음 |
-| wlan0 (무선) | `2c:cf:67:47:1e:a1` | 공유기 DHCP 예약 (고정 IP) 은 이 MAC 으로 |
-
-- 접속: `ssh pak@pak.local` (hosts) 또는 `ssh pak@192.168.10.6`
-- 무선 설정: `/etc/netplan/50-cloud-init.yaml` (systemd-networkd + wpa_supplicant). AP 세 개: pa200 (2026-12-09~, 먼저), PA_Group1, KANT_15F.
-  PA_Group3_5G 때 파일은 `/etc/netplan/50-cloud-init.yaml.bak-group3`
-- **AP 우선순위**: netplan 1.2 는 access-points 에 `priority` 키가 없어 (적으면 "unknown key") 모든 AP 가 같은 순위로
-  만들어지고, wpa_supplicant 가 신호로 골라 KANT_15F 에 붙곤 했다. 그래서
-  `/etc/systemd/system/netplan-wpa-wlan0.service.d/priority.conf` 가 wpa_supplicant 직전에
-  `/usr/local/sbin/wifi-priority.sh` 를 돌려 `/run/netplan/wpa-wlan0.conf` 에 pa200 `priority=20` · PA_Group1 `priority=10` 을 넣는다
-  (둘 다 없으면 KANT_15F). AP 를 바꾸면 netplan 과 이 스크립트의 SSID 를 같이 고친다.
-  확인: `sudo grep -A1 PA_Group1 /run/netplan/wpa-wlan0.conf` · `sudo wpa_cli -i wlan0 status`
-
-## GPU PC (pa200)
-
-| 인터페이스 | MAC | 비고 |
-|---|---|---|
-| enp129s0 (유선) | `e8:97:44:cf:a3:70` | |
-| wlp128s20f3 (무선) | `08:eb:21:05:c8:5a` | 공유기 DHCP 예약은 이 MAC 으로 |
-
-- 접속: `ssh pa200@pa200.local` (hosts) 또는 `ssh pa200@192.168.10.7`
-
-## `.local` 이 안 되는 이유
-
-PA_Group1 (그리고 전에 쓰던 PA_Group3_5G) AP 는 무선 기기끼리 멀티캐스트 (mDNS 224.0.0.251:5353) 를 넘기지 않는다.
-2026-12-08 확인: 개발 PC 의 nss-mdns · avahi 와 pak 의 avahi 는 정상이고, pak 에 유니캐스트로 (192.168.10.6:5353) "pak.local?" 을
-물으면 192.168.10.6 으로 답하지만 멀티캐스트로 물으면 답이 없다. 공유기에서 멀티캐스트 필터 · AP 격리를 끄면 hosts 없이 된다
