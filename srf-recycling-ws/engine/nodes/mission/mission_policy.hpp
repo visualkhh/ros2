@@ -188,8 +188,8 @@ struct MissionPolicy {
     } vla;
     struct Planner {                     // 스크립트 집기 전에 쥘 곳을 누구에게 묻나 (사용자 2026-12-11)
       std::string mode = "script";       // script = lock on 이 잰 그대로 · claude = 손목 영상을 Claude 서버에 보내 물체 상자 · 선/누움을 받는다
-      std::string url = "http://10.42.0.31:8769/opencode/vla";  // tools/cloude/cloude_ai_server.py (PC) — 기본 opencode (Muse Spark 1.3)
-      double timeout_s = 30.0;
+      std::string url = "http://10.42.0.31:8769/opencode-go/vla";  // tools/cloude/cloude_ai_server.py (PC) — 기본 opencode (Muse Spark 1.3)
+      double timeout_s = 300.0;  // AI 답을 기다린다 — 추론 모델은 1분 넘게 생각한다 (사용자 2026-12-11: "30초 안에 못 와도 기다려야지")
       double max_turn_deg = 15.0;        // AI 가 준 몸 돌기 · 앞으로 가 이보다 크면 AI 관절을 안 쓴다 (lock on 이 이미 세웠다 — 미세 조정만)
       double max_forward_m = 0.06;
     } planner;

@@ -152,8 +152,8 @@ def headers(provider, key):
 
 def clip(value, keep=160):
     """로그용: 긴 문자열 (base64 영상 등) 은 앞 · 뒤만 남기고 가운데를 ...(N chars)... 로. dict · list 는 안까지."""
-    if isinstance(value, str):
-        return value if len(value) <= 2 * keep + 40 else f"{value[:keep]}...({len(value)} chars)...{value[-keep // 2:]}"
+    if isinstance(value, str):  # 글 (프롬프트 · 상태 JSON) 은 다 남긴다 — 줄이는 것은 빈칸 없는 덩어리 (base64) 만 (사용자 2026-12-11: 기본정보가 안 보였다)
+        return value if len(value) <= 2 * keep + 40 or (" " in value and len(value) < 20000) else f"{value[:keep]}...({len(value)} chars)...{value[-keep // 2:]}"
     if isinstance(value, dict):
         return {k: clip(v, keep) for k, v in value.items()}
     if isinstance(value, list):
@@ -298,7 +298,7 @@ def parse_plan(text):
 
 
 class Handler(BaseHTTPRequestHandler):
-    timeout_s = 120.0
+    timeout_s = 300.0
 
     def _reply(self, status, obj):
         self._status, self._error = status, obj.get("error", "") if isinstance(obj, dict) else ""
@@ -385,7 +385,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             t0 = time.perf_counter()
             if use == "vla":  # 쥘 계획: 영상 한 장 → plan (raw 는 영상이 없어 작다)
-                body = {"messages": plan_messages(provider, payload), "system": VLA_SYSTEM, "max_tokens": 8000}  # 추론 모델 (muse-spark) 은 생각에 토큰을 먼저 쓴다 — 80 에 답이 비었다 (2026-12-11)
+                body = {"messages": plan_messages(provider, payload), "system": VLA_SYSTEM, "max_tokens": 32000}
+                if provider != "claude":  # 추론 모델 (muse-spark) 은 생각에 토큰을 먼저 쓴다 — 8000 을 생각에 다 쓰고 답이 비었다 (72 s, 2026-12-11) → 생각을 짧게
+                    body["reasoning_effort"] = os.environ.get("REASONING_EFFORT", "low")
                 text, stop_reason, raw = chat(provider, model, body, key, self.timeout_s)
                 self._raw, self._text = raw, text
                 self._reply(200, {"ok": True, "provider": provider, "model": model, "plan": parse_plan(text), "text": text,
@@ -422,7 +424,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8769)
-    parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--timeout", type=float, default=300.0)  # 추론 모델은 1분 넘게 생각한다
     parser.add_argument("--env", default=os.path.join(HERE, ".env"))
     args = parser.parse_args()
     load_env(args.env)
