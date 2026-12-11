@@ -84,55 +84,41 @@ export function init(host) {
   const vlaBase = () => (serverSelect.value.startsWith('vla|') ? serverSelect.value.slice(4) : null);
   const aiBase = () => (serverSelect.value.startsWith('ai|') ? serverSelect.value.slice(3) : null);
   const rows = vlaRows(host, body, { url: vlaBase, idle: () => ['대기', ''], off: () => !vlaBase() });
-  // 제공자: 버튼 (claude · opencode) — 누르면 바로 바뀐다 (드롭다운은 상태가 갱신될 때 닫혀 못 골랐다, 사용자 2026-12-11)
+  // 제공자: select (claude · opencode) — 옆 글에 그 제공자의 모델 (tools/cloude/.env, 보기만)
+  //   고른 값은 로봇 status 가 따라올 때까지 지킨다 (pending) · 목록 · 글 · 색은 바뀔 때만 건드린다 (펼친 목록이 닫히지 않게, 사용자 2026-12-11)
   const providerRow = row(body, '제공자');
   const providerField = providerRow.closest('.field');
-  const providerSelect = { value: '' };  // 고른 제공자 (버튼)
-  let providerKeys = '';
+  providerRow.textContent = '';
+  const providerSelect = select(providerRow);
+  const providerModel = document.createElement('span');
+  providerModel.style.marginLeft = '8px';
+  providerRow.append(providerModel);
+  let pending = '';  // 막 고른 제공자 — 로봇 model.json 이 그것이 될 때까지
   const host_ = (u) => u.replace(/^https?:\/\//, '');
   const chosenAi = () => (typeof planner.chosen === 'string' ? planner.chosen.match(/^(.*)\/([^/]+)\/vla$/) : null);  // [, base, provider]
-  const fillProviders = () => {  // 고른 cloude-ai 서버의 제공자들 (키 · VLA 모델이 있는 것) — 글: "opencode · muse-spark-1.3"
+  const fillProviders = () => {  // 고른 cloude-ai 서버의 제공자들 (키 · VLA 모델이 있는 것)
     const base = aiBase();
-    rows.modelField.style.display = vlaBase() ? '' : 'none';  // hidden 속성은 .field 의 display 가 덮는다
-    providerField.style.display = base ? '' : 'none';
+    const show = (node, on) => { const d = on ? '' : 'none'; if (node.style.display !== d) node.style.display = d; };
+    show(rows.modelField, !!vlaBase());
+    show(providerField, !!base);
     if (!base) return;
     const h = (planner.servers || {})[base] || {};
     const models = h.models && typeof h.models === 'object' ? h.models : {};
-    const opts = Object.entries(models).filter(([, m]) => m && m.vla).map(([p, m]) => [p, `${p} · ${m.vla}`]);
+    const names = Object.entries(models).filter(([, m]) => m && m.vla).map(([p]) => p);
     const c = chosenAi();
-    const want = c && c[1] === base ? c[2] : providerSelect.value;
-    if (want && !opts.some((o) => o[0] === want)) opts.unshift([want, `${want} · ${h.ok ? '키 · 모델 없음' : '닿지 않음'}`]);
-    providerSelect.value = want || (opts[0] || [''])[0];
-    const keys = JSON.stringify(opts);
-    if (keys !== providerKeys) {  // 목록이 바뀔 때만 버튼을 새로 만든다
-      providerKeys = keys;
-      providerRow.replaceChildren(...opts.map(([v, t]) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.textContent = t;
-        b.dataset.provider = v;
-        b.style.marginRight = '6px';
-        b.addEventListener('click', async () => {
-          providerSelect.value = v;
-          fillProviders();
-          try {
-            await saveAi();
-            host.toast?.(`제공자 → ${t}`);
-          } catch (error) {
-            host.toast?.(`제공자 바꾸기 실패: ${error.message}`);
-          }
-        });
-        return b;
-      }));
+    if (pending && c && c[1] === base && c[2] === pending) pending = '';
+    const want = pending || (c && c[1] === base ? c[2] : providerSelect.value) || names[0] || '';
+    if (want && !names.includes(want)) names.unshift(want);
+    if (document.activeElement !== providerSelect) {
+      if (providerSelect.options.length !== names.length || [...providerSelect.options].some((o, i) => o.value !== names[i]))
+        providerSelect.replaceChildren(...names.map((p) => new Option(p, p)));
+      if (providerSelect.value !== want) providerSelect.value = want;
     }
-    for (const b of providerRow.querySelectorAll('button')) {
-      const on = b.dataset.provider === providerSelect.value;
-      b.classList.toggle('active', on);
-      b.style.outline = on ? '2px solid #4caf50' : '';
-      b.style.fontWeight = on ? 'bold' : '';
-    }
-    providerRow.title = h.ok ? `${Math.round(h.ms)} ms — 모델은 tools/cloude/.env` : `닿지 않음 · ${h.error || '?'}`;
-    providerRow.classList.toggle('bad', !h.ok || !(models[providerSelect.value] || {}).vla);
+    const m = (models[providerSelect.value] || {}).vla;
+    const text = h.ok ? (m ? `${m} · ${Math.round(h.ms)} ms` : `${providerSelect.value.toUpperCase()}_VLA_MODEL 없음 (tools/cloude/.env)`) : `닿지 않음 · ${h.error || '?'}`;
+    if (providerModel.textContent !== text) providerModel.textContent = text;
+    const bad = !h.ok || !m;
+    if (providerModel.classList.contains('bad') !== bad) providerModel.classList.toggle('bad', bad);
   };
   const save = async (req) => {
     const r = await host.rpc('vla_pilot/model', req);
@@ -143,6 +129,17 @@ export function init(host) {
     await save({ planner_url: `${aiBase()}/${providerSelect.value}/vla` });
     await save({ pick_mode: 'claude' });
   };
+  providerSelect.addEventListener('change', async () => {
+    pending = providerSelect.value;
+    fillProviders();
+    try {
+      await saveAi();
+      host.toast?.(`제공자 → ${providerSelect.value}`);
+    } catch (error) {
+      pending = '';
+      host.toast?.(`제공자 바꾸기 실패: ${error.message}`);
+    }
+  });
   serverSelect.addEventListener('change', async () => {
     const v = serverSelect.value;
     fillProviders();
