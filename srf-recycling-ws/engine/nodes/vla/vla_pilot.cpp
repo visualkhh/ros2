@@ -35,7 +35,7 @@ srf::Json image_info(const srf::msgs::Image& image) {
 
 }  // namespace
 
-VlaRequest vla_request(const std::string& task, const std::vector<double>& state, const srf::msgs::Image& realsense, const srf::msgs::Image& pi,
+VlaRequest vla_request(const std::string& task, const std::vector<double>& state, const srf::msgs::Image& realsense,
                        const srf::msgs::Image& depth) {
   srf::Json info = srf::Json::object();
   info["task"] = task;
@@ -43,7 +43,6 @@ VlaRequest vla_request(const std::string& task, const std::vector<double>& state
   for (const double v : state) s.push(v);
   info["state"] = s;
   info["realsense"] = image_info(realsense);
-  info["pi"] = image_info(pi);
   info["depth"] = image_info(depth);
   const std::string boundary = "srfvla5e1b77";
   VlaRequest request;
@@ -53,7 +52,7 @@ VlaRequest vla_request(const std::string& task, const std::vector<double>& state
   };
   part("info", "application/json");
   request.body += info.dump() + "\r\n";
-  for (const auto& [name, image] : {std::pair<const char*, const srf::msgs::Image*>{"realsense", &realsense}, {"pi", &pi}, {"depth", &depth}}) {
+  for (const auto& [name, image] : {std::pair<const char*, const srf::msgs::Image*>{"realsense", &realsense}, {"depth", &depth}}) {
     part(name, "application/octet-stream");
     request.body.append(reinterpret_cast<const char*>(image->data.data()), image->data.size());
     request.body += "\r\n";
@@ -101,7 +100,6 @@ VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(contex
   };
   color_subscription_ = subscribe<srf::msgs::Image>("camera/color/image_raw", keep(color_), srf::QOS_SENSOR_DATA);
   depth_subscription_ = subscribe<srf::msgs::Image>("camera/depth/image_rect_raw", keep(depth_), srf::QOS_SENSOR_DATA);
-  pi_subscription_ = subscribe<srf::msgs::Image>("pi_camera/image_raw", keep(pi_), srf::QOS_SENSOR_DATA);
   joint_subscription_ = subscribe<srf::msgs::JointState>("joint_states", [this](const srf::msgs::JointState& m) {
     static const std::array<const char*, 5> names{"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"};
     std::array<double, 10> q{};
@@ -227,21 +225,23 @@ VlaPilot::~VlaPilot() {
   if (health_.joinable()) health_.join();
 }
 
-bool VlaPilot::ask(const std::string& url, const std::string& task, std::string& error) {
-  std::shared_ptr<const srf::msgs::Image> color, depth, pi;
+bool VlaPilot::ask(const std::string& url, const std::string& task, const std::array<double, 3>& target, std::string& error) {
+  std::shared_ptr<const srf::msgs::Image> color, depth;
   std::vector<double> state;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    color = color_, depth = depth_, pi = pi_;
+    color = color_, depth = depth_;
     if (!joints_) return error = "joint_states 가 없다", false;
-    state.assign(joints_->begin(), joints_->end());
+    // pick 모델 state 9 (ml/vla/to_lerobot.py FORMATS pick): 관절 4 · 그리퍼 위치 · 그리퍼 전류 · 대상 xyz (base_link)
+    state.assign(joints_->begin(), joints_->begin() + 5);
     for (std::size_t i = 0; i < 4; ++i) state[i] -= joint_offset_[i];  // VLA 는 학습한 팔 기준으로 본다
-    state.insert(state.end(), {odom_v_, odom_w_, front_m_});
+    state.push_back((*joints_)[9]);
+    state.insert(state.end(), target.begin(), target.end());
   }
-  if (!color || !depth || !pi) return error = std::string("카메라 영상이 없다:") + (color ? "" : " realsense") + (depth ? "" : " depth") + (pi ? "" : " pi"), false;
+  if (!color || !depth) return error = std::string("카메라 영상이 없다:") + (color ? "" : " realsense") + (depth ? "" : " depth"), false;
   // 모델은 주소 경로로 (tools/vla_server.py — detect_server 와 같은 꼴): <서버>/act/<run>/<step>, 모델은 model.json 의 vla
   const std::string model = configured_model("vla");
-  Pending p{model.empty() ? url : server_base(url) + "/act/" + model, vla_request(task, state, *color, *pi, *depth), now()};
+  Pending p{model.empty() ? url : server_base(url) + "/act/" + model, vla_request(task, state, *color, *depth), now()};
   {
     std::lock_guard<std::mutex> lock(mutex_);
     pending_ = std::move(p);
@@ -307,6 +307,9 @@ srf::msgs::String VlaPilot::run(Handle& handle) {
   const double timeout_s = goal["timeout_s"].as_double(40.0);
   const double hz = std::clamp(goal["hz"].as_double(10.0), 1.0, 50.0);
   const double period = 1.0 / hz;
+  // 대상 자리 (base_link xyz) — pick 모델 state 의 target_x · y · z (학습: 물체 가운데, vla_demos target_xyz). 몸은 서 있어 한 번 받은 값 그대로
+  const auto& tj = goal["target"].as_array();
+  const std::array<double, 3> target{tj.size() > 0 ? tj[0].as_double() : 0.0, tj.size() > 1 ? tj[1].as_double() : 0.0, tj.size() > 2 ? tj[2].as_double() : 0.0};
   {
     std::lock_guard<std::mutex> lock(mutex_);
     reply_.reset();
@@ -380,7 +383,7 @@ srf::msgs::String VlaPilot::run(Handle& handle) {
       }
     }
     if (idle && !reply && used >= execute_steps) {
-      if (!ask(url, task, error)) {
+      if (!ask(url, task, target, error)) {
         if (t - t_start > 3.0) return finish(false, "camera", error);  // 켜진 직후는 첫 영상을 기다린다
       } else {
         idle = false;

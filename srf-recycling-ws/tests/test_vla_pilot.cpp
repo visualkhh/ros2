@@ -21,13 +21,12 @@ SRF_TEST(vla_reply_parse) {
 
 SRF_TEST(vla_request_parts) {
   using namespace srf_recycling_ws;
-  srf::msgs::Image color, pi, depth;
+  srf::msgs::Image color, depth;
   color.encoding = "rgb8", color.width = 2, color.height = 1, color.data = {1, 2, 3, 4, 5, 6};
-  pi.encoding = "jpeg", pi.data = {0xff, 0xd8};
   depth.encoding = "16UC1", depth.width = 1, depth.height = 1, depth.data = {0x10, 0x27};
-  const auto r = vla_request("pick up the can", std::vector<double>(13, 0.5), color, pi, depth);
+  const auto r = vla_request("pick up the can", std::vector<double>(13, 0.5), color, depth);
   CHECK(r.content_type.find("boundary=") != std::string::npos);
-  for (const char* name : {"name=\"info\"", "name=\"realsense\"", "name=\"pi\"", "name=\"depth\"", "\"task\":\"pick up the can\"", "\"encoding\":\"16UC1\""})
+  for (const char* name : {"name=\"info\"", "name=\"realsense\"", "name=\"depth\"", "\"task\":\"pick up the can\"", "\"encoding\":\"16UC1\""})
     CHECK(r.body.find(name) != std::string::npos);
 }
 

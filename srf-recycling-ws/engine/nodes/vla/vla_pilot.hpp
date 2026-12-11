@@ -18,9 +18,9 @@
 
 // VLA 집기 노드 (SmolVLA, tools/vla_server.py — pa200 GPU):
 //   action vla_pick (goal·feedback·result = String JSON). mission_manager 가 집기에서 부른다 (정책 pick.vla.enabled)
-//     goal   {"task": "pick up the can", "url": "http://pa200.local:8766/act", "execute_steps": 5, "timeout_s": 40, "hz": 10}
+//     goal   {"task": "pick up the can", "url": "http://pa200.local:8766/act", "target": [x, y, z] 대상 가운데 (base_link), "execute_steps": 5, "timeout_s": 40, "hz": 10}
 //     result {"ok": 행동이 done 을 냈다, "reason": done|timeout|server|camera|cancel, "steps", "requests", "mean_ms"}
-//   관측: camera/color/image_raw · camera/depth/image_rect_raw · pi_camera/image_raw · joint_states · odom · scan 의 마지막 값
+//   관측: camera/color/image_raw · camera/depth/image_rect_raw · joint_states · odom · scan 의 마지막 값
 //     state 13 = ml/vla/to_lerobot.py STATE_NAMES 순서 (관절 5 · 전류 5 · odom v w · 앞 ±20° 라이다 최소 (3 m 까지))
 //   topic vla_pilot/status (String JSON, 래치): {"state": idle|running, "task", "url", "steps", "requests", "mean_ms", "req_at" epoch ms, "req_ms", "res_body" 마지막 요청 · 응답 원문, "last": 마지막 결과, "stats": {"requests", "responses", "mean_ms"} 켜진 뒤 누계,
 //                                                    "servers": {서버 주소: /health (name · models · loading)}
@@ -33,11 +33,11 @@ namespace srf_recycling_ws {
 
 using VlaAction = std::array<double, 8>;  // v, w, j1, j2, j3, j4, grip, done
 
-// 서버 요청 (multipart: info JSON + realsense · pi · depth 영상 그대로 — jpeg · rgb8 · 16UC1 은 서버가 푼다)
+// 서버 요청 (multipart: info JSON + realsense · depth 영상 그대로 (Pi 카메라는 뺐다 — pick 모델은 RealSense RGB · depth 만) — jpeg · rgb8 · 16UC1 은 서버가 푼다)
 struct VlaRequest {
   std::string content_type, body;
 };
-VlaRequest vla_request(const std::string& task, const std::vector<double>& state, const srf::msgs::Image& realsense, const srf::msgs::Image& pi,
+VlaRequest vla_request(const std::string& task, const std::vector<double>& state, const srf::msgs::Image& realsense,
                        const srf::msgs::Image& depth);
 // 서버 답 {"actions": [[8 개], …]} → 행동 묶음. 틀리면 nullopt 와 error
 std::optional<std::vector<VlaAction>> parse_vla_reply(const std::string& body, std::string& error);
@@ -64,7 +64,7 @@ class VlaPilot final : public srf::Node {
   };
 
   srf::msgs::String run(Handle& handle);
-  bool ask(const std::string& url, const std::string& task, std::string& error);  // 지금 관측으로 요청을 넣는다 (requester_ 가 보낸다)
+  bool ask(const std::string& url, const std::string& task, const std::array<double, 3>& target, std::string& error);  // 지금 관측으로 요청을 넣는다 (requester_ 가 보낸다)
   void send(const VlaAction& a);
   void stop_base();
   // 진행을 적고 status 를 낸다 (health_ 스레드는 servers_ 만 고치고 publish_status())
@@ -76,12 +76,12 @@ class VlaPilot final : public srf::Node {
   std::string servers_ = "{}";                // 정책 파일의 VLA 서버마다 /health (mutex_)
   std::thread health_;                        // 3 s 마다 서버 /health — 브라우저가 아니라 로봇이 닿는지
 
-  srf::Subscription<srf::msgs::Image> color_subscription_, depth_subscription_, pi_subscription_;
+  srf::Subscription<srf::msgs::Image> color_subscription_, depth_subscription_;
   srf::Subscription<srf::msgs::JointState> joint_subscription_;
   srf::Subscription<srf::msgs::Odometry> odom_subscription_;
   srf::Subscription<srf::msgs::LaserScan> scan_subscription_;
   std::mutex mutex_;
-  std::shared_ptr<const srf::msgs::Image> color_, depth_, pi_;
+  std::shared_ptr<const srf::msgs::Image> color_, depth_;
   std::optional<std::array<double, 10>> joints_;  // 위치 5 · 전류 5 (joint1~4, gripper_left_joint)
   std::string offset_path_;
   std::array<double, 4> joint_offset_{};  // 실기 팔 = VLA 팔 + 이것 (joint1~4, rad) — 학습 (시뮬) 팔과 실기 팔 영점 차이를 다시 학습하지 않고 메운다

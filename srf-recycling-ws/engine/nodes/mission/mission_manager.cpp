@@ -2303,6 +2303,16 @@ bool MissionManager::vla_pick(Handle& handle, int generation, const Target& t, s
   // viz VLA 패널에서 고른 서버 (model.json vla.url) 가 있으면 그것, 없으면 정책 파일의 서버
   const std::string chosen = configured_value("vla", "url");
   goal["url"] = chosen.empty() ? pol_.pick.vla.url : chosen;
+  try {  // 대상 가운데 (base_link) — pick 모델 state 의 target xyz
+    const auto e = srf::tfmath::apply(srf::tfmath::inverse(tf_buffer_.lookup_transform("map", "base_link").transform), t.map);
+    srf::Json target = srf::Json::array();
+    for (const double v : {e.x, e.y, e.z}) target.push(v);
+    goal["target"] = target;
+    logger().info("MissionManager: [VLA] %s 대상 (base_link) %.3f, %.3f, %.3f · 모델 %s", t.name.c_str(), e.x, e.y, e.z, configured_model("vla").c_str());
+  } catch (const std::exception& e) {
+    error = std::string("VLA: 대상 자리 (map ← base_link) 를 모른다: ") + e.what();
+    return false;
+  }
   goal["execute_steps"] = pol_.pick.vla.execute_steps;
   goal["hz"] = pol_.pick.vla.hz;
   goal["timeout_s"] = pol_.pick.vla.timeout_s;
