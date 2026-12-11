@@ -472,19 +472,19 @@ bool MissionManager::arm_pose(Handle& handle, int generation, const std::array<d
   }
   goal.speed = pol_.pick.arm_fast;
   goal.cartesian = false;
-  // 접는 자세 (수납 · 주행: joint2 뒤로) 로 갈 때는 손목 (joint4) 부터 위로 든다 — 한꺼번에 돌면 그리퍼 모터가 joint2 쪽에 걸려 joint4 에 부하 (실기 2026-12-11)
+  // 접는 자세 (수납 · 주행: joint2 뒤로) 로 갈 때 — 한꺼번에 돌면 그리퍼 모터가 joint2 쪽에 걸려 joint4 에 부하 (실기 2026-12-11)
   std::optional<std::array<double, 5>> now_q;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     now_q = joints_;
   }
-  // 이미 접혀 있으면 (지금 joint2 도 뒤) 손목을 들지 않는다 — 접힌 채 손목을 위로 돌리면 그게 joint2 에 걸렸다 (실기 2026-12-11 켜짐 수납: joint4 -0.80 에서 부하)
-  if (goal.joint_goal[1] < pol_.pick.fold_joint2_rad && now_q && (*now_q)[1] > pol_.pick.fold_joint2_rad) {
+  // 사람이 팔을 한 번 들었다 놓듯이: joint2 · 3 · 4 를 위로 든 자세를 거쳐 접는다 (사용자 2026-12-11 — 손목만 위로 돌리면 접힌 채로는 joint2 에 걸렸다: 켜짐 수납 joint4 -0.80 부하)
+  if (goal.joint_goal[1] < pol_.pick.fold_joint2_rad && now_q) {
     double far = 0.0;
     for (int i = 0; i < 4; ++i) far = std::max(far, std::abs((*now_q)[i] - goal.joint_goal[i]));
-    if (far > 0.2 && (*now_q)[3] > pol_.pick.fold_wrist_rad) {
+    if (far > 0.2) {
       srf::msgs::moveit::MoveGroupGoal up = goal;
-      up.joint_goal = {(*now_q)[0], (*now_q)[1], (*now_q)[2], pol_.pick.fold_wrist_rad};
+      up.joint_goal = {(*now_q)[0], pol_.pick.fold_up_joint2_rad, pol_.pick.fold_up_joint3_rad, pol_.pick.fold_wrist_rad};
       up.grip = -1.0;
       if (!arm(handle, generation, up, error)) return false;
     }
