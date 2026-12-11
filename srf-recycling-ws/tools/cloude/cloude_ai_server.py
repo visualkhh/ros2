@@ -82,8 +82,17 @@ PROVIDERS = {
         "base": ("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
         "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
     },
-    "opencode": {
+    "opencode-go": {  # OpenCode Go 구독 — 잔액이 아니라 구독으로 (Go 모델만, 사용자 2026-12-11: opencode 는 잔액 과금이라 402)
         "key": "OPENCODE_API_KEY",
+        "base": ("OPENCODE_GO_BASE_URL", "https://opencode.ai/inference/go"),
+        "chat": "/v1/chat/completions",
+        "list": "/v1/models",
+        "models": ["muse-spark-1.3-contributor", "glm-5.3", "kimi-k3", "qwen3.8-max"],  # 목록을 못 받을 때만 (2026-12-11 Go 목록에서)
+    },
+    "opencode": {  # OpenCode API (Zen) — 계정 잔액에서 과금
+        "key": "OPENCODE_API_KEY",
+        "chat": "/openai/v1/chat/completions",
+        "list": "/v1/models",
         "base": ("OPENCODE_BASE_URL", "https://opencode.ai/inference"),
         "models": ["muse-spark-1.3", "claude-opus-5-5", "claude-sonnet-5-5", "gpt-5.5", "gemini-3.5-flash", "kimi-k3", "glm-5.3"],
     },
@@ -180,7 +189,7 @@ def list_models(provider):
     key = os.environ.get(PROVIDERS[provider]["key"], "")
     if provider == "claude" and not key:
         return PROVIDERS[provider]["models"], False, "ANTHROPIC_API_KEY 없음 — 기본 목록"
-    url = base_url(provider) + ("/v1/models?limit=1000" if provider == "claude" else "/v1/models")
+    url = base_url(provider) + ("/v1/models?limit=1000" if provider == "claude" else PROVIDERS[provider]["list"])
     try:
         return [m["id"] for m in call(url, headers(provider, key), timeout=5.0).get("data", [])], True, ""
     except Exception as error:  # noqa: BLE001 - 목록은 못 받아도 기본 목록으로 답한다
@@ -208,7 +217,7 @@ def chat(provider, model, payload, key, timeout):
         text = "".join(b.get("text", "") for b in raw.get("content", []) if b.get("type") == "text")
         return text, raw.get("stop_reason"), raw
     body["messages"] = ([{"role": "system", "content": system}] if system else []) + messages
-    raw = call(base_url(provider) + "/openai/v1/chat/completions", hdrs, body, timeout)
+    raw = call(base_url(provider) + PROVIDERS[provider]["chat"], hdrs, body, timeout)
     choice = (raw.get("choices") or [{}])[0]
     return (choice.get("message") or {}).get("content") or "", choice.get("finish_reason"), raw
 
@@ -240,8 +249,8 @@ VLA_SYSTEM = (
 
 
 def env_model(provider, use):
-    """.env <PROVIDER>_<USE>_MODEL → 모델 이름 ("" = 안 정했다)."""
-    return os.environ.get(f"{provider.upper()}_{use.upper()}_MODEL", "").strip()
+    """.env <PROVIDER>_<USE>_MODEL → 모델 이름 ("" = 안 정했다). opencode-go → OPENCODE_GO_VLA_MODEL."""
+    return os.environ.get(f"{provider.upper().replace('-', '_')}_{use.upper()}_MODEL", "").strip()
 
 
 def configured(provider):
@@ -359,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         model = env_model(provider, use)
         if not model:
-            self._reply(503, {"ok": False, "error": f"{provider.upper()}_{use.upper()}_MODEL 이 없다 — tools/cloude/.env 에 정한다"})
+            self._reply(503, {"ok": False, "error": f"{provider.upper().replace('-', '_')}_{use.upper()}_MODEL 이 없다 — tools/cloude/.env 에 정한다"})
             return
         length = int(self.headers.get("Content-Length", "0"))
         self._call = {"provider": provider, "use": use, "model": model, "request_bytes": length}

@@ -115,7 +115,7 @@ export function init(host) {
       if (providerSelect.value !== want) providerSelect.value = want;
     }
     const m = (models[providerSelect.value] || {}).vla;
-    const text = h.ok ? (m ? `${m} · ${Math.round(h.ms)} ms` : `${providerSelect.value.toUpperCase()}_VLA_MODEL 없음 (tools/cloude/.env)`) : `닿지 않음 · ${h.error || '?'}`;
+    const text = h.ok ? (m ? `${m} · ${Math.round(h.ms)} ms` : `${providerSelect.value.toUpperCase().replace(/-/g, '_')}_VLA_MODEL 없음 (tools/cloude/.env)`) : `닿지 않음 · ${h.error || '?'}`;
     if (providerModel.textContent !== text) providerModel.textContent = text;
     const bad = !h.ok || !m;
     if (providerModel.classList.contains('bad') !== bad) providerModel.classList.toggle('bad', bad);

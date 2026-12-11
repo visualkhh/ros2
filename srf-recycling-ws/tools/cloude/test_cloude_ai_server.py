@@ -15,7 +15,7 @@ from http.server import ThreadingHTTPServer
 # 키를 비우고 제공자 주소를 닫힌 포트로 돌려 밖으로 나가지 않게 한다 (.env 는 main() 만 읽는다)
 os.environ.update(ANTHROPIC_API_KEY="", OPENCODE_API_KEY="", CLAUDE_LLM_MODEL="claude-opus-5-5", CLAUDE_VLA_MODEL="claude-opus-5-5",
                   CLAUDE_VLM_MODEL="", OPENCODE_LLM_MODEL="", OPENCODE_VLM_MODEL="", OPENCODE_VLA_MODEL="",
-                  ANTHROPIC_BASE_URL="http://127.0.0.1:9", OPENCODE_BASE_URL="http://127.0.0.1:9")
+                  ANTHROPIC_BASE_URL="http://127.0.0.1:9", OPENCODE_BASE_URL="http://127.0.0.1:9", OPENCODE_GO_BASE_URL="http://127.0.0.1:9")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cloude_ai_server  # noqa: E402
 import tempfile  # noqa: E402
@@ -38,9 +38,9 @@ def main():
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         status, r = request(base, "/")
-        assert status == 200 and set(r["providers"]) == {"claude", "opencode"}, r
+        assert status == 200 and set(r["providers"]) == {"claude", "opencode", "opencode-go"}, r
         assert r["providers"]["claude"]["vla"] == "claude-opus-5-5" and r["providers"]["opencode"]["vla"] == "", r
-        for provider in ("claude", "opencode"):
+        for provider in ("claude", "opencode", "opencode-go"):
             status, r = request(base, f"/{provider}")
             assert status == 200 and r["ok"] and not r["key_set"] and not r["live"], r
             assert r["models"] and "prompt" in r["request"]["llm"], r
