@@ -478,7 +478,8 @@ bool MissionManager::arm_pose(Handle& handle, int generation, const std::array<d
     std::lock_guard<std::mutex> lock(mutex_);
     now_q = joints_;
   }
-  if (goal.joint_goal[1] < pol_.pick.fold_joint2_rad && now_q) {
+  // 이미 접혀 있으면 (지금 joint2 도 뒤) 손목을 들지 않는다 — 접힌 채 손목을 위로 돌리면 그게 joint2 에 걸렸다 (실기 2026-12-11 켜짐 수납: joint4 -0.80 에서 부하)
+  if (goal.joint_goal[1] < pol_.pick.fold_joint2_rad && now_q && (*now_q)[1] > pol_.pick.fold_joint2_rad) {
     double far = 0.0;
     for (int i = 0; i < 4; ++i) far = std::max(far, std::abs((*now_q)[i] - goal.joint_goal[i]));
     if (far > 0.2 && (*now_q)[3] > pol_.pick.fold_wrist_rad) {
