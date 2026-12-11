@@ -160,9 +160,9 @@ pick:  # 집기
   align_over_rad: 0.09  # 먼 끝 바깥 (5°) 에서 밀기 시작
   align_wrist_deg: 45.0  # 밀 때 손목 (이쪽부터 닿는 각을 찾는다)
   fold_joint2_rad: -1.5  # joint2 가 이보다 뒤인 자세 (수납 · 주행) 로 접을 때는 사람이 팔을 들었다 놓듯이 — 그리퍼 모터가 joint2 에 걸린다
-  fold_up_joint2_rad: 0.0  #   1) joint2 · 3 을 하늘로 뻗고 (손목 그대로)
+  fold_up_joint2_rad: 0.0  #   1) 팔을 쭉 뻗어 그리퍼까지 하늘로 (joint2 · 3 · 4) → 2) 접는다
   fold_up_joint3_rad: -1.57
-  fold_wrist_rad: 0.0  #   2) 그 상태에서 joint4 를 이 자세로 → 3) 접는다
+  fold_wrist_rad: 0.0
   angle_confidence_min: 0.5
   standing_top_m: 0.08
   standing_grip_below_m: 0.04
