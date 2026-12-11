@@ -91,8 +91,8 @@ export function init(host) {
   const chosenAi = () => (typeof planner.chosen === 'string' ? planner.chosen.match(/^(.*)\/([^/]+)\/vla$/) : null);  // [, base, provider]
   const fillProviders = () => {  // 고른 cloude-ai 서버의 제공자들 (키 · VLA 모델이 있는 것) — 글: "opencode · muse-spark-1.3"
     const base = aiBase();
-    rows.modelField.hidden = !vlaBase();
-    providerField.hidden = !base;
+    rows.modelField.style.display = vlaBase() ? '' : 'none';  // hidden 속성은 .field 의 display 가 덮는다
+    providerField.style.display = base ? '' : 'none';
     if (!base) return;
     const h = (planner.servers || {})[base] || {};
     const models = h.models && typeof h.models === 'object' ? h.models : {};

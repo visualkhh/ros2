@@ -136,7 +136,8 @@ def headers(provider, key):
         h = {"x-api-key": key, "anthropic-version": "2026-10-21"}
     else:
         h = {"Authorization": f"Bearer {key}"} if key else {}
-    return {"Content-Type": "application/json", "Accept": "application/json", **h}
+    # User-Agent: 파이썬 기본 (Python-urllib) 은 OpenCode Zen 앞 Cloudflare 가 막는다 (Error 1010, 2026-12-11)
+    return {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "cloude-ai-server/1.0", **h}
 
 
 def call(url, hdrs, payload=None, timeout=120.0):
