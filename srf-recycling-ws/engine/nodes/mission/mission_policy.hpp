@@ -21,8 +21,9 @@ using Table = std::vector<std::vector<double>>;
 
 // 팔 관절 한계 joint1~4 (rad, 정책이 아닌 로봇 사양 — 미션 · vla_pilot · engine.cpp 가 다 include 해서 여기 하나만): 넷 다 ±180°
 //   (사용자 2026-12-10 "다 풀어봐" — 주행 자세 joint2 -118.6° 가 옛 한계 -1.79 에 잘렸다). joint1 은 펌웨어 ARM_WRAP_LIMIT_RAD (±162°) 가 따로 자른다
-constexpr std::array<double, 4> kArmLower{-3.141592653589793, -3.141592653589793, -3.141592653589793, -3.141592653589793};
-constexpr std::array<double, 4> kArmUpper{3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793};
+// joint4 (손목) 만 ROBOTIS 원래 한계 -1.79 ~ 2.04 rad (-102.6° ~ 117°) — 넘으면 그리퍼가 팔뚝 (link4) 에 닿는다 (사용자 2026-12-11)
+constexpr std::array<double, 4> kArmLower{-3.141592653589793, -3.141592653589793, -3.141592653589793, -1.79};
+constexpr std::array<double, 4> kArmUpper{3.141592653589793, 3.141592653589793, 3.141592653589793, 2.04};
 
 // 기본값은 schema.yaml 의 default 와 같아야 한다 (tests/test_mission_policy.cpp 가 맞춰 본다)
 struct MissionPolicy {

@@ -3,7 +3,7 @@ import { button, buttonRow, row, setLevel, select, numberDialog } from './util.j
 const DEG = 180 / Math.PI;
 const RAD = Math.PI / 180;
 const NAMES = ['joint1', 'joint2', 'joint3', 'joint4', 'gripper_left_joint'];
-const RANGES = [[-180, 180], [-180, 180], [-180, 180], [-180, 180]];  // engine.cpp 관절 한계와 같다 (사용자 2026-12-10 다 풀었다)
+const RANGES = [[-180, 180], [-180, 180], [-180, 180], [-102.6, 117]];  // mission_policy.hpp kArmLower/Upper 와 같다 — joint4 만 원래 한계 (그리퍼가 팔뚝에 닿는다, 사용자 2026-12-11)
 
 export function init(host) {
   const body = host.addPanel('Manipulator');
