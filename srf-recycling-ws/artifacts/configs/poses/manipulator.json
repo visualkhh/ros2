@@ -2,6 +2,7 @@
   "poses": {
     "stow": {"title": "수납", "joints": [-0.0614, -2.0747, 1.5248, 0.6427], "grip": "close"},
     "cruise": {"title": "주행 자세", "joints": [-0.0522, -2.0693, 1.5278, 0.6381], "grip": "open"},
+    "carry": {"title": "들고 가는 자세", "joints": [-0.0522, -2.0693, 1.5278, 0.3381], "grip": "close"},
     "home": {"title": "home", "joints": [0.5, -1.75, 1.35, 0.8]},
     "pick_lying_ready": {"title": "누운 것 집기 준비", "joints": [0, 0.3559, -0.6228, 1.3852], "grip": "open"},
     "pick_standing_ready": {"title": "세워진 것 집기 준비", "joints": [0, 0.4694, 0.8958, -1.2517], "grip": "open"}

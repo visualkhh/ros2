@@ -465,7 +465,8 @@ bool MissionManager::arm_pose(Handle& handle, int generation, const std::array<d
   if (preset.empty()) {
     goal.joint_goal = {q[0], q[1], q[2], q[3]};
   } else {  // 자세 이름 (poses_) — 그리퍼도 그 자세대로 (open · close, 없으면 그대로)
-    const ArmPose* p = find_pose(poses_, preset);
+    // 들고 가는 중에는 주행 자세 (그리퍼 열림) 대신 들고 가는 자세 (carry: 고개 조금 들고 그리퍼 닫음) — 쥔 것을 떨구지 않게 (사용자 2026-12-11)
+    const ArmPose* p = find_pose(poses_, preset == "cruise" && carrying_ && find_pose(poses_, "carry") ? std::string("carry") : preset);
     if (!p) return error = pose_missing(poses_, preset), false;
     goal.joint_goal = {p->joints[0], p->joints[1], p->joints[2], p->joints[3]};
     if (p->grip == "open") goal.grip = pol_.pick.grip_open;
@@ -689,7 +690,7 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
     poses_ = std::move(poses);
     actions_ = std::move(actions);
   }
-  if (command != "pose") (void)pose("cruise"), (void)pose("stow");  // 없으면 움직이기 전에 실패 ("자세 없음: …")
+  if (command != "pose") (void)pose("cruise"), (void)pose("stow"), (void)pose("carry");  // 없으면 움직이기 전에 실패 ("자세 없음: …")
   {
     // 정책: 명령마다 다시 읽는다 — "분리수거해 policy=이름" 이 SRF_MISSION_POLICY (기본 default) 보다 앞. 못 읽으면 코드 기본값으로 계속
     //   "fallback=on|off" 는 그 정책의 pick.vla.fallback 을 덮어쓴다 (viz 분리수거 탭의 "VLA 실패 시")
@@ -1760,7 +1761,7 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
         (void)release(handle, generation, ignore);
         error.clear();
       }
-      if (vla_pick(handle, generation, t, error)) return true;
+      if (vla_pick(handle, generation, t, p, error)) return true;
       if (!alive(handle, generation)) return error = "중지", false;
     }
     if (!pol_.pick.vla.fallback) return false;
@@ -1887,8 +1888,10 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
   if (!arm(handle, generation, close, error)) return false;
   // 쥔 손목 각 그대로 든다 — 기본 60° 로 들면 서 있는 것 (88° 로 쥠) 을 쥔 채 손목을 비틀어 손가락 사이에서 빠졌다 (SIM_DEBUG_GRASP, 2026-12-09)
   if (!arm_to(handle, generation, {p.x, p.y, z + pol_.pick.pre_grasp_m}, -1.0, pol_.pick.arm_sweep, error, prefer)) return false;
+  // 집은 뒤: 들고 가는 자세 (carry — 고개 조금 들고 그리퍼 닫은 채, 사용자 2026-12-11)
   srf::msgs::moveit::MoveGroupGoal carry;
-  carry.joint_goal = {pose("cruise")[0], pose("cruise")[1], pose("cruise")[2], pose("cruise")[3]};
+  carry.joint_goal = {pose("carry")[0], pose("carry")[1], pose("carry")[2], pose("carry")[3]};
+  carry.grip = pol_.pick.grip_closed;
   carry.speed = pol_.pick.arm_sweep;  // 쥔 채로는 덜 빠르게 (빠지지 않게)
   carry.cartesian = false;
   if (!arm(handle, generation, carry, error)) return false;
@@ -1989,6 +1992,10 @@ bool MissionManager::deliver(Handle& handle, int generation, const std::string& 
     std::atomic<bool>& flag;
     ~Carry() { flag = false; }
   } carry{carrying_};
+  {  // 놓으러 가는 동안은 들고 가는 자세 (VLA 로 쥐었으면 팔이 아직 쥔 자리 위에 있다)
+    std::string why;
+    if (!arm_pose(handle, generation, {}, "carry", why)) logger().warn("MissionManager: [놓기] 들고 가는 자세로 못 갔다: %s", why.c_str());
+  }
   // 집었으면 그 종류 회수통 approach 좌표로 바로 cell 경로 (사용자 2026-12-09) — 칸 앞 빈 자리 · 직각 들어가기는 하지 않는다
   set_phase("bin 이동", approach_name);
   auto d = drive(handle, generation, {*approach}, false, error);
@@ -2274,7 +2281,7 @@ void MissionManager::align_between_fingers(Handle& handle, int generation, const
   }
 }
 
-bool MissionManager::vla_pick(Handle& handle, int generation, const Target& t, std::string& error) {
+bool MissionManager::vla_pick(Handle& handle, int generation, const Target& t, const srf::msgs::Point& at, std::string& error) {
   // 시범은 둘러보는 자세 (look_pose = teacher.json ready_pose) · 그리퍼 연 채로 시작했다
   srf::msgs::moveit::MoveGroupGoal ready;
   ready.joint_goal = {pose("cruise")[0], pose("cruise")[1], pose("cruise")[2], pose("cruise")[3]};
@@ -2289,15 +2296,11 @@ bool MissionManager::vla_pick(Handle& handle, int generation, const Target& t, s
   // viz VLA 패널에서 고른 서버 (model.json vla.url) 가 있으면 그것, 없으면 정책 파일의 서버
   const std::string chosen = configured_value("vla", "url");
   goal["url"] = chosen.empty() ? pol_.pick.vla.url : chosen;
-  try {  // 대상 가운데 (base_link) — pick 모델 state 의 target xyz
-    const auto e = srf::tfmath::apply(srf::tfmath::inverse(tf_buffer_.lookup_transform("map", "base_link").transform), t.map);
+  {  // 대상 가운데 (base_link) — pick 모델 state 의 target xyz. 지도 마커가 아니라 lock on 이 방금 잰 자리 (실기 2026-12-11: 마커는 몸 속 0.06 m · 높이 0 이었다)
     srf::Json target = srf::Json::array();
-    for (const double v : {e.x, e.y, e.z}) target.push(v);
+    for (const double v : {at.x, at.y, at.z}) target.push(v);
     goal["target"] = target;
-    logger().info("MissionManager: [VLA] %s 대상 (base_link) %.3f, %.3f, %.3f · 모델 %s", t.name.c_str(), e.x, e.y, e.z, configured_model("vla").c_str());
-  } catch (const std::exception& e) {
-    error = std::string("VLA: 대상 자리 (map ← base_link) 를 모른다: ") + e.what();
-    return false;
+    logger().info("MissionManager: [VLA] %s 대상 (base_link, lock on) %.3f, %.3f, %.3f · 모델 %s", t.name.c_str(), at.x, at.y, at.z, configured_model("vla").c_str());
   }
   goal["execute_steps"] = pol_.pick.vla.execute_steps;
   goal["hz"] = pol_.pick.vla.hz;
