@@ -750,6 +750,12 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
       pol_.pick.vla.fallback = *fallback == "on";
       logger().info("MissionManager: [정책] 명령이 pick.vla.fallback=%s 로 덮어씀", *fallback == "on" ? "true" : "false");
     }
+    // "vla": true|false (또는 vla=on|off) — 쥐는 것을 VLA 서버 (pick.vla.url) 에 맡길지. 줍기 스킬 · 분리수거 둘 다 (사용자 2026-12-11)
+    const auto vla = args.is_object() && args["vla"].is_bool() ? std::optional<bool>(args["vla"].as_bool()) : std::optional<bool>();
+    if (const auto v = vla ? vla : (arg("vla") == "on" ? std::optional<bool>(true) : arg("vla") == "off" ? std::optional<bool>(false) : std::nullopt)) {
+      pol_.pick.vla.enabled = *v;
+      logger().info("MissionManager: [정책] 명령이 pick.vla.enabled=%s 로 덮어씀", *v ? "true" : "false");
+    }
     result["policy"] = pol_.name;
   }
   srf::msgs::MapMarkers markers;
