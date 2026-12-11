@@ -297,8 +297,9 @@ bool MissionManager::track_tick(Tracker& tr) {
     const auto& dp = pol_.drive_track;
     const double pan = pol_.head.pan_limit_rad;
     const auto where = track_where(tr);
-    const std::array<double, 4> q4{tr.q[0], cruise[1], cruise[2], cruise[3]};
-    const double want = where ? std::clamp(joint1_aim(q4, tr.link5_camera, *where, track_ray(tr.cross), tr.footprint_z), -pan, pan) : tr.aim1;
+    // 팔 평면을 물체 쪽으로 (joint1 축 → 물체 방향). 화면 + 에 맞추던 것 (joint1_aim) 은 실기 (2026-12-10) 몸 정면 물체 (y 0.01) 에도
+    //   joint1 15~17° 를 냈다 — 카메라가 그리퍼 옆에 붙어 가까운 손끝 + 와 먼 물체가 시차로 어긋난다. 집을 때 쓰는 방향 (arm_to) 과 같게
+    const double want = where ? std::clamp(std::atan2(where->y, where->x + kArmYawX), -pan, pan) : tr.aim1;
     const auto [next, aim] = joint1_follow(tr.q[0], tr.aim1, want, dp.deadband_deg * kPi / 180.0, dp.smooth, dp.max_joint_speed * 0.05);  // 틱 50 ms
     tr.aim1 = aim;
     tr.q = {next, cruise[1], cruise[2], cruise[3]};
