@@ -84,9 +84,11 @@ export function init(host) {
   const vlaBase = () => (serverSelect.value.startsWith('vla|') ? serverSelect.value.slice(4) : null);
   const aiBase = () => (serverSelect.value.startsWith('ai|') ? serverSelect.value.slice(3) : null);
   const rows = vlaRows(host, body, { url: vlaBase, idle: () => ['대기', ''], off: () => !vlaBase() });
-  const providerSelect = select(row(body, '제공자'));
-  providerSelect.title = 'cloude-ai 가 부를 제공자 — 모델은 그 서버의 tools/cloude/.env 로만 정한다';
-  const providerField = providerSelect.closest('.field');
+  // 제공자: 버튼 (claude · opencode) — 누르면 바로 바뀐다 (드롭다운은 상태가 갱신될 때 닫혀 못 골랐다, 사용자 2026-12-11)
+  const providerRow = row(body, '제공자');
+  const providerField = providerRow.closest('.field');
+  const providerSelect = { value: '' };  // 고른 제공자 (버튼)
+  let providerKeys = '';
   const host_ = (u) => u.replace(/^https?:\/\//, '');
   const chosenAi = () => (typeof planner.chosen === 'string' ? planner.chosen.match(/^(.*)\/([^/]+)\/vla$/) : null);  // [, base, provider]
   const fillProviders = () => {  // 고른 cloude-ai 서버의 제공자들 (키 · VLA 모델이 있는 것) — 글: "opencode · muse-spark-1.3"
@@ -100,13 +102,37 @@ export function init(host) {
     const c = chosenAi();
     const want = c && c[1] === base ? c[2] : providerSelect.value;
     if (want && !opts.some((o) => o[0] === want)) opts.unshift([want, `${want} · ${h.ok ? '키 · 모델 없음' : '닿지 않음'}`]);
-    if (document.activeElement !== providerSelect) {
-      if (providerSelect.options.length !== opts.length || [...providerSelect.options].some((o, i) => o.value !== opts[i][0] || o.text !== opts[i][1]))
-        providerSelect.replaceChildren(...opts.map(([v, t]) => new Option(t, v)));
-      providerSelect.value = want || (opts[0] || [''])[0];
+    providerSelect.value = want || (opts[0] || [''])[0];
+    const keys = JSON.stringify(opts);
+    if (keys !== providerKeys) {  // 목록이 바뀔 때만 버튼을 새로 만든다
+      providerKeys = keys;
+      providerRow.replaceChildren(...opts.map(([v, t]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = t;
+        b.dataset.provider = v;
+        b.style.marginRight = '6px';
+        b.addEventListener('click', async () => {
+          providerSelect.value = v;
+          fillProviders();
+          try {
+            await saveAi();
+            host.toast?.(`제공자 → ${t}`);
+          } catch (error) {
+            host.toast?.(`제공자 바꾸기 실패: ${error.message}`);
+          }
+        });
+        return b;
+      }));
     }
-    providerSelect.title = h.ok ? `${Math.round(h.ms)} ms — 모델은 tools/cloude/.env` : `닿지 않음 · ${h.error || '?'}`;
-    providerSelect.classList.toggle('bad', !h.ok || !(models[providerSelect.value] || {}).vla);
+    for (const b of providerRow.querySelectorAll('button')) {
+      const on = b.dataset.provider === providerSelect.value;
+      b.classList.toggle('active', on);
+      b.style.outline = on ? '2px solid #4caf50' : '';
+      b.style.fontWeight = on ? 'bold' : '';
+    }
+    providerRow.title = h.ok ? `${Math.round(h.ms)} ms — 모델은 tools/cloude/.env` : `닿지 않음 · ${h.error || '?'}`;
+    providerRow.classList.toggle('bad', !h.ok || !(models[providerSelect.value] || {}).vla);
   };
   const save = async (req) => {
     const r = await host.rpc('vla_pilot/model', req);
@@ -128,14 +154,6 @@ export function init(host) {
       host.toast?.(`서버 → ${serverSelect.selectedOptions[0]?.text || v}`);
     } catch (error) {
       host.toast?.(`서버 바꾸기 실패: ${error.message}`);
-    }
-  });
-  providerSelect.addEventListener('change', async () => {
-    try {
-      await saveAi();
-      host.toast?.(`제공자 → ${providerSelect.selectedOptions[0]?.text || providerSelect.value}`);
-    } catch (error) {
-      host.toast?.(`제공자 바꾸기 실패: ${error.message}`);
     }
   });
   host.onTopic('vla_pilot/status', (message) => {

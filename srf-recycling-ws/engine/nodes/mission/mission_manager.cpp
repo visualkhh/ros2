@@ -2403,7 +2403,11 @@ MissionManager::AiPlan MissionManager::claude_plan(Handle& handle, int generatio
   srf::Json camera = srf::Json::object();
   camera["base_from_camera_t"] = xyz(c.translation.x, c.translation.y, c.translation.z);
   camera["base_from_camera_q_xyzw"] = arr({c.rotation.x, c.rotation.y, c.rotation.z, c.rotation.w});
+  // 어떤 카메라 · 화각 (사용자 2026-12-11: AI 가 더 자세히 알게)
+  camera["name"] = "Intel RealSense D435 color (RGB) — wrist camera on link5, ~6 cm above and ~3 cm beside the gripper axis, pitched 30 deg down from it";
+  camera["image"] = "color JPEG " + std::to_string(frame.color.width) + "x" + std::to_string(frame.color.height) + " (not depth)";
   camera["hfov_deg"] = frame.model.color_hfov_deg;
+  camera["vfov_deg"] = 2.0 * std::atan(frame.color.height / 2.0 / fx) * 180.0 / kPi;
   camera["fx_fy_cx_cy_px"] = arr({fx, fx, frame.color.width / 2.0, frame.color.height / 2.0});
   state["camera"] = camera;
   try {

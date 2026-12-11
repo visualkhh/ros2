@@ -187,7 +187,7 @@ def chat(provider, model, payload, key, timeout):
 
 VLA_SYSTEM = (
     "You control the grasp of a small recycling robot: TurtleBot3 Waffle Pi base + OpenMANIPULATOR-X 4-DOF arm (no wrist roll). "
-    "You get ONE wrist RealSense color image and the robot state (JSON, all at the image time). You answer ONCE with everything the robot needs; it will not ask again.\n"
+    "You get ONE wrist RealSense D435 color image and the robot state (JSON, all at the image time; state.camera says which camera, its field of view and pose). You answer ONCE with everything the robot needs; it will not ask again.\n"
     "Frames: base_link x forward, y left, z up (m). Camera optical frame: x right, y down, z forward. state.camera gives base_from_camera "
     "(translation + quaternion xyzw) and pinhole fx fy cx cy in image pixels, so pixel -> ray -> base_link is computable. state.floor_z is the floor height in base_link.\n"
     "Arm kinematics (exact, from the URDF). Let ry(x, z, t) = (x*cos t + z*sin t, -x*sin t + z*cos t). In the arm plane (r forward from the joint1 axis, z up): "
