@@ -151,7 +151,7 @@ struct MissionPolicy {
   struct Pick {
     double empty_grip = -0.008;          // 닫은 뒤 이보다 작으면 끝까지 닫혔다
     double hold_current_a = 0.30;        // 쥠 판단 전류
-    double grip_open = 0.019, grip_closed = -0.010;
+    double grip_open = 0.0175, grip_closed = -0.010;  // 열림 17.5 mm 가 끝 (사용자 2026-12-11) — 19 mm 는 끝에 걸려 전류 0.3~0.4 A 로 버티다 과부하 (err 32) · 46 °C
     double arm_fast = 3.0, arm_sweep = 2.0;
     double lying_height_m = 0.08, lying_elongation = 1.6;
     double max_top_m = 0.13, max_top_pet_m = 0.19;  // 이보다 높으면 벽이 섞였다
@@ -179,7 +179,7 @@ struct MissionPolicy {
     struct Vla {
       bool enabled = false;              // 집기를 VLA (action vla_pick → pa200 SmolVLA 서버) 로
       std::string url = "http://pa200.local:8766/act";
-      int execute_steps = 5;             // 행동 묶음 (50 칸) 에서 이만큼 쓰고 다시 묻는다
+      int execute_steps = 2;             // 행동 묶음 (50 칸) 에서 이만큼 쓰고 다시 묻는다 — 5 는 늦게 다시 봐 내려가서 안 닫고 올라가 허공에서 닫았다 (실기 2026-12-11)
       double hz = 10.0;                  // 행동 주기 (학습 데이터 10 Hz)
       double timeout_s = 40.0;
       bool fallback = true;              // VLA 로 못 집으면 스크립트 집기 (lock on 부터)

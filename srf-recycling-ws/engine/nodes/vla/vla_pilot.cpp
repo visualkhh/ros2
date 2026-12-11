@@ -22,7 +22,7 @@ namespace srf_recycling_ws {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kGripMin = -0.010, kGripMax = 0.019;
+constexpr double kGripMin = -0.010, kGripMax = 0.0175;  // 열림 17.5 mm 가 끝 — 넘기면 끝에 걸려 과부하 (사용자 2026-12-11)
 constexpr double kMaxV = 0.15, kMaxW = 1.0;  // 학습 데이터 (조교 0.08 m/s · 0.5 rad/s) 의 두 배 안
 
 srf::Json image_info(const srf::msgs::Image& image) {

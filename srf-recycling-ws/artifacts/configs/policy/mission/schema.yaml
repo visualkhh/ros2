@@ -607,7 +607,7 @@ properties:
         description: "쥠 판단 전류"
       grip_open:
         type: number
-        default: 0.019
+        default: 0.0175
         minimum: -0.02
         maximum: 0.03
       grip_closed:
@@ -808,7 +808,7 @@ properties:
             description: "추론 서버 /act"
           execute_steps:
             type: integer
-            default: 5
+            default: 2
             minimum: 1
             maximum: 50
             description: "행동 묶음 (50 칸) 에서 이만큼 쓰고 다시 묻는다"
