@@ -683,6 +683,16 @@ properties:
         default: 45.0
         minimum: -60
         maximum: 90
+      fold_joint2_rad:
+        type: number
+        default: -1.5
+        minimum: -3.15
+        maximum: 3.15
+      fold_wrist_rad:
+        type: number
+        default: -1.0
+        minimum: -1.79
+        maximum: 2.04
       angle_confidence_min:
         type: number
         default: 0.5

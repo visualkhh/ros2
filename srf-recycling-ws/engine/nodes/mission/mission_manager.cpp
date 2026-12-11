@@ -472,6 +472,22 @@ bool MissionManager::arm_pose(Handle& handle, int generation, const std::array<d
   }
   goal.speed = pol_.pick.arm_fast;
   goal.cartesian = false;
+  // 접는 자세 (수납 · 주행: joint2 뒤로) 로 갈 때는 손목 (joint4) 부터 위로 든다 — 한꺼번에 돌면 그리퍼 모터가 joint2 쪽에 걸려 joint4 에 부하 (실기 2026-12-11)
+  std::optional<std::array<double, 5>> now_q;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    now_q = joints_;
+  }
+  if (goal.joint_goal[1] < pol_.pick.fold_joint2_rad && now_q) {
+    double far = 0.0;
+    for (int i = 0; i < 4; ++i) far = std::max(far, std::abs((*now_q)[i] - goal.joint_goal[i]));
+    if (far > 0.2 && (*now_q)[3] > pol_.pick.fold_wrist_rad) {
+      srf::msgs::moveit::MoveGroupGoal up = goal;
+      up.joint_goal = {(*now_q)[0], (*now_q)[1], (*now_q)[2], pol_.pick.fold_wrist_rad};
+      up.grip = -1.0;
+      if (!arm(handle, generation, up, error)) return false;
+    }
+  }
   return arm(handle, generation, goal, error);
 }
 

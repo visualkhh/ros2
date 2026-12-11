@@ -160,7 +160,8 @@ struct MissionPolicy {
     bool lying_realign = true;           // 누운 것은 긴 축 끝으로 다시 붙는다
     int realign_max = 3;
     double realign_off_rad = 0.35;
-    double align_len_m = 0.12, align_over_rad = 0.09, align_wrist_deg = 45.0;  // 누운 것 정렬: 길이를 못 쟀을 때 · 먼 끝 바깥 몇 rad 에서 밀기 시작
+    double align_len_m = 0.12, align_over_rad = 0.09, align_wrist_deg = 45.0;
+    double fold_joint2_rad = -1.5, fold_wrist_rad = -1.0;  // joint2 가 이보다 뒤인 자세로 접을 때 손목부터 이 값 (위) 으로  // 누운 것 정렬: 길이를 못 쟀을 때 · 먼 끝 바깥 몇 rad 에서 밀기 시작
     double angle_confidence_min = 0.5;
     double standing_top_m = 0.08, standing_grip_below_m = 0.04, standing_max_z_m = 0.12;
     double lie_z_min_m = 0.008, lie_z_max_m = 0.03;
@@ -335,6 +336,8 @@ void visit_policy(P& p, F&& f) {
   f("pick.align_len_m", p.pick.align_len_m);
   f("pick.align_over_rad", p.pick.align_over_rad);
   f("pick.align_wrist_deg", p.pick.align_wrist_deg);
+  f("pick.fold_joint2_rad", p.pick.fold_joint2_rad);
+  f("pick.fold_wrist_rad", p.pick.fold_wrist_rad);
   f("pick.angle_confidence_min", p.pick.angle_confidence_min);
   f("pick.standing_top_m", p.pick.standing_top_m);
   f("pick.standing_grip_below_m", p.pick.standing_grip_below_m);
