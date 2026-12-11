@@ -123,10 +123,6 @@ struct RealSenseDevice::Impl {
 
   Options options;
   rs2::pipeline pipeline;
-  // depth 후처리 — temporal 은 앞 프레임을 기억하므로 워커에서 매 프레임 같은 객체로 돌린다
-  rs2::spatial_filter spatial;
-  rs2::temporal_filter temporal;
-  rs2::hole_filling_filter hole_filling{1};  // 1 = farest_from_around: 없는 가까운 장애물을 지어내지 않게
   std::thread worker;
   std::atomic<bool> running{false};
 
@@ -253,8 +249,7 @@ void RealSenseDevice::start() {
             }
           }
           if (impl_->options.enable_depth) {
-            if (rs2::frame depth = frames.get_depth_frame()) {
-              if (impl_->options.depth_filter) depth = impl_->hole_filling.process(impl_->temporal.process(impl_->spatial.process(depth)));
+            if (const rs2::frame depth = frames.get_depth_frame()) {
               bool encode = false;
               {
                 std::lock_guard<std::mutex> lock(impl_->mutex);
