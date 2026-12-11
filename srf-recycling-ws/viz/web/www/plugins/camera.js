@@ -414,6 +414,16 @@ export function init(host) {
     const pixels = image.data;
     const data = message.data;
     const count = width * height;
+    // 색 범위는 프레임마다 (RealSense Viewer 처럼): 잰 픽셀의 2 % ~ 98 % 거리 → 가까움 파랑 · 멂 빨강 (사용자 2026-12-11)
+    const samples = [];
+    for (let index = 0; index < count; index += 7) {
+      const mm = data[index * 2] | (data[index * 2 + 1] << 8);
+      if (mm > 0) samples.push(mm);
+    }
+    samples.sort((a, b) => a - b);
+    const near = samples.length ? samples[Math.floor(samples.length * 0.02)] : 200;
+    const far = Math.max(near + 50, samples.length ? samples[Math.floor(samples.length * 0.98)] : 3000);
+    legend.textContent = `depth: ${(near / 1000).toFixed(2)} m(파랑) → ${(far / 1000).toFixed(2)} m(빨강) · 검정 = 못 잰 곳 · 정렬되지 않은 depth 센서 시점`;
     for (let index = 0; index < count; ++index) {
       const out = index * 4;
       pixels[out + 3] = 255;
@@ -425,7 +435,7 @@ export function init(host) {
       const offset = index * 2;
       const mm = data[offset] | (data[offset + 1] << 8);
       if (mm === 0) continue;  // no return = black
-      const t = Math.max(0, Math.min(1, (mm / 1000 - 0.2) / 2.8));
+      const t = Math.max(0, Math.min(1, (mm - near) / (far - near)));
       const colorIndex = Math.round(t * 255) * 3;
       pixels[out] = DEPTH_LUT[colorIndex];
       pixels[out + 1] = DEPTH_LUT[colorIndex + 1];
