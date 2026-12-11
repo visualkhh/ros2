@@ -731,6 +731,13 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
       pol_.pick.vla.fallback = *fallback == "on";
       logger().info("MissionManager: [정책] 명령이 pick.vla.fallback=%s 로 덮어씀", *fallback == "on" ? "true" : "false");
     }
+    // 집기 방식 (viz VLA 패널, model.json planner.mode = script|vla|claude, 사용자 2026-12-11) — 정책 위에, 명령 (vla · planner) 아래
+    if (const auto m = configured_value("planner", "mode"); m == "script" || m == "vla" || m == "claude") {
+      pol_.pick.vla.enabled = m == "vla";
+      pol_.pick.planner.mode = m == "claude" ? "claude" : "script";
+      logger().info("MissionManager: [정책] model.json 집기 방식 %s → pick.vla.enabled=%s · pick.planner.mode=%s", m.c_str(), pol_.pick.vla.enabled ? "true" : "false",
+                    pol_.pick.planner.mode.c_str());
+    }
     // "vla": true|false (또는 vla=on|off) — 쥐는 것을 VLA 서버 (pick.vla.url) 에 맡길지. 줍기 스킬 · 분리수거 둘 다 (사용자 2026-12-11)
     const auto vla = args.is_object() && args["vla"].is_bool() ? std::optional<bool>(args["vla"].as_bool()) : std::optional<bool>();
     if (const auto v = vla ? vla : (arg("vla") == "on" ? std::optional<bool>(true) : arg("vla") == "off" ? std::optional<bool>(false) : std::nullopt)) {
@@ -1783,6 +1790,24 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
   std::optional<bool> planned_standing;
   // API 호출을 아끼려고 (사용자 2026-12-11) 물체마다 첫 시도에만 묻는다 — 다시 집을 때는 스크립트가 잰 그대로
   if (pol_.pick.planner.mode == "claude" && attempt == 0) {
+    // 집기 준비 자세에서 찍는다 (사용자 2026-12-11) — 선/누움은 lock on 이 잰 것으로 골라 그 준비 자세 (joint1 은 물건 쪽, 그리퍼 열림)
+    {
+      const double top0 = 2.0 * std::max(p.z, 0.0);
+      const bool long0 = width > 0.0 && length / width >= pol_.pick.lying_elongation;
+      const bool stand0 = top0 > pol_.pick.standing_top_m && !(long0 && top0 <= pol_.pick.standing_max_z_m);
+      const char* ready = stand0 ? "pick_standing_ready" : "pick_lying_ready";
+      if (const ArmPose* rp = find_pose(poses_, ready)) {
+        srf::msgs::moveit::MoveGroupGoal g;
+        g.joint_goal = {std::atan2(p.y, p.x + kArmYawX), rp->joints[1], rp->joints[2], rp->joints[3]};
+        g.grip = pol_.pick.grip_open;
+        g.speed = pol_.pick.arm_fast;
+        g.cartesian = false;
+        std::string why;
+        if (!arm(handle, generation, g, why)) logger().warn("MissionManager: [Claude] %s %s 자세로 못 갔다 (%s) — 지금 자세에서 찍는다", t.name.c_str(), ready, why.c_str());
+        else logger().info("MissionManager: [Claude] %s %s 자세에서 찍어 묻는다", t.name.c_str(), ready);
+      }
+      if (!alive(handle, generation)) return error = "중지", false;
+    }
     const auto ai = claude_plan(handle, generation, t, p);
     planned_standing = ai.standing;
     if (!ai.joints.empty()) {

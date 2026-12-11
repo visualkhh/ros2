@@ -70,68 +70,72 @@ export function vlaRows(host, body, opts) {
       setLevel(lastRow, `${why} · "${l.task}" · 행동 ${l.steps} 칸 · 요청 ${l.requests} 번 · ${Math.round(l.mean_ms)} ms${l.detail ? ` · ${l.detail}` : ''}`, l.ok ? 'ok' : 'bad');
     }
   });
-  return { refresh, servers: () => servers };
+  return { refresh, servers: () => servers, modelField: model.closest('.field') };
 }
 
 export function init(host) {
   const body = host.addPanel('VLA');
-  // 서버: 정책 파일 (artifacts/configs/policy/mission/*.yaml) 의 VLA 서버들 — 줍기 (VLA) 는 지금 정책의 pick.vla.url 로 보낸다
+  // 서버 = 집기 방식 (사용자 2026-12-11): 스크립트 · VLA 서버 (pa200, 정책 파일의 pick.vla.url) · AI 서버 (PC tools/cloude/cloude_ai_server.py, 제공자마다)
+  //   고르면 로봇 model.json 에 남는다 (planner.mode · vla.url · planner.url) — 다시 켜도 그대로, 줍기 · 분리수거가 그것으로 (명령의 vla · planner 가 이긴다)
+  //   AI 는 모델을 못 고른다 (tools/cloude/.env 의 <PROVIDER>_VLA_MODEL) — AI 모델 줄은 보기만
   const serverSelect = select(row(body, '서버'));
-  serverSelect.title = '정책 파일의 VLA 서버 (vla_pilot 이 3 s 마다 /health 로 잰다)';
-  const rows = vlaRows(host, body, { url: () => serverSelect.value || null, idle: () => ['대기', ''] });
-  // 고른 서버는 로봇 model.json (vla.url) 에 남는다 — 다시 켜도 그 서버, 줍기 (VLA) 도 그 서버로
-  serverSelect.addEventListener('change', async () => {
-    rows.refresh();
-    try {
-      const r = await host.rpc('vla_pilot/model', { url: `${serverSelect.value}/act` });
-      host.toast?.(r.ok ? `VLA 서버 → ${serverSelect.value.replace(/^https?:\/\//, '')}` : `VLA 서버 실패: ${r.error || '?'}`);
-    } catch (error) {
-      host.toast?.(`VLA 서버 실패: ${error.message}`);
-    }
-  });
-  // Claude 로 쥘 곳 (줍기 (Claude)): PC 의 tools/cloude/cloude_ai_server.py 서버 · 모델 — 고르면 로봇 model.json (planner.url) 에 남는다
-  const plannerServer = select(row(body, 'Claude 서버'));
-  const plannerModel = row(body, 'Claude 모델');  // 보기만: 모델은 서버의 tools/cloude/.env <PROVIDER>_VLA_MODEL 로만 정한다 (사용자 2026-12-11)
-  plannerServer.title = 'Claude 쥘 곳 서버 · 제공자 (vla_pilot 이 3 s 마다 /health 로 잰다) — 값은 <서버>/<provider>/vla';
-  let planner = {};
-  const plannerShow = () => {
-    const at = plannerServer.value.match(/^(.*)\/([^/]+)\/vla$/) || [];
+  serverSelect.title = '집기 방식 — VLA 서버 · AI 서버 (vla_pilot 이 3 s 마다 /health 로 잰다) · 스크립트';
+  let mode = '';      // 로봇 model.json planner.mode: script | vla | claude | "" (정책대로)
+  let planner = {};   // vla_pilot/status planner: servers · chosen · mode
+  const vlaBase = () => (serverSelect.value.startsWith('vla|') ? serverSelect.value.slice(4) : null);
+  const rows = vlaRows(host, body, { url: vlaBase, idle: () => ['대기', ''], off: () => !vlaBase() });
+  const aiModel = row(body, 'AI 모델');  // 보기만
+  const aiField = aiModel.closest('.field');
+  const show = () => {
+    rows.modelField.hidden = !vlaBase();
+    const at = serverSelect.value.startsWith('ai|') ? serverSelect.value.slice(3).match(/^(.*)\/([^/]+)\/vla$/) : null;
+    aiField.hidden = !at;
+    if (!at) return;
     const h = (planner.servers || {})[at[1]] || {};
     const model = ((h.models || {})[at[2]] || {}).vla;
-    setLevel(plannerModel, h.ok && model ? `${model} · ${Math.round(h.ms)} ms` : `${model || '-'} · ${h.ok ? `${(at[2] || '?').toUpperCase()}_VLA_MODEL 없음 (tools/cloude/.env)` : h.error || '닿지 않음'}`, h.ok && model ? 'ok' : 'bad');
+    setLevel(aiModel, h.ok && model ? `${model} · ${Math.round(h.ms)} ms` : `${model || '-'} · ${h.ok ? `${at[2].toUpperCase()}_VLA_MODEL 없음 (tools/cloude/.env)` : h.error || '닿지 않음'}`, h.ok && model ? 'ok' : 'bad');
   };
-  plannerServer.addEventListener('change', async () => {
-    plannerShow();
+  const save = async (req, label) => {
+    const r = await host.rpc('vla_pilot/model', req);
+    if (!r.ok) throw new Error(r.error || '?');
+    return label;
+  };
+  serverSelect.addEventListener('change', async () => {
+    const v = serverSelect.value;
+    show();
+    rows.refresh();
     try {
-      const r = await host.rpc('vla_pilot/model', { planner_url: plannerServer.value });
-      host.toast?.(r.ok ? `Claude 서버 → ${plannerServer.selectedOptions[0]?.text || plannerServer.value}` : `Claude 서버 실패: ${r.error || '?'}`);
+      if (v.startsWith('vla|')) await save({ url: `${v.slice(4)}/act` }), await save({ pick_mode: 'vla' });
+      else if (v.startsWith('ai|')) await save({ planner_url: v.slice(3) }), await save({ pick_mode: 'claude' });
+      else await save({ pick_mode: v });  // script · "" (정책대로)
+      host.toast?.(`서버 → ${serverSelect.selectedOptions[0]?.text || v}`);
     } catch (error) {
-      host.toast?.(`Claude 서버 실패: ${error.message}`);
+      host.toast?.(`서버 바꾸기 실패: ${error.message}`);
     }
   });
   host.onTopic('vla_pilot/status', (message) => {
     let s;
     try { s = JSON.parse(message.data); } catch { return; }
     planner = s.planner && typeof s.planner === 'object' ? s.planner : {};
-    if (document.activeElement !== plannerServer) {
-      const opts = [];  // [<서버>/<provider>/vla, 보일 글] — 키가 있고 VLA 모델을 정한 제공자만
-      for (const [base, h] of Object.entries(planner.servers || {}))
-        for (const [provider, m] of Object.entries(h.models && typeof h.models === 'object' ? h.models : {}))
-          if (m && m.vla) opts.push([`${base}/${provider}/vla`, `${base.replace(/^https?:\/\//, '')} · ${provider}`]);
-      const chosen = typeof planner.chosen === 'string' ? planner.chosen : '';
-      if (chosen && !opts.some((o) => o[0] === chosen)) opts.unshift([chosen, chosen.replace(/^https?:\/\//, '').replace(/\/vla$/, '').replace(/\/([^/]+)$/, ' · $1')]);
-      if (plannerServer.options.length !== opts.length || [...plannerServer.options].some((o, i) => o.value !== opts[i][0]))
-        plannerServer.replaceChildren(...opts.map(([v, t]) => new Option(t, v)));
-      plannerServer.value = chosen || (opts[0] || [''])[0];
+    mode = ['script', 'vla', 'claude'].includes(planner.mode) ? planner.mode : '';
+    const opts = [['', '정책대로'], ['script', '스크립트 (서버 안 씀)']];
+    for (const u of Object.keys(rows.servers())) opts.push([`vla|${u}`, `${u.replace(/^https?:\/\//, '')} · VLA`]);
+    for (const [base, h] of Object.entries(planner.servers || {}))  // 키가 있고 VLA 모델을 정한 제공자만
+      for (const [provider, m] of Object.entries(h.models && typeof h.models === 'object' ? h.models : {}))
+        if (m && m.vla) opts.push([`ai|${base}/${provider}/vla`, `${base.replace(/^https?:\/\//, '')} · AI ${provider}`]);
+    let vlaChosen = '';
+    try { vlaChosen = s.chosen ? new URL(s.chosen).origin : ''; } catch { vlaChosen = ''; }
+    const aiChosen = typeof planner.chosen === 'string' ? planner.chosen : '';
+    if (aiChosen && !opts.some((o) => o[0] === `ai|${aiChosen}`))  // 지금은 안 닿아도 고른 것은 보인다
+      opts.push([`ai|${aiChosen}`, `${aiChosen.replace(/^https?:\/\//, '').replace(/\/vla$/, '').replace(/\/([^/]+)$/, ' · AI $1')}`]);
+    const vlaOpt = opts.find((o) => o[0] === `vla|${vlaChosen}`) || opts.find((o) => o[0].startsWith('vla|'));
+    const want = mode === 'vla' ? vlaOpt?.[0] || '' : mode === 'claude' ? `ai|${aiChosen}` : mode;
+    if (document.activeElement !== serverSelect) {
+      if (serverSelect.options.length !== opts.length || [...serverSelect.options].some((o, i) => o.value !== opts[i][0]))
+        serverSelect.replaceChildren(...opts.map(([v, t]) => new Option(t, v)));
+      serverSelect.value = want;
     }
-    plannerShow();
-    const urls = Object.keys(rows.servers());
-    let chosen = '';
-    try { chosen = s.chosen ? new URL(s.chosen).origin : ''; } catch { chosen = ''; }
-    const want = urls.includes(chosen) ? chosen : urls.includes(serverSelect.value) ? serverSelect.value : urls[0] || '';
-    if (document.activeElement === serverSelect || (serverSelect.options.length === urls.length && serverSelect.value === want)) return;
-    serverSelect.replaceChildren(...urls.map((u) => new Option(u.replace(/^https?:\/\//, ''), u)));
-    serverSelect.value = want;
+    show();
     rows.refresh();
   });
 }

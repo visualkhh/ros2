@@ -154,6 +154,18 @@ VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(contex
   create_service<srf::msgs::String, srf::msgs::String>("vla_pilot/model", [this](const srf::msgs::String& r) {
     const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
     std::string error;
+    if (req["pick_mode"].is_string()) {  // 집기 방식 ({"pick_mode": "script"|"vla"|"claude"|""}) — model.json planner.mode, "" = 정책대로 (사용자 2026-12-11)
+      const std::string m = req["pick_mode"].as_string();
+      srf::Json out = srf::Json::object();
+      if (m != "" && m != "script" && m != "vla" && m != "claude") {
+        out["ok"] = false;
+        out["error"] = "pick_mode 는 script · vla · claude · \"\"";
+      } else {
+        out["ok"] = set_configured_value("planner", "mode", m, error);
+        if (!error.empty()) out["error"] = error;
+      }
+      return srf::msgs::String{out.dump()};
+    }
     if (req["planner_url"].is_string()) {  // Claude 쥘 곳 서버 · 모델 ({"planner_url": ".../<provider>/<model>/vla"}) — model.json planner.url, 줍기 (Claude) 가 쓴다 (사용자 2026-12-11)
       srf::Json out = srf::Json::object();
       out["ok"] = set_configured_value("planner", "url", req["planner_url"].as_string(), error);
@@ -308,6 +320,7 @@ void VlaPilot::publish_status() {
     planner["servers"] = srf::Json::parse(planner_servers_).value_or(srf::Json::object());
     const auto planner_chosen = configured_value("planner", "url");
     planner["chosen"] = planner_chosen.empty() ? planner_default_ : planner_chosen;
+    planner["mode"] = configured_value("planner", "mode");  // 집기 방식 (model.json) — "" 이면 정책대로
     out["planner"] = planner;
     out["req_at"] = req_at_ms_;
     out["req_ms"] = req_ms_;
