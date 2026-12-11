@@ -308,7 +308,10 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"global_frame", std::string("map")},
           {"robot_base_frame", std::string("base_footprint")},
           // keepout_filter·speed_filter: 지도 마커의 keepout·speed 구역 (Nav2 costmap filter 대응)
-          {"plugins", std::vector<std::string>{"static_layer", "keepout_filter", "inflation_layer", "speed_filter"}},
+          // obstacle_layer: 라이다로 본 박스 · 사람을 길 계획 (1 s 마다 다시) 에 넣어 돌아간다 (사용자 2026-12-11: 박스 치우기 대신 피해 간다)
+          {"plugins", std::vector<std::string>{"static_layer", "obstacle_layer", "keepout_filter", "inflation_layer", "speed_filter"}},
+          {"observation_sources", std::vector<std::string>{"scan"}},
+          {"scan.topic", options_.scan_topic},
           {"resolution", 0.05},
           // 미로(2.4 x 2.0 m)가 작아 예전 값(반경 0.22 · 팽창 0.55)이면 통로가 다 막혔다. footprint 가 있으면 막힌 띠는 inscribed(0.069 m)뿐이다
           {"robot_radius", 0.11},  // footprint 가 있으면 안 쓴다 (Nav2 와 같이)
@@ -322,9 +325,11 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       std::map<std::string, srf::ParamValue>{
           {"global_frame", std::string("odom")},
           {"robot_base_frame", std::string("base_footprint")},
-          // 층 없음 (사용자 지시 2026-12-09: local costmap 다 끈다): 늘 빈 costmap — 앞을 막은 것은 충돌 감시 (원본 scan) 가 세우고,
-          //   라이다에 걸리는데 정적 지도에 없으면 mission_manager 가 팔로 치운다. controller · behavior 가 costmap 객체를 받아 객체만 둔다
-          {"plugins", std::vector<std::string>{}},
+          // 라이다 장애물 층을 다시 살린다 (사용자 2026-12-11: 박스를 팔로 치우지 않고 피해 간다) — controller (RPP 충돌 검사) · spin · backup 이 본다.
+          //   돌아가는 길은 global costmap 의 obstacle_layer 로 planner 가 낸다 (RPP 는 경로를 벗어나 피하지 않는다)
+          {"plugins", std::vector<std::string>{"obstacle_layer", "inflation_layer"}},
+          {"observation_sources", std::vector<std::string>{"scan"}},
+          {"scan.topic", options_.scan_topic},
           {"rolling_window", true},
           {"width", 1.0},  // 최소값으로 (사용자 지시 2026-12-06): 몸 둘레 1 x 1 m 만 본다
           {"height", 1.0},

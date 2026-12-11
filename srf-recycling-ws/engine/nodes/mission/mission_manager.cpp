@@ -1163,16 +1163,11 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
           stall_since = now();
           continue;
         }
-        logger().warn("MissionManager: [주행] 마커 없는 것이 앞 %.2f m 를 막고 섰다 → 박스로 보고 쓴다", f->x);
-        if (clear_aside(handle, generation, Blocker{"앞을 막은 것", "obstacle", *f, *f, at, yaw, {0.2, 0.2, pol_.clear.box_height_m}}, error)) {
-          stall_since = now();
-          continue;
-        }
-        if (!alive(handle, generation)) {
-          (void)nav->cancel();
-          return Drive::Stopped;
-        }
-        error.clear();
+        // 팔로 쓸지 않는다 (사용자 2026-12-11) — 물러나 자리를 내면 costmap 장애물 층으로 길이 그것을 돌아간다
+        logger().warn("MissionManager: [주행] 마커 없는 것이 앞 %.2f m 를 막고 섰다 → 물러나 돌아갈 길을 낸다", f->x);
+        back_out(handle, generation, pol_.drive.wall_backoff_m);
+        stall_since = now();
+        continue;
       } else {
         // 라이다에 안 걸리는 낮은 것 (쓰러진 박스 3~5 cm — seed 14~19) 에 몸이 걸려 섰다 → 물러나 손목 카메라로 앞 바닥을 보게 한다
         //   (검출기가 마커를 찍으면 길이 그것을 돌아간다)
@@ -1259,25 +1254,7 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
       } catch (const std::exception&) {
       }
     }
-    if (const auto blocked = near_goal ? std::nullopt : blocker(pol_.drive.stop_x_m)) {  // 들고 가는 중에도 팔로 쓴다 — 쥔 채로 (clear_aside 가 그리퍼를 닫아 둔다)
-      if (blocked->category != "obstacle") {
-        std::lock_guard<std::mutex> lock(mutex_);
-        // 막은 것이 찾는 종류면 (탐색 중이든 집으러 가는 길이든 · 넘긴 것이어도) 쓸지 않고 집는다 — 종류마다 하나뿐이라 그게 찾는 물체다
-        //   (seed 4: 집으러 가던 캔을 길막이로 보고 쓸어 회수통 쪽 작업 구역 밖으로 밀어냈다 → 0/3)
-        // 그냥 가는 길 (transit) 은 찾는 물품이어도 집지 않고 박스처럼 팔로 밀쳐낸다 (사용자 2026-12-09: "가는 길에 걸리는 건 팔로 밀쳐내고")
-        if (wanted_.count(blocked->category) && !transit) {
-          found_ = Target{blocked->name, blocked->category, blocked->map, blocked->yaw, blocked->size};
-          (void)nav->cancel();
-          return Drive::Found;
-        }
-      }
-      if (!clear_aside(handle, generation, *blocked, error)) {
-        (void)nav->cancel();
-        base(0.0);
-        return alive(handle, generation) ? Drive::Failed : Drive::Stopped;
-      }
-      stall_since = now();  // 치우는 동안은 제자리여도 된다
-    }
+    // 가는 길을 막은 박스 · 사람은 팔로 치우지 않는다 — costmap 장애물 층으로 길이 돌아간다 (사용자 2026-12-11. 치우기 스킬은 그대로 남는다)
   }
 }
 
