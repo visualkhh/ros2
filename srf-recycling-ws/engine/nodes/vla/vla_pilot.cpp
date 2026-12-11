@@ -155,10 +155,18 @@ VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(contex
   // 모델 바꾸기: {"url": 그 정책의 서버, "name": "<run>/<step>"} → model.json 에 적고 서버에 POST /load/<name> (서버가 뒤에서 미리 올린다)
   create_service<srf::msgs::String, srf::msgs::String>("vla_pilot/model", [this](const srf::msgs::String& r) {
     const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
+    std::string error;
+    if (req["name"].as_string().empty()) {  // 서버만 고른다 ({"url"}) — 다시 켜도 이 서버 (model.json vla.url), 집기도 이 서버로 (사용자 2026-12-11)
+      srf::Json out = srf::Json::object();
+      out["ok"] = set_configured_value("vla", "url", req["url"].as_string(), error);
+      if (!error.empty()) out["error"] = error;
+      return srf::msgs::String{out.dump()};
+    }
     const auto response = srf::http::post_json(server_base(req["url"].as_string()) + "/load/" + req["name"].as_string(), "{}", 10.0);
     if (response.ok && srf::Json::parse(response.body).value_or(srf::Json::object())["ok"].as_bool()) {
-      std::string error;  // 다시 켜도 이 모델 (model.json)
-      if (!set_configured_model("vla", req["name"].as_string(), error)) logger().warn("VlaPilot: model.json: %s", error.c_str());
+      // 다시 켜도 이 모델 · 이 서버 (model.json)
+      if (!set_configured_model("vla", req["name"].as_string(), error) || !set_configured_value("vla", "url", req["url"].as_string(), error))
+        logger().warn("VlaPilot: model.json: %s", error.c_str());
     }
     if (!response.body.empty()) return srf::msgs::String{response.body};
     srf::Json out = srf::Json::object();
@@ -173,6 +181,7 @@ VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(contex
       std::set<std::string> urls;  // 정책 파일들의 VLA 서버 + 지금 쓰는 것
       if (progress_["url"].is_string() && !progress_["url"].as_string().empty()) urls.insert(progress_["url"].as_string());
       lock.unlock();
+      if (const auto chosen = configured_value("vla", "url"); !chosen.empty()) urls.insert(chosen);  // viz 에서 고른 서버
       const std::string dir = srf::env::get("SRF_RECYCLING_WS_POLICY_DIR", SRF_RECYCLING_WS_POLICY_DIR);
       std::error_code ec;
       for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
@@ -274,6 +283,7 @@ void VlaPilot::publish_status() {
     out = progress_;
     out["last"] = srf::Json::parse(last_).value_or(srf::Json());
     out["servers"] = srf::Json::parse(servers_).value_or(srf::Json::object());
+    out["chosen"] = configured_value("vla", "url");  // viz 에서 고른 서버 (model.json) — 없으면 "" (정책 파일의 서버)
     out["req_at"] = req_at_ms_;
     out["req_ms"] = req_ms_;
     out["res_body"] = res_body_;

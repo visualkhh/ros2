@@ -76,13 +76,26 @@ export function init(host) {
   const serverSelect = select(row(body, '서버'));
   serverSelect.title = '정책 파일의 VLA 서버 (vla_pilot 이 3 s 마다 /health 로 잰다)';
   const rows = vlaRows(host, body, { url: () => serverSelect.value || null, idle: () => ['대기', ''] });
-  serverSelect.addEventListener('change', () => rows.refresh());
-  host.onTopic('vla_pilot/status', () => {
+  // 고른 서버는 로봇 model.json (vla.url) 에 남는다 — 다시 켜도 그 서버, 줍기 (VLA) 도 그 서버로
+  serverSelect.addEventListener('change', async () => {
+    rows.refresh();
+    try {
+      const r = await host.rpc('vla_pilot/model', { url: `${serverSelect.value}/act` });
+      host.toast?.(r.ok ? `VLA 서버 → ${serverSelect.value.replace(/^https?:\/\//, '')}` : `VLA 서버 실패: ${r.error || '?'}`);
+    } catch (error) {
+      host.toast?.(`VLA 서버 실패: ${error.message}`);
+    }
+  });
+  host.onTopic('vla_pilot/status', (message) => {
+    let s;
+    try { s = JSON.parse(message.data); } catch { return; }
     const urls = Object.keys(rows.servers());
-    if (document.activeElement === serverSelect || (serverSelect.options.length === urls.length && urls.includes(serverSelect.value))) return;
-    const keep = urls.includes(serverSelect.value) ? serverSelect.value : urls[0] || '';
+    let chosen = '';
+    try { chosen = s.chosen ? new URL(s.chosen).origin : ''; } catch { chosen = ''; }
+    const want = urls.includes(chosen) ? chosen : urls.includes(serverSelect.value) ? serverSelect.value : urls[0] || '';
+    if (document.activeElement === serverSelect || (serverSelect.options.length === urls.length && serverSelect.value === want)) return;
     serverSelect.replaceChildren(...urls.map((u) => new Option(u.replace(/^https?:\/\//, ''), u)));
-    serverSelect.value = keep;
+    serverSelect.value = want;
     rows.refresh();
   });
 }

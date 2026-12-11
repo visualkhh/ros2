@@ -1,4 +1,5 @@
 #include "mission_manager.hpp"
+#include "nodes/model_config.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -2299,7 +2300,9 @@ bool MissionManager::vla_pick(Handle& handle, int generation, const Target& t, s
   const auto word = kWord.find(t.category);
   srf::Json goal = srf::Json::object();
   goal["task"] = "pick up the " + (word != kWord.end() ? word->second : t.category);
-  goal["url"] = pol_.pick.vla.url;
+  // viz VLA 패널에서 고른 서버 (model.json vla.url) 가 있으면 그것, 없으면 정책 파일의 서버
+  const std::string chosen = configured_value("vla", "url");
+  goal["url"] = chosen.empty() ? pol_.pick.vla.url : chosen;
   goal["execute_steps"] = pol_.pick.vla.execute_steps;
   goal["hz"] = pol_.pick.vla.hz;
   goal["timeout_s"] = pol_.pick.vla.timeout_s;
