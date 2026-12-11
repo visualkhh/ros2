@@ -66,9 +66,21 @@ def tokens(raw):
     return usage.get("input_tokens", usage.get("prompt_tokens")), usage.get("output_tokens", usage.get("completion_tokens"))
 
 
-def record(entry):
-    """호출 한 번을 usage 로그 (jsonl) 와 서버 로그 (stderr) 에 남긴다. 키 · 영상은 안 남긴다."""
+# 서버를 켠 뒤 호출 통계 · 마지막 호출 — /health 에 싣는다 (로봇 vla_pilot 이 3 s 마다 보고 viz VLA 패널에 보인다, 사용자 2026-12-11)
+STATS = {"requests": 0, "responses": 0, "mean_ms": 0.0}
+LAST = {}
+
+
+def record(entry, text=""):
+    """호출 한 번을 usage 로그 (jsonl) 와 서버 로그 (stderr) 에 남긴다. 키 · 영상은 안 남긴다. text: 받은 답 (패널 표시용, 메모리에만)."""
     server_log.log("cloude_ai_server", "CALL", **entry)
+    with CALLS_LOCK:
+        STATS["requests"] += 1
+        if entry.get("status") == 200:
+            STATS["responses"] += 1
+            STATS["mean_ms"] += (entry["ms"] - STATS["mean_ms"]) / STATS["responses"]
+        LAST.clear()
+        LAST.update(entry, at=time.time() * 1000, text=text[:4000])
     try:
         os.makedirs(os.path.dirname(USAGE_LOG), exist_ok=True)
         with CALLS_LOCK, open(USAGE_LOG, "a", encoding="utf-8") as f:
@@ -322,6 +334,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.rstrip("/") == "/health":  # 로봇 vla_pilot 이 3 s 마다 본다 (밖으로 안 나간다)
             models = {p: {use: c[use] for use in USES} for p in PROVIDERS if (c := configured(p))["key_set"]}
             body = {"ok": any(any(m.values()) for m in models.values()), "name": "cloude_ai_server", "models": models}
+            with CALLS_LOCK:
+                body["stats"], body["last"] = dict(STATS), dict(LAST)
             if not body["ok"]:
                 body["error"] = "키 · 모델 없음 — tools/cloude/.env (ANTHROPIC_API_KEY · CLAUDE_VLA_MODEL …)"
             self._reply(200, body)
@@ -354,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
                     hour = len(CALLS)
                 record({"at": time.strftime("%Y-%m-%d %H:%M:%S"), **self._call, "status": self._status, "ms": round((time.perf_counter() - t0) * 1000),
                         "in_tokens": tin, "out_tokens": tout, "reply_chars": len(self._text or ""), "calls_last_hour": hour,
-                        **({"error": str(self._error)[:300]} if self._error else {})})
+                        **({"error": str(self._error)[:300]} if self._error else {})}, self._text or "")
 
     def _post(self):
         route = self._route()

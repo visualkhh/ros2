@@ -70,7 +70,7 @@ export function vlaRows(host, body, opts) {
       setLevel(lastRow, `${why} · "${l.task}" · 행동 ${l.steps} 칸 · 요청 ${l.requests} 번 · ${Math.round(l.mean_ms)} ms${l.detail ? ` · ${l.detail}` : ''}`, l.ok ? 'ok' : 'bad');
     }
   });
-  return { refresh, servers: () => servers, modelField: model.closest('.field') };
+  return { refresh, servers: () => servers, modelField: model.closest('.field'), lastRow, reqRow, statsRow, resBody };
 }
 
 export function init(host) {
@@ -119,6 +119,13 @@ export function init(host) {
     if (providerModel.textContent !== text) providerModel.textContent = text;
     const bad = !h.ok || !m;
     if (providerModel.classList.contains('bad') !== bad) providerModel.classList.toggle('bad', bad);
+    // cloude-ai 호출 (서버 /health 의 stats · last — 로봇이 아니라 서버가 센다, 서버를 켠 뒤부터): VLA 요청 · 통계 · 마지막 · 응답 자리에 (사용자 2026-12-11)
+    const l = h.last && typeof h.last === 'object' && h.last.at ? h.last : null;
+    setLevel(rows.statsRow, stats(h.stats), h.stats && h.stats.requests > h.stats.responses ? 'warn' : '');
+    setLevel(rows.reqRow, l ? `${l.provider}/${l.use} ${ago(l.at, l.ms)}` : '-');
+    if (l) setLevel(rows.lastRow, `${l.model} · ${l.status}${l.in_tokens != null ? ` · 토큰 ${l.in_tokens} → ${l.out_tokens}` : ''}${l.error ? ` · ${l.error}` : ''}`, l.status === 200 ? 'ok' : 'bad');
+    const reply = l ? (l.text ? pretty(l.text) : l.error || '') : '';
+    if (document.activeElement !== rows.resBody && rows.resBody.value !== reply) rows.resBody.value = reply;
   };
   const save = async (req) => {
     const r = await host.rpc('vla_pilot/model', req);
