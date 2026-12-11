@@ -302,6 +302,9 @@ bool MissionManager::track_tick(Tracker& tr) {
     const auto [next, aim] = joint1_follow(tr.q[0], tr.aim1, want, dp.deadband_deg * kPi / 180.0, dp.smooth, dp.max_joint_speed * 0.05);  // 틱 50 ms
     tr.aim1 = aim;
     tr.q = {next, cruise[1], cruise[2], cruise[3]};
+    if (++tr.ticks % 20 == 0)  // 1 s 마다: joint1 이 물체를 얼마나 따라가나 (실기 분석용)
+      logger().info("MissionManager: [joint1] 낸 %.1f° · 목표 %.1f° · 물체 %s (몸 앞 %.2f, %.2f) · 못 본 지 %.1f s", next * 180.0 / kPi, want * 180.0 / kPi,
+                    where ? "있음" : "없음", where ? where->x : 0.0, where ? where->y : 0.0, track_lost_s(tr));
     srf::msgs::JointState command;
     command.name = {"joint1", "joint2", "joint3", "joint4"};
     command.position = {tr.q[0], tr.q[1], tr.q[2], tr.q[3]};
