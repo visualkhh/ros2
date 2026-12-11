@@ -140,11 +140,39 @@ def headers(provider, key):
     return {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "cloude-ai-server/1.0", **h}
 
 
+def clip(value, keep=160):
+    """로그용: 긴 문자열 (base64 영상 등) 은 앞 · 뒤만 남기고 가운데를 ...(N chars)... 로. dict · list 는 안까지."""
+    if isinstance(value, str):
+        return value if len(value) <= 2 * keep + 40 else f"{value[:keep]}...({len(value)} chars)...{value[-keep // 2:]}"
+    if isinstance(value, dict):
+        return {k: clip(v, keep) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clip(v, keep) for v in value]
+    return value
+
+
 def call(url, hdrs, payload=None, timeout=120.0):
+    """제공자 API 호출. POST 는 보낸 본문 · 받은 본문을 서버 로그에 남긴다 (긴 문자열은 clip, 헤더 (키) 는 안 남긴다)."""
     data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=hdrs, method="GET" if data is None else "POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read())
+    if data is not None:
+        server_log.log("cloude_ai_server", "PROVIDER_REQUEST", url=url, bytes=len(data), body=clip(payload))
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = json.loads(resp.read())
+    except urllib.error.HTTPError as error:  # 본문을 여기서 읽어 로그에 남기고, 부른 쪽도 쓰게 붙여 둔다
+        error.srf_body = error.read().decode("utf-8", "replace")
+        if data is not None:
+            server_log.log("cloude_ai_server", "PROVIDER_ERROR", url=url, status=error.code, ms=round((time.perf_counter() - t0) * 1000), body=clip(error.srf_body, 400))
+        raise
+    except (urllib.error.URLError, TimeoutError) as error:
+        if data is not None:
+            server_log.log("cloude_ai_server", "PROVIDER_ERROR", url=url, ms=round((time.perf_counter() - t0) * 1000), error=str(error))
+        raise
+    if data is not None:
+        server_log.log("cloude_ai_server", "PROVIDER_RESPONSE", url=url, ms=round((time.perf_counter() - t0) * 1000), body=clip(raw, 2000))
+    return raw
 
 
 def list_models(provider):
@@ -363,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
             text, stop_reason, raw = chat(provider, model, payload, key, self.timeout_s)
             self._raw, self._text = raw, text
         except urllib.error.HTTPError as error:  # 제공자 오류는 상태 코드 그대로
-            self._reply(error.code, {"ok": False, "error": error.read().decode("utf-8", "replace")})
+            self._reply(error.code, {"ok": False, "error": getattr(error, "srf_body", None) or error.read().decode("utf-8", "replace")})
             return
         except (urllib.error.URLError, TimeoutError) as error:
             self._reply(502, {"ok": False, "error": f"{provider} 연결 실패: {error}"})

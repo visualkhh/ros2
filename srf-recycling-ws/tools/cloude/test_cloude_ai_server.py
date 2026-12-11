@@ -81,6 +81,8 @@ def main():
         assert status == 200 and r["today"]["claude/llm"]["calls"] == 3 and r["today"]["claude/vla"]["calls"] == 1, r
         assert cloude_ai_server.tokens({"usage": {"input_tokens": 5, "output_tokens": 7}}) == (5, 7)
         assert cloude_ai_server.tokens({"usage": {"prompt_tokens": 2, "completion_tokens": 3}}) == (2, 3)
+        c = cloude_ai_server.clip({"image": "A" * 5000, "short": "hi", "list": ["B" * 1000]})
+        assert c["short"] == "hi" and "...(5000 chars)..." in c["image"] and len(c["image"]) < 300 and "...(1000 chars)..." in c["list"][0], c
         plan = cloude_ai_server.parse_plan('```json\n{"bbox": [700, 50, 400, 1200], "pose": "lying", "what": "can"}\n```')
         assert plan["bbox"] == [400.0, 50.0, 700.0, 1000.0] and plan["pose"] == "lying", plan
         assert cloude_ai_server.parse_plan('{"bbox": null, "pose": "x"}') == {"bbox": None, "pose": None}
