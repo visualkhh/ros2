@@ -1775,8 +1775,17 @@ bool MissionManager::pick(Handle& handle, int generation, const Target& t, std::
   //   (사용자 2026-12-09: 마커만 보고 VLA 에 처음부터 넘겼더니 빈 바닥 · 공중에서 쥐었다 — "그립핑할 때만 VLA"). 못 쥐면 fallback 이면 다시 lock on 해 아래 스크립트로
   if (pol_.pick.vla.enabled) {
     lock_stand_x_ = 0.0;  // VLA 를 못 쥐면 스크립트 집기는 pick_x_m 까지 붙는다
-    if (vla_pick(handle, generation, t, error)) return true;
-    if (!alive(handle, generation)) return error = "중지", false;
+    // VLA 로 attempts 번 해 본다 (사용자 2026-12-11) — 몸은 서 있으니 그 자리에서 손을 펴고 다시
+    for (int attempt = 1; attempt <= std::max(1, pol_.pick.vla.attempts); ++attempt) {
+      if (attempt > 1) {
+        logger().warn("MissionManager: [VLA] %s %d 번째 못 집었다 (%s) → VLA 다시 (%d/%d)", t.name.c_str(), attempt - 1, error.c_str(), attempt, pol_.pick.vla.attempts);
+        std::string ignore;
+        (void)release(handle, generation, ignore);
+        error.clear();
+      }
+      if (vla_pick(handle, generation, t, error)) return true;
+      if (!alive(handle, generation)) return error = "중지", false;
+    }
     if (!pol_.pick.vla.fallback) return false;
     logger().warn("MissionManager: [VLA] %s 못 집었다 (%s) → 스크립트 집기", t.name.c_str(), error.c_str());
     std::string ignore;

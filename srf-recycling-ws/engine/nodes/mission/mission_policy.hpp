@@ -184,7 +184,8 @@ struct MissionPolicy {
       double hz = 10.0;                  // 행동 주기 (학습 데이터 10 Hz)
       double timeout_s = 40.0;
       bool fallback = true;              // VLA 로 못 집으면 스크립트 집기 (lock on 부터)
-      double start_m = 0.0;              // lock on 이 이 거리에 서서 VLA 에 넘긴다 (0 = lockon.pick_x_m) — 학습 데모는 0.45~0.85 m 에서 시작했다
+      double start_m = 0.15;             // lock on 이 이 거리 (물체 가운데, base_link) 에 서서 VLA 에 넘긴다 (0 = lockon.pick_x_m) — pick 학습은 어깨에서 0.10~0.50 m, 실기 0.22 는 멀었다 (사용자 2026-12-11)
+      int attempts = 3;                  // VLA 로 이만큼 해 보고 못 쥐면 스크립트 집기 (fallback) (사용자 2026-12-11)
     } vla;
   } pick;
   struct Deliver {
@@ -369,6 +370,7 @@ void visit_policy(P& p, F&& f) {
   f("pick.vla.timeout_s", p.pick.vla.timeout_s);
   f("pick.vla.fallback", p.pick.vla.fallback);
   f("pick.vla.start_m", p.pick.vla.start_m);
+  f("pick.vla.attempts", p.pick.vla.attempts);
   f("deliver.bin_stop_m", p.deliver.bin_stop_m);
   f("deliver.square_back_m", p.deliver.square_back_m);
   f("deliver.over_margin_m", p.deliver.over_margin_m);

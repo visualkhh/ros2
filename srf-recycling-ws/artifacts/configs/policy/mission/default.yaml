@@ -192,7 +192,8 @@ pick:  # 집기
     hz: 10.0
     timeout_s: 40.0
     fallback: true  # VLA 로 못 집으면 스크립트 집기
-    start_m: 0.0  # lock on 이 이 거리에 서서 VLA 에 넘긴다 (0 = lockon.pick_x_m)
+    start_m: 0.15  # lock on 이 이 거리 (물체 가운데, base_link) 에 서서 VLA 에 넘긴다 (0 = lockon.pick_x_m 0.22) — 학습은 어깨에서 0.10~0.50 m, 실기 0.22 는 멀었다 (사용자 2026-12-11)
+    attempts: 3  # VLA 로 이만큼 해 보고 못 쥐면 스크립트 집기 (fallback)
 
 deliver:  # 회수통에 넣기
   bin_stop_m: 0.17

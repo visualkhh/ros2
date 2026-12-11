@@ -844,10 +844,16 @@ properties:
             description: "VLA 로 못 집으면 스크립트 집기 (lock on 부터)"
           start_m:
             type: number
-            default: 0.0
+            default: 0.15
             minimum: 0
             maximum: 1.5
-            description: "lock on 이 이 거리에 서서 VLA 에 넘긴다 (0 = lockon.pick_x_m) — 학습 데모는 0.45~0.85 m 에서 시작"
+            description: "lock on 이 이 거리 (물체 가운데, base_link) 에 서서 VLA 에 넘긴다 (0 = lockon.pick_x_m) — pick 학습은 어깨에서 0.10~0.50 m"
+          attempts:
+            type: integer
+            default: 3
+            minimum: 1
+            maximum: 10
+            description: "VLA 로 이만큼 해 보고 못 쥐면 스크립트 집기 (fallback)"
   deliver:
     type: object
     description: "회수통에 넣기"
