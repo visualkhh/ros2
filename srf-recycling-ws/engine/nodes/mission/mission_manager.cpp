@@ -483,10 +483,12 @@ bool MissionManager::arm_pose(Handle& handle, int generation, const std::array<d
     double far = 0.0;
     for (int i = 0; i < 4; ++i) far = std::max(far, std::abs((*now_q)[i] - goal.joint_goal[i]));
     if (far > 0.2) {
-      // 1) 팔을 쭉 뻗어 그리퍼까지 하늘로 (joint2 · 3 · 4 같이) → 2) 접는다 (사용자 2026-12-11)
+      // 1) 팔을 쭉 뻗어 그리퍼까지 하늘로 — joint2 · 3 을 올리면서 joint4 는 절반만 따라가고, 그다음 joint4 마저 → 2) 접는다 (사용자 2026-12-11)
       srf::msgs::moveit::MoveGroupGoal up = goal;
       up.grip = -1.0;
-      up.joint_goal = {(*now_q)[0], pol_.pick.fold_up_joint2_rad, pol_.pick.fold_up_joint3_rad, pol_.pick.fold_wrist_rad};
+      up.joint_goal = {(*now_q)[0], pol_.pick.fold_up_joint2_rad, pol_.pick.fold_up_joint3_rad, 0.5 * ((*now_q)[3] + pol_.pick.fold_wrist_rad)};
+      if (!arm(handle, generation, up, error)) return false;
+      up.joint_goal[3] = pol_.pick.fold_wrist_rad;
       if (!arm(handle, generation, up, error)) return false;
     }
   }
