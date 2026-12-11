@@ -1,0 +1,88 @@
+import { row, select, setLevel } from './util.js';
+import { ago, pretty, showServer, stats, textArea } from './object_detector.js';
+
+// VLA 패널: vla_pilot 노드 (engine/nodes/vla/vla_pilot.hpp · 서버 ml/vla/serve_smolvla.py)
+//   집는 중 · VLA 서버 (노드가 정책 파일의 서버마다 3 s 마다 /health 로 잰 것) · 모델 · 마지막 · 요청 · 통계 · 응답 (vlaRows — 분리수거 탭도 같은 것을 쓴다)
+
+// opts.url(): 보여 줄 서버 주소 (없으면 null) · opts.idle(): 집는 중이 아닐 때 VLA 줄 [글, 수준] · opts.off(): 그 서버를 안 쓴다 (끊겨도 빨갛게 하지 않는다)
+export function vlaRows(host, body, opts) {
+  const vlaRow = row(body, 'VLA');
+  const serverRow = row(body, 'VLA 서버');
+  const model = select(row(body, 'VLA 모델'));
+  model.title = '그 VLA 서버가 쓸 체크포인트 (artifacts/ml/vla/runs/<run>/checkpoints/<step>) — vla_pilot 노드가 서버에 바꾸라고 보낸다 (로봇 model.json 에 남는다)';
+  model.addEventListener('change', async () => {
+    const url = opts.url();
+    if (!url) return;
+    try {
+      const r = await host.rpc('vla_pilot/model', { url, name: model.value });
+      host.toast?.(r.ok ? `VLA 모델 → ${r.loading} 불러오는 중` : `VLA 모델 실패: ${r.error || '?'}`);
+    } catch (error) {
+      host.toast?.(`VLA 모델 실패: ${error.message}`);
+    }
+  });
+  const lastRow = row(body, 'VLA 마지막');
+  const reqRow = row(body, 'VLA 요청');
+  const statsRow = row(body, 'VLA 통계');
+  const resBody = textArea(body, 'VLA 응답');
+  let running = null;
+  let servers = {};
+  const refresh = () => {
+    if (running) setLevel(vlaRow, running, 'warn');
+    else setLevel(vlaRow, ...opts.idle());
+    const url = opts.url();
+    if (!url) return setLevel(serverRow, '-');
+    let base = '';
+    try { base = new URL(url).origin; } catch { return setLevel(serverRow, `주소가 이상하다: ${url}`, 'bad'); }
+    const h = servers[base];
+    if (!h) return setLevel(serverRow, `${base.replace(/^https?:\/\//, '')} · 아직 안 쟀다`);
+    showServer(serverRow, h);
+    if (h.loading) setLevel(serverRow, `${serverRow.textContent} · ${h.loading} 불러오는 중`, 'warn');
+    else if (h.ok && h.error) setLevel(serverRow, `${serverRow.textContent} · 바꾸기 실패: ${h.error}`, 'bad');
+    if (opts.off?.() && !h.ok) serverRow.classList.remove('bad');
+    const names = Array.isArray(h.models) ? h.models : [];
+    if (document.activeElement !== model && (model.options.length !== names.length || model.value !== h.name)) {
+      model.replaceChildren(...names.map((name) => new Option(name, name)));
+      model.value = h.name;
+    }
+  };
+  host.onTopic('vla_pilot/status', (message) => {
+    let s;
+    try { s = JSON.parse(message.data); } catch { return; }
+    setLevel(reqRow, ago(s.req_at, s.req_ms));
+    if (s.res_body) {
+      try {  // 행동 50 개를 한 줄씩: [v, w, j1~4, grip, done]
+        const r = JSON.parse(s.res_body);
+        resBody.value = Array.isArray(r.actions)
+          ? `// ${r.actions.length} 개 [v, w, j1, j2, j3, j4, grip, done] · 추론 ${r.ms} ms\n${r.actions.map((a, i) => `${String(i).padStart(2)}: [${a.join(', ')}]`).join('\n')}`
+          : pretty(s.res_body);
+      } catch { resBody.value = s.res_body; }
+    }
+    setLevel(statsRow, stats(s.stats), s.stats && s.stats.requests > s.stats.responses ? 'warn' : '');
+    servers = s.servers && typeof s.servers === 'object' ? s.servers : {};
+    running = s.state === 'running' ? `집는 중 · "${s.task}" · 행동 ${s.steps} 칸 · 요청 ${s.requests} 번 · ${Math.round(s.mean_ms)} ms` : null;
+    refresh();
+    const l = s.last;
+    if (l && typeof l === 'object') {
+      const why = { done: '끝 신호', timeout: '시간 초과', server: '서버 오류', camera: '카메라 없음', cancel: '취소' }[l.reason] || l.reason;
+      setLevel(lastRow, `${why} · "${l.task}" · 행동 ${l.steps} 칸 · 요청 ${l.requests} 번 · ${Math.round(l.mean_ms)} ms${l.detail ? ` · ${l.detail}` : ''}`, l.ok ? 'ok' : 'bad');
+    }
+  });
+  return { refresh, servers: () => servers };
+}
+
+export function init(host) {
+  const body = host.addPanel('VLA');
+  // 서버: 정책 파일 (artifacts/configs/policy/mission/*.yaml) 의 VLA 서버들 — 줍기 (VLA) 는 지금 정책의 pick.vla.url 로 보낸다
+  const serverSelect = select(row(body, '서버'));
+  serverSelect.title = '정책 파일의 VLA 서버 (vla_pilot 이 3 s 마다 /health 로 잰다)';
+  const rows = vlaRows(host, body, { url: () => serverSelect.value || null, idle: () => ['대기', ''] });
+  serverSelect.addEventListener('change', () => rows.refresh());
+  host.onTopic('vla_pilot/status', () => {
+    const urls = Object.keys(rows.servers());
+    if (document.activeElement === serverSelect || (serverSelect.options.length === urls.length && urls.includes(serverSelect.value))) return;
+    const keep = urls.includes(serverSelect.value) ? serverSelect.value : urls[0] || '';
+    serverSelect.replaceChildren(...urls.map((u) => new Option(u.replace(/^https?:\/\//, ''), u)));
+    serverSelect.value = keep;
+    rows.refresh();
+  });
+}

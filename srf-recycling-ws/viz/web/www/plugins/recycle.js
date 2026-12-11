@@ -1,5 +1,6 @@
 import { button, buttonRow, row, select, setLevel } from './util.js';
-import { ago, detectRows, pretty, showServer, stats, textArea, watchToggle } from './object_detector.js';
+import { detectRows, textArea, watchToggle } from './object_detector.js';
+import { vlaRows } from './vla.js';
 
 // 분리수거 탭: mission_manager 노드 (engine/nodes/mission/mission_manager.hpp, documents/strategy-2v.md)
 //   명령 셋: 분리수거 · 중지 · 중지하고 처음 위치로 (+ 검출 보기, object_detector). 브라우저는 srf action 을 직접 못 부르므로 viz-web RPC (recycle/start|stop) 를 거친다.
@@ -40,64 +41,27 @@ export function init(host) {
       const keep = policySelect.value || r.default;  // 처음엔 로봇 시작 정책 (default — VLA 끔)
       policySelect.replaceChildren(...policies.map((p) => new Option(`${p.name}${p.vla ? ' (VLA)' : ''}${p.name === r.default ? ' · 시작 정책' : ''}`, p.name)));
       policySelect.value = policies.some((p) => p.name === keep) ? keep : r.default;
-      showVla();
-      showVlaServer();
+      vla.refresh();
     } catch { /* 로봇이 아직 안 붙었다 — 다음에 다시 */ }
   };
-  policySelect.addEventListener('change', () => { showVla(); showVlaServer(); });
-  fallbackSelect.addEventListener('change', () => showVla());
+  policySelect.addEventListener('change', () => vla.refresh());
+  fallbackSelect.addEventListener('change', () => vla.refresh());
   const reply = row(body, '응답');
   const stateRow = row(body, '상태');
   const detailRow = row(body, '설명');
   detectRows(host, body);  // 검출 · Detect 서버 · 모델 · 요청 · 통계 · 응답 (Object Detector 패널과 같은 것)
-  const area = (label) => textArea(body, label);
 
-  // VLA (engine/nodes/vla/vla_pilot · 서버 tools/vla_server.py): 고른 정책이 VLA 를 쓰나 · 서버 /health (브라우저가 직접, CORS *) · 집는 중 · 마지막 결과
-  const vlaRow = row(body, 'VLA');
-  const vlaServerRow = row(body, 'VLA 서버');
-  const vlaModel = select(row(body, 'VLA 모델'));
-  vlaModel.title = '그 정책의 VLA 서버가 쓸 체크포인트 (artifacts/ml/vla/runs/<run>/checkpoints/<step>) — vla_pilot 노드가 서버에 바꾸라고 보낸다';
-  vlaModel.addEventListener('change', async () => {
-    const p = chosen();
-    if (!p) return;
-    try {
-      const r = await host.rpc('vla_pilot/model', { url: p.url, name: vlaModel.value });
-      host.toast?.(r.ok ? `VLA 모델 → ${r.loading} 불러오는 중` : `VLA 모델 실패: ${r.error || '?'}`);
-    } catch (error) {
-      host.toast?.(`VLA 모델 실패: ${error.message}`);
-    }
+  // VLA (vla.js vlaRows — VLA 패널과 같은 것): 고른 정책이 VLA 를 쓰나 · 그 정책의 서버 · 모델 · 마지막 · 요청 · 통계 · 응답
+  const vla = vlaRows(host, body, {
+    url: () => chosen()?.url || null,
+    off: () => !chosen()?.vla,  // 이 정책은 VLA 를 안 쓴다
+    idle: () => {
+      const p = chosen();
+      if (!p) return ['-', ''];
+      const fb = fallbackSelect.value === 'policy' ? p.fallback : fallbackSelect.value === 'on';
+      return p.vla ? [`켜짐 · 정책 ${p.name} · 실패하면 ${fb ? '스크립트 집기' : '넘긴다'}`, 'ok'] : [`꺼짐 (정책 ${p.name} — 스크립트 집기)`, ''];
+    },
   });
-  const vlaLastRow = row(body, 'VLA 마지막');
-  const vlaReqRow = row(body, 'VLA 요청');
-  const vlaStatsRow = row(body, 'VLA 통계');
-  const vlaBody = area('VLA 응답');
-  let vlaRunning = null;
-  const showVla = () => {
-    if (vlaRunning) return setLevel(vlaRow, vlaRunning, 'warn');
-    const p = chosen();
-    if (!p) return setLevel(vlaRow, '-');
-    const fb = fallbackSelect.value === 'policy' ? p.fallback : fallbackSelect.value === 'on';
-    setLevel(vlaRow, p.vla ? `켜짐 · 정책 ${p.name} · 실패하면 ${fb ? '스크립트 집기' : '넘긴다'}` : `꺼짐 (정책 ${p.name} — 스크립트 집기)`, p.vla ? 'ok' : '');
-  };
-  // VLA 서버 상태는 vla_pilot 노드가 정책 파일의 서버마다 3 s 마다 /health 로 잰 것 (vla_pilot/status "servers") — 고른 정책의 서버를 보여 준다
-  let vlaServers = {};
-  const showVlaServer = () => {
-    const p = chosen();
-    if (!p || !p.url) return setLevel(vlaServerRow, '-');
-    let base = '';
-    try { base = new URL(p.url).origin; } catch { return setLevel(vlaServerRow, `주소가 이상하다: ${p.url}`, 'bad'); }
-    const h = vlaServers[base];
-    if (!h) return setLevel(vlaServerRow, `${base.replace(/^https?:\/\//, '')} · 아직 안 쟀다`);
-    showServer(vlaServerRow, h);
-    if (h.loading) setLevel(vlaServerRow, `${vlaServerRow.textContent} · ${h.loading} 불러오는 중`, 'warn');
-    else if (h.ok && h.error) setLevel(vlaServerRow, `${vlaServerRow.textContent} · 바꾸기 실패: ${h.error}`, 'bad');
-    if (!p.vla && !h.ok) vlaServerRow.classList.remove('bad');  // 이 정책은 VLA 를 안 쓴다
-    const names = Array.isArray(h.models) ? h.models : [];
-    if (document.activeElement !== vlaModel && (vlaModel.options.length !== names.length || vlaModel.value !== h.name)) {
-      vlaModel.replaceChildren(...names.map((name) => new Option(name, name)));
-      vlaModel.value = h.name;
-    }
-  };
   setInterval(() => { if (!policies.length) loadPolicies(); }, 3000);
   loadPolicies();
 
@@ -120,28 +84,5 @@ export function init(host) {
     const phase = s.phase ? ` · [${s.phase}${s.target ? ` ${s.target}` : ''}]` : '';  // search 이동 · 탐색 · 대상 이동 · lockon 접근 · pick · picked · bin 이동 · bin 접근 · place · 귀환
     setLevel(stateRow, `${text}${s.command ? ` · ${s.command}` : ''}${phase}`, level);
     setLevel(detailRow, s.detail || '-');
-  });
-  host.onTopic('vla_pilot/status', (message) => {
-    let s;
-    try { s = JSON.parse(message.data); } catch { return; }
-    setLevel(vlaReqRow, ago(s.req_at, s.req_ms));
-    if (s.res_body) {
-      try {  // 행동 50 개를 한 줄씩: [v, w, j1~4, grip, done]
-        const r = JSON.parse(s.res_body);
-        vlaBody.value = Array.isArray(r.actions)
-          ? `// ${r.actions.length} 개 [v, w, j1, j2, j3, j4, grip, done] · 추론 ${r.ms} ms\n${r.actions.map((a, i) => `${String(i).padStart(2)}: [${a.join(', ')}]`).join('\n')}`
-          : pretty(s.res_body);
-      } catch { vlaBody.value = s.res_body; }
-    }
-    setLevel(vlaStatsRow, stats(s.stats), s.stats && s.stats.requests > s.stats.responses ? 'warn' : '');
-    vlaServers = s.servers && typeof s.servers === 'object' ? s.servers : {};
-    showVlaServer();
-    vlaRunning = s.state === 'running' ? `집는 중 · "${s.task}" · 행동 ${s.steps} 칸 · 요청 ${s.requests} 번 · ${Math.round(s.mean_ms)} ms` : null;
-    showVla();
-    const l = s.last;
-    if (l && typeof l === 'object') {
-      const why = { done: '끝 신호', timeout: '시간 초과', server: '서버 오류', camera: '카메라 없음', cancel: '취소' }[l.reason] || l.reason;
-      setLevel(vlaLastRow, `${why} · "${l.task}" · 행동 ${l.steps} 칸 · 요청 ${l.requests} 번 · ${Math.round(l.mean_ms)} ms${l.detail ? ` · ${l.detail}` : ''}`, l.ok ? 'ok' : 'bad');
-    }
   });
 }

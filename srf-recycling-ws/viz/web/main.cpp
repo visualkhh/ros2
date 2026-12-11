@@ -259,6 +259,7 @@ int main(int argc, char** argv) {
   registry.add("recycle", "분리수거", "/plugins/recycle.js");
   registry.add("mission", "미션", "/plugins/mission.js");
   registry.add("object_detector", "Object Detector", "/plugins/object_detector.js");
+  registry.add("vla", "VLA", "/plugins/vla.js");
 
   // 프로젝트 플러그인이 쓰는 토픽. 코어 웹 게이트웨이는 기본 토픽만 안다.
   options.forward_topics = {
