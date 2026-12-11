@@ -88,7 +88,6 @@ SRF 로 만든 프로젝트 3 미션 워크스페이스. 로봇이 **폐쇄형 �
 
 주요 옵션 (`simulator/main.cpp`): `--seed` `--scene` `--target` `--items` `--lying-ratio` `--obstacles` `--bin-capacity` `--camera WxH` `--no-noise`
 `--map NAME` `--no-map` `--slam` `--speed X` (0 = 일시정지) `--headless` `--screenshot PATH` `--duration SEC` `--port` (기본 9000).
-`--distractors` `--people` `--forklifts` `--arm` 은 받기만 하고 효과가 없다.
 
 진실값·시험 도구:
 - 토픽 `recycling/truth` (String JSON, 250 ms): 물품마다 종류·자리·누움·상태(`work_area` `floor` `held` `on_robot` `bin`)·맞는 통인지 + 로봇·상자·감점 합계.

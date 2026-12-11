@@ -183,7 +183,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     endif()
   endif()
 
-  # 재활용 선별장 월드 + 3D 카메라 렌더러 (시뮬레이터·테스트·스냅샷 도구가 같이 쓴다)
+  # 분리수거 미로 월드 + 3D 카메라 렌더러 (시뮬레이터·테스트·스냅샷 도구가 같이 쓴다)
   add_library(srf_recycling_ws_sim_world STATIC
     simulator/render/scene_renderer.cpp
     simulator/render/gpu_renderer.cpp
@@ -191,8 +191,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     simulator/robot/arm_collision.cpp
     simulator/world/recycling_world.cpp
     simulator/world/items.cpp
-    simulator/world/facility.cpp
-    simulator/world/agents.cpp)
+    simulator/world/facility.cpp)
   target_include_directories(srf_recycling_ws_sim_world PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/simulator)
   # 텍스처 생성에 QImage/QPainter를 쓴다 (렌더러 자체는 Qt를 모른다)
   target_link_libraries(srf_recycling_ws_sim_world PUBLIC srf::core srf::simulator Qt6::Gui)

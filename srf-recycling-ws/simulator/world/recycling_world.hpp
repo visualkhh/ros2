@@ -1,16 +1,13 @@
 #pragma once
 
-// 재활용 선별장 월드 (24 × 14 m 실내).
-//   구역: 로봇 분리수거 셀(미션: 작업 매트 + 종류별 수거 바구니) · 보행자 통로 · 지게차 통로 · 하역장(셔터·마대·팔레트)
-//         · 선별 컨베이어 라인(움직이는 벨트·작업자) · 압축 베일 적재장 · 압축기 · 대형 수거함 구역 · 사무실
-//   움직이는 것: 걷는 작업자, 지게차, 컨베이어 위 물품 — 라이다·카메라에 보인다 (장애물 시험).
-//   미션 물품(캔·페트·종이, 불확실·비대상)은 작업 매트 안 임의 위치·방향 (시드 재현).
-//   진실 판정: 물품마다 어디 있는지(작업 영역·들림·어느 바구니·바닥), 낙하 기록.
+// 프로젝트 3 폐쇄형 분리수거 미로 월드 (2.4 × 2.0 m, MuJoCo 물리).
+//   벽판·기둥·칸막이, 동쪽 벽 앞 캔·페트·종이 수거함 3개 (AprilTag), 길을 막는 골판지 상자.
+//   미션 물품(캔·페트·종이)은 미로 안 임의 위치·방향 (시드 재현).
+//   진실 판정: 물품마다 어디 있는지(작업 영역·들림·어느 수거함·바닥), 낙하 기록, 로봇 몸이 상자·벽에 닿은 감점.
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <deque>
 #include <map>
 #include <optional>
 #include <random>
@@ -44,16 +41,6 @@ struct Rect {
   [[nodiscard]] double center_y() const { return (min_y + max_y) / 2; }
 };
 
-// 호출 버튼 (작업자 부르기): 로봇이 그리퍼로 위에서 눌러 "리필(물품 공급)" · "바구니 비우기"를 요청한다.
-// 디지털 트윈이 아니라 실물에도 있는 버튼이라, 로봇이 직접 가서 누른다 (VLA 가 배운다).
-struct CallButtonSpec {
-  std::string name;    // 지도 마커 이름
-  std::string action;  // supply | empty
-  double x = 0.0;
-  double y = 0.0;
-  render::Color color{0.2F, 0.8F, 0.3F};
-};
-
 struct BinSpec {
   Category category = Category::Can;
   double x = 0.0;  // 안쪽 중심
@@ -62,7 +49,6 @@ struct BinSpec {
   double inner_y = 0.2388;  // 안쪽 폭 (실측 바깥 245 mm − 벽 3.1 mm × 2)
   double height = 0.16;     // 실측 높이 160 mm
   double wall = 0.0031;     // 실측 벽 두께 3.1 mm
-  std::string texture;   // 바깥 면 (라벨)
   render::Color color{0.8F, 0.2F, 0.2F};
   double lip = 0.025;       // 입구(앞) 턱 높이 25 mm
   [[nodiscard]] Rect inner() const { return {x - inner_x / 2, y - inner_y / 2, x + inner_x / 2, y + inner_y / 2}; }
@@ -107,9 +93,9 @@ struct RecyclingLayout {
   };
   // 수거함: 동쪽 벽 앞 (E1 캔 · E2 페트 · E3 종이), 실측 바깥 깊이 195 x 폭 245 x 높이 160 mm, 벽 3.1 mm, 입구 턱 25 mm 의 흰 상자. 종류는 안쪽 뒷벽의 AprilTag 로 구분한다.
   std::vector<BinSpec> bins{
-      {Category::Can, 2.20, 0.50, 0.1888, 0.2388, 0.16, 0.0031, "", {0.93F, 0.93F, 0.92F}},
-      {Category::Pet, 2.20, 1.00, 0.1888, 0.2388, 0.16, 0.0031, "", {0.93F, 0.93F, 0.92F}},
-      {Category::Paper, 2.20, 1.50, 0.1888, 0.2388, 0.16, 0.0031, "", {0.93F, 0.93F, 0.92F}},
+      {Category::Can, 2.20, 0.50, 0.1888, 0.2388, 0.16, 0.0031, {0.93F, 0.93F, 0.92F}},
+      {Category::Pet, 2.20, 1.00, 0.1888, 0.2388, 0.16, 0.0031, {0.93F, 0.93F, 0.92F}},
+      {Category::Paper, 2.20, 1.50, 0.1888, 0.2388, 0.16, 0.0031, {0.93F, 0.93F, 0.92F}},
   };
   // AprilTag (tag36h11): 수거함 안쪽 뒷벽(동쪽) 가운데 위쪽, 서쪽(수거함 입구 쪽)을 본다. ID 30 캔 · 31 페트병 · 32 종이팩
   std::vector<TagSpec> tags{
@@ -117,14 +103,6 @@ struct RecyclingLayout {
       {31, 2.2939, 1.00, 0.10, 3.14159265358979323846, 0.057},
       {32, 2.2939, 1.50, 0.10, 3.14159265358979323846, 0.057},
   };
-  // 이 맵에는 호출 버튼·작업자·지게차가 없다 (아래는 예전 홀 맵의 흔적이라 비워 둔다)
-  srf::msgs::Pose2D call_panel{0.0, 0.0, 0.0};
-  double call_panel_height = 0.10;
-  std::vector<CallButtonSpec> call_buttons{};
-  srf::msgs::Pose2D operator_idle{0.0, 0.0, 0.0};
-  srf::msgs::Pose2D supply_pickup{0.0, 0.0, 0.0};
-  srf::msgs::Pose2D mat_drop{0.0, 0.0, 0.0};
-  std::map<Category, srf::msgs::Pose2D> wheelie_drop{};
 
   // 점 (x,y) 에서 벽판·기둥·바깥 경계까지 가장 가까운 거리 (m). 물품·로봇을 놓을 자리 검사에 쓴다.
   [[nodiscard]] double wall_clearance(double x, double y) const {
@@ -144,28 +122,11 @@ struct SceneConfig {
   int items = 3;                   // 미션 물품 수 (비대상 제외) — 기본은 캔·페트·종이팩 하나씩 (4 면 넷째가 무작위라 같은 종류가 둘 나왔다)
   std::uint32_t seed = 42;
   double lying_ratio = 0.5;        // 원기둥 물품이 누워 있을 확률
-  int distractors = 0;             // (쓰지 않는다) 비대상 물품은 없앴다
-  int people = 0;                  // (쓰지 않는다) 미로에는 사람이 없다
-  int forklifts = 0;               // (쓰지 않는다)
   int obstacles = -1;              // 임의로 놓이는 장애물(골판지 상자 벽) 수. -1 = seed 로 1~3개
-  int bin_capacity = 5;            // 바구니가 "꽉 참"이 되는 개수
+  int bin_capacity = 5;            // 수거함이 "꽉 참"이 되는 개수 (truth 의 bins[].full)
 };
 
-// 셀 담당 작업자가 경로의 지점에서 하는 일. 월드가 스텝 뒤(update)에 처리한다.
-enum class CellAction { None, PickSupply, DumpSupply, CollectBin, DumpWheelie, Done };
-enum class Carry { None, ToteFull, ToteEmpty, Crate };
-
-struct Waypoint {
-  double x = 0.0;
-  double y = 0.0;
-  double pause = 0.0;
-  CellAction action = CellAction::None;
-  Category bin = Category::Can;
-};
-
-class Worker;  // agents.hpp
-
-// 그려지는 월드 물체 (물품·작업자·지게차).
+// 그려지는 월드 물체 (물품).
 class VisualObject : public srf::simulator::WorldObject {
  public:
   virtual void add_render(std::vector<render::Instance>& out, double time) const = 0;
@@ -243,7 +204,7 @@ class RecyclingWorld final : public srf::simulator::World {
  public:
   explicit RecyclingWorld(RecyclingLayout layout = {});
 
-  // 미션 물품·작업자·지게차를 지우고 장면 설정대로 새로 놓는다 (시뮬레이션 스레드에서 부른다).
+  // 미션 물품·상자를 지우고 장면 설정대로 새로 놓는다 (시뮬레이션 스레드에서 부른다).
   void randomize(const SceneConfig& config);
 
   [[nodiscard]] const RecyclingLayout& layout() const { return layout_; }
@@ -287,41 +248,22 @@ class RecyclingWorld final : public srf::simulator::World {
   [[nodiscard]] std::vector<const RecyclableItem*> items() const;
   [[nodiscard]] const BinSpec* bin_containing(const RecyclableItem& item) const;
   [[nodiscard]] std::string truth_json(double time) const;
-  // 렌더링용: 시설·움직이는 장비·물품·그림자 (로봇 제외).
+  // 렌더링용: 미로·수거함·상자·물품 (로봇 제외).
   void add_render_instances(std::vector<render::Instance>& out, bool opaque = false) const;
 
   // 시뮬레이터 진실 지도 (벽·설비를 resolution 칸으로) — SLAM 대신 연습용. 실물은 SLAM으로 만든다.
   [[nodiscard]] srf::msgs::OccupancyGrid truth_map(double resolution = 0.05) const;
-  // 미션 배치에서 만든 기본 지도 마커·구역 (작업 위치·바구니·접근 자세·통로 keepout·감속 구역 …)
+  // 미션 배치에서 만든 마커·구역 (작업 영역·수거함·태그·접근 자세·감속 구역) — 학습 데이터 라벨에 쓴다 (지도 마커는 artifacts/maps)
   [[nodiscard]] srf::msgs::MapMarkers default_markers() const;
 
-  // ---- 협동 작업 ----
-  // 요청: 하역장에서 물품 공급 / 바구니 비우기. 이미 대기 중이거나 하고 있으면 false.
-  bool request_supply();
-  bool request_empty(Category bin);
-  // 로봇 그리퍼 끝(월드 좌표)이 호출 버튼 윗면까지 내려오면 한 번 눌린다 (떼야 다시). 시뮬레이션 루프가 스텝마다 부른다.
-  //   supply → request_supply(), empty → 물품이 든 바구니 전부 request_empty
-  void touch(double x, double y, double z);
-  static constexpr double kButtonRadius = 0.02;
-  static constexpr double kButtonCap = 0.012;
-  [[nodiscard]] double button_top() const { return layout_.call_panel_height + kButtonCap; }
-  [[nodiscard]] int button_presses(const std::string& action) const;
-  // 스텝마다 부른다 (시뮬레이션 스레드, World::step 뒤): 작업자 동작 처리, 자동 요청, 다음 작업 배정.
-  void update();
+  // 수거함마다 든 물품 수 (--bin-capacity 넘으면 full)
   struct BinStatus {
     Category category = Category::Can;
     int count = 0;
     int capacity = 0;
     bool full = false;
-    bool requested = false;  // 비우기 대기·진행 중
   };
   [[nodiscard]] std::vector<BinStatus> bin_status() const;
-  [[nodiscard]] std::string cell_state() const { return cell_state_; }  // 셀 담당 작업자가 하는 일
-  [[nodiscard]] int supplies() const { return supplies_; }
-  [[nodiscard]] const std::map<Category, int>& collected() const { return collected_; }
-  // 셀 담당 작업자가 지점에 도착했을 때 부른다 (step 도중이라 물체 목록은 update에서 바꾼다).
-  void queue_action(CellAction action, Category bin) { pending_.emplace_back(action, bin); }
-
   // 시설 만들기에서 쓴다 (facility.cpp)
   void add_static(const render::Instance& instance) { static_instances_.push_back(instance); }
   void add_box(double cx, double cy, double cz, double sx, double sy, double sz, const render::Material& material,
@@ -329,7 +271,6 @@ class RecyclingWorld final : public srf::simulator::World {
 
  private:
   void build_facility();                                                // facility.cpp
-  void add_conveyor_render(std::vector<render::Instance>& out) const;  // facility.cpp
   void place_obstacles(const SceneConfig& config, std::mt19937& rng);
   [[nodiscard]] bool clear_of_robot(double x, double y, double r) const;  // 지금 로봇 자리에서 r 밖  // recycling_world.cpp
   void rebuild_obstacle_walls();  // obstacles_ → 물리 상자 몸 (편집·재배치 뒤 다시 놓는다)
@@ -337,33 +278,10 @@ class RecyclingWorld final : public srf::simulator::World {
   void forget_item_body(const RecyclableItem& item);  // 물품을 지우기 전에 물리 몸도 지운다
   void place_item_body(RecyclableItem& item);          // 필드대로 몸을 놓는다 (속도 0)
   RecyclableItem* find_item(int id);
-  void spawn_agents(const SceneConfig& config);                         // agents.cpp
   void place_items(const std::vector<Category>& list, std::mt19937& rng);
   [[nodiscard]] int count_in(const BinSpec& bin) const;
-  [[nodiscard]] bool mat_has_items() const;
-  void start_next_job();
 
-  struct Job {
-    bool supply = true;
-    Category bin = Category::Can;
-  };
-  struct ButtonState {
-    bool down = false;
-    double lit_until = 0.0;
-    int presses = 0;
-  };
-  std::vector<ButtonState> buttons_;
-  std::deque<Job> jobs_;
-  std::optional<Job> current_job_;
-  std::vector<std::pair<CellAction, Category>> pending_;
-  Worker* operator_ = nullptr;
-  std::string cell_state_ = "대기";
-  bool mat_had_items_ = false;
-  int supplies_ = 0;
   int next_item_id_ = 1;
-  std::map<Category, int> collected_;
-  std::mt19937 supply_rng_;
-
   RecyclingLayout layout_;
   SceneConfig scene_;
   std::vector<render::Instance> static_instances_;
@@ -375,13 +293,6 @@ class RecyclingWorld final : public srf::simulator::World {
   int next_box_serial_ = 0;
   std::set<int> manual_hold_;            // 사람이 Shift+끌기로 띄워 둔 물품 (로봇이 든 것과 구분한다)
   std::size_t fixed_wall_count_ = 0;     // 고정 벽(미로·수거함) 수: 그 뒤는 장애물
-  struct ConveyorItem {
-    std::vector<RecyclableItem::Part> parts;
-    double phase = 0.0;
-    double y = 0.0;
-    double yaw = 0.0;
-  };
-  std::vector<ConveyorItem> conveyor_items_;
 };
 
 }  // namespace srf_recycling_ws::sim

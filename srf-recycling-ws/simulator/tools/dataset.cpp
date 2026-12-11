@@ -1,7 +1,7 @@
 // 헤드리스 학습 데이터 생성기 (VLM 미세조정용): 장면·로봇 자세·카메라 각도·팔·조명·방해 요소를 무작위로 바꿔
 // 로봇 카메라 RGB를 찍고, 정답을 자동으로 붙인다.
 //   - 물품: 시뮬레이터 진실값 + 물체 번호 버퍼 → 보이는 상자, 보이는 윤곽(polygon), 가림 비율, 카메라 기준 3D 위치, 자세(누움·방향)
-//   - 지도 마커(map_marker: 바구니·매트·접근 자세 …): 3D 상자 투영 + 깊이 비교 → 보이는 상자·비율
+//   - 지도 마커(default_markers: 수거함·작업 영역·태그·접근 자세 …): 3D 상자 투영 + 깊이 비교 → 보이는 상자·비율
 //   - 지도 구역(통로·감속·셀 …): 깊이 영상을 바닥으로 되돌려 구역에 속한 픽셀 → 영역 상자·비율
 //   - 카메라 내부 파라미터·자세, 장면 설정, 진실 JSON
 // 출력: <out>/images/000001.png (+ depth/000001.png), <out>/labels.jsonl (한 줄에 한 장)
@@ -265,22 +265,14 @@ int main(int argc, char** argv) {
     const std::array<Category, 3> kinds{Category::Can, Category::Pet, Category::Paper};
     if (pick(0.7)) scene.target = kinds[static_cast<std::size_t>(rng() % 3)];
     scene.items = 1 + static_cast<int>(rng() % 10);  // 1~10 개 (드문드문 ~ 빽빽)
-    scene.distractors = static_cast<int>(rng() % 4);
-    scene.people = static_cast<int>(rng() % 5);
-    scene.forklifts = pick(0.6) ? 1 : 0;
     scene.lying_ratio = u(rng);  // 다 서 있는 장면부터 다 누운 장면까지 (방향·굴림·찌그러짐은 물품마다 무작위)
     scene.obstacles = static_cast<int>(rng() % 4);  // 박스 0~3 개 (아무 방향)
     scene.seed = seed * 100003U + static_cast<std::uint32_t>(sample);
     world.randomize(scene);
-    const int warm = 0;  // 움직이는 것이 없다
-    for (int i = 0; i < warm; ++i) {
-      world.step(0.05);
-      world.update();
-    }
     const auto items = world.items();
 
-    // 2) 로봇 자세: 매트 접근 자세(30%) · 바구니 접근 자세(10%) — Nav 가 데려다 놓은 자리, step 샘플의 "near" —
-    //    · 매트를 보는 곳(35%) · 바구니 앞(15%) · 셀 안 아무 데(10%). 물품·바구니 위에 서지 않게.
+    // 2) 로봇 자세: 작업 영역 접근 자세(30%) · 수거함 접근 자세(10%) — Nav 가 데려다 놓은 자리, step 샘플의 "near" —
+    //    · 작업 영역을 보는 곳(35%) · 수거함 앞(15%) · 미로 안 아무 데(10%). 물품·수거함 위에 서지 않게.
     const auto& L = world.layout();
     srf::msgs::Pose2D robot;
     bool placed = false;
@@ -515,7 +507,7 @@ int main(int argc, char** argv) {
          << ",\"arm\":[" << num(arm[0]) << "," << num(arm[1]) << "," << num(arm[2]) << "," << num(arm[3]) << ","
          << num(arm[4]) << "]},\"scene\":{\"type\":\"" << scene_name(scene.scene) << "\",\"target\":"
          << (scene.target ? "\"" + std::string(category_name(*scene.target)) + "\"" : "null")
-         << ",\"seed\":" << scene.seed << ",\"people\":" << scene.people << ",\"forklifts\":" << scene.forklifts
+         << ",\"seed\":" << scene.seed
          << ",\"light\":" << num(lighting.key, 3) << "},\"objects\":[";
     bool first = true;
     for (const auto* item : items) {

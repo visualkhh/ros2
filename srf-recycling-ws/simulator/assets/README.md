@@ -9,7 +9,7 @@
 ## 어떻게 불리나
 
 - 코드에서 `photo/<폴더>/<이름>` 으로 텍스처를 찾으면 `simulator/assets/photos/<폴더>/<이름>.png` 를 읽는다
-  (`simulator/render/textures.cpp` `photo_texture`, 폴더 위치는 CMake 가 `SRF_RECYCLING_WS_PHOTO_DIR` 로 넣는다 — `CMakeLists.txt`).
+  (`simulator/render/textures.cpp` `make`, 폴더 위치는 CMake 가 `SRF_RECYCLING_WS_PHOTO_DIR` 로 넣는다 — `CMakeLists.txt`).
 - 파일이 없으면 분홍 8×8 그림이 나온다. 시뮬레이터는 그대로 돌지만 그 면이 분홍으로 보여 바로 알아챈다.
 - 사진은 저장소에 함께 올린다.
 

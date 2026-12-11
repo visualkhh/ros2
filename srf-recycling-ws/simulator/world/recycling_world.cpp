@@ -8,7 +8,6 @@
 #include <sstream>
 
 #include "render/textures.hpp"
-#include "world/agents.hpp"
 
 namespace srf_recycling_ws::sim {
 
@@ -535,7 +534,7 @@ void RecyclableItem::tick(double time, double dt) {
   if (z <= 0.0) {
     return;
   }
-  fall_speed += kGravity * dt;  // 자유낙하. 바닥(바구니 안도 바닥 높이)에 닿으면 낙하 여부를 판정한다.
+  fall_speed += kGravity * dt;  // 자유낙하. 바닥(수거함 안도 바닥 높이)에 닿으면 낙하 여부를 판정한다.
   z = std::max(0.0, z - fall_speed * dt);
   if (z == 0.0) {
     fall_speed = 0.0;
@@ -552,11 +551,10 @@ void RecyclableItem::tick(double time, double dt) {
 RecyclingWorld::RecyclingWorld(RecyclingLayout layout) : layout_(std::move(layout)) {
   enable_physics();  // 3D 물리 (MuJoCo): 벽·회수통은 고정 상자, 물품·박스는 자유 몸, 로봇은 URDF
   build_facility();
-  // 미션 수거 바구니: 벽 4개(충돌·라이다) + 라벨 텍스처 + 바닥
+  // 수거함: 옆·뒤 벽 3개 + 입구 낮은 턱 (충돌·라이다) + 바닥
   for (const auto& bin : layout_.bins) {
     const double hx = bin.inner_x / 2, hy = bin.inner_y / 2, wt = bin.wall;
     render::Material outside = render::solid({bin.color[0], bin.color[1], bin.color[2]}, 0.15F, 30);  // 흰 3D 프린트 상자
-    if (!bin.texture.empty()) outside.texture = textures::get(bin.texture);
     // 앞(서쪽, 로봇이 보는 쪽)은 열려 있다: 양옆 + 뒤(동쪽) 세 벽
     const std::array<srf::simulator::Wall, 3> walls{{
         {bin.x, bin.y - hy - wt / 2, hx + wt, wt / 2, bin.height},
@@ -574,48 +572,9 @@ RecyclingWorld::RecyclingWorld(RecyclingLayout layout) : layout_(std::move(layou
     const render::Color dark{bin.color[0] * 0.92F, bin.color[1] * 0.92F, bin.color[2] * 0.92F};
     add_box(bin.x, bin.y, 0.003, bin.inner_x, bin.inner_y, 0.006, render::solid(dark));
   }
-  // 호출 버튼 받침대 (충돌·라이다에 보인다)
-  if (!layout_.call_buttons.empty()) {
-    const auto& panel = layout_.call_panel;
-    add_box(panel.x, panel.y, layout_.call_panel_height / 2, 0.20, 0.10, layout_.call_panel_height,
-            render::solid({0.30F, 0.32F, 0.36F}, 0.2F, 30), true);
-    add_box(panel.x, panel.y, layout_.call_panel_height + 0.001, 0.20, 0.10, 0.002, render::solid({0.9F, 0.9F, 0.88F}));
-  }
-  buttons_.resize(layout_.call_buttons.size());
   fixed_wall_count_ = walls().size();
   std::string error;
   if (!physics()->compile(error)) std::fprintf(stderr, "[recycling_world] MuJoCo 컴파일 실패: %s\n", error.c_str());
-}
-
-void RecyclingWorld::touch(double x, double y, double z) {
-  for (std::size_t i = 0; i < layout_.call_buttons.size(); ++i) {
-    const auto& spec = layout_.call_buttons[i];
-    auto& state = buttons_[i];
-    const bool over = std::hypot(x - spec.x, y - spec.y) < kButtonRadius;
-    const bool pressing = over && z <= button_top() + 0.004 && z > button_top() - 0.04;
-    if (pressing && !state.down) {
-      state.down = true;
-      state.lit_until = time() + 1.5;
-      ++state.presses;
-      if (spec.action == "supply") {
-        (void)request_supply();
-      } else {
-        for (const auto& status : bin_status()) {
-          if (status.count > 0) (void)request_empty(status.category);
-        }
-      }
-    } else if (!over || z > button_top() + 0.015) {
-      state.down = false;  // 뗐다
-    }
-  }
-}
-
-int RecyclingWorld::button_presses(const std::string& action) const {
-  int total = 0;
-  for (std::size_t i = 0; i < layout_.call_buttons.size() && i < buttons_.size(); ++i) {
-    if (layout_.call_buttons[i].action == action) total += buttons_[i].presses;
-  }
-  return total;
 }
 
 void RecyclingWorld::add_box(double cx, double cy, double cz, double sx, double sy, double sz,
@@ -637,8 +596,7 @@ void RecyclingWorld::randomize(const SceneConfig& config) {
   }
   all.erase(std::remove_if(all.begin(), all.end(),
                            [](const auto& object) {
-                             return object && (object->kind() == "recyclable" || object->kind() == "worker" ||
-                                               object->kind() == "forklift");
+                             return object && object->kind() == "recyclable";
                            }),
             all.end());
   std::mt19937 rng(config.seed);
@@ -683,15 +641,6 @@ void RecyclingWorld::randomize(const SceneConfig& config) {
   std::shuffle(list.begin(), list.end(), rng);
   next_item_id_ = 1;
   place_items(list, rng);
-  jobs_.clear();
-  current_job_.reset();
-  pending_.clear();
-  cell_state_ = "대기";
-  mat_had_items_ = mat_has_items();
-  supplies_ = 0;
-  collected_.clear();
-  supply_rng_.seed(config.seed * 7919U + 13U);
-  spawn_agents(config);
 }
 
 // 지금 로봇 자리에서 r 밖인가 — 재배치는 로봇을 출발 칸으로 옮기지 않는다 (지난 미션이 끝난 자리에 있다).
@@ -975,7 +924,7 @@ bool RecyclingWorld::add_obstacle(double x, double y, double yaw) {
 }
 
 void RecyclingWorld::place_items(const std::vector<Category>& list, std::mt19937& rng) {
-  // 작업 매트 안 임의 위치·방향 (이미 있는 물품·서로 겹치지 않게)
+  // 미로 작업 영역 안 임의 위치·방향 (이미 있는 물품·서로 겹치지 않게)
   std::uniform_real_distribution<double> unit(0.0, 1.0);
   const auto& area = layout_.work_area;
   std::vector<std::pair<double, double>> placed;
@@ -1047,7 +996,7 @@ void RecyclingWorld::place_items(const std::vector<Category>& list, std::mt19937
       }
     }
     if (!ok) {
-      std::fprintf(stderr, "[recycling] 물품 %d를 놓을 자리가 없다 (작업 매트가 좁다)\n", item->id);
+      std::fprintf(stderr, "[recycling] 물품 %d를 놓을 자리가 없다 (작업 영역이 좁다)\n", item->id);
       continue;
     }
     placed.emplace_back(pose.x, pose.y);
@@ -1057,7 +1006,7 @@ void RecyclingWorld::place_items(const std::vector<Category>& list, std::mt19937
   }
 }
 
-// ---- 협동 작업 ----
+// ---- 수거함 상태 ----
 
 int RecyclingWorld::count_in(const BinSpec& bin) const {
   int n = 0;
@@ -1065,36 +1014,6 @@ int RecyclingWorld::count_in(const BinSpec& bin) const {
     n += bin_containing(*item) == &bin ? 1 : 0;
   }
   return n;
-}
-
-bool RecyclingWorld::mat_has_items() const {
-  for (const auto* item : items()) {
-    if (!item->held && layout_.work_area.contains(item->pose.x, item->pose.y)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool RecyclingWorld::request_supply() {
-  if ((current_job_ && current_job_->supply) ||
-      std::any_of(jobs_.begin(), jobs_.end(), [](const Job& job) { return job.supply; })) {
-    return false;
-  }
-  jobs_.push_back({true, Category::Can});
-  return true;
-}
-
-bool RecyclingWorld::request_empty(Category bin) {
-  const auto same = [bin](const Job& job) { return !job.supply && job.bin == bin; };
-  if ((current_job_ && same(*current_job_)) || std::any_of(jobs_.begin(), jobs_.end(), same)) {
-    return false;
-  }
-  if (std::none_of(layout_.bins.begin(), layout_.bins.end(), [bin](const BinSpec& b) { return b.category == bin; })) {
-    return false;
-  }
-  jobs_.push_back({false, bin});
-  return true;
 }
 
 std::vector<RecyclingWorld::BinStatus> RecyclingWorld::bin_status() const {
@@ -1105,100 +1024,9 @@ std::vector<RecyclingWorld::BinStatus> RecyclingWorld::bin_status() const {
     status.count = count_in(bin);
     status.capacity = scene_.bin_capacity;
     status.full = status.count >= scene_.bin_capacity;
-    const auto same = [&](const Job& job) { return !job.supply && job.bin == bin.category; };
-    status.requested = (current_job_ && same(*current_job_)) || std::any_of(jobs_.begin(), jobs_.end(), same);
     out.push_back(status);
   }
   return out;
-}
-
-void RecyclingWorld::start_next_job() {
-  if (operator_ == nullptr || current_job_ || jobs_.empty() || !operator_->idle()) {
-    return;
-  }
-  current_job_ = jobs_.front();
-  jobs_.pop_front();
-  const auto& L = layout_;
-  const auto& idle = L.operator_idle;
-  std::vector<Waypoint> route;
-  if (current_job_->supply) {
-    // 하역장 마대에서 토트에 담아 → 매트에 붓고 → 돌아온다
-    operator_->carry_color = {0.2F, 0.45F, 0.85F};
-    route = {{2.0, 6.5, 0.0}, {2.2, 7.7, 0.0},
-             {L.supply_pickup.x, L.supply_pickup.y, 2.5, CellAction::PickSupply},
-             {2.2, 7.7, 0.0}, {L.mat_drop.x, 6.5, 0.0},
-             {L.mat_drop.x, L.mat_drop.y, 2.5, CellAction::DumpSupply},
-             {L.mat_drop.x, 6.5, 0.0}, {2.0, 6.5, 0.0}, {idle.x, idle.y, 0.5, CellAction::Done}};
-    cell_state_ = "공급: 하역장으로";
-  } else {
-    // 바구니 앞에서 비워 → 종류별 대형 수거함에 붓고 → 돌아온다
-    const BinSpec* bin = nullptr;
-    for (const auto& b : L.bins) {
-      if (b.category == current_job_->bin) bin = &b;
-    }
-    const auto drop = L.wheelie_drop.count(bin->category) ? L.wheelie_drop.at(bin->category) : srf::msgs::Pose2D{15.65, 2.05, 0};
-    operator_->carry_color = bin->color;
-    const double front_x = bin->x - bin->inner_x / 2 - 0.45;
-    route = {{2.0, 6.5, 0.0}, {front_x - 0.4, 6.4, 0.0},
-             {front_x, bin->y, 2.5, CellAction::CollectBin, bin->category},
-             {front_x, 1.6, 0.0}, {9.6, 1.6, 0.0},
-             {drop.x, drop.y, 2.5, CellAction::DumpWheelie, bin->category},
-             {9.6, 1.6, 0.0}, {front_x, 1.6, 0.0}, {front_x - 0.4, 6.4, 0.0}, {2.0, 6.5, 0.0},
-             {idle.x, idle.y, 0.5, CellAction::Done}};
-    cell_state_ = std::string("비우기(") + category_name(bin->category) + "): 바구니로";
-  }
-  operator_->route = std::move(route);
-  operator_->next = 0;
-}
-
-void RecyclingWorld::update() {
-  // 1) 작업자가 지점에서 한 일 (step 밖이라 물체를 더하고 지워도 안전하다)
-  for (const auto& [action, bin] : pending_) {
-    switch (action) {
-      case CellAction::PickSupply: cell_state_ = "공급: 매트로 운반"; break;
-      case CellAction::DumpSupply: {
-        std::vector<Category> list;
-        const std::array<Category, 3> kinds{Category::Can, Category::Pet, Category::Paper};
-        for (int i = 0; i < 4; ++i) {
-          list.push_back(kinds[std::uniform_int_distribution<std::size_t>(0, 2)(supply_rng_)]);
-        }
-        place_items(list, supply_rng_);
-        ++supplies_;
-        mat_had_items_ = true;
-        cell_state_ = "공급: 돌아가는 중";
-        break;
-      }
-      case CellAction::CollectBin: {
-        const BinSpec* spec = nullptr;
-        for (const auto& b : layout_.bins) {
-          if (b.category == bin) spec = &b;
-        }
-        auto& all = objects();
-        all.erase(std::remove_if(all.begin(), all.end(),
-                                 [&](const auto& object) {
-                                   const auto* item = dynamic_cast<const RecyclableItem*>(object.get());
-                                   if (item == nullptr || spec == nullptr || bin_containing(*item) != spec) {
-                                     return false;
-                                   }
-                                   ++collected_[item->category];
-                                   return true;
-                                 }),
-                  all.end());
-        cell_state_ = std::string("비우기(") + category_name(bin) + "): 대형 수거함으로";
-        break;
-      }
-      case CellAction::DumpWheelie: cell_state_ = std::string("비우기(") + category_name(bin) + "): 돌아가는 중"; break;
-      case CellAction::Done:
-        current_job_.reset();
-        cell_state_ = "대기";
-        break;
-      case CellAction::None: break;
-    }
-  }
-  pending_.clear();
-
-  // 2) 다음 작업
-  start_next_job();
 }
 
 std::vector<const RecyclableItem*> RecyclingWorld::items() const {
@@ -1267,7 +1095,7 @@ std::string RecyclingWorld::truth_json(double time) const {
   out << "],\"robot\":" << robot_json << ",\"summary\":{\"collisions\":" << obstacle_collisions_ + wall_collisions_ << ",\"box_collisions\":" << obstacle_collisions_
       << ",\"wall_collisions\":" << wall_collisions_ << ",\"total\":" << items().size() << ",\"correct\":" << correct << ",\"wrong\":" << wrong
       << ",\"dropped\":" << dropped << ",\"held\":" << held << ",\"remaining\":" << remaining << "}";
-  // 바구니 채움 (VLM·규칙 정책이 쓴다)
+  // 수거함 채움 (--bin-capacity 기준)
   out << ",\"bins\":[";
   bool first_bin = true;
   for (const auto& status : bin_status()) {
@@ -1391,31 +1219,6 @@ void RecyclingWorld::add_obstacle_instances(std::vector<render::Instance>& out) 
 
 void RecyclingWorld::add_render_instances(std::vector<render::Instance>& out, bool opaque) const {
   out.insert(out.end(), static_instances_.begin(), static_instances_.end());
-  add_conveyor_render(out);
-  // 바구니 상태 램프 (칸막이): 초록 여유 · 주황 하나 남음 · 빨강 꽉 참 · 파랑 깜빡임 = 작업자가 비우러 옴
-  static const auto lamp = render::make_cylinder(0.035, 0.03, 20);
-  const auto status = bin_status();
-  for (std::size_t i = 0; i < status.size() && i < layout_.bins.size(); ++i) {
-    const auto& st = status[i];
-    render::Color color = st.full ? render::Color{0.95F, 0.12F, 0.1F}
-                          : st.count >= st.capacity - 1 ? render::Color{1.0F, 0.6F, 0.05F}
-                                                        : render::Color{0.15F, 0.85F, 0.25F};
-    if (st.requested && std::fmod(time(), 1.0) < 0.5) {
-      color = {0.2F, 0.5F, 1.0F};
-    }
-    render::Material light = render::solid(color);
-    light.emissive = 0.95F;
-    out.push_back({lamp, Pose::translation(8.585, layout_.bins[i].y + 0.3, 0.55) * Pose::axis_angle({0, 1, 0}, kPi / 2), light});
-  }
-  // 호출 버튼: 눌린 동안 6 mm 내려가고, 누른 뒤 1.5 초 불이 들어온다
-  static const auto cap = render::make_cylinder(kButtonRadius, kButtonCap, 24);
-  for (std::size_t i = 0; i < layout_.call_buttons.size() && i < buttons_.size(); ++i) {
-    const auto& spec = layout_.call_buttons[i];
-    render::Material m = render::solid(spec.color, 0.3F, 40);
-    if (buttons_[i].lit_until > time()) m.emissive = 0.9F;
-    const double z = layout_.call_panel_height + kButtonCap / 2 - (buttons_[i].down ? 0.006 : 0.0);
-    out.push_back({cap, Pose::translation(spec.x, spec.y, z), m});
-  }
   add_obstacle_instances(out);
   for (const auto& object : objects()) {
     if (const auto* visual = dynamic_cast<const VisualObject*>(object.get())) {

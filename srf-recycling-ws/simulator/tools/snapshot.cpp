@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
   }
   QGuiApplication application(argc, argv);
   SceneConfig scene;
-  double run_seconds = 0.0;   // 월드를 이만큼 돌린 뒤 찍는다 (작업자·지게차가 움직인다)
+  double run_seconds = 0.0;   // 월드를 이만큼 돌린 뒤 찍는다 (물리가 자리 잡는다)
   std::string export_map;     // 진실 지도를 이 폴더에 (map.yaml, map.pgm, 빈 markers.yaml)
   std::string out_dir = "snapshot";
   std::string urdf = SRF_RECYCLING_WS_URDF_PATH;
@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
   const srf::Args args(argc, argv);
   const auto print_usage = [&] {
     std::printf("usage: %s [--seed N] [--scene normal|multi|ambiguous|absent] [--target can|pet|paper]\n"
-                  "          [--items N] [--distractors N] [--people 0-4] [--forklifts 0-1] [--out DIR]\n"
+                  "          [--items N] [--obstacles N] [--out DIR]\n"
                   "          [--run SEC] [--export-map DIR] [--size W,H] [--robot X,Y,YAW] [--arm J1,J2,J3,J4[,GRIP]]\n"
                   "  --robot 기본: 작업 영역 중심에서 0.55 m 앞에서 작업 영역을 본다\n", argv[0]);
   };
@@ -68,9 +68,7 @@ int main(int argc, char** argv) {
     if (const auto v = args.value("--scene")) scene.scene = parse_scene(*v).value_or(Scene::Normal);
     if (const auto v = args.value("--target")) scene.target = parse_category(*v);
     scene.items = args.get("--items", scene.items);
-    scene.distractors = args.get("--distractors", scene.distractors);
-    scene.people = args.get("--people", scene.people);
-    scene.forklifts = args.get("--forklifts", scene.forklifts);
+    scene.obstacles = args.get("--obstacles", scene.obstacles);
     out_dir = args.get("--out", out_dir);
     run_seconds = args.get("--run", run_seconds);
     export_map = args.get("--export-map", export_map);
@@ -98,13 +96,12 @@ int main(int argc, char** argv) {
   world.randomize(scene);
   if (!export_map.empty()) {
     srf::nodes::save_map(world.truth_map(), (std::filesystem::path(export_map) / "map").string());
-    srf::nodes::save_markers(srf::msgs::MapMarkers{}, (std::filesystem::path(export_map) / "markers.yaml").string());  // 지도에 마커·구역은 두지 않는다 (recycler 는 보고 바로 처리한다)
+    srf::nodes::save_markers(srf::msgs::MapMarkers{}, (std::filesystem::path(export_map) / "markers.yaml").string());  // 빈 마커 — 미션 마커(robot_home·search_*·bin_*·cell_*)가 있는 폴더에 내보내면 지워지니 다른 폴더에 내보내고 지도만 옮긴다
     std::printf("exported %s/{map.yaml,map.pgm,markers.yaml(빈)}\n", export_map.c_str());
     return 0;
   }
   for (int i = 0; i < static_cast<int>(run_seconds / 0.01); ++i) {
     world.step(0.01);
-    world.update();
   }
   if (robot.x < 0) {  // 기본: 작업 영역 중심을 0.55 m 앞에서 본다
     robot = world.layout().robot_start;
@@ -133,7 +130,7 @@ int main(int argc, char** argv) {
   save_rgb(frame, out_dir + "/color.png");
   save_depth(frame, out_dir + "/depth.png");
 
-  // 2) 홀 전경, 3) 사람 눈높이에서 본 로봇 셀 (디버그·보고용)
+  // 2) 미로 전경, 3) 사람 눈높이에서 본 수거함 쪽 (디버그·보고용)
   const auto& layout = world.layout();
   const auto save_view = [&](const std::string& file, render::Vec3 eye, render::Vec3 target, double fov) {
     render::Camera view;

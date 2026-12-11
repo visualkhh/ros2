@@ -149,12 +149,12 @@ int main(int argc, char** argv) {
   if (args.help()) {
     std::cout << "usage: srf_recycling_ws_simulator [--port 9000] [--duration SEC] [--seed N]\n"
                  "         [--scene normal|multi|ambiguous|absent] [--target can|pet|paper] [--items N]\n"
-                 "         [--distractors N] [--people 0-4] [--forklifts 0-1] [--lying-ratio 0~1] [--obstacles N]\n"
+                 "         [--lying-ratio 0~1] [--obstacles N]\n"
                  "         [--bin-capacity 5]\n"
-                 "         [--camera 640x360] [--no-noise] [--slam] [--arm] [--screenshot PATH] [--headless]\n"
+                 "         [--camera 640x360] [--no-noise] [--slam] [--screenshot PATH] [--headless]\n"
                  "         [--speed 1.0]   (실시간 배속: 0=일시정지, 2=두 배. 창의 << | > >> 로도 바꾼다)\n"
                  "         [--map NAME | --no-map]   (기본: 마지막 지도, 없으면 recycling_facility. 지도 마커·구역·시작 위치도)\n"
-                 "  재배치: srf/recycling/reset 서비스 (String JSON {\"seed\":7,\"scene\":\"multi\",\"target\":\"can\",\"items\":5,\"obstacles\":2})\n"
+                 "  재배치: recycling/reset 서비스 (String JSON {\"seed\":7,\"scene\":\"multi\",\"target\":\"can\",\"items\":5,\"obstacles\":2})\n"
                  "  진실값: recycling/truth 토픽 (String JSON, 2Hz)\n";
     return 0;
   }
@@ -177,7 +177,6 @@ int main(int argc, char** argv) {
   std::string map_name;  // --map 으로 정하면 그 지도, 없으면 마지막 지도 (없으면 recycling_facility), "-" = --no-map
   bool noisy = true;
   bool slam = false;
-  bool arm = true;  // srf_recycling_ws 로봇은 매니퓰레이터/MoveIt 포함이 기본
   try {
     port = args.get("--port", port);
     duration = args.get("--duration", duration);
@@ -191,11 +190,8 @@ int main(int argc, char** argv) {
     }
     if (const auto text = args.value("--target")) scene.target = srf_recycling_ws::sim::parse_category(*text);
     scene.items = args.get("--items", scene.items);
-    scene.distractors = args.get("--distractors", scene.distractors);
     scene.lying_ratio = args.get("--lying-ratio", scene.lying_ratio);  // 누워 있을 확률 (0 = 전부 서 있다)
     scene.obstacles = args.get("--obstacles", scene.obstacles);        // 박스 수 (-1 = seed 로 1~3)
-    scene.people = args.get("--people", scene.people);
-    scene.forklifts = args.get("--forklifts", scene.forklifts);
     scene.bin_capacity = args.get("--bin-capacity", scene.bin_capacity);
     if (const auto size = args.numbers("--camera", 'x')) {
       if (size->size() != 2 || (*size)[0] <= 0 || (*size)[1] <= 0) {
@@ -215,7 +211,6 @@ int main(int argc, char** argv) {
     }
     noisy = !args.flag("--no-noise");
     slam = args.flag("--slam");
-    arm = args.flag("--arm") || arm;
   } catch (const std::invalid_argument& error) {
     std::cerr << error.what() << "\n";
     return 2;
@@ -263,7 +258,7 @@ int main(int argc, char** argv) {
   auto* robot_model = static_cast<srf_recycling_ws::sim::WafflePiArm*>(
       world->add(std::move(robot_holder), world->layout().robot_start));
   // MoveIt이 기본 제어자다. 패널에서 슬라이더를 움직이면 수동으로 전환된다.
-  robot_model->set_manual_arm(!arm);
+  robot_model->set_manual_arm(false);
 
   srf::simulator::Simulator simulator(context, *world, *robot_model);
 
@@ -403,9 +398,6 @@ int main(int argc, char** argv) {
           if (r["scene"].is_string()) config.scene = srf_recycling_ws::sim::parse_scene(r["scene"].as_string()).value_or(config.scene);
           if (r["target"].is_string()) config.target = srf_recycling_ws::sim::parse_category(r["target"].as_string());
           config.items = static_cast<int>(r["items"].as_int(config.items));
-          config.distractors = static_cast<int>(r["distractors"].as_int(config.distractors));
-          config.people = static_cast<int>(r["people"].as_int(config.people));
-          config.forklifts = static_cast<int>(r["forklifts"].as_int(config.forklifts));
           config.bin_capacity = static_cast<int>(r["bin_capacity"].as_int(config.bin_capacity));
           config.obstacles = static_cast<int>(r["obstacles"].as_int(config.obstacles));  // 박스 수 (-1 = seed 로 1~3개)
           recycling.randomize(config);

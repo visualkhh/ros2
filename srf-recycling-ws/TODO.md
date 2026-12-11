@@ -33,11 +33,7 @@
 - [ ] `sim/edit add category:"unknown"` 이면 부품 없는 물품을 만들고 `parts[0]` 에 접근한다 (크래시 위험).
 - [ ] `deliver.square_back_m` 은 정의만 있고 쓰이지 않는다.
 
-## 5. 지울 것 — 옛 선별장 홀 흔적 (효과 없음)
-- [ ] `SceneConfig::distractors/people/forklifts` 와 이를 넘기는 `--distractors/--people/--forklifts` (시뮬레이터·snapshot·`recycling/reset`·`dataset.cpp`), 효과 없는 `--arm`.
-- [ ] `simulator/world/agents.{hpp,cpp}` (Worker · Forklift), 호출 버튼 (`CallButtonSpec` · `touch` · `request_supply/empty` · `start_next_job`), `cell_state`·`wheelie_drop` 등 빈 필드, 컨베이어 (`add_conveyor_render` · `conveyor_items_`).
-- [ ] 수거함 상태 램프가 옛 홀 자리 (x 8.585) 에 그려진다 (`recycling_world.cpp` 1396 근처).
-- [ ] 거의 안 쓰는 절차 텍스처 (`render/textures.cpp` 의 concrete · wheelie · crate · sign …), 늘 빈 `BinSpec::texture`.
+## 5. 지울 것 — 남은 것 (옛 선별장 흔적 코드는 2026-12-11 에 지웠다)
 - [ ] 받는 곳 없는 `sim_graspable` 토픽 · `sim/deck_free` 서비스, 읽지 않는 `detector/*_picam_ignore.json`, 쓰지 않는 `EngineOptions.schedule_dir`.
 - [ ] 옛 지도 `artifacts/maps/map_2026112*` (지금 미로와 맞지 않음).
 - [ ] `ml/*.sh` (`make-vla-data.sh` 등) — `ml/vla`·`ml/vlm` 스크립트의 옛 사본. 옛 VLA 헤드 코드 (`ml/vla/data.py` 등) 는 지금 시범 꼴을 못 읽는다.

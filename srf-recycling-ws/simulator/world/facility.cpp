@@ -93,6 +93,4 @@ void RecyclingWorld::build_facility() {
   }
 }
 
-void RecyclingWorld::add_conveyor_render(std::vector<render::Instance>& out) const { (void)out; }  // 컨베이어는 없앴다
-
 }  // namespace srf_recycling_ws::sim

@@ -45,7 +45,6 @@
 #include "srf/urdf.hpp"
 #include "srf/util/args.hpp"
 #include "srf/util/json.hpp"
-#include "world/agents.hpp"
 #include "world/recycling_world.hpp"
 
 namespace {
@@ -420,7 +419,6 @@ int main(int argc, char** argv) {
       for (std::size_t i = 0; i < 5; ++i) q[i] = from[i] + (to[i] - from[i]) * t / kTicksPerAction;
       opencr.write_arm(q);
       world.step(kDt);
-      world.update();
     }
     commanded = to;
   };
@@ -894,9 +892,6 @@ int main(int argc, char** argv) {
     const std::array<Category, 3> kinds{Category::Can, Category::Pet, Category::Paper};
     scene.target = kinds[std::uniform_int_distribution<std::size_t>(0, 2)(rng)];
     scene.items = 2 + static_cast<int>(u(rng) * 4);
-    scene.distractors = static_cast<int>(u(rng) * 3);
-    scene.people = static_cast<int>(u(rng) * 4);
-    scene.forklifts = u(rng) < 0.5 ? 1 : 0;
     scene.seed = seed * 7919U + static_cast<std::uint32_t>(e);
     world.randomize(scene);
 
