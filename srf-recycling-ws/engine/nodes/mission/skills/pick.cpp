@@ -135,6 +135,16 @@ MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int ge
   std::string category;
   for (const auto& kv : m->properties)
     if (kv.key == "class") category = kv.value;
+  if (category.empty() || category == "box") {  // 마커에 종류가 없다 — 대상 15 cm 안의 YOLO 검출 종류 (VLA 명령은 종류 이름으로 배웠다: "object" 는 처음 보는 말, 사용자 2026-12-14)
+    set_watch(true);  // 버튼만 누르면 YOLO 가 꺼져 있다 — 1 s 보고 끈다 (분리수거 · 다른 스킬이 켠 것은 안 끈다)
+    sim_sleep(1.0);
+    set_watch(false);
+    std::lock_guard<std::mutex> lock(mutex_);
+    double best = 0.15;
+    for (const auto& o : seen_)
+      if (o.has_base && o.category != "obstacle")
+        if (const double d = std::hypot(o.base.x - p.x, o.base.y - p.y); d < best) best = d, category = o.category;
+  }
   // 집기 방식 스위치 (viz VLA 패널 · model.json planner.mode = script | vla → pol_.pick.vla.enabled): 입력은 같다 (대상 가운데 base_link · 종류),
   //   쥔 뒤 (들고 가는 자세 · 쥠 확인 · 종류) 는 같은 코드. VLA 로 attempts 번 못 쥐면 fallback 이면 아래 스크립트 (IK · MoveIt) 집기
   bool held_by_vla = false;
@@ -147,6 +157,7 @@ MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int ge
     return {"failed", name + " 몸 앞 (" + std::to_string(static_cast<int>(std::round(p.x * 100))) + ", " + std::to_string(static_cast<int>(std::round(p.y * 100))) +
                           ") cm — IK 가 안 나온다 (먼저 '3D lockon 마커 접근(depth)')"};
   }
+  if (vla_only && category.empty()) return {"failed", name + " 종류를 모른다 — VLA 명령 (pick up the can · plastic bottle · paper box) 을 못 만든다 (먼저 '3D lockon 마커 접근(depth)' 로 YOLO 종류를)"};
   if (k.vla.enabled || vla_only) {
     for (int attempt = 1; attempt <= std::max(1, k.vla.attempts) && !held_by_vla; ++attempt) {
       if (attempt > 1) {
