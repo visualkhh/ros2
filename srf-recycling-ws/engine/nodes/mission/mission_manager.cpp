@@ -40,6 +40,7 @@ std::optional<std::string> parse_command(const std::string& text) {
   // 종류는 나누지 않는다: 보이는 것을 다 집어 종류대로 회수통에 넣는다
   if (has("트래킹") || has("tracking")) return "track";  // 단계 버튼: 매니퓰레이터 오브젝트 tracking
   if (has("치우") || has("clear")) return "clear";        // 단계 버튼: 앞 막은 것 치우기
+  if ((has("형태") || has("shape")) && (has("스캔") || has("scan"))) return "shape_scan";  // 팔로 훑어 형태를 모은다
   if (has("형태") || has("shape")) return "shape_detect";  // 깊이만으로 3D 마킹 ("감지" 보다 먼저)
   if (has("감지") || has("detect")) return "detect";      // 검출 켜기 (중지할 때까지)
   if (has("기억") || has("remember")) return "remember";  // 지금 자리를 "here" 로 기억
@@ -846,6 +847,10 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
   }
   if (command == "goto") {
     const auto e = skill_goto(handle, generation, args, result);
+    return finish(e.state, e.detail);
+  }
+  if (command == "shape_scan") {
+    const auto e = skill_shape_scan(handle, generation, result);
     return finish(e.state, e.detail);
   }
   if (command == "look_around") {

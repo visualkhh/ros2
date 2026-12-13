@@ -17,6 +17,7 @@ SRF_TEST(mission_parse_command) {
   CHECK_EQ(std::string("clear"), parse_command("치우기").value_or(""));
   CHECK_EQ(std::string("detect"), parse_command("감지").value_or(""));
   CHECK_EQ(std::string("shape_detect"), parse_command("형태 감지").value_or(""));
+  CHECK_EQ(std::string("shape_scan"), parse_command("형태 스캔").value_or(""));
   CHECK_EQ(std::string("remember"), parse_command("여기 기억해").value_or(""));
   CHECK(!parse_command("안녕").has_value());
 }

@@ -7,6 +7,8 @@
   "_bin": "회수통은 커서 걸러질 일이 없다 — 끈다",
   "_obstacle/gripper": "손목 화면에 비친 자기 그리퍼를 모델이 부르는 클래스 — 받지 않는다 (enabled: false)",
   "gripper_mask_cover": 0.6,
+  "depth": { "gripper_mask": true, "wall_ratio": 0.3, "max_footprint_m": 0.5, "max_height_m": 0.45, "min_pixels": 40 },
+  "_depth": "깊이만으로 잡는 형태 감지 (미션 오브젝트 형태 감지 · 스캔): gripper_mask = 그리퍼 무시 마스크 안의 깊이 화소를 쓰지 않는다 · wall_ratio = 덩어리 점이 이 비율 넘게 지도의 벽이면 버린다 · max_footprint_m = 발자국 긴 변이 이보다 길면 버린다 (벽) · max_height_m = 바닥 위 이 높이까지만 · min_pixels = 이보다 작은 덩어리는 잡음",
   "_gripper_mask_cover": "그리퍼 무시 마스크 (같은 폴더 *_realsense_gripper_ignore_mask.json) 가 상자를 이만큼 넘게 덮으면 버린다",
   "default": { "min_box_area": 6000, "max_box_area": 0, "enabled": true },
   "classes": {

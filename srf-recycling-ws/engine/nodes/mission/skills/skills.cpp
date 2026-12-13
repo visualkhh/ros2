@@ -31,6 +31,7 @@ const std::vector<Skill>& skill_table() {
       {"action", "행동", {"팔", "그리퍼"}, false},  // 팔 행동 (manipulator.json actions) — 바퀴 안 씀
       {"detect", "오브젝트 정보 감지", {"카메라"}, true},  // 검출기로 종류 · 자리를 알아 마커 (item_* · box_*) 를 올린다. 마커는 휘발성 (지도 파일에 안 쌓임, 엔진 다시 켜면 없음)
       {"shape_detect", "오브젝트 형태 감지", {}, true},  // 깊이만으로 바닥 위 덩어리의 3D 상자를 마커 (shape_*) 로 — 검출기 서버를 안 쓰므로 카메라 자원도 안 쥔다 (정보 감지와 같이 돈다)
+      {"shape_scan", "오브젝트 형태 스캔", {"팔", "카메라"}, false},  // 선 자리에서 팔로 앞의 형태 마커를 여러 높이·각도에서 훑어 깊이를 누적 (형태 감지를 알아서 켠다)
       {"remember", "기억", {}, false},
   };
   return table;

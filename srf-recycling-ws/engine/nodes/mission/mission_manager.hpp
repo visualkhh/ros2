@@ -224,6 +224,7 @@ class MissionManager final : public srf::Node {
   SkillEnd skill_clear(Handle& handle, int generation);  // skills/clear.cpp
   SkillEnd skill_pose(Handle& handle, int generation, const std::string& name, srf::Json& result);  // skills/pose.cpp
   SkillEnd skill_goto(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/goto.cpp
+  SkillEnd skill_shape_scan(Handle& handle, int generation, srf::Json& result);  // skills/shape_scan.cpp
   SkillEnd skill_look_around(Handle& handle, int generation, srf::Json& result);  // skills/look_around.cpp
   SkillEnd skill_action(Handle& handle, int generation, const std::string& name, srf::Json& result);  // skills/action.cpp — 팔 행동 (actions_)
   const std::array<double, 4>& pose(const std::string& name) const;  // poses_ 의 관절 — 없으면 예외 "자세 없음: …"

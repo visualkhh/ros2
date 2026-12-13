@@ -336,12 +336,27 @@ void ObjectDetector::shape_loop() {
     const auto& map_from_base = *frame.map_from_base;
     const auto cam = srf::tfmath::apply(map_from_base, srf::msgs::Point{frame.base_from_camera.translation.x, frame.base_from_camera.translation.y, frame.base_from_camera.translation.z});
     std::vector<char> matched(shapes.size(), 0);
-    for (const auto& f : detector::locate_shapes(frame)) {
-      if (f.footprint[1] > 0.5) continue;  // 벽 같은 긴 것
+    // 거르기 (*_realsense_ignore.json 의 depth): 자기 그리퍼 마스크 · 벽 · 긴 것
+    const auto& cfg = ignore_realsense_.depth;
+    std::vector<detector::Polygon> gripper;
+    if (cfg.gripper_mask && !gripper_mask_.empty()) {
+      try {
+        gripper = gripper_mask_.at(tf_buffer_.lookup_transform("link5", "gripper_left_link", stamp).transform.translation.y - 0.021);
+      } catch (const std::exception&) {
+      }
+    }
+    for (const auto& f : detector::locate_shapes(frame, cfg.max_height, cfg.min_pixels, gripper)) {
+      if (cfg.max_footprint > 0.0 && f.footprint[1] > cfg.max_footprint) continue;  // 벽 같은 긴 것
       const auto center = srf::tfmath::apply(map_from_base, srf::msgs::Point{f.center.x, f.center.y, f.center.z});
       if (map && !detector::on_floor(*map, center.x, center.y)) continue;  // 벽 속
       std::vector<std::tuple<int, int, int>> keys;
-      for (const auto& p : f.points) keys.push_back(key(srf::tfmath::apply(map_from_base, srf::msgs::Point{p.x, p.y, p.z})));
+      int walls = 0;
+      for (const auto& p : f.points) {
+        const auto q = srf::tfmath::apply(map_from_base, srf::msgs::Point{p.x, p.y, p.z});
+        walls += map && !detector::on_floor(*map, q.x, q.y);
+        keys.push_back(key(q));
+      }
+      if (cfg.wall_ratio > 0.0 && map && static_cast<double>(walls) > cfg.wall_ratio * static_cast<double>(f.points.size())) continue;  // 벽에 붙은 덩어리
       // 같은 물체: 모은 점과 (이웃 칸 포함) 2 곳 넘게 겹친다 — 새 면이 모서리로 이어 붙어도 겹친다
       std::size_t best = shapes.size();
       int most = 1;

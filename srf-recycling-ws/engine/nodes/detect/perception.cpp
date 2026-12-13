@@ -400,10 +400,30 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
   return fallback;
 }
 
-std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, int min_pixels) {
+std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, int min_pixels, const std::vector<Polygon>& mask) {
   const auto p = pinhole(frame);
   if (!p) return {};
-  return find_shapes(depth_mm_of(frame, *p), depth_camera_of(*p), frame.base_from_depth.value_or(frame.base_from_camera), kFloorZ, frame.gripper_z - 0.035,
+  auto mm = depth_mm_of(frame, *p);
+  if (!mask.empty()) {
+    // 깊이 화소 → 컬러 영상 0~1000 (locate_shape 의 변환의 거꾸로) → 짝홀 규칙으로 다각형 안이면 값을 지운다
+    const auto inside = [&](double u, double v) {
+      for (const auto& poly : mask) {
+        bool in = false;
+        for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
+          if ((poly[i][1] > v) != (poly[j][1] > v) && u < (poly[j][0] - poly[i][0]) * (v - poly[i][1]) / (poly[j][1] - poly[i][1]) + poly[i][0]) in = !in;
+        if (in) return true;
+      }
+      return false;
+    };
+    for (int y = 0; y < p->dh; ++y) {
+      const double v = (p->ch * 0.5 + p->c_fx * (y - p->dh * 0.5) / p->d_fy) / p->ch * 1000.0;
+      for (int x = 0; x < p->dw; ++x) {
+        const double u = (p->cw * 0.5 + p->c_fx * (x - p->dw * 0.5) / p->d_fx) / p->cw * 1000.0;
+        if (inside(u, v)) mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(p->dw) + static_cast<std::size_t>(x)] = 0;
+      }
+    }
+  }
+  return find_shapes(mm, depth_camera_of(*p), frame.base_from_depth.value_or(frame.base_from_camera), kFloorZ, frame.gripper_z - 0.035,
                      max_height, min_pixels);
 }
 

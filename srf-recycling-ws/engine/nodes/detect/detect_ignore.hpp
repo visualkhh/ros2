@@ -14,7 +14,17 @@ struct IgnoreRule {
   bool enabled = true;    // false = 이 클래스는 받지 않는다 (늘 버린다)
 };
 
+// 깊이만으로 잡는 형태 감지 (object_detector shape_loop) 의 거르기 — "depth" 항목
+struct DepthIgnore {
+  bool gripper_mask = true;   // 그리퍼 무시 마스크 (*_gripper_ignore_mask.json) 안의 깊이 화소는 쓰지 않는다 — 손목 카메라에 비친 자기 그리퍼
+  double wall_ratio = 0.3;    // 덩어리 점의 이 비율 넘게 지도의 벽 · 모르는 칸이면 버린다 (0 = 안 거른다)
+  double max_footprint = 0.5; // 발자국 긴 변이 이보다 길면 버린다 (m, 벽 · 큰 가구) — 0 = 안 거른다
+  double max_height = 0.45;   // 바닥 위 이 높이까지가 덩어리 (m)
+  int min_pixels = 40;        // 이보다 작은 덩어리는 잡음 (깊이 화소)
+};
+
 struct DetectIgnore {
+  DepthIgnore depth;
   double mask_cover = 0.6;  // 그리퍼 무시 마스크가 상자를 이만큼 넘게 덮으면 버린다 (손목 RealSense 만 마스크가 있다)
   IgnoreRule fallback;
   std::map<std::string, IgnoreRule> classes;
@@ -28,6 +38,13 @@ struct DetectIgnore {
     };
     DetectIgnore d;
     d.mask_cover = json["gripper_mask_cover"].as_double(0.6);
+    if (const auto& j = json["depth"]; j.is_object()) {
+      d.depth.gripper_mask = j["gripper_mask"].as_bool(d.depth.gripper_mask);
+      d.depth.wall_ratio = j["wall_ratio"].as_double(d.depth.wall_ratio);
+      d.depth.max_footprint = j["max_footprint_m"].as_double(d.depth.max_footprint);
+      d.depth.max_height = j["max_height_m"].as_double(d.depth.max_height);
+      d.depth.min_pixels = static_cast<int>(j["min_pixels"].as_int(d.depth.min_pixels));
+    }
     d.fallback = read(json["default"], {});
     if (json["classes"].is_object())
       for (const auto& [name, rule] : json["classes"].as_object()) d.classes[name] = read(rule, d.fallback);
