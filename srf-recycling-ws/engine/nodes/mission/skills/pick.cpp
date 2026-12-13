@@ -71,7 +71,8 @@ bool MissionManager::vla_pick(Handle& handle, int generation, const std::string&
     try {
       const auto tip = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation;
       std::string ignore;
-      (void)arm_to(handle, generation, {tip.x, tip.y, tip.z + pol_.pick.pre_grasp_m}, -1.0, pol_.pick.arm_fast, ignore);
+      // 그리퍼는 닫힘으로 고정하고 천천히 — 목표 없음 (-1) 이면 VLA 가 쥐던 명령이 풀려 들다 캔이 빠졌다 (사용자 2026-12-14)
+      (void)arm_to(handle, generation, {tip.x, tip.y, tip.z + pol_.pick.pre_grasp_m}, pol_.pick.grip_closed, pol_.pick.arm_sweep * 0.5, ignore);
     } catch (const std::exception&) {
     }
     return true;
