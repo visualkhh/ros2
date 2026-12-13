@@ -20,7 +20,15 @@ namespace srf_recycling_ws {
 MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int generation, srf::Json& result) {
   std::set<std::string> wanted{"can", "pet", "paper"};
   std::vector<srf::msgs::Point> skip;  // 건너뛸 물체 자리 (map) — 상자 · 이미 넣은 종류 · 여러 번 실패
-  std::map<std::string, int> tries;    // 마커 이름 → 실패 횟수
+  // 실패 횟수는 자리로 센다 (12 cm 안 = 같은 물체) — 이름으로 세면 마커가 지워졌다 새 번호로 생길 때마다 0 부터 다시 세서, 회수통 앞 헛것에
+  //   50 분을 썼다 (shape_145 · 151 · 158 · 161 … 같은 자리, 사용자 2026-12-14)
+  std::vector<std::pair<srf::msgs::Point, int>> tried;
+  const auto fails = [&](const srf::msgs::Point& at) -> int& {
+    for (auto& [p, n] : tried)
+      if (std::hypot(p.x - at.x, p.y - at.y) < 0.12) return n;
+    tried.push_back({at, 0});
+    return tried.back().second;
+  };
   auto placed = srf::Json::array();
   const auto stop = [&](const std::string& why) { return SkillEnd{alive(handle, generation) ? "failed" : "stopped", why}; };
   srf::Json out = srf::Json::object();  // 마지막 단계의 결과
@@ -110,7 +118,7 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
       args["y"] = target->pose.position.y;
       if (step("다가가기", name, [&](srf::Json& r) { return skill_approach(handle, generation, args, r); }).state != "done") {
         if (!alive(handle, generation)) return stop("중지");
-        if (++tries[name] >= 2) give_up("두 번 못 다가갔다");
+        if (++fails(target->pose.position) >= 2) give_up("두 번 못 다가갔다");
         continue;
       }
       auto fine = step("접근 (depth)", name, [&](srf::Json& r) { return skill_approach_fine(handle, generation, args, r); });
@@ -121,7 +129,7 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
       }
       if (fine.state != "done") {
         if (!alive(handle, generation)) return stop("중지");
-        if (++tries[name] >= 2) give_up("두 번 못 다가갔다");
+        if (++fails(target->pose.position) >= 2) give_up("두 번 못 다가갔다");
         continue;
       }
       const std::string klass = out["class"].as_string();  // 접근 (depth) 이 YOLO 로 센 종류
@@ -131,7 +139,7 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
       }
       if (step("집기 (depth)", name, [&](srf::Json& r) { return skill_pick_depth(handle, generation, args, r); }).state != "done") {
         if (!alive(handle, generation)) return stop("중지");
-        if (++tries[name] >= 3) give_up("세 번 못 집었다");
+        if (++fails(target->pose.position) >= 3) give_up("세 번 못 집었다");
         continue;  // 다시 다가가 접근 (depth) 부터
       }
       // 집었다 → lock on 을 푼다. 집은 물체의 마커는 그 자리를 다시 볼 때 카메라가 비어 있음을 보고 지운다 (안 지워져도 건너뛸 자리에 넣어 다시 안 고른다)
@@ -160,7 +168,7 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
         }  // 놓았다 — 바닥에 떨어진 것 (새 마커) 을 다시 고른다
         if (put.detail.find("떨어뜨렸다") == std::string::npos) {  // 떨어뜨린 것은 그대로 가까운 마커를 다시 고른다. 그 밖은 바닥에 내려놓고 센다
           (void)release(handle, generation, ignore);
-          if (++tries[name] >= 3) give_up("세 번 못 넣었다");
+          if (++fails(target->pose.position) >= 3) give_up("세 번 못 넣었다");
         }
         continue;
       }

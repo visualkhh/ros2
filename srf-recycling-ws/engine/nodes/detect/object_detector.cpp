@@ -354,6 +354,7 @@ void ObjectDetector::shape_loop() {
   const auto remove = [this](const std::string& name) {
     try {
       (void)call_service<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name});
+      (void)call_service<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name + "_keepout"});  // 같이 올린 keepout 구역
     } catch (const std::exception& e) {
       logger().warn("ObjectDetector: map_marker 에서 못 지웠다: %s", e.what());
     }
@@ -608,6 +609,19 @@ void ObjectDetector::shape_loop() {
           marker.properties[0].value = "#0a8f2a", marker.properties.push_back({"locked", "yes"}), shape_lock_at_ = marker.pose, shape_lock_size_ = marker.scale;
       }
       out.markers.push_back(marker);
+      // 물품만 한 형태 마커는 keepout 구역도 (nav costmap 의 keepout_filter) — 길 계획이 물체를 돌아간다. 누운 캔은 라이다보다 낮아 탐색 지점으로 가는 길이
+      //   그 위를 지나 몸으로 밀고 다녔다 (사용자 2026-12-14). 상자는 넣지 않는다 (길을 막으면 팔로 쳐낸다)
+      if (marker.scale.z <= 0.22 && std::max(marker.scale.x, marker.scale.y) <= 0.25) {
+        srf::msgs::MapZone zone;
+        zone.name = marker.name + "_keepout";
+        zone.kind = "keepout";
+        zone.owner = "object_detector";
+        zone.shape = "box";
+        zone.persistent = false;
+        zone.pose = marker.pose;
+        zone.size = {marker.scale.x + 0.04, marker.scale.y + 0.04, std::max(0.05, marker.scale.z)};
+        out.zones.push_back(zone);
+      }
     }
     try {
       if (!out.markers.empty()) (void)call_service<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", out);
