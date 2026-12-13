@@ -405,7 +405,7 @@ std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, in
   if (!p) return {};
   auto mm = depth_mm_of(frame, *p);
   if (!mask.empty()) {
-    // 깊이 화소 → 컬러 영상 0~1000 (locate_shape 의 변환의 거꾸로) → 짝홀 규칙으로 다각형 안이면 값을 지운다
+    // 다각형은 depth 영상 좌표 (0~1000): 화소 가운데를 0~1000 으로 → 짝홀 규칙으로 안이면 값을 지운다
     const auto inside = [&](double u, double v) {
       for (const auto& poly : mask) {
         bool in = false;
@@ -415,13 +415,9 @@ std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, in
       }
       return false;
     };
-    for (int y = 0; y < p->dh; ++y) {
-      const double v = (p->ch * 0.5 + p->c_fx * (y - p->dh * 0.5) / p->d_fy) / p->ch * 1000.0;
-      for (int x = 0; x < p->dw; ++x) {
-        const double u = (p->cw * 0.5 + p->c_fx * (x - p->dw * 0.5) / p->d_fx) / p->cw * 1000.0;
-        if (inside(u, v)) mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(p->dw) + static_cast<std::size_t>(x)] = 0;
-      }
-    }
+    for (int y = 0; y < p->dh; ++y)
+      for (int x = 0; x < p->dw; ++x)
+        if (inside((x + 0.5) / p->dw * 1000.0, (y + 0.5) / p->dh * 1000.0)) mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(p->dw) + static_cast<std::size_t>(x)] = 0;
   }
   return find_shapes(mm, depth_camera_of(*p), frame.base_from_depth.value_or(frame.base_from_camera), kFloorZ, frame.gripper_z - 0.035,
                      max_height, min_pixels);

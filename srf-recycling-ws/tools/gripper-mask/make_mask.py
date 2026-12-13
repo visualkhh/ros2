@@ -14,6 +14,7 @@ import json
 import sys
 
 import cv2
+from depth_mask import to_depth
 import numpy as np
 from mcap.reader import make_reader
 
@@ -85,8 +86,9 @@ def main():
             for p in masks[grip]:
                 cv2.polylines(image, [np.array([[x * w / 1000, y * h / 1000] for x, y in p], np.int32)], True, (255, 0, 255), 2)
             cv2.imwrite(f"{preview}/grip_{grip * 1000:04.1f}mm.png", image)
-    json.dump({"camera": "realsense", "grip_joint": "gripper_left_joint", "image": "0~1000 (bbox 와 같다)",
-               "masks": [{"grip": g, "polygons": masks[g]} for g in sorted(masks)]}, open(out_path, "w"), indent=1)
+    json.dump({"camera": "realsense", "grip_joint": "gripper_left_joint", "image": "0~1000 (rgb: 컬러 영상, depth: depth 영상 — 둘 다 bbox 와 같은 비율 좌표)",
+               "depth_source": "rgb 환산 (화각만 바꾼 근사, 실측 아님)",
+               "masks": [{"grip": g, "rgb": masks[g], "depth": to_depth(masks[g])} for g in sorted(masks)]}, open(out_path, "w"), indent=1)
     print({g: [len(p) for p in masks[g]] for g in sorted(masks)})
 
 

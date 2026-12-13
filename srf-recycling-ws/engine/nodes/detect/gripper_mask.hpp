@@ -18,11 +18,17 @@ class GripperMask {
   GripperMask() = default;
   explicit GripperMask(const std::string& path);  // 없거나 못 읽으면 빈 것 (거르지 않는다)
   [[nodiscard]] bool empty() const { return masks_.empty(); }
-  // grip: gripper_left_joint (m). 가장 가까운 측정
+  // grip: gripper_left_joint (m). 가장 가까운 측정. rgb = 컬러 영상 좌표 (검출 상자용) · depth = depth 영상 좌표 (깊이 화소용, 화각이 달라 따로 둔다)
   [[nodiscard]] const std::vector<Polygon>& at(double grip) const;
+  [[nodiscard]] const std::vector<Polygon>& depth_at(double grip) const;
 
  private:
-  std::vector<std::pair<double, std::vector<Polygon>>> masks_;
+  struct Entry {
+    double grip = 0.0;
+    std::vector<Polygon> rgb, depth;
+  };
+  std::vector<Entry> masks_;
+  const Entry* nearest(double grip) const;
 };
 
 // 상자 (0~1000) 가 다각형들에 덮인 비율 (0~1, 12 x 12 격자 표본). 다각형은 오목해도 된다

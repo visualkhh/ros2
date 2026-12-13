@@ -341,7 +341,7 @@ void ObjectDetector::shape_loop() {
     std::vector<detector::Polygon> gripper;
     if (cfg.gripper_mask && !gripper_mask_.empty()) {
       try {
-        gripper = gripper_mask_.at(tf_buffer_.lookup_transform("link5", "gripper_left_link", stamp).transform.translation.y - 0.021);
+        gripper = gripper_mask_.depth_at(tf_buffer_.lookup_transform("link5", "gripper_left_link", stamp).transform.translation.y - 0.021);
       } catch (const std::exception&) {
       }
     }

@@ -170,6 +170,8 @@ SRF_TEST(gripper_mask_covers_fingers_not_gap) {
   for (const double grip : {0.0, 0.009, 0.019}) {
     CHECK(covered({450, 900, 550, 990}, mask.at(grip)) > 0.9);
     CHECK(covered({450, 100, 550, 300}, mask.at(grip)) < 0.01);
+    CHECK(covered({450, 900, 550, 990}, mask.depth_at(grip)) > 0.5);  // depth 영상 좌표 마스크도 같은 자리 (화각 환산)
+    CHECK(covered({450, 100, 550, 300}, mask.depth_at(grip)) < 0.01);
   }
   CHECK(GripperMask("/nonexistent.json").empty());
 }

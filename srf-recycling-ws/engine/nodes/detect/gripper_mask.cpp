@@ -15,21 +15,33 @@ GripperMask::GripperMask(const std::string& path) {
   text << in.rdbuf();
   const auto json = srf::Json::parse(text.str());
   if (!json || !(*json)["masks"].is_array()) return;
-  for (const auto& m : (*json)["masks"].as_array()) {
+  const auto read = [](const srf::Json& list) {
     std::vector<Polygon> polygons;
-    for (const auto& p : m["polygons"].as_array()) {
+    for (const auto& p : list.as_array()) {
       Polygon poly;
       for (const auto& q : p.as_array()) poly.push_back({q.as_array()[0].as_double(), q.as_array()[1].as_double()});
       if (poly.size() >= 3) polygons.push_back(std::move(poly));
     }
-    masks_.emplace_back(m["grip"].as_double(), std::move(polygons));
-  }
+    return polygons;
+  };
+  for (const auto& m : (*json)["masks"].as_array()) masks_.push_back({m["grip"].as_double(), read(m["rgb"]), read(m["depth"])});
+}
+
+const GripperMask::Entry* GripperMask::nearest(double grip) const {
+  if (masks_.empty()) return nullptr;
+  return &*std::min_element(masks_.begin(), masks_.end(), [&](const auto& a, const auto& b) { return std::abs(a.grip - grip) < std::abs(b.grip - grip); });
 }
 
 const std::vector<Polygon>& GripperMask::at(double grip) const {
   static const std::vector<Polygon> kNone;
-  if (masks_.empty()) return kNone;
-  return std::min_element(masks_.begin(), masks_.end(), [&](const auto& a, const auto& b) { return std::abs(a.first - grip) < std::abs(b.first - grip); })->second;
+  const auto* e = nearest(grip);
+  return e ? e->rgb : kNone;
+}
+
+const std::vector<Polygon>& GripperMask::depth_at(double grip) const {
+  static const std::vector<Polygon> kNone;
+  const auto* e = nearest(grip);
+  return e ? e->depth : kNone;
 }
 
 double covered(const std::array<double, 4>& bbox, const std::vector<Polygon>& polygons, const Polygon& shape) {
