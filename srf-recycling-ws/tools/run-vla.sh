@@ -21,7 +21,8 @@ if health; then
   echo "[vla] 이미 실행 중 (:$port)"
 else
   echo "[vla] 시작 (:$port, log=$log_dir/vla_server.log)"
-  nohup "$python" "$here/vla_server.py" --host "$bind" --port "$port" ${preload:+--preload "$preload"} >"$log_dir/vla_server.log" 2>&1 </dev/null &
+  # 장치: 서버가 cuda → mps → cpu 중 되는 것을 고른다 (기본 auto). VLA_DEVICE 를 주면 그것 (2026-12-14 — cuda 고정이라 Mac 에서 모델을 못 올렸다)
+  nohup "$python" "$here/vla_server.py" --host "$bind" --port "$port" ${VLA_DEVICE:+--device "$VLA_DEVICE"} ${preload:+--preload "$preload"} >"$log_dir/vla_server.log" 2>&1 </dev/null &
   echo $! >"$run_dir/vla.pid"
   for _ in $(seq 1 180); do
     health && break

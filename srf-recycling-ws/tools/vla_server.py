@@ -224,12 +224,16 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8766)
-    p.add_argument("--device", default="cuda")
+    p.add_argument("--device", default="auto", help="auto = cuda → mps → cpu 중 되는 것 (사용자 2026-12-14)")
     p.add_argument("--preload", default="", help='켤 때 미리 올릴 모델 "<run>/<step>" (없으면 첫 요청 · 엔진 /load 때)')
     p.add_argument("--dump", default="", help="디버그: 요청마다 입력 이미지 · state · 행동을 <dump>/NNNNN.npz 로")
     p.add_argument("--runs", default=str(RUNS), help="고를 수 있는 체크포인트: <runs>/<run>/checkpoints/<step>/pretrained_model")
     args = p.parse_args()
-    Handler.runs, Handler.device, Handler.dump = Path(args.runs), args.device, args.dump
+    device = args.device
+    if device == "auto":  # cuda (pa200 GPU) → mps (Mac) → cpu
+        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+    print(f"[vla] 장치 {device}", flush=True)
+    Handler.runs, Handler.device, Handler.dump = Path(args.runs), device, args.dump
     if args.dump:
         Path(args.dump).mkdir(parents=True, exist_ok=True)
     if args.preload:
