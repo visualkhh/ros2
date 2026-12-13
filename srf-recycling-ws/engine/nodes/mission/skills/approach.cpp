@@ -78,6 +78,16 @@ std::optional<detector::FoundObject> MissionManager::live_shape(Handle& handle, 
     f.height = z[2].as_double();
     f.axis_yaw = sh["axis"].as_double();
     f.elongation = sh["elongation"].as_double(1.0);
+    // 보이는 겉면 보정: 깊이는 카메라 쪽 겉면만 보여 점들의 가운데가 실제 중심보다 카메라 쪽으로 치우친다 (누운 캔 2.3 cm 앞을 쥐어 손가락이 한쪽에 걸렸다,
+    //   진실값과 맞춤 2026-12-13) → 카메라에서 먼 쪽 (바닥 위 방향) 으로 반지름 × 0.85 (누운 것은 높이 / 2, 선 것은 짧은 폭 / 2)
+    try {
+      const auto cam = tf_buffer_.lookup_transform("base_link", "camera_depth_optical_frame").transform.translation;
+      const double vx = f.center.x - cam.x, vy = f.center.y - cam.y, n = std::hypot(vx, vy);
+      const bool lying = f.height <= f.footprint[1];
+      const double shift = 0.85 * (lying ? f.height : f.footprint[0]) / 2.0;
+      if (n > 1e-3) f.center.x += shift * vx / n, f.center.y += shift * vy / n;
+    } catch (const std::exception&) {
+    }
     if (sh["id"].is_number() && sh["id"].as_int() == want) return f;  // lock on 한 것
     const auto w = srf::tfmath::apply(map_from_base, srf::msgs::Point{f.center.x, f.center.y, f.center.z});
     if (const double d = std::hypot(w.x - near.x, w.y - near.y); d < best_d) best_d = d, best = f;
@@ -216,7 +226,7 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
   };
   const std::string wanted = args["target"].as_string();
   const auto locked = [&] { return lock_target(wanted); };
-  const double stand = pol_.lockon.pick_x_m;
+  double stand = pol_.lockon.pick_x_m;  // 설 거리 — 자리 · 방향이 맞는데 IK 가 안 나오면 2 cm 씩 더 다가선다 (6 cm 까지)
   const auto& k = pol_.pick;
   const auto turn_to = [&](double rad) { return std::abs(rad) <= 0.05 || turn(handle, generation, rad, std::abs(rad) > 0.6 ? 1.0 : 0.3); };
   const auto forward = [&](double meters) {  // 앞 라이다를 보며 — 남은 거리 + 몸 앞 끝 8 cm 보다 가까운 것 (가는 물체 자신은 빼고) 이 있으면 선다
@@ -300,6 +310,11 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     const double h = standing ? robot.theta + std::atan2(b.y, b.x)
                               : (std::abs(std::remainder(axis - robot.theta, 2 * kPi)) <= kPi / 2 ? axis : axis + kPi);
     const auto c_map = srf::tfmath::apply(tf_buffer_.lookup_transform("map", "base_link").transform, b);  // 물체 가운데 (지금 깊이, map)
+    // 자리 (설 거리 2 cm 안) · 방향은 맞는데 IK 만 안 나온다 — 팔이 거기 바닥까지 안 닿는다: 2 cm 더 다가선다 (23.4 cm 에서 6 번 그대로 서 있었다)
+    if (!ik && std::abs(std::hypot(b.x, b.y) - stand) < 0.02 && std::abs(off) < 0.17 && stand > pol_.lockon.pick_x_m - 0.06) {
+      stand -= 0.02;
+      logger().info("MissionManager: [3D lockon 접근] 자리는 맞는데 IK 가 안 나온다 → 2 cm 더 다가선다 (설 거리 %.0f cm)", stand * 100);
+    }
     const srf::msgs::Point want{c_map.x - stand * std::cos(h), c_map.y - stand * std::sin(h), 0.0};
     const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;
     const auto e = srf::tfmath::apply(srf::tfmath::inverse(tf), want);

@@ -1103,9 +1103,8 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
       if (const auto held = holding(why); held && !*held) {
         (void)nav->cancel();
         error = "들고 가다 떨어뜨렸다 (" + why + ")";
-        logger().warn("MissionManager: %s → 차체 위를 쳐내고 하던 탐색 점으로 돌아가 다시 찾는다", error.c_str());
+        logger().warn("MissionManager: %s → 선다 (부른 쪽이 형태 스캔으로 떨어진 것을 다시 찍는다)", error.c_str());
         base(0.0);
-        clear_deck(handle, generation);
         return Drive::Failed;
       }
     }
@@ -1606,6 +1605,12 @@ std::optional<MissionManager::Blocker> MissionManager::blocker(double stop_x) {
     for (double dx = -kWallMargin; dx <= kWallMargin + 1e-9; dx += step)
       for (double dy = -kWallMargin; dy <= kWallMargin + 1e-9; dy += step)
         if (std::hypot(dx, dy) <= kWallMargin && !detector::on_floor(*map_, at.x + dx, at.y + dy)) return std::nullopt;
+    // 회수통 (지도 bin 구역 둘레 10 cm) 은 치울 물체가 아니다 — 회수통 앞에서 회수통을 쥔 손으로 쳐내 캔을 떨어뜨렸다 (사용자 2026-12-13)
+    for (const auto& z : markers_.zones) {
+      if (z.kind != "bin") continue;
+      const double yaw = srf::tfmath::yaw_of(z.pose.orientation), dx = at.x - z.pose.position.x, dy = at.y - z.pose.position.y;
+      if (std::abs(std::cos(yaw) * dx + std::sin(yaw) * dy) <= z.size.x / 2 + 0.10 && std::abs(-std::sin(yaw) * dx + std::cos(yaw) * dy) <= z.size.y / 2 + 0.10) return std::nullopt;
+    }
     const srf::msgs::Point map_at{at.x, at.y, 0.0};
     return Blocker{"앞 물체", "obstacle", *f, *f, map_at, srf::tfmath::yaw_of(map_from_base.rotation), {}};
   } catch (const std::exception&) {
@@ -1706,6 +1711,11 @@ bool MissionManager::grab_frame(Handle& handle, int generation, detector::Frame&
 bool MissionManager::arm(Handle& handle, int generation, srf::msgs::moveit::MoveGroupGoal goal, std::string& error) {
   // 관절 목표는 한계 안으로 (재 둔 관절 값이 한계를 조금 넘으면 MoveIt 이 거부했다 — 집기 닫기)
   for (std::size_t i = 0; i < goal.joint_goal.size() && i < 4; ++i) goal.joint_goal[i] = std::clamp(goal.joint_goal[i], kArmLower[i] + 1e-4, kArmUpper[i] - 1e-4);
+  // 들고 가는 중 (carrying_) 의 팔 동작 — 밀쳐내기 등 — 은 그리퍼를 닫힘으로 고정하고 느리게: 그리퍼 목표 없음 (-1) 이면 풀려 쥔 캔이 빠졌다 (넣으러 가다 쳐내기, 사용자 2026-12-13)
+  if (carrying_) {
+    if (goal.grip < -0.5) goal.grip = pol_.pick.grip_closed;
+    goal.speed = std::min(goal.speed, pol_.pick.arm_sweep * 0.5);
+  }
   ++arm_moving_;  // 주행 트래킹이 비켜 준다 (skills/drive_track.cpp)
   struct Done {
     std::atomic<int>& n;
