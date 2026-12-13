@@ -818,7 +818,10 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
     return finish(e.state, e.detail);
   }
 
-  if (command == "recycle") return finish("failed", "분리수거 플랜을 처음부터 다시 짜는 중 (사용자 2026-12-13) — 단계 스킬로 하나씩");
+  if (command == "recycle") {
+    const auto e = skill_recycle(handle, generation, result);
+    return finish(e.state, e.detail);
+  }
   return finish("failed", "모르는 스킬: " + command);
 }
 

@@ -223,6 +223,7 @@ class MissionManager final : public srf::Node {
   std::optional<srf::msgs::MapMarker> lock_target(const std::string& wanted);
   // 지금 깊이 한 장 (grab_frame — 팔이 선 뒤 · 그 영상 시각의 TF) 에서 near (map) 15 cm 안의 덩어리 — lock on 마커는 어느 물체인지 정하는 데만, 쥘 자리는 이 값으로 (사용자 2026-12-13)
   std::optional<detector::FoundObject> live_shape(Handle& handle, int generation, const srf::msgs::Point& near);  // lock on 한 형태 마커 (없으면 이름 · 가장 가까운 것)
+  SkillEnd skill_recycle(Handle& handle, int generation, srf::Json& result);  // skills/recycle.cpp — 셀마다 스캔 → 접근 → 접근(depth) · 종류 → pick(depth) → 넣기
   SkillEnd skill_pick_depth(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/pick.cpp — lock on 마커를 깊이로 본 그대로 집는다
   SkillEnd skill_approach_fine(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/approach.cpp — lock on 마커를 깊이로 보며 IK 가 나올 때까지 몸을 옮긴다  // skills/approach.cpp — 가장 가까운 형태 마커의 긴 축 끝 (둘레 넓은 쪽) 으로  // skills/shape_scan.cpp
   SkillEnd skill_look_around(Handle& handle, int generation, srf::Json& result);  // skills/look_around.cpp
