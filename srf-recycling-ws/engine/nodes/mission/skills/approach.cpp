@@ -238,11 +238,26 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
   if (args["x"].is_number() && args["y"].is_number()) last_at = srf::msgs::Point{args["x"].as_double(), args["y"].as_double(), 0.0};
   const auto& k = pol_.pick;
   const auto turn_to = [&](double rad) { return std::abs(rad) <= 0.05 || turn(handle, generation, rad, std::abs(rad) > 0.6 ? 1.0 : 0.3); };
+  std::optional<srf::msgs::Point> aim_map;  // lock on 물체 가운데 (map) — 앞을 막은 것이 그것이면 쳐내지 않는다
+  int pushed = 0;                          // 이 접근에서 앞을 막은 것을 팔로 쳐낸 횟수
   const auto forward = [&](double meters) {  // 앞 라이다를 보며 — 남은 거리 + 몸 앞 끝 8 cm 보다 가까운 것 (가는 물체 자신은 빼고) 이 있으면 선다
     const int steps = static_cast<int>(meters / 0.006);
     for (int i = 0; alive(handle, generation) && i < steps; ++i) {
       const auto f = front();
-      if (f && f->x < (steps - i) * 0.006 + 0.08 && std::abs(f->y) > 0.04) break;
+      if (f && f->x < (steps - i) * 0.006 + 0.08 && std::abs(f->y) > 0.04) {
+        // lock on 물체가 아닌 것 (상자) 이 막았다 — 팔로 쳐내고 이어 간다 (두 번까지, 사용자 2026-12-14). 다가가기 (drive) 와 같은 clear_aside
+        if (pushed < 2) {
+          if (const auto b = blocker(pol_.drive.stop_x_m + 0.05); b && (!aim_map || std::hypot(b->map.x - aim_map->x, b->map.y - aim_map->y) > 0.12)) {
+            ++pushed;
+            base(0.0);
+            logger().warn("MissionManager: [3D lockon 접근] 앞 %.2f m 를 다른 물체가 막았다 → 팔로 쳐낸다 (%d번째)", b->front.x, pushed);
+            std::string why;
+            if (!clear_aside(handle, generation, *b, why)) logger().warn("MissionManager: [3D lockon 접근] 못 쳐냈다: %s", why.c_str());
+            break;  // 다음 번에 형태 보기 자세로 다시 재고 간다
+          }
+        }
+        break;
+      }
       base(0.06);
       sim_sleep(0.1);
     }
@@ -343,6 +358,7 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     const double h = standing ? robot.theta + std::atan2(b.y, b.x)
                               : (std::abs(std::remainder(axis - robot.theta, 2 * kPi)) <= kPi / 2 ? axis : axis + kPi);
     const auto c_map = srf::tfmath::apply(tf_buffer_.lookup_transform("map", "base_link").transform, b);  // 물체 가운데 (지금 깊이, map)
+    aim_map = c_map;
     // 설 거리: 몸 앞 12 ~ 32 cm 중 이 물체 (높이 · 손목) 를 IK 로 쥘 수 있는 거리, 기본 (pick_x_m) 에 가장 가까운 것 (사용자 2026-12-14).
     //   고정 거리에서 "2 cm 더 다가선다" 는 키 큰 선 페트 (17 cm) 를 14 cm 까지 붙여 팔이 못 접혀 IK 가 영영 안 나왔다 — 키 큰 것은 더 떨어져야 한다
     if (!ik) {

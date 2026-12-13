@@ -3,7 +3,8 @@
 //     1) 오브젝트 형태 스캔 → 2) 형태 마커 중 가장 가까운 것: 3D 마커 중 가까운 곳으로 접근 → 3D lockon 마커 접근(depth) (YOLO 로 종류를 마커에)
 //     → 3) 상자 · 이미 넣은 종류면 건너뛰고, 아니면 3D lockon 마커 pick(depth) → 넣기 (그 종류 회수통)
 //   다시 하기: 접근은 두 번, 집기는 세 번까지 (그 물체를 건너뛴다). 들고 가다 떨어뜨리면 넣기가 형태 스캔으로 다시 찍는다 — 그 물체를 다시 고른다.
-//   스캔 중 대상 마커 (YOLO 종류가 나왔고 5 장 · 2 방향 넘게 본 것, 상자 · 넣은 종류 빼고) 가 찍히면 그 자리에서 멈추고 간다 — 이 자리를 다 하면 돌아와 다시 스캔.
+//   스캔 중 대상 마커 (YOLO 종류가 나왔고 5 장 · 2 방향 넘게 본 것, 상자 · 넣은 종류 빼고) 가 찍히면 그 자리에서 멈추고 간다.
+//   넣은 뒤 남은 마커 중 가까운 것으로 — 없으면 다음 탐색 지점 (search_11 → 12 → 13) 에서 형태 스캔 (스캔 중 찍히면 바로 따라간다).
 //   더 없으면 다음 탐색 지점. 다 돌면 처음 자리로
 #include <algorithm>
 #include <cmath>
@@ -67,7 +68,6 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
       }
     }
     publish_status("running", "recycle", spot + " — 남은 종류 " + std::to_string(wanted.size()));
-    const srf::msgs::Point spot_at = here();
     // 형태 마커 중 가까운 대상 (건너뛸 자리 12 cm 안 · 상자 · 이미 넣은 종류는 빼고). sure = 스캔을 멈춰도 될 만큼 본 것 (YOLO 종류가 나왔고 5 장 · 2 방향 넘게 — 한 번 비친 헛것 · 아직 모르는 상자에 가지 않게)
     const auto pick_target = [&](bool sure) {
       std::optional<srf::msgs::MapMarker> target;
@@ -93,10 +93,9 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
       }
       return target;
     };
-    // 스캔하다 대상이 찍히면 그 자리에서 멈추고 간다 (사용자 2026-12-14 — 한 바퀴를 다 기다리지 않는다). 멈춘 스캔이면 이 자리 대상을 다 처리한 뒤 돌아와 다시 스캔
-    for (bool cut = true; cut && !wanted.empty() && alive(handle, generation);) {
+    // 스캔하다 대상이 찍히면 그 자리에서 멈추고 간다 (사용자 2026-12-14 — 한 바퀴를 다 기다리지 않는다)
+    {  // 이 탐색 지점 스캔은 한 번 — 남은 마커가 없으면 다음 탐색 지점 (사용자 2026-12-14)
       (void)step("형태 스캔", spot, [&](srf::Json& r) { return skill_shape_scan(handle, generation, r, [&] { return pick_target(true).has_value(); }); });
-      cut = out["cut"].as_bool(false);
     while (!wanted.empty() && alive(handle, generation)) {
       const auto target = pick_target(false);
       if (!target) break;  // 더 없다 → 다음 탐색 지점
@@ -168,11 +167,7 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
       logger().info("MissionManager: [분리수거] %s 를 %s 회수통에 넣었다 — 남은 종류 %zu", name.c_str(), klass.c_str(), wanted.size());
       // 회수통에서 바로 다음 루프 — 남은 3D 마커 중 가까운 것으로 간다 (스캔 자리로 돌아가지 않는다, 사용자 2026-12-14)
     }
-      if (cut && !wanted.empty() && alive(handle, generation)) {  // 스캔을 중간에 멈췄었다 — 이 자리로 돌아와 다시 스캔 (안 본 쪽이 남았다)
-        logger().info("MissionManager: [분리수거] %s 스캔을 중간에 멈췄었다 → 돌아와 다시 스캔", spot.c_str());
-        (void)arm_pose(handle, generation, {}, "cruise", ignore);
-        (void)drive(handle, generation, {{spot_at.x, spot_at.y, 0.0}}, false, ignore);
-      }
+      if (!wanted.empty() && alive(handle, generation)) logger().info("MissionManager: [분리수거] 남은 마커가 없다 → 다음 탐색 지점에서 형태 스캔");
     }
   }
   std::string left;
