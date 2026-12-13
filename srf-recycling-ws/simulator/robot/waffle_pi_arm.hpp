@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -163,6 +164,7 @@ class WafflePiArm final : public srf::simulator::SimulatorRobot {
   bool profiled_ = false;  // 처음 물리 tick 에 잰 관절로 시작했나
   std::array<double, 5> effort_{};    // 모터가 낸 힘 (N·m, 그리퍼 N)
   srf::simulator::WorldObject* held_ = nullptr;  // 두 손가락이 다 닿은 물체 (물리 접촉)
+  std::atomic<bool> gripping_{false};            // held_ != nullptr — 다른 스레드 (status) 가 읽는다
   std::string urdf_path_;
   bool attached_ = false;
   mjSpec* robot_spec_ = nullptr;  // URDF 에서 읽은 spec (월드 spec 에 붙인 원본)

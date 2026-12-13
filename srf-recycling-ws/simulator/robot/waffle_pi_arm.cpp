@@ -140,13 +140,26 @@ void WafflePiArm::attach_physics(srf::simulator::Physics& physics) {
       g->friction[1] = g->friction[2] = 0.0;
     }
   }
-  for (const char* finger : {"gripper_left_link", "gripper_right_link"}) {
-    if (mjsGeom* g = first_geom(finger)) {
-      g->condim = 4;  // 비틀림 마찰까지 — 쥔 물체가 손가락 사이에서 돌지 않게
-      g->friction[0] = 1.0;
-      g->friction[1] = 0.01;
-      g->solref[0] = 0.005;  // 단단한 접촉 (기본 0.02 는 물러서 조이면 파고들었다가 튕겨 낸다)
-    }
+  // 손가락 충돌: 메시 (gripper_*_palm.stl) 는 MuJoCo 가 볼록 껍질로 바꾼다 — 가장 안쪽이 끝이 아니라 뿌리 (x 0, y −12 mm) 라 껍질의 안쪽 면이
+  //   뿌리에서 끝으로 벌어지는 쐐기가 됐고, 끝으로 쥔 원통 (캔 · 페트) 이 경사를 타고 손끝 밖으로 빠졌다 (사용자 2026-12-13: 잡았다가 놓친다).
+  //   → 메시는 충돌에서 빼고 (보이는 모양은 그대로), 실제로 물체에 닿는 손가락 끝 (x 35 ~ 65 mm) 의 안쪽 면 (y = 0, 서로 마주 본다) 에 평평한 상자 패드를 둔다
+  for (const auto& [finger, inward] : {std::pair{"gripper_left_link", 1.0}, std::pair{"gripper_right_link", -1.0}}) {
+    mjsBody* body = mjs_findBody(robot_spec_, finger);
+    if (mjsGeom* g = first_geom(finger)) g->contype = g->conaffinity = 0;
+    if (body == nullptr) continue;
+    mjsGeom* pad = mjs_addGeom(body, nullptr);
+    pad->type = mjGEOM_BOX;
+    pad->size[0] = 0.015, pad->size[1] = 0.004, pad->size[2] = 0.012;  // 길이 30 · 두께 8 · 높이 24 mm
+    pad->pos[0] = 0.050, pad->pos[1] = inward * 0.004, pad->pos[2] = 0.0;  // 안쪽 면이 y = 0 (왼쪽은 +y 쪽으로 두께, 오른쪽은 −y)
+    pad->contype = srf::simulator::kRobotContype;
+    pad->conaffinity = srf::simulator::kRobotConaffinity;
+    pad->group = srf::simulator::kRobotGroup;
+    pad->condim = 4;  // 비틀림 마찰까지 — 쥔 물체가 손가락 사이에서 돌지 않게
+    pad->friction[0] = 1.0;
+    pad->friction[1] = 0.01;
+    pad->solref[0] = 0.005;  // 단단한 접촉 (기본 0.02 는 물러서 조이면 파고들었다가 튕겨 낸다)
+    pad->mass = 0.0;
+    pad->density = 0.0;
   }
   for (mjsElement* e = mjs_firstElement(robot_spec_, mjOBJ_JOINT); e != nullptr; e = mjs_nextElement(robot_spec_, e)) {
     mjsJoint* j = mjs_asJoint(e);
@@ -164,8 +177,11 @@ void WafflePiArm::attach_physics(srf::simulator::Physics& physics) {
       j->range[1] = upper;
     }
   };
-  range("joint2", -kPi * 0.57, kPi * 0.5);
-  range("joint3", -kPi * 0.3, kPi * 0.44);
+  // 실기 · 엔진 URDF 와 같게 (대역은 진짜와 1:1): joint1~3 ±180° (사용자 2026-12-10 — ROBOTIS 기본 한계가 실기 주행 자세 joint2 −118.6° · 수납 joint3 87.5° 를 잘랐다),
+  //   joint4 는 ROBOTIS 원래 −102.6° ~ 117° (넘으면 그리퍼가 팔뚝에 닿는다, 2026-12-11). 시뮬만 예전 joint3 −54° ~ 79° 로 묶여 있어
+  //   엔진이 낸 자세 (joint3 −0.95 rad 아래) 를 팔이 못 따라가 멈췄다 — 집기 벤치 stuck 이 거의 다 joint3 −0.948 에 붙어 있었다 (2026-12-13)
+  range("joint2", -kPi, kPi);
+  range("joint3", -kPi, kPi);
   range("joint4", -kPi * 0.57, kPi * 0.65);
 
   mjsFrame* frame = mjs_addFrame(physics.world_body(), nullptr);
@@ -387,6 +403,7 @@ void WafflePiArm::sync(const srf::simulator::Physics& physics) {
       if (object->held) held_ = object.get();
     }
   }
+  gripping_ = held_ != nullptr;
   if (std::getenv("SIM_DEBUG_GRASP") != nullptr && was_held != held_) {  // DEBUG grasp: 쥠·놓침 순간
     const auto tip = physics.body_pose(physics.body("end_effector_link"));
     std::fprintf(stderr, "[DEBUG hold] %s t=%.2f 손끝 (%.3f,%.3f,%.3f) 그리퍼 %.4f 관절 %.2f %.2f %.2f %.2f\n", held_ ? "쥠" : "놓침", d->time, tip.x, tip.y,
@@ -572,7 +589,9 @@ ArmStatus WafflePiArm::arm_status() const {
   // 그리퍼는 실기 (2026-12-08, 집기 13번) 처럼: 물체를 누르면 전류 한도 ~0.598 A 에 붙고, 빈손으로 끝까지 닫히면 0 A · 위치 0
   //   (실기 OpenCR 은 닫힌 그리퍼를 0.0000 으로 읽는다 — 시뮬은 -0.010 까지 내려가 "빈손 기준 < -0.008" 이 시뮬에서만 맞았다)
   status.position[4] = std::max(0.0, measured_[4]);
-  status.current[4] = std::abs(effort_[4]) >= 0.5 * kGripForce ? 0.598 : 0.0;  // 누르고 있다 (얇은 것도) = 한도 전류
+  //   양쪽 손가락이 같은 물체에 닿아 있으면 (물리 접촉 — 진실값 held 와 같은 판정) 한도 전류. 얇은 연성 물체 (찌그러진 페트) 를 끝까지 닫아 쥐면 손가락이 관절 한계에 걸려
+  //   모터 힘이 0 에 가까워 힘만 보면 0 A 로 읽혔다 — 쥐고 있는데 "빈손" 으로 놓았다 (seed 42: 페트 held 6 번 중 6 번 오판, 2026-12-13). 실기는 물고 있으면 전류가 한도에 붙는다
+  status.current[4] = (gripping_ || std::abs(effort_[4]) >= 0.5 * kGripForce) ? 0.598 : 0.0;
   status.present = true;
   return status;
 }

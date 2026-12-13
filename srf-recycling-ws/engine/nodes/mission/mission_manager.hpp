@@ -190,8 +190,12 @@ class MissionManager final : public srf::Node {
     double yaw = 0.0;
     srf::msgs::Vector3 size;
     bool standing = false;
+    int seen = 0;  // object_detector 가 본 장 수 — 새로 갱신됐나 볼 때
   };
   std::optional<Shape> shape_of(const std::string& name);
+  // 팔이 선 뒤 새 데이터가 올 때까지 기다린다 (고정 대기 대신 — 벽시계 1~2 s 고정이 10 배속에서 로봇 시간 10~20 s 로 서 있었다). 늦으면 timeout_s (벽시계) 에서 그만
+  void wait_shape(const std::string& name, double timeout_s);  // 그 형태 마커가 새 깊이로 두 번 갱신될 때까지
+  void wait_seen(double timeout_s);                            // 새 검출 결과 (object_detector/seen) 가 두 번 올 때까지
   std::vector<Shape> shapes();
   // 손목 카메라가 지도의 한 점을 화면에 넣게 팔을 겨눈다 (aim_joints — 카메라 광축 우선). standoff: 손끝 거리 · pitch_deg: 내려다보는 각 · pan_rad: joint1 을 더 틀 만큼
   bool look_at(Handle& handle, int generation, const srf::msgs::Point& map_point, double standoff, double pitch_deg, double pan_rad, std::string& why);

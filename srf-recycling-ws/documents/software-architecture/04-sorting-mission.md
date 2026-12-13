@@ -123,11 +123,13 @@ flowchart TD
 
 | 스킬 | 이름 | 자원 | 계속? | 하는 일 · 인자 | 코드 |
 |---|---|---|---|---|---|
-| `recycle` | 분리수거 | 팔 · 바퀴 · 그리퍼 · 카메라 | | 위 미션 전체 | `mission_manager.cpp:818` |
+| `recycle` | 분리수거 | 팔 · 바퀴 · 그리퍼 · 카메라 | | 셀마다: 팔로 둘러보다 형태 마커가 생기면 바로 → 다가가기 → (어긋나면 정렬) → 종류 확인 → 줍기 → 넣기. 종류마다 하나, 집기는 5 번까지, 쥔 채로는 다음으로 안 간다 | `skills/recycle.cpp` |
 | `home` | 처음 위치로 | 팔 · 바퀴 · 그리퍼 | | 하던 것을 멈추고 `robot_home` → stow | `:772-786` |
-| `pick` | 줍기 | 팔 · 바퀴 · 그리퍼 · 카메라 | | `{target}` (트랙 id · 마커 이름 · "" = 화면 + 에 가장 가까운 것) 골라 집고 쥔 채 끝 | `skills/pick.cpp` |
+| `pick` | 줍기 (MoveIt 로 집는다) | 팔 · 그리퍼 | | `{target, class?}` 형태 마커 (깊이) 를 손 위에서 손끝 아래로 맞추고 (`align_between_fingers`) 내려가 쥔다 — 누운 것은 높이 30 %, 누운 페트는 중심 + 3 cm, 손가락이 얹히면 옆으로 비켜 다시. 쥔 뒤 느리게 들어 들고 가는 자세 | `skills/pick.cpp` |
 | `place` | 넣기 | 팔 · 바퀴 · 그리퍼 · 카메라 | | `{category?}` 쥔 것을 그 회수통에 (`deliver`) | `skills/grip.cpp` |
-| `approach` | 다가가기 | 팔 · 바퀴 · 카메라 | | `{target, standoff_m}` lock on 으로 몸 정면에 선다 | `skills/approach.cpp` |
+| `approach` | 다가가기 (형태 마커 앞에 쥘 방향으로 선다) | 팔 · 바퀴 · 카메라 | | `{target}` nav_cell 로 설 자리 (누운 것은 긴 축 방향) → 깊이로 다시 재며 미세 접근 5 번 (돌고 · 가고 · 방향, 뒤쪽이면 후진). 정면 (옆 6 cm · 앞 12~32 cm) 에 못 서면 실패 | `skills/approach.cpp` |
+| `classify` | 종류 확인 (검출기에 10번 물어 투표) | 팔 · 카메라 | | `{target, n}` 물체를 색 화면에 넣고 (`look_at`) 거리 · 좌우를 바꿔 가며 YOLO 결과를 센다 — 한 종류만 3 표면 바로 끝. 형태 마커에 `class` 로 적는다 | `skills/classify.cpp` |
+| `nudge` | 정렬 (팔로 당기기 · 밀기) | 팔 · 그리퍼 | | `{target, mode?}` 벽 가까이면 끌어오고, 긴 축이 어긋나면 먼 끝을 밀고, `mode: stir` 면 휘젓는다 — 건드린 뒤 형태 마커를 새로 잰다 (`object_detector/shape_reset`) | `skills/nudge.cpp` |
 | `track` | 트래킹 | 팔 · 그리퍼 · 카메라 | 예 | 팔 네 관절 화면 서보로 물체를 손가락 사이 + 에 | `skills/track.cpp` |
 | `drive_track` | 주행 트래킹 | 카메라 | 예 | 주행 자세 그대로 joint1 만 돌려 물체를 + 에 (이동과 같이 돈다) | `skills/drive_track.cpp` |
 | `goto` | 이동 | 팔 · 바퀴 · 그리퍼 | | `{x, y, yaw?}` 또는 `{marker}` — 미션과 같은 `drive()` | `skills/goto.cpp` |

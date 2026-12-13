@@ -33,9 +33,19 @@ MissionManager::SkillEnd MissionManager::skill_classify(Handle& handle, int gene
     // 물체가 화면에 들게 겨누되 (aim_joints) 거리 · 좌우를 조금씩 바꿔 가며 본다
     static constexpr double kStandoff[3] = {0.25, 0.32, 0.20};
     std::string why;
-    if (!look_at(handle, generation, s->map, kStandoff[static_cast<std::size_t>(k) % 3], pol_.clear.look_pitch_deg, kPan[(k / 3) % 4], why)) continue;
+    if (!look_at(handle, generation, s->map, kStandoff[static_cast<std::size_t>(k) % 3], pol_.clear.look_pitch_deg, kPan[(k / 3) % 4], why)) {
+      // 겨눌 자세가 없다 (물체가 너무 가깝다 · 옆이다) — 정해진 높이 세 단으로 물체 쪽 (joint1) 을 본다. 안 그러면 10 번 다 건너뛰어 한 번도 못 물었다 ({"안 보임":0})
+      const auto b0 = srf::tfmath::apply(srf::tfmath::inverse(tf_buffer_.lookup_transform("map", "base_link").transform), s->map);
+      const auto& h = pol_.search.look_heights[static_cast<std::size_t>(k) % pol_.search.look_heights.size()];
+      srf::msgs::moveit::MoveGroupGoal goal;
+      goal.joint_goal = {std::clamp(std::atan2(b0.y, b0.x + kArmYawX) + kPan[(k / 3) % 4], -pol_.search.look_pan_rad, pol_.search.look_pan_rad), h[0], h[1], h[2]};
+      goal.grip = pol_.pick.grip_open;
+      goal.speed = pol_.search.look_speed;
+      goal.cartesian = false;
+      if (!arm(handle, generation, goal, why)) continue;
+    }
     const auto b = srf::tfmath::apply(srf::tfmath::inverse(tf_buffer_.lookup_transform("map", "base_link").transform), s->map);
-    std::this_thread::sleep_for(std::chrono::duration<double>(pol_.search.first_detect_wait_s * 0.5));  // 검출 한 번 (벽시계)
+    wait_seen(pol_.search.first_detect_wait_s);  // 새 검출 두 장 (고정 대기 대신)
     std::string seen_class;
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -48,6 +58,8 @@ MissionManager::SkillEnd MissionManager::skill_classify(Handle& handle, int gene
     const auto now_s = shape_of(name).value_or(*s);
     logger().info("MissionManager: [종류 확인] %s %d/%d → %s · 마커 (%.2f, %.2f) %.0f×%.0f×%.0f cm", name.c_str(), k + 1, n, seen_class.empty() ? "안 보임" : seen_class.c_str(), now_s.map.x,
                   now_s.map.y, now_s.size.x * 100, now_s.size.y * 100, now_s.size.z * 100);
+    // 한 종류만 3 표 나왔으면 끝 — 10 번 다 묻느라 물체 위에서 팔을 이리저리 돌리며 오래 서 있었다 (사용자 2026-12-13: 두리번거리지 말고 바로 집어라)
+    if (votes.size() == 1 && votes.begin()->second >= 3) break;
   }
   std::string klass;
   int top = 0, second = 0;

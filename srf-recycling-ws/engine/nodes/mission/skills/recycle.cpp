@@ -1,6 +1,6 @@
 // 분리수거 (사용자 2026-12-13 — 플랜을 처음부터 다시): 스킬을 이어 붙인다. 종류 (캔 · 페트 · 종이) 마다 하나씩 회수통에 넣으면 끝.
 //   셀마다 (지금 셀 → 가까운 셀 차례, 셀 사이는 nav_cell): 형태 마커 (shape_*) 중 가까운 것으로 바로 —
-//     다가가기 (긴 축이 어긋나면 팔로 정렬하고 다시) → 종류 확인 (10 번 투표) → 집기 → 넣기. 후보가 없으면 팔로 둘러보다 하나가 생기면 거기서 멈추고 간다
+//     다가가기 (긴 축이 어긋나면 팔로 밀고 · 휘저어 정렬하고 다시) → 종류 확인 (10 번 투표) → 집기 → 넣기. 후보가 없으면 팔로 둘러보다 하나가 생기면 거기서 멈추고 간다
 //   (전체를 다 스캔하고 가지 않는다). 상자 (box) · 이미 넣은 종류 · 종류를 못 정한 것은 건너뛴다. 못 집은 것은 다섯 번까지 (집기 성공이 한 번에 35~40 %).
 //   한 바퀴 다 둘러봐도 더 없으면 다음 셀
 #include <algorithm>
@@ -120,14 +120,23 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
       };
       // 다가가기 → 누운 것의 긴 축이 8° 넘게 어긋났으면 (몸으로 못 맞췄다 · 벽 옆) 팔로 정렬하고 다시 다가간다 (2 번까지)
       bool near = false;
-      for (int n = 0; n < 3; ++n) {
+      for (int n = 0; n < 5; ++n) {
         if (step("다가가기", name, [&](srf::Json& r) { return skill_approach(handle, generation, args, r); }).state != "done") break;
         near = true;
         const double off = out["axis_off_deg"].as_double();
-        if (!out["lying"].as_bool() || std::abs(off) <= 8.0 || n == 2) break;
-        logger().info("MissionManager: [분리수거] %s 긴 축이 %.0f° 어긋났다 → 팔로 정렬하고 다시 다가간다 (%d번째)", name.c_str(), off, n + 1);
+        if (!out["lying"].as_bool() || std::abs(off) <= 10.0 || n == 4) break;
+        // 어긋났으면 방향을 바꾸기 전에 팔로 물체를 건드려 각도를 바꾼다: 첫 번 (n = 0) 은 밀어 맞추고 (nudge), 그다음부터는 번갈아 휘젓는다 (stir) — 정렬된 상태가 나올 때까지
+        logger().info("MissionManager: [분리수거] %s 긴 축이 %.0f° 어긋났다 → 팔로 %s 다시 다가간다 (%d번째)", name.c_str(), off, n == 0 ? "밀어 맞추고" : "휘젓고", n + 1);
         (void)follow();
-        if (step("정렬", name, [&](srf::Json& r) { return skill_nudge(handle, generation, args, r); }).state == "stopped") return stop("중지");
+        srf::Json nudge_args = args;
+        if (n > 0) nudge_args["mode"] = "stir", nudge_args["dir"] = n % 2 ? 1.0 : -1.0;
+        if (step("정렬", name, [&](srf::Json& r) { return skill_nudge(handle, generation, nudge_args, r); }).state == "stopped") return stop("중지");
+        // 건드려 움직였다 — 마커의 예전 점을 비우고 지금 깊이로 새로 잰다 (안 비우면 예전 자리와 섞여 5.7 cm 옆을 쥐었다)
+        try {
+          (void)call_service<srf::msgs::String, srf::msgs::String>("object_detector/shape_reset", srf::msgs::String{"{\"name\":\"" + name + "\"}"});
+        } catch (const std::exception& e) {
+          logger().warn("MissionManager: [분리수거] %s 새로 재기 실패: %s", name.c_str(), e.what());
+        }
       }
       if (!near) {
         if (!alive(handle, generation)) return stop("중지");
@@ -146,6 +155,7 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
         continue;
       }
       (void)follow();
+      args["class"] = klass;  // 쥐는 높이가 종류마다 다르다 (누운 페트)
       if (step("줍기", name, [&](srf::Json& r) { return skill_pick(handle, generation, args, r); }).state != "done") {
         if (!alive(handle, generation)) return stop("중지");
         // 시뮬레이터의 스크립트 집기는 한 번에 35~40 % (벤치 120 회 — 힘 · 마찰 · 동작 값을 바꿔도 잡음 안) — 다시 다가가 5 번까지 (88 %)

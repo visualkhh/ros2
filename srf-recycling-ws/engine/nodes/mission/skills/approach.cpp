@@ -40,8 +40,34 @@ std::vector<MissionManager::Shape> MissionManager::shapes() {
   std::vector<Shape> out;
   for (const auto& m : markers.markers)
     if (m.name.rfind("shape_", 0) == 0)
-      out.push_back({m.name, prop(m, "class"), m.pose.position, srf::tfmath::yaw_of(m.pose.orientation), m.scale, prop(m, "pose") == "standing"});
+      out.push_back({m.name, prop(m, "class"), m.pose.position, srf::tfmath::yaw_of(m.pose.orientation), m.scale, prop(m, "pose") == "standing", std::atoi(prop(m, "seen").c_str())});
   return out;
+}
+
+// 기다리는 시계는 로봇 시간 (now — 시뮬레이터가 넘겨주는 시계, 배속을 따른다. 실기에서는 실제 시간과 같다).
+//   단 YOLO 검출 서버는 시뮬레이터 밖이라 응답이 실제 시간 0.3~0.6 s — 10 배속의 로봇 2 s 는 실제 0.2 s 라 결과가 오기 전에 끝난다: 검출은 실제 1 s 는 기다린다
+void MissionManager::wait_shape(const std::string& name, double timeout_s) {
+  const double until = now() + timeout_s;
+  const int from = shape_of(name).value_or(Shape{}).seen;
+  while (now() < until && shape_of(name).value_or(Shape{}).seen < from + 2) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+}
+
+void MissionManager::wait_seen(double timeout_s) {
+  const double until = now() + timeout_s;
+  const auto wall_min = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  int from = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    from = seen_seq_;
+  }
+  for (;;) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (seen_seq_ >= from + 2) return;  // 하나는 팔이 움직일 때 찍었을 수 있다
+    }
+    if (now() >= until && std::chrono::steady_clock::now() >= wall_min) return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
 }
 
 // name 이 비면 (버튼) 로봇에서 가장 가까운 형태 마커
@@ -126,15 +152,18 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
   //   손목 카메라가 물체를 보게 팔을 겨누고 (집기와 같은 자세) 깊이 몇 장이 모이길 기다린 뒤 잰다
   const auto aim_and_wait = [&](const Shape& o) {
     std::string why;
-    if (look_at(handle, generation, o.map, pol_.clear.look_standoff_m, pol_.clear.look_pitch_deg, 0.0, why)) std::this_thread::sleep_for(std::chrono::duration<double>(pol_.search.first_detect_wait_s));  // 깊이 몇 장 (벽시계)
+    if (look_at(handle, generation, o.map, pol_.clear.look_standoff_m, pol_.clear.look_pitch_deg, 0.0, why)) wait_shape(o.name, pol_.search.first_detect_wait_s);
     else logger().info("MissionManager: [다가가기] 겨누지 못했다: %s", why.c_str());
   };
   Shape fresh = *s;
   const auto forward = [&](double meters) {  // 똑바로 앞으로 (앞 라이다를 보며)
-    for (int k = 0; alive(handle, generation) && k < static_cast<int>(meters / 0.006); ++k) {
-      const auto f = front();  // 앞 라이다 점이 가깝다 — 단, 가는 물체 자신 (서 있는 것은 라이다 높이에 걸린다) 이면 멈추지 않는다
+    const int steps = static_cast<int>(meters / 0.006);
+    for (int k = 0; alive(handle, generation) && k < steps; ++k) {
+      // 앞 라이다 점이 남은 거리 + 몸 앞 끝 (0.069) + 1 cm 보다 가까우면 선다 — 단, 가는 물체 자신 (서 있는 것은 라이다 높이에 걸린다) 이면 멈추지 않는다.
+      //   주행의 stop_x_m (0.33) 을 쓰면 10 cm 만 가면 되는데 33 cm 안의 벽에 막혀 한 걸음도 못 가 5 번 다 제자리였다 (seed 42, 2026-12-13)
+      const auto f = front();
       const auto tgt = srf::tfmath::apply(srf::tfmath::inverse(tf_buffer_.lookup_transform("map", "base_link").transform), fresh.map);
-      if (f && f->x < pol_.drive.stop_x_m + 0.04 && std::hypot(f->x - tgt.x, f->y - tgt.y) > 0.12) break;
+      if (f && f->x < (steps - k) * 0.006 + 0.08 && std::hypot(f->x - tgt.x, f->y - tgt.y) > 0.12) break;
       base(0.06);
       sim_sleep(0.1);
     }
@@ -153,8 +182,12 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
     double facing = 0.0;
     if (dist >= 0.03) {
       facing = std::atan2(e.y, e.x);
-      if (std::abs(facing) > 0.05 && !turn(handle, generation, facing, std::abs(facing) > 0.6 ? 1.0 : kFineTurn)) return {alive(handle, generation) ? "failed" : "stopped", "다가가기: 제자리에서 못 돌았다"};
-      forward(dist);
+      // 설 자리가 몸 뒤쪽 (90° 넘게) 이면 돌아서 가지 않고 반대로 돌아 뒤로 간다 — 122° 돌고 못 가고 다시 −110° 돌기를 되풀이했다
+      const bool behind = std::abs(facing) > kPi / 2;
+      const double face = behind ? std::remainder(facing + kPi, 2 * kPi) : facing;
+      if (std::abs(face) > 0.05 && !turn(handle, generation, face, std::abs(face) > 0.6 ? 1.0 : kFineTurn)) return {alive(handle, generation) ? "failed" : "stopped", "다가가기: 제자리에서 못 돌았다"};
+      if (behind) back_out(handle, generation, dist);
+      else forward(dist);
     }
     const auto tf2 = tf_buffer_.lookup_transform("map", "base_link").transform;
     if (const double rest = std::remainder(want.theta - srf::tfmath::yaw_of(tf2.rotation), 2 * kPi); std::abs(rest) > 0.05 && !turn(handle, generation, rest, std::abs(rest) > 0.6 ? 1.0 : kFineTurn))

@@ -19,7 +19,7 @@ namespace srf_recycling_ws {
 void MissionManager::align_between_fingers(Handle& handle, int generation, const std::string& shape_name, srf::msgs::Point& p, double height, double prefer) {
   const srf::msgs::Point start = p;
   for (int k = 0; k < pol_.pick.align.max_iters && alive(handle, generation); ++k) {
-    std::this_thread::sleep_for(std::chrono::duration<double>(pol_.search.first_detect_wait_s * 0.5));  // 팔이 선 뒤 깊이 몇 장 (벽시계)
+    wait_shape(shape_name, pol_.search.first_detect_wait_s);  // 팔이 선 뒤 새 깊이 두 장 (고정 대기 대신)
     const auto s = shape_of(shape_name);
     if (!s) return;
     srf::msgs::Point obj, tcp;
@@ -56,13 +56,9 @@ MissionManager::SkillEnd MissionManager::skill_pick(Handle& handle, int generati
   std::string name = args["target"].as_string();  // 비면 가장 가까운 형태 마커
   publish_status("running", "pick", "줍기: " + name);
   set_phase("줍기", name);
-  // 집을 자리는 깊이로 (검출기는 종류 확인에서만): 집기 직전 팔을 물체 쪽으로 겨눠 형태 마커를 다시 재게 하고 (shape_loop) 그 값을 쓴다
+  // 집을 자리는 깊이로 (검출기는 종류 확인에서만) — 형태 감지는 켠 채로라 종류 확인이 물체를 보던 동안 마커가 이미 새로 재졌다.
+  //   다시 겨눠 보지 않는다 (사용자 2026-12-13: 위에서 두리번거리지 말고 바로 집어라). 손 위에서 한 번 더 맞추는 것은 아래 align_between_fingers
   shape_watch(true);
-  if (const auto first = shape_of(name)) {
-    name = first->name;
-    std::string why;
-    if (look_at(handle, generation, first->map, pol_.clear.look_standoff_m, pol_.clear.look_pitch_deg, 0.0, why)) std::this_thread::sleep_for(std::chrono::duration<double>(pol_.search.first_detect_wait_s));  // 깊이 몇 장 (벽시계)
-  }
   const auto s = shape_of(name);
   if (!s) return {"failed", "형태 마커가 없다: " + name};
   name = s->name;
@@ -82,7 +78,12 @@ MissionManager::SkillEnd MissionManager::skill_pick(Handle& handle, int generati
     floor_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
   } catch (const std::exception&) {
   }
-  const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top / 2.0 - 0.005, k.lie_z_min_m, k.lie_z_max_m));  // 더 낮게 쥐어 봤으나 (캔 −1.2 cm · 페트 35 %) 3 번 모두 실패 — 되돌렸다
+  // 누운 페트는 중심보다 3 cm 위를 쥔다 — 집기 벤치 (vla_demos --pick-only, 120 회) 에서 grasp_below_top 0 (= 중심 + 3 cm) 이면 누운 페트 11/56 → 22/63 으로 두 배
+  //   (누운 캔은 8/26 → 3/19 로 나빠져 캔 · 선 것은 그대로 — 종류마다 쥐는 높이가 다르다). 그 밖의 누운 것은 중심 5 mm 아래
+  const std::string klass = args["class"].as_string().empty() ? s->klass : args["class"].as_string();  // 종류 확인 직후는 마커에 아직 안 올라왔을 수 있어 부른 쪽이 넘긴다
+  const bool lying_pet = !standing && klass == "pet";
+  const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m))
+                                       : lying_pet ? std::min(top / 2.0 + 0.03, std::max(top - 0.01, k.lie_z_min_m)) : std::clamp(top * 0.3, k.lie_z_min_m, k.lie_z_max_m));  // 누운 것은 깊게: 높이의 30 % (캔 5.6 cm → 1.7 cm — 중심 −5 mm 로는 손가락이 아래를 못 감쌌다, 사용자 2026-12-13)
   const double prefer = standing ? k.wrist_standing_deg : k.wrist_lying_deg;
   logger().info("MissionManager: [줍기] %s 몸 앞 (%.3f, %.3f) 윗면 %.3f → %s, 손끝 높이 %.3f 손목 %.0f°", name.c_str(), p.x, p.y, top, standing ? "서 있다 (위에서)" : "누웠다", z, prefer);
   std::string error;
@@ -160,7 +161,7 @@ MissionManager::SkillEnd MissionManager::skill_pick(Handle& handle, int generati
   if (held && !*held) return fail("빈손 (" + why + ")");
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    held_category_ = s->klass;  // 넣기가 쓴다
+    held_category_ = klass;  // 넣기가 쓴다
   }
   result["target"] = name;
   result["standing"] = standing;

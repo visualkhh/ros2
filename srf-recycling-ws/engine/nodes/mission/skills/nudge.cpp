@@ -47,6 +47,18 @@ MissionManager::SkillEnd MissionManager::skill_nudge(Handle& handle, int generat
     if (!ok) logger().warn("MissionManager: [정렬] 다 못 했다: %s", why.c_str());
     return ok;
   };
+  // 0) 휘젓기 (mode "stir", 사용자 2026-12-13): 정렬이 안 되고 밀어 맞추기도 안 될 때 — 닫은 손으로 물체 가운데를 가로질러 쓸어 방향이 아무렇게나 바뀌게 한 뒤
+  //    부른 쪽이 다시 재서 정렬된 상태가 나오면 집는다. 쓰는 방향은 dir (+1 · −1, 번갈아): 몸 옆 (y) 으로 물체 가운데 x 를 ±10 cm 가로지른다
+  if (args["mode"].as_string() == "stir") {
+    const double dir = args["dir"].is_number() && args["dir"].as_double() < 0 ? -1.0 : 1.0;
+    std::vector<srf::msgs::Point> path;
+    for (int i = 0; i <= 4; ++i) path.push_back({p.x, p.y - dir * 0.10 + dir * 0.05 * i, hook_z});
+    logger().info("MissionManager: [정렬] %s 를 팔로 휘젓는다 — 가운데 (%.2f, %.2f) 를 좌우로 %s 쓸어 방향을 바꾼다", name.c_str(), p.x, p.y, dir > 0 ? "→" : "←");
+    const bool ok = stroke(path, k.align_wrist_deg);
+    result["how"] = "stir";
+    if (!alive(handle, generation)) return {"stopped", "정렬: 중지"};
+    return {ok ? "done" : "failed", name + (ok ? " 를 휘저었다" : " 를 못 휘저었다")};
+  }
   // 1) 가장 가까운 지도 벽 (가운데에서 25 cm 안)
   double wall_d = 1e9, wx = 0.0, wy = 0.0;
   {
