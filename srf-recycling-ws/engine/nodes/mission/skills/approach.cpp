@@ -232,7 +232,10 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
   };
   const std::string wanted = args["target"].as_string();
   const auto locked = [&] { return lock_target(wanted); };
-  double stand = pol_.lockon.pick_x_m;  // 설 거리 — 자리 · 방향이 맞는데 IK 가 안 나오면 2 cm 씩 더 다가선다 (6 cm 까지)
+  double stand = pol_.lockon.pick_x_m;  // 설 거리 — 그 물체를 IK 로 쥘 수 있는 거리 중 기본 (pick_x_m) 에 가장 가까운 것 (매번 다시)
+  // 마지막으로 본 lock on 물체 자리 (map) — 마커가 지워지면 (몸에 가려 · 바짝 붙어) 물러나 그 둘레 20 cm 의 형태 마커를 다시 lock on 한다
+  std::optional<srf::msgs::Point> last_at;
+  if (args["x"].is_number() && args["y"].is_number()) last_at = srf::msgs::Point{args["x"].as_double(), args["y"].as_double(), 0.0};
   const auto& k = pol_.pick;
   const auto turn_to = [&](double rad) { return std::abs(rad) <= 0.05 || turn(handle, generation, rad, std::abs(rad) > 0.6 ? 1.0 : 0.3); };
   const auto forward = [&](double meters) {  // 앞 라이다를 보며 — 남은 거리 + 몸 앞 끝 8 cm 보다 가까운 것 (가는 물체 자신은 빼고) 이 있으면 선다
@@ -265,8 +268,32 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
   for (int i = 0; i < 10 && alive(handle, generation); ++i) {
     look();
     sim_sleep(0.5);  // 깊이 몇 장으로 마커가 다시 재지게 (로봇 시간)
-    const auto m = locked();
+    auto m = locked();
+    if (m && !std::any_of(m->properties.begin(), m->properties.end(), [](const auto& kv) { return kv.key == "locked" && kv.value == "yes"; }) && last_at &&
+        std::hypot(m->pose.position.x - last_at->x, m->pose.position.y - last_at->y) > 0.20)
+      m.reset();  // lock on 이 없어 가장 가까운 것을 받았는데 그 물체가 아니다
+    if (!m && last_at) {
+      // 마커가 지워졌다 (다가가기가 몸 앞 6.5 cm 까지 붙어 몸 영역에 들어가 깊이에서 빠졌다 — seed 42 2026-12-14): 15 cm 물러나 다시 보고, 그 자리 20 cm 안 형태 마커를 lock on
+      logger().warn("MissionManager: [3D lockon 접근] lock on 마커가 없다 → 15 cm 물러나 (%.2f, %.2f) 둘레를 다시 본다", last_at->x, last_at->y);
+      back_out(handle, generation, 0.15);
+      look();
+      sim_sleep(1.0);
+      std::optional<srf::msgs::MapMarker> near;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& c : markers_.markers)
+          if (c.name.rfind("shape_", 0) == 0 && std::hypot(c.pose.position.x - last_at->x, c.pose.position.y - last_at->y) < 0.20 &&
+              (!near || std::hypot(c.pose.position.x - last_at->x, c.pose.position.y - last_at->y) < std::hypot(near->pose.position.x - last_at->x, near->pose.position.y - last_at->y)))
+            near = c;
+      }
+      if (near) {
+        (void)call_service<srf::msgs::String, srf::msgs::String>("object_detector/shape_lock", srf::msgs::String{"{\"name\":\"" + near->name + "\"}"});
+        logger().info("MissionManager: [3D lockon 접근] %s 를 다시 lock on", near->name.c_str());
+        m = near;
+      }
+    }
     if (!m) return {"failed", "lock on 한 형태 마커가 없다 (먼저 '3D 마커 중 가까운 곳으로 접근')"};
+    last_at = m->pose.position;
     srf::msgs::Pose2D robot;
     srf::msgs::Point b;
     double floor_z = 0.0;
@@ -316,10 +343,15 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     const double h = standing ? robot.theta + std::atan2(b.y, b.x)
                               : (std::abs(std::remainder(axis - robot.theta, 2 * kPi)) <= kPi / 2 ? axis : axis + kPi);
     const auto c_map = srf::tfmath::apply(tf_buffer_.lookup_transform("map", "base_link").transform, b);  // 물체 가운데 (지금 깊이, map)
-    // 자리 (설 거리 2 cm 안) · 방향은 맞는데 IK 만 안 나온다 — 팔이 거기 바닥까지 안 닿는다: 2 cm 더 다가선다 (23.4 cm 에서 6 번 그대로 서 있었다)
-    if (!ik && std::abs(std::hypot(b.x, b.y) - stand) < 0.02 && std::abs(off) < 0.17 && stand > pol_.lockon.pick_x_m - 0.06) {
-      stand -= 0.02;
-      logger().info("MissionManager: [3D lockon 접근] 자리는 맞는데 IK 가 안 나온다 → 2 cm 더 다가선다 (설 거리 %.0f cm)", stand * 100);
+    // 설 거리: 몸 앞 12 ~ 32 cm 중 이 물체 (높이 · 손목) 를 IK 로 쥘 수 있는 거리, 기본 (pick_x_m) 에 가장 가까운 것 (사용자 2026-12-14).
+    //   고정 거리에서 "2 cm 더 다가선다" 는 키 큰 선 페트 (17 cm) 를 14 cm 까지 붙여 팔이 못 접혀 IK 가 영영 안 나왔다 — 키 큰 것은 더 떨어져야 한다
+    if (!ik) {
+      std::optional<double> fit;
+      for (double s = 0.12; s <= 0.3201; s += 0.01)
+        if (arm_reaches({s, 0.0, z}, pitch, floor_z) && arm_reaches({s, 0.0, z + k.pre_grasp_m}, pitch, floor_z) && (!fit || std::abs(s - pol_.lockon.pick_x_m) < std::abs(*fit - pol_.lockon.pick_x_m)))
+          fit = s;
+      if (fit && std::abs(*fit - stand) > 0.005) logger().info("MissionManager: [3D lockon 접근] 이 높이 (손끝 바닥 위 %.0f cm) 는 몸 앞 %.0f cm 에서 IK 가 나온다 → 거기 선다", (z - floor_z) * 100, *fit * 100);
+      if (fit) stand = *fit;
     }
     const srf::msgs::Point want{c_map.x - stand * std::cos(h), c_map.y - stand * std::sin(h), 0.0};
     const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;

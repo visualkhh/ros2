@@ -107,6 +107,8 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
       };
       srf::Json args = srf::Json::object();
       args["target"] = name;
+      args["x"] = target->pose.position.x;  // 마커가 지워져도 접근(depth) 이 그 자리 둘레를 다시 찾는다
+      args["y"] = target->pose.position.y;
       if (step("다가가기", name, [&](srf::Json& r) { return skill_approach(handle, generation, args, r); }).state != "done") {
         if (!alive(handle, generation)) return stop("중지");
         if (++tries[name] >= 2) give_up("두 번 못 다가갔다");
