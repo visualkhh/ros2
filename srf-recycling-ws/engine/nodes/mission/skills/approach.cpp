@@ -263,7 +263,15 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     const int steps = static_cast<int>(meters / 0.006);
     for (int i = 0; alive(handle, generation) && i < steps; ++i) {
       const auto f = front();
-      if (f && f->x < (steps - i) * 0.006 + 0.08 && std::abs(f->y) > 0.04) {
+      // 앞 점이 lock on 물체 자신 (그 가운데 10 cm 안) 이면 막은 것이 아니다 — 정면 (좌우 4 cm) 만 빼서, 비스듬히 옆걸음할 때 물체를 장애물로 보고
+      //   몇 cm 만 가고 섰다 (좌우 −15 → −4 cm 에 다섯 번, 사용자 2026-12-14)
+      bool self = f && std::abs(f->y) <= 0.04;
+      if (f && aim_map) try {
+          const auto a = srf::tfmath::apply(srf::tfmath::inverse(tf_buffer_.lookup_transform("map", "base_link").transform), *aim_map);
+          self = self || std::hypot(f->x - a.x, f->y - a.y) < 0.10;
+        } catch (const std::exception&) {
+        }
+      if (f && f->x < (steps - i) * 0.006 + 0.08 && !self) {
         // lock on 물체가 아닌 것 (상자) 이 막았다 — 팔로 쳐내고 이어 간다 (두 번까지, 사용자 2026-12-14). 다가가기 (drive) 와 같은 clear_aside
         if (pushed < 2) {
           if (const auto b = blocker(pol_.drive.stop_x_m + 0.05); b && (!aim_map || std::hypot(b->map.x - aim_map->x, b->map.y - aim_map->y) > 0.12)) {
