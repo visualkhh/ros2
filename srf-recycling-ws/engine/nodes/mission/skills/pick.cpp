@@ -18,9 +18,11 @@ namespace srf_recycling_ws {
 // VLA 로 집기 (vla_pilot 의 vla_pick 액션 → SmolVLA 서버): 스크립트 집기와 같은 입력 — 대상 가운데 (base_link, 지금 깊이) · 종류.
 //   쥐었으면 (0.5 s 마다 두 번 잇달아) VLA 를 멈추고 조금 들어 올린다. 들고 가는 자세 · 쥠 확인은 부른 쪽 (skill_pick_depth) 이 스크립트와 같이 한다
 bool MissionManager::vla_pick(Handle& handle, int generation, const std::string& name, const std::string& category, const srf::msgs::Point& at, std::string& error) {
-  // 시범은 둘러보는 자세 (look_pose = teacher.json ready_pose) · 그리퍼 연 채로 시작했다
+  // 학습 시범의 시작 자세 (manipulator.json vla_start = teacher.json ready_pose [0, −1.0, 0.3, 0.7]) · 그리퍼 연 채로 — 주행 자세 (cruise, 팔 접음) 에서
+  //   넘겼더니 처음 보는 자세라 첫 묶음에 바로 done 을 냈다 (사용자 2026-12-14)
+  const auto start = find_pose(poses_, "vla_start") ? pose("vla_start") : pose("cruise");
   srf::msgs::moveit::MoveGroupGoal ready;
-  ready.joint_goal = {pose("cruise")[0], pose("cruise")[1], pose("cruise")[2], pose("cruise")[3]};
+  ready.joint_goal = {start[0], start[1], start[2], start[3]};
   ready.grip = pol_.pick.grip_open;
   ready.speed = pol_.pick.arm_fast;
   ready.cartesian = false;

@@ -14,6 +14,8 @@
 #include "srf/action.hpp"
 #include "srf/msgs.hpp"
 #include "srf/node.hpp"
+#include "srf/tf/tf.hpp"
+#include "srf/tf/tf_ros.hpp"
 #include "srf/util/json.hpp"
 
 // VLA 집기 노드 (SmolVLA, tools/vla_server.py — pa200 GPU):
@@ -39,6 +41,9 @@ struct VlaRequest {
 };
 VlaRequest vla_request(const std::string& task, const std::vector<double>& state, const srf::msgs::Image& realsense,
                        const srf::msgs::Image& depth);
+// 깊이 (16UC1, 깊이 카메라 자리 · 화각) → 컬러 영상에 맞춘 깊이 (컬러 크기 16UC1) — pick 학습 데이터 (vla_demos depth_aligned) 와 같게 (사용자 2026-12-14).
+//   내부값은 화각에서 (컬러 69° · 깊이 87°, 정사각 화소 · 가운데 원점 — 시뮬 D435 와 같다), color_from_depth = TF camera_color_optical_frame ← camera_depth_optical_frame
+srf::msgs::Image align_depth_for_vla(const srf::msgs::Image& color, const srf::msgs::Image& depth, const srf::msgs::Transform& color_from_depth);
 // 서버 답 {"actions": [[8 개], …]} → 행동 묶음. 틀리면 nullopt 와 error
 std::optional<std::vector<VlaAction>> parse_vla_reply(const std::string& body, std::string& error);
 // 앞 ±20° 라이다 최소 거리 (3 m 까지 — 학습 데이터와 같게). 점이 없으면 3
@@ -84,6 +89,8 @@ class VlaPilot final : public srf::Node {
   srf::Subscription<srf::msgs::LaserScan> scan_subscription_;
   std::mutex mutex_;
   std::shared_ptr<const srf::msgs::Image> color_, depth_;
+  srf::Buffer tf_buffer_;  // 깊이 → 컬러 정렬 (camera_color_optical_frame ← camera_depth_optical_frame)
+  std::unique_ptr<srf::TransformListener> tf_listener_;
   std::optional<std::array<double, 10>> joints_;  // 위치 5 · 전류 5 (joint1~4, gripper_left_joint)
   std::string offset_path_;
   std::array<double, 4> joint_offset_{};  // 실기 팔 = VLA 팔 + 이것 (joint1~4, rad) — 학습 (시뮬) 팔과 실기 팔 영점 차이를 다시 학습하지 않고 메운다
