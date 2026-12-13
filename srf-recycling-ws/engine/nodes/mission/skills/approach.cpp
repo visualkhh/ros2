@@ -388,7 +388,16 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
       if (fit && std::abs(*fit - stand) > 0.005) logger().info("MissionManager: [3D lockon 접근] 이 높이 (손끝 바닥 위 %.0f cm) 는 몸 앞 %.0f cm 에서 IK 가 나온다 → 거기 선다", (z - floor_z) * 100, *fit * 100);
       if (fit) stand = *fit;
     }
-    const srf::msgs::Point want{c_map.x - stand * std::cos(h), c_map.y - stand * std::sin(h), 0.0};
+    // 멀리서 정렬하고, 맞으면 그때 곧게 들어간다 (사용자 2026-12-14 — 물체 바로 앞에서 돌고 움직이다 몸으로 쳐 방향이 바뀌었다):
+    //   긴 축 (10°) · 좌우 (3 cm) 가 안 맞으면 설 거리 + 12 cm 자리에서 맞추고, 맞으면 그 방향 그대로 앞으로만 설 거리까지
+    const bool aligned = std::abs(off) < 0.17 && std::abs(b.y) < 0.03;
+    const double go = aligned ? stand : stand + 0.12;
+    if (!aligned && std::hypot(b.x, b.y) < 0.25) {  // 가까이서는 돌지 않는다 — 먼저 물러난다
+      logger().info("MissionManager: [3D lockon 접근] 가깝고 (%.0f cm) 안 맞다 → 물러나 %.0f cm 에서 맞춘다", std::hypot(b.x, b.y) * 100, go * 100);
+      back_out(handle, generation, std::max(0.05, go - b.x));
+      continue;
+    }
+    const srf::msgs::Point want{c_map.x - go * std::cos(h), c_map.y - go * std::sin(h), 0.0};
     const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;
     const auto e = srf::tfmath::apply(srf::tfmath::inverse(tf), want);
     if (const double dist = std::hypot(e.x, e.y); dist > 0.02) {
