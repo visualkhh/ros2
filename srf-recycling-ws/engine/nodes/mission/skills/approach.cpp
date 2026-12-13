@@ -277,7 +277,26 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
   std::optional<srf::msgs::Point> last_at;
   if (args["x"].is_number() && args["y"].is_number()) last_at = srf::msgs::Point{args["x"].as_double(), args["y"].as_double(), 0.0};
   const auto& k = pol_.pick;
-  const auto turn_to = [&](double rad) { return std::abs(rad) <= 0.05 || turn(handle, generation, rad, std::abs(rad) > 0.6 ? 1.0 : 0.3); };
+  // 회전이 막히면 (몸이 벽 · 상자에 걸려 충돌 감시가 세움 — 10 s 에 38°) 10 cm 물러나 남은 만큼 한 번 더 (사용자 2026-12-14)
+  const auto turn_to = [&](double rad) {
+    if (std::abs(rad) <= 0.05) return true;
+    double before = 0.0;
+    try {
+      before = srf::tfmath::yaw_of(tf_buffer_.lookup_transform("map", "base_link").transform.rotation);
+    } catch (const std::exception&) {
+    }
+    if (turn(handle, generation, rad, std::abs(rad) > 0.6 ? 1.0 : 0.3)) return true;
+    if (!alive(handle, generation)) return false;
+    logger().warn("MissionManager: [3D lockon 접근] 회전이 막혔다 → 10 cm 물러나 다시");
+    back_out(handle, generation, 0.10);
+    double now_yaw = before;
+    try {
+      now_yaw = srf::tfmath::yaw_of(tf_buffer_.lookup_transform("map", "base_link").transform.rotation);
+    } catch (const std::exception&) {
+    }
+    const double left = std::remainder(rad - std::remainder(now_yaw - before, 2 * kPi), 2 * kPi);
+    return std::abs(left) <= 0.05 || turn(handle, generation, left, std::abs(left) > 0.6 ? 1.0 : 0.3);
+  };
   std::optional<srf::msgs::Point> aim_map;  // lock on 물체 가운데 (map) — 앞을 막은 것이 그것이면 쳐내지 않는다
   int pushed = 0;                          // 이 접근에서 앞을 막은 것을 팔로 쳐낸 횟수
   const auto forward = [&](double meters) {  // 앞 라이다를 보며 — 남은 거리 + 몸 앞 끝 8 cm 보다 가까운 것 (가는 물체 자신은 빼고) 이 있으면 선다
@@ -439,12 +458,15 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     if (const double dist = std::hypot(e.x, e.y); dist > 0.02) {
       const double facing = std::atan2(e.y, e.x);
       const bool behind = std::abs(facing) > kPi / 2;
-      if (!turn_to(behind ? std::remainder(facing + kPi, 2 * kPi) : facing)) return {alive(handle, generation) ? "failed" : "stopped", "제자리에서 못 돌았다"};
+      if (!turn_to(behind ? std::remainder(facing + kPi, 2 * kPi) : facing)) {
+        if (!alive(handle, generation)) return {"stopped", "중지"};
+        continue;  // 다음 회차에 다시 재고 움직인다
+      }
       if (behind) back_out(handle, generation, dist);
       else forward(dist);
     }
     const auto tf2 = tf_buffer_.lookup_transform("map", "base_link").transform;
-    if (!turn_to(std::remainder(h - srf::tfmath::yaw_of(tf2.rotation), 2 * kPi))) return {alive(handle, generation) ? "failed" : "stopped", "제자리에서 못 돌았다"};
+    if (!turn_to(std::remainder(h - srf::tfmath::yaw_of(tf2.rotation), 2 * kPi)) && !alive(handle, generation)) return {"stopped", "중지"};
   }
   result["tries"] = tries;
   result["votes"] = tally();
