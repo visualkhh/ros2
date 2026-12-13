@@ -114,6 +114,11 @@ MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int ge
   } else {
     logger().warn("MissionManager: [pick depth] 지금 깊이에 %s 가 안 잡힌다 — 마커 값으로", name.c_str());
   }
+  if (std::any_of(m->properties.begin(), m->properties.end(), [](const auto& kv) { return kv.key == "class" && kv.value == "pet"; }))
+    if (const auto pc = pet_center(p)) {  // 투명 페트: 가운데는 YOLO 상자로 (깊이는 끝 조각만)
+      logger().info("MissionManager: [pick depth] 페트 가운데를 YOLO 상자로: 몸 앞 (%.3f, %.3f) (깊이와 %+.1f, %+.1f cm)", pc->x, pc->y, (pc->x - p.x) * 100, (pc->y - p.y) * 100);
+      p.x = pc->x, p.y = pc->y;
+    }
   const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
   const double prefer = standing ? k.wrist_standing_deg : k.wrist_lying_deg;
   logger().info("MissionManager: [pick depth] %s 몸 앞 (%.3f, %.3f) 높이 %.3f %s → 손끝 높이 %.3f (바닥 위 %.3f) 손목 %.0f°", name.c_str(), p.x, p.y, top,

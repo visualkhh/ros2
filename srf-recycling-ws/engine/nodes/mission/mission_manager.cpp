@@ -232,6 +232,7 @@ std::vector<SeenObject> parse_seen(const srf::Json& seen, bool with_boxes) {
     s.has_base = has_base;
     if (o["track"].is_object()) s.track_id = o["track"]["id"].as_int(-1);
     if (has_base) s.base = {base.as_array()[0].as_double(), base.as_array()[1].as_double(), base.as_array()[2].as_double()};
+    if (const auto& bb = o["base_bbox"]; bb.is_array() && bb.as_array().size() >= 3) s.base_bbox = srf::msgs::Point{bb.as_array()[0].as_double(), bb.as_array()[1].as_double(), bb.as_array()[2].as_double()};
     if (o["axis_yaw"].is_number()) s.axis_yaw = o["axis_yaw"].as_double() * kPi / 180.0, s.elongation = o["elongation"].as_double();
     if (o["angle"].is_number()) s.image_angle = o["angle"].as_double(), s.image_angle_confidence = o["angle_confidence"].as_double(1.0);
     if (box.is_array() && box.as_array().size() >= 4) {

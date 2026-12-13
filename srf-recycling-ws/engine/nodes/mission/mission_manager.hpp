@@ -89,6 +89,7 @@ struct SeenObject {
   double cy = 500.0;
   double cx = 500.0;
   bool has_base = true;
+  std::optional<srf::msgs::Point> base_bbox;  // 검출 상자 가운데를 물체 중심 높이에 투영 (base_link) — 투명 페트 가운데
   double axis_yaw = std::numeric_limits<double>::quiet_NaN();  // 깊이 덩어리의 바닥 위 긴 축 (base_link, rad)
   double elongation = 0.0;
   double image_angle = std::numeric_limits<double>::quiet_NaN();  // 검출 모델이 준 화면 속 긴 축 (도, 0 = 화면 가로)
@@ -224,6 +225,7 @@ class MissionManager final : public srf::Node {
   SkillEnd skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result);
   std::optional<srf::msgs::MapMarker> lock_target(const std::string& wanted);
   // 지금 깊이 한 장 (grab_frame — 팔이 선 뒤 · 그 영상 시각의 TF) 에서 near (map) 15 cm 안의 덩어리 — lock on 마커는 어느 물체인지 정하는 데만, 쥘 자리는 이 값으로 (사용자 2026-12-13)
+  std::optional<srf::msgs::Point> pet_center(const srf::msgs::Point& near);  // skills/approach.cpp — YOLO 상자로 본 투명 페트 가운데 (base_link)
   std::optional<detector::FoundObject> live_shape(Handle& handle, int generation, const srf::msgs::Point& near);  // lock on 한 형태 마커 (없으면 이름 · 가장 가까운 것)
   SkillEnd skill_recycle(Handle& handle, int generation, srf::Json& result);  // skills/recycle.cpp — 셀마다 스캔 → 접근 → 접근(depth) · 종류 → pick(depth) → 넣기
   SkillEnd skill_reorder_depth(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/reorder.cpp — 벽 · 모서리의 lock on 물체를 팔로 끌어내 쥘 수 있게

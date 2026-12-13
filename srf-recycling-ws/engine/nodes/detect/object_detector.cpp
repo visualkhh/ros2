@@ -984,6 +984,9 @@ bool ObjectDetector::look(std::string& error) {
     if (has_tf && item) {
       if (const auto shape = detector::locate_shape(frame, d.bbox, kItemRadius)) {
         o["base"] = numbers({shape->center.x, shape->center.y, shape->center.z}, 3);
+        // 상자 가운데를 물체 중심 높이 수평면에 투영한 자리 (base_link) — 투명 페트는 깊이가 끝 (뚜껑 · 라벨) 조각만 나와 가운데가 8 cm 틀렸다, 컬러 상자는 병 전체 (사용자 2026-12-14)
+        if (const auto fp = detector::floor_point(frame, 0.5 * (d.bbox[0] + d.bbox[2]), 0.5 * (d.bbox[1] + d.bbox[3]), std::max(0.0, shape->center.z)))
+          o["base_bbox"] = numbers({fp->x, fp->y, fp->z}, 3);
         Sighting s{d.category, d.label, shape->center, 0.0, {}, static_cast<int>(objects.size())};
         if (shape->pixels > 0) {
           o["axis_yaw"] = std::round(shape->axis_yaw / kDeg * 10.0) / 10.0;

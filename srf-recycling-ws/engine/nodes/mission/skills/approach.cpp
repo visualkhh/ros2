@@ -37,6 +37,17 @@ std::optional<srf::msgs::MapMarker> MissionManager::lock_target(const std::strin
   return best;
 }
 
+// 투명 페트 가운데: 깊이 가운데 (near, base_link) 15 cm 안의 YOLO 페트 검출 상자 가운데 (base_bbox) — 깊이는 끝 조각만 나와 가운데가 8 cm 틀렸다 (사용자 2026-12-14)
+std::optional<srf::msgs::Point> MissionManager::pet_center(const srf::msgs::Point& near) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::optional<srf::msgs::Point> best;
+  double best_d = 0.15;
+  for (const auto& o : seen_)
+    if (o.category == "pet" && o.base_bbox)
+      if (const double d = std::hypot(o.base_bbox->x - near.x, o.base_bbox->y - near.y); d < best_d) best_d = d, best = o.base_bbox;
+  return best;
+}
+
 std::optional<detector::FoundObject> MissionManager::live_shape(Handle& handle, int generation, const srf::msgs::Point& near) {
   // 검출기가 매 장 낸 덩어리 (object_detector/shapes) 중 lock on 한 마커 번호와 같은 것 — 지금 깊이 그대로 (마커는 여러 장을 모아 번질 수 있다:
   //   번진 마커 가운데 15 cm 안에서 찾다가 진짜 덩어리를 못 찾아 마커 값으로 허공을 쥐었다, 사용자 2026-12-13). 번호가 없으면 마커 가까운 것 (30 cm 안)
@@ -370,6 +381,11 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     } else {
       logger().warn("MissionManager: [3D lockon 접근] 지금 깊이에 %s 가 안 잡힌다 — 마커 값으로", m->name.c_str());
     }
+    if (std::any_of(m->properties.begin(), m->properties.end(), [](const auto& kv) { return kv.key == "class" && kv.value == "pet"; }) || written == "pet")
+      if (const auto pc = pet_center(b)) {  // 투명 페트: 가운데는 YOLO 상자로
+        logger().info("MissionManager: [3D lockon 접근] 페트 가운데를 YOLO 상자로: 몸 앞 (%.1f, %.1f) cm (깊이와 %+.1f, %+.1f cm)", pc->x * 100, pc->y * 100, (pc->x - b.x) * 100, (pc->y - b.y) * 100);
+        b.x = pc->x, b.y = pc->y;
+      }
     const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
     const double pitch = (standing ? k.wrist_standing_deg : k.wrist_lying_deg) * kPi / 180.0;
     const bool ik = grasp_reaches(b.x, b.y, z, k.pre_grasp_m, pitch * 180.0 / kPi, floor_z);  // 집기 (arm_to) 와 같이 선호 손목 둘레 각도 다
