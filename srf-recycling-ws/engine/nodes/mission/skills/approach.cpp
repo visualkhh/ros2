@@ -373,7 +373,9 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
     const double pitch = (standing ? k.wrist_standing_deg : k.wrist_lying_deg) * kPi / 180.0;
     const bool ik = grasp_reaches(b.x, b.y, z, k.pre_grasp_m, pitch * 180.0 / kPi, floor_z);  // 집기 (arm_to) 와 같이 선호 손목 둘레 각도 다
-    const double off = standing ? 0.0 : std::remainder(axis - robot.theta, kPi);  // 긴 축 − 몸 앞 (π 주기)
+    // 긴 축 − 그리퍼 방향 (π 주기): 집을 때 그리퍼는 어깨 (joint1) 에서 물체 쪽을 본다 — 몸 방향으로 재면 옆에 있는 물체 (몸 앞 17, 19 cm) 가
+    //   그리퍼로는 맞는데 −10 ~ −15° 로 "안 맞다" 가 되어 9 번 움직였다 (사용자 2026-12-14)
+    const double off = standing ? 0.0 : std::remainder(axis - (robot.theta + std::atan2(b.y, b.x + kArmYawX)), kPi);
     char text[160];
     std::snprintf(text, sizeof(text), "%d: %s 몸 앞 (%.1f, %.1f) cm · 긴 축 %.0f° · IK %s", i + 1, m->name.c_str(), b.x * 100, b.y * 100, off * 180 / kPi, ik ? "됨" : "안 됨");
     tries.push(std::string(text));
@@ -407,8 +409,8 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
       if (fit) stand = *fit;
     }
     // 멀리서 정렬하고, 맞으면 그때 곧게 들어간다 (사용자 2026-12-14 — 물체 바로 앞에서 돌고 움직이다 몸으로 쳐 방향이 바뀌었다):
-    //   긴 축 (10°) · 좌우 (3 cm) 가 안 맞으면 설 거리 + 12 cm 자리에서 맞추고, 맞으면 그 방향 그대로 앞으로만 설 거리까지
-    const bool aligned = std::abs(off) < 0.17 && std::abs(b.y) < 0.03;
+    //   긴 축이 그리퍼 방향과 10° 안이 아니면 설 거리 + 12 cm 자리에서 맞추고, 맞으면 그 방향 그대로 앞으로만 설 거리까지
+    const bool aligned = std::abs(off) < 0.17;
     const double go = aligned ? stand : stand + 0.12;
     if (!aligned && std::hypot(b.x, b.y) < 0.25) {  // 가까이서는 돌지 않는다 — 먼저 물러난다
       logger().info("MissionManager: [3D lockon 접근] 가깝고 (%.0f cm) 안 맞다 → 물러나 %.0f cm 에서 맞춘다", std::hypot(b.x, b.y) * 100, go * 100);
