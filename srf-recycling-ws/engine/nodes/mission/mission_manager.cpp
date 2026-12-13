@@ -326,6 +326,13 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
     std::lock_guard<std::mutex> lock(mutex_);
     tracks_ = std::move(*json);
   }, srf::QOS_LATCHED);
+  shapes_subscription_ = subscribe<srf::msgs::String>("object_detector/shapes", [this](const srf::msgs::String& msg) {
+    auto json = srf::Json::parse(msg.data);
+    if (!json) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    shapes_report_ = std::move(*json);
+    ++shapes_seq_;
+  });
   held_subscription_ = subscribe<srf::msgs::String>("object_detector/held", [this](const srf::msgs::String& m) {
     const auto json = srf::Json::parse(m.data);
     if (!json) return;

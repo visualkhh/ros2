@@ -304,7 +304,9 @@ class MissionManager final : public srf::Node {
   std::unique_ptr<srf::TransformListener> tf_listener_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
   srf::Subscription<srf::msgs::String> seen_subscription_;
-  srf::Subscription<srf::msgs::String> tracks_subscription_, held_subscription_;
+  srf::Subscription<srf::msgs::String> tracks_subscription_, held_subscription_, shapes_subscription_;
+  srf::Json shapes_report_ = srf::Json::object();  // object_detector/shapes 마지막 (mutex_) — 이 장의 덩어리 (지금 깊이) · lock on 번호로 고른다
+  std::int64_t shapes_seq_ = 0;
   int held_points_ = -1;       // object_detector/held: 손끝 둘레 깊이 점 수 (mutex_)
   double held_at_ = -1e9;      // 그 시각 (로봇 시간)
   srf::Json tracks_ = srf::Json::array();  // object_detector/tracks (mutex_) — 감지 결과 · 집은 자리 다시 보기 · 트래킹

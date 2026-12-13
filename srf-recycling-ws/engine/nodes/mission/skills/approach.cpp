@@ -6,6 +6,7 @@
 #include <cmath>
 #include <map>
 #include <cstdio>
+#include <cstdlib>
 
 #include "nodes/detect/object_marks.hpp"
 #include "nodes/mission/mission_manager.hpp"
@@ -37,34 +38,56 @@ std::optional<srf::msgs::MapMarker> MissionManager::lock_target(const std::strin
 }
 
 std::optional<detector::FoundObject> MissionManager::live_shape(Handle& handle, int generation, const srf::msgs::Point& near) {
-  detector::Frame frame;
-  std::string why;
-  if (!grab_frame(handle, generation, frame, why)) {
-    logger().warn("MissionManager: [깊이] 영상을 못 잡았다: %s", why.c_str());
-    return std::nullopt;
+  // 검출기가 매 장 낸 덩어리 (object_detector/shapes) 중 lock on 한 마커 번호와 같은 것 — 지금 깊이 그대로 (마커는 여러 장을 모아 번질 수 있다:
+  //   번진 마커 가운데 15 cm 안에서 찾다가 진짜 덩어리를 못 찾아 마커 값으로 허공을 쥐었다, 사용자 2026-12-13). 번호가 없으면 마커 가까운 것 (30 cm 안)
+  std::string locked;
+  if (const auto t = lock_target("")) locked = t->name;
+  const std::int64_t want = locked.rfind("shape_", 0) == 0 ? std::atoll(locked.c_str() + 6) : -1;
+  std::int64_t seq = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    seq = shapes_seq_;
   }
-  srf::msgs::Transform map_from_base;
-  try {  // 영상 시각의 TF (없으면 가장 최근)
-    try {
-      map_from_base = tf_buffer_.lookup_transform("map", "base_link", frame.color.header.stamp).transform;
-    } catch (const std::exception&) {
-      map_from_base = tf_buffer_.lookup_transform("map", "base_link").transform;
+  srf::Json report;
+  for (int k = 0; k < 40 && alive(handle, generation); ++k) {  // 새 장 (2 s 까지 — 로봇 시간)
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (shapes_seq_ > seq) {
+        report = shapes_report_;
+        break;
+      }
     }
-  } catch (const std::exception& e) {
-    logger().warn("MissionManager: [깊이] TF: %s", e.what());
+    sim_sleep(0.05);
+  }
+  if (!report["shapes"].is_array()) return std::nullopt;
+  srf::msgs::Transform map_from_base;
+  try {
+    map_from_base = tf_buffer_.lookup_transform("map", "base_link").transform;
+  } catch (const std::exception&) {
     return std::nullopt;
   }
   std::optional<detector::FoundObject> best;
-  double best_d = 0.15;
-  for (auto& f : detector::locate_shapes(frame, 0.30, 40, {}, {-0.217, 0.09, 0.16})) {  // 몸체 상자 (base_link) 는 뺀다
+  double best_d = 0.30;
+  for (const auto& sh : report["shapes"].as_array()) {
+    if (!sh["base"].is_array() || sh["rejected"].is_string()) continue;
+    detector::FoundObject f;
+    const auto& b = sh["base"].as_array();
+    f.center = {b[0].as_double(), b[1].as_double(), b[2].as_double()};
+    const auto& z = sh["size"].as_array();
+    f.footprint = {z[1].as_double(), z[0].as_double()};
+    f.height = z[2].as_double();
+    f.axis_yaw = sh["axis"].as_double();
+    f.elongation = sh["elongation"].as_double(1.0);
+    if (sh["id"].is_number() && sh["id"].as_int() == want) return f;  // lock on 한 것
     const auto w = srf::tfmath::apply(map_from_base, srf::msgs::Point{f.center.x, f.center.y, f.center.z});
-    if (const double d = std::hypot(w.x - near.x, w.y - near.y); d < best_d) best_d = d, best = std::move(f);
+    if (const double d = std::hypot(w.x - near.x, w.y - near.y); d < best_d) best_d = d, best = f;
   }
   return best;
 }
 
 MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
   publish_status("running", "approach", "다가가기");
+  shape_watch(true);  // 형태 감지를 켜 둔다 — 마커 · 이 장의 덩어리 (지금 깊이) 가 나온다
   srf::msgs::Pose2D robot;
   try {
     const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;
@@ -150,6 +173,7 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
 //   한 번: 설 자리 (긴 축 끝, 물체 가운데가 몸 정면 lockon.pick_x_m) 를 새 마커로 다시 구해 → 그쪽으로 돌고 (뒤면 반대로) → 가고 · 물러나고 → 방향을 맞춘다
 MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
   publish_status("running", "approach_fine", "3D lockon 마커 접근 (depth)");
+  shape_watch(true);  // 이 장의 덩어리 (지금 깊이) 가 나와야 한다
   // 접근하는 동안 YOLO 로 종류를 센다 (사용자 2026-12-13): 잴 때마다 물체 20 cm 안에 나온 종류 한 표 — 안 잡힌 번은 건너뛴다.
   //   2 표 이상 · 2 등보다 많으면 그 종류를 lock on 마커에 class 로 적는다 (1 등이 바뀌면 다시). 끝나면 YOLO 는 처음 상태로
   set_watch(true);

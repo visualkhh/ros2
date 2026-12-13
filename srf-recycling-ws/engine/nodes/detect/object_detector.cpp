@@ -413,6 +413,10 @@ void ObjectDetector::shape_loop() {
       srf::Json one = srf::Json::object();
       one["box"] = numbers({f.box[0] / dw * 1000.0, f.box[1] / dh * 1000.0, f.box[2] / dw * 1000.0, f.box[3] / dh * 1000.0}, 0);
       one["size"] = numbers({f.footprint[1], f.footprint[0], f.height}, 3);
+      // 이 장에서 잰 그대로 (마커는 여러 장을 모은 것): 가운데 (base_link — 이 영상 시각) · 긴 축 (base_link) · 길쭉함 — 미션이 lock on 한 것을 지금 깊이로 쓴다
+      one["base"] = numbers({f.center.x, f.center.y, f.center.z}, 4);
+      one["axis"] = std::round(f.axis_yaw * 1e4) / 1e4;
+      one["elongation"] = std::round(f.elongation * 100) / 100;
       if (!why.empty()) one["rejected"] = why;
       else one["id"] = static_cast<std::int64_t>(id);
       boxes.push(std::move(one));

@@ -13,6 +13,7 @@ namespace srf_recycling_ws {
 
 MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
   publish_status("running", "pick_depth", "3D lockon 마커 pick (depth)");
+  shape_watch(true);  // 이 장의 덩어리 (지금 깊이) 가 나와야 한다
   sim_sleep(0.5);  // 깊이 몇 장으로 마커가 다시 재지게 (로봇 시간)
   const auto m = lock_target(args["target"].as_string());
   if (!m) return {"failed", "lock on 한 형태 마커가 없다 (먼저 '3D 마커 중 가까운 곳으로 접근')"};
