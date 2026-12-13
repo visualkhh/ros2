@@ -225,6 +225,7 @@ class MissionManager final : public srf::Node {
   std::optional<detector::FoundObject> live_shape(Handle& handle, int generation, const srf::msgs::Point& near);  // lock on 한 형태 마커 (없으면 이름 · 가장 가까운 것)
   SkillEnd skill_recycle(Handle& handle, int generation, srf::Json& result);  // skills/recycle.cpp — 셀마다 스캔 → 접근 → 접근(depth) · 종류 → pick(depth) → 넣기
   SkillEnd skill_reorder_depth(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/reorder.cpp — 벽 · 모서리의 lock on 물체를 팔로 끌어내 쥘 수 있게
+  bool vla_pick(Handle& handle, int generation, const std::string& name, const std::string& category, const srf::msgs::Point& at, std::string& error);  // skills/pick.cpp — 집기 방식 vla
   SkillEnd skill_pick_depth(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/pick.cpp — lock on 마커를 깊이로 본 그대로 집는다
   SkillEnd skill_approach_fine(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/approach.cpp — lock on 마커를 깊이로 보며 IK 가 나올 때까지 몸을 옮긴다  // skills/approach.cpp — 가장 가까운 형태 마커의 긴 축 끝 (둘레 넓은 쪽) 으로  // skills/shape_scan.cpp
   SkillEnd skill_look_around(Handle& handle, int generation, srf::Json& result);  // skills/look_around.cpp

@@ -6,10 +6,86 @@
 #include <algorithm>
 #include <cmath>
 
+#include <chrono>
+#include <map>
+
 #include "nodes/mission/mission_manager.hpp"
+#include "nodes/model_config.hpp"
 #include "srf/tf/math.hpp"
 
 namespace srf_recycling_ws {
+
+// VLA 로 집기 (vla_pilot 의 vla_pick 액션 → SmolVLA 서버): 스크립트 집기와 같은 입력 — 대상 가운데 (base_link, 지금 깊이) · 종류.
+//   쥐었으면 (0.5 s 마다 두 번 잇달아) VLA 를 멈추고 조금 들어 올린다. 들고 가는 자세 · 쥠 확인은 부른 쪽 (skill_pick_depth) 이 스크립트와 같이 한다
+bool MissionManager::vla_pick(Handle& handle, int generation, const std::string& name, const std::string& category, const srf::msgs::Point& at, std::string& error) {
+  // 시범은 둘러보는 자세 (look_pose = teacher.json ready_pose) · 그리퍼 연 채로 시작했다
+  srf::msgs::moveit::MoveGroupGoal ready;
+  ready.joint_goal = {pose("cruise")[0], pose("cruise")[1], pose("cruise")[2], pose("cruise")[3]};
+  ready.grip = pol_.pick.grip_open;
+  ready.speed = pol_.pick.arm_fast;
+  ready.cartesian = false;
+  if (!arm(handle, generation, ready, error)) return false;
+  static const std::map<std::string, std::string> kWord{{"can", "can"}, {"pet", "plastic bottle"}, {"paper", "paper box"}};  // vla_demos category_word 중 하나
+  const auto word = kWord.find(category);
+  srf::Json goal = srf::Json::object();
+  goal["task"] = "pick up the " + (word != kWord.end() ? word->second : category.empty() ? std::string("object") : category);
+  const std::string chosen = configured_value("vla", "url");  // viz VLA 패널에서 고른 서버 (model.json vla.url), 없으면 정책 파일의 서버
+  goal["url"] = chosen.empty() ? pol_.pick.vla.url : chosen;
+  srf::Json target = srf::Json::array();
+  for (const double v : {at.x, at.y, at.z}) target.push(v);
+  goal["target"] = target;  // pick 모델 state 의 target xyz (base_link)
+  goal["execute_steps"] = pol_.pick.vla.execute_steps;
+  goal["hz"] = pol_.pick.vla.hz;
+  goal["timeout_s"] = pol_.pick.vla.timeout_s;
+  logger().info("MissionManager: [VLA] %s (%s) 대상 (base_link, 지금 깊이) %.3f, %.3f, %.3f · 모델 %s", name.c_str(), category.c_str(), at.x, at.y, at.z, configured_model("vla").c_str());
+  publish_status("running", "pick_depth", name + " VLA 로 집는다");
+  std::shared_ptr<srf::ClientGoalHandle<srf::msgs::String, srf::msgs::String, srf::msgs::String>> h;
+  try {
+    h = vla_->send_goal(srf::msgs::String{goal.dump()});
+  } catch (const std::exception& e) {
+    error = std::string("VLA (vla_pick) 없음: ") + e.what();
+    return false;
+  }
+  srf::ActionResult result{srf::GoalStatus::Accepted, {}};
+  int held_n = 0;
+  auto next_check = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  while ((result = h->result(0.05)).status == srf::GoalStatus::Accepted) {
+    if (!alive(handle, generation)) {
+      (void)h->cancel();
+      error = "중지";
+      return false;
+    }
+    if (std::chrono::steady_clock::now() < next_check) continue;
+    next_check += std::chrono::milliseconds(500);
+    std::string why;
+    if (!holding(why).value_or(false)) {
+      held_n = 0;
+      continue;
+    }
+    if (++held_n < 2) continue;
+    (void)h->cancel();
+    head_held_ = true;
+    logger().info("MissionManager: [VLA] %s 쥐었다 (%s) → VLA 를 멈추고 들어 올린다", name.c_str(), why.c_str());
+    try {
+      const auto tip = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation;
+      std::string ignore;
+      (void)arm_to(handle, generation, {tip.x, tip.y, tip.z + pol_.pick.pre_grasp_m}, -1.0, pol_.pick.arm_fast, ignore);
+    } catch (const std::exception&) {
+    }
+    return true;
+  }
+  head_held_ = true;  // vla_pilot 이 arm_joint_command_mission 으로 팔을 쥐었다 — 다음 MoveIt 전에 mux 를 놓게
+  const auto* text = std::any_cast<srf::msgs::String>(&result.result);
+  const auto r = text ? srf::Json::parse(text->data) : std::nullopt;
+  if (!r || !(*r)["ok"].as_bool()) {
+    error = "VLA: " + (r ? (*r)["reason"].as_string("?") + " " + (*r)["detail"].as_string() : std::string("결과 없음"));
+    return false;
+  }
+  std::string why;
+  if (holding(why).value_or(false)) return true;
+  error = "VLA 가 끝났는데 쥐지 않았다 (" + why + ")";
+  return false;
+}
 
 MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
   publish_status("running", "pick_depth", "3D lockon 마커 pick (depth)");
@@ -48,23 +124,51 @@ MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int ge
     (void)release(handle, generation, ignore);  // 쥐다 만 것을 놓고 팔을 든다
     return {alive(handle, generation) ? "failed" : "stopped", name + " 못 집었다: " + why};
   };
-  const srf::msgs::Point above{p.x, p.y, z + k.pre_grasp_m};
-  if (!arm_to(handle, generation, above, k.grip_open, k.arm_fast, error, prefer) || !arm_to(handle, generation, {p.x, p.y, z}, -1.0, k.arm_sweep, error, prefer)) return fail(error);
-  std::optional<std::array<double, 5>> q;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    q = joints_;
+  std::string category;
+  for (const auto& kv : m->properties)
+    if (kv.key == "class") category = kv.value;
+  // 집기 방식 스위치 (viz VLA 패널 · model.json planner.mode = script | vla → pol_.pick.vla.enabled): 입력은 같다 (대상 가운데 base_link · 종류),
+  //   쥔 뒤 (들고 가는 자세 · 쥠 확인 · 종류) 는 같은 코드. VLA 로 attempts 번 못 쥐면 fallback 이면 아래 스크립트 (IK · MoveIt) 집기
+  bool held_by_vla = false;
+  if (k.vla.enabled) {
+    for (int attempt = 1; attempt <= std::max(1, k.vla.attempts) && !held_by_vla; ++attempt) {
+      if (attempt > 1) {
+        logger().warn("MissionManager: [VLA] %s %d 번째 못 집었다 (%s) → 다시 (%d/%d)", name.c_str(), attempt - 1, error.c_str(), attempt, k.vla.attempts);
+        std::string ignore;
+        (void)release(handle, generation, ignore);
+        error.clear();
+      }
+      held_by_vla = vla_pick(handle, generation, name, category, p, error);
+      if (!alive(handle, generation)) return fail("중지");
+    }
+    if (!held_by_vla) {
+      if (!k.vla.fallback) return fail(error);
+      logger().warn("MissionManager: [VLA] %s 못 집었다 (%s) → 스크립트 집기 (IK · MoveIt)", name.c_str(), error.c_str());
+      std::string ignore;
+      (void)release(handle, generation, ignore);
+      error.clear();
+      if (const auto live = live_shape(handle, generation, m->pose.position)) p = {live->center.x, live->center.y, live->center.z};  // VLA 가 건드렸다 — 다시 잰다
+    }
   }
-  if (!q) return fail("팔 관절 (joint_states) 을 모른다");
-  srf::msgs::moveit::MoveGroupGoal close;
-  close.joint_goal = {(*q)[0], (*q)[1], (*q)[2], (*q)[3]};
-  close.grip = k.grip_closed;
-  close.speed = k.arm_fast;
-  close.cartesian = false;
-  if (!arm(handle, generation, close, error)) return fail(error);
-  sim_sleep(0.5);  // 손가락이 꽉 문 뒤 든다
-  // 쥔 채로는 느리게 (arm_sweep 의 반) · 들고 가는 자세에서도 그리퍼는 닫힘 (목표 없음 -1 이면 풀렸다)
-  if (!arm_to(handle, generation, above, -1.0, k.arm_sweep * 0.5, error, prefer)) return fail(error);
+  if (!held_by_vla) {
+    const srf::msgs::Point above{p.x, p.y, z + k.pre_grasp_m};
+    if (!arm_to(handle, generation, above, k.grip_open, k.arm_fast, error, prefer) || !arm_to(handle, generation, {p.x, p.y, z}, -1.0, k.arm_sweep, error, prefer)) return fail(error);
+    std::optional<std::array<double, 5>> q;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      q = joints_;
+    }
+    if (!q) return fail("팔 관절 (joint_states) 을 모른다");
+    srf::msgs::moveit::MoveGroupGoal close;
+    close.joint_goal = {(*q)[0], (*q)[1], (*q)[2], (*q)[3]};
+    close.grip = k.grip_closed;
+    close.speed = k.arm_fast;
+    close.cartesian = false;
+    if (!arm(handle, generation, close, error)) return fail(error);
+    sim_sleep(0.5);  // 손가락이 꽉 문 뒤 든다
+    // 쥔 채로는 느리게 (arm_sweep 의 반) · 들고 가는 자세에서도 그리퍼는 닫힘 (목표 없음 -1 이면 풀렸다)
+    if (!arm_to(handle, generation, above, -1.0, k.arm_sweep * 0.5, error, prefer)) return fail(error);
+  }
   srf::msgs::moveit::MoveGroupGoal carry;
   carry.joint_goal = {pose("carry")[0], pose("carry")[1], pose("carry")[2], pose("carry")[3]};
   carry.grip = k.grip_closed;
@@ -77,13 +181,13 @@ MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int ge
   result["target"] = name;
   result["standing"] = standing;
   result["tip_z"] = std::round((z - floor_z) * 1000.0) / 1000.0;
+  result["by"] = held_by_vla ? "vla" : "script";
   result["holding"] = why;
   if (held && !*held) return fail("빈손 (" + why + ")");
-  for (const auto& kv : m->properties)
-    if (kv.key == "class") {
-      std::lock_guard<std::mutex> lock(mutex_);
-      held_category_ = kv.value;  // 넣기가 쓴다 (종류를 확인해 마커에 적었으면)
-    }
+  if (!category.empty()) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    held_category_ = category;  // 넣기가 쓴다 (종류를 확인해 마커에 적었으면)
+  }
   return {"done", name + " 를 쥐었다"};
 }
 
