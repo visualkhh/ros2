@@ -639,6 +639,17 @@ void ObjectDetector::shape_loop() {
       const auto merged = detector::merge_found(parts);
       if (merged.footprint[1] <= 0.25 && merged.height <= 0.22) note(merged, "", id, true);
     }
+    {  // 합친 것이 있으면 그 번호의 조각은 내지 않는다 — 받는 쪽 (viz · 미션) 은 하나 (depth 상자 = 조각을 다 감싼 것 · 크기 · 가운데) 만 받는다 (사용자 2026-12-14)
+      std::set<std::int64_t> merged_ids;
+      for (const auto& one : boxes.as_array())
+        if (one["merged"].as_bool(false)) merged_ids.insert(one["id"].as_int());
+      if (!merged_ids.empty()) {
+        srf::Json kept = srf::Json::array();
+        for (const auto& one : boxes.as_array())
+          if (one["merged"].as_bool(false) || !one["id"].is_number() || !merged_ids.count(one["id"].as_int())) kept.push(one);
+        boxes = std::move(kept);
+      }
+    }
     report["shapes"] = std::move(boxes);
     report["ignore_mask"] = std::move(mask);  // depth 영상 좌표 — 이 안의 깊이는 지웠다
     publish<srf::msgs::String>("object_detector/shapes", srf::msgs::String{report.dump()});
