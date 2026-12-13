@@ -410,7 +410,7 @@ void ObjectDetector::shape_loop() {
     // 이 장의 덩어리 상자 (depth 영상 0~1000) — object_detector/shapes 로 낸다 (viz Camera 탭이 depth 위에 그린다). 거른 것은 까닭과 함께
     srf::Json boxes = srf::Json::array();
     const double dw = std::max<double>(1.0, frame.depth.width), dh = std::max<double>(1.0, frame.depth.height);
-    const auto note = [&](const detector::FoundObject& f, const std::string& why, int id) {
+    const auto note = [&](const detector::FoundObject& f, const std::string& why, int id, bool merged = false) {
       srf::Json one = srf::Json::object();
       one["box"] = numbers({f.box[0] / dw * 1000.0, f.box[1] / dh * 1000.0, f.box[2] / dw * 1000.0, f.box[3] / dh * 1000.0}, 0);
       one["size"] = numbers({f.footprint[1], f.footprint[0], f.height}, 3);
@@ -418,6 +418,7 @@ void ObjectDetector::shape_loop() {
       one["base"] = numbers({f.center.x, f.center.y, f.center.z}, 4);
       one["axis"] = std::round(f.axis_yaw * 1e4) / 1e4;
       one["elongation"] = std::round(f.elongation * 100) / 100;
+      if (merged) one["merged"] = true;  // 이 장의 조각들을 모아 다시 잰 것
       if (!why.empty()) one["rejected"] = why;
       else one["id"] = static_cast<std::int64_t>(id);
       boxes.push(std::move(one));
@@ -426,7 +427,9 @@ void ObjectDetector::shape_loop() {
       const int n = detector::points_near(frame, gripper, *frame.tcp, 0.05);
       publish<srf::msgs::String>("object_detector/held", srf::msgs::String{"{\"stamp\":" + std::to_string(stamp) + ",\"points\":" + std::to_string(n) + "}"});
     }
-    for (const auto& f : detector::locate_shapes(frame, cfg.max_height, cfg.min_pixels, gripper, {cfg.body_x_min, cfg.body_x_max, cfg.body_y_abs})) {
+    const auto found = detector::locate_shapes(frame, cfg.max_height, cfg.min_pixels, gripper, {cfg.body_x_min, cfg.body_x_max, cfg.body_y_abs});
+    std::map<int, std::vector<const detector::FoundObject*>> parts_of;  // 마커 번호 → 이 장에서 그 마커에 붙은 덩어리들
+    for (const auto& f : found) {
       if (cfg.max_footprint > 0.0 && f.footprint[1] > cfg.max_footprint) {  // 벽 같은 긴 것
         note(f, "긴 것 (벽?)", -1);
         continue;
@@ -508,6 +511,7 @@ void ObjectDetector::shape_loop() {
       Shape& m = shapes[best];
       matched[best] = 1;
       note(f, "", m.id);
+      parts_of[m.id].push_back(&f);
       m.cells.insert(keys.begin(), keys.end());
       m.height = std::max(m.height, f.height);
       m.last_seen = stamp;
@@ -620,6 +624,21 @@ void ObjectDetector::shape_loop() {
     report["stamp"] = stamp;
     if (frame.tcp)  // 손끝 사이가 깊이 영상에 비치는 자리 — 정렬 (미션) 과 십자 표시 (viz) 가 쓴다
       if (const auto at = detector::project_depth(frame, *frame.tcp)) report["gripper"] = numbers({(*at)[0], (*at)[1]}, 0);
+    // 이 장에서 한 마커에 덩어리가 여럿 붙었다 (투명 페트 — 뚜껑 · 라벨 조각만 깊이가 나온다, 사용자 2026-12-14): 점을 다 모아 하나로 다시 잰 것을 merged 로 더 낸다 —
+    //   미션 (접근(depth) · pick(depth)) 은 그것을 쓴다. 조각 하나 (뚜껑 2 cm) 만 보고 움직였다
+    //   작은 조각이 뭉쳐 있을 때만 (사용자 2026-12-14 — 상자 옆 캔 같은 다른 물체는 합치지 않는다): 조각마다 긴 쪽 16 cm 이하, 가운데끼리 15 cm 안,
+    //   합친 것도 물품만 하다 (긴 쪽 25 cm · 높이 22 cm 이하). 아니면 조각 그대로
+    for (const auto& [id, parts] : parts_of) {
+      if (parts.size() < 2) continue;
+      bool small = true;
+      for (const auto* a : parts) {
+        small = small && a->footprint[1] <= 0.16;
+        for (const auto* b : parts) small = small && std::hypot(a->center.x - b->center.x, a->center.y - b->center.y) <= 0.15;
+      }
+      if (!small) continue;
+      const auto merged = detector::merge_found(parts);
+      if (merged.footprint[1] <= 0.25 && merged.height <= 0.22) note(merged, "", id, true);
+    }
     report["shapes"] = std::move(boxes);
     report["ignore_mask"] = std::move(mask);  // depth 영상 좌표 — 이 안의 깊이는 지웠다
     publish<srf::msgs::String>("object_detector/shapes", srf::msgs::String{report.dump()});

@@ -71,6 +71,11 @@ MissionManager::SkillEnd MissionManager::skill_reorder_depth(Handle& handle, int
       (void)arm_pose(handle, generation, {}, "shape_look", ignore);
       return {"done", i == 0 ? "이미 쥘 수 있는 자리다" : std::to_string(i) + " 번 끌어 쥘 수 있는 자리가 됐다"};
     }
+    // 팔이 닿는 거리 (몸 앞 30 cm) 밖이면 끌 수 없다 — 먼저 다가간다 (35 cm 에서 6 번 다 IK 밖으로 헛돌았다, 2026-12-14)
+    if (std::hypot(s->p.x, s->p.y) > 0.30) {
+      result["tries"] = tries;
+      return {"failed", "몸 앞 " + std::to_string(static_cast<int>(std::hypot(s->p.x, s->p.y) * 100)) + " cm — 팔이 끌 수 있는 거리 (30 cm) 밖이다"};
+    }
     // 끄는 방향: 물체 → 로봇 (u) 이 기본 (벽에서 떼어 낸다). 옆 (v) 으로 가로지르기도 섞는다
     const double n = std::max(1e-3, std::hypot(s->p.x, s->p.y));
     const srf::msgs::Point to_robot{-s->p.x / n, -s->p.y / n, 0.0}, side{-to_robot.y, to_robot.x, 0.0};

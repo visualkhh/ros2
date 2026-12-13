@@ -97,6 +97,10 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
                                        double top_z = 1e9,  // 이보다 높은 점은 뺀다 (그리퍼 끝 — 손목 카메라에 비친 자기 그리퍼)
                                        double max_height = 0.25);  // 바닥 위 이 높이까지가 덩어리 (물품 25 cm · 회수통 0.30 · 박스 0.45)
 
+// 한 물체가 이 장에서 여러 덩어리로 갈라졌을 때 (투명 페트 — 뚜껑 · 라벨만 깊이가 나온다) 점을 다 모아 하나로 다시 잰다 (가운데 · 윗면 · 축 · 발자국).
+//   parts 는 find_shapes 가 낸 것 (points 가 차 있어야 한다). 바닥 높이는 parts 의 가운데 − 높이/2
+FoundObject merge_found(const std::vector<const FoundObject*>& parts);
+
 // 깊이만으로: 전체 영상에서 바닥 위로 솟은 덩어리를 전부 (검출기 없이). min_pixels 보다 작은 덩어리는 잡음. 자리는 보이는 면 (반지름 0)
 std::vector<FoundObject> find_shapes(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera, const srf::msgs::Transform& base_from_optical,
                                      double floor_z, double top_z = 1e9, double max_height = 0.45, int min_pixels = 40,
