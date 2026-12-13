@@ -21,7 +21,8 @@ const std::vector<Skill>& skill_table() {
       {"drive_track", "주행 트래킹", {"카메라"}, true},
       {"grip_check", "잡기 확인", {}, true},  // 그리퍼로 쥐었나 계속 본다 — 자원 없음 (skills/grip.cpp)
       {"reorder_depth", "3D lockon 마커 재정렬(depth)", {"팔", "그리퍼"}, false},  // 벽 · 모서리에 붙어 쥘 자리가 안 나오는 물체를 팔로 끌어낸다 (지금 깊이로 보며)
-      {"pick_depth", "3D lockon 마커 pick(depth)", {"팔", "그리퍼"}, false},  // lock on 마커를 깊이로 본 그대로 MoveIt 로 집는다 (몸은 안 움직인다)
+      {"pick_depth", "3D lockon 마커 pick(depth)", {"팔", "그리퍼"}, false},
+      {"pick_vla", "3D lockon 마커 pick(VLA)", {"팔", "그리퍼"}, false},  // IK 나오는 자리면 VLA 로 집기만 (안 나오면 그렇다고)  // lock on 마커를 깊이로 본 그대로 MoveIt 로 집는다 (몸은 안 움직인다)
       {"approach_fine", "3D lockon 마커 접근(depth)", {"팔", "바퀴", "카메라"}, false},  // 다가간 뒤 lock on 마커를 깊이로 보며 쥘 자리 (IK) 가 나올 때까지 몸을 옮긴다
       {"approach", "3D 마커 중 가까운 곳으로 접근", {"팔", "바퀴", "카메라"}, false},  // 긴 축 끝 (둘레 넓은 쪽) 을 바라보게 nav_cell 로, 가는 동안 고개는 그 마커 쪽
       {"place", "넣기", {"팔", "바퀴", "그리퍼", "카메라"}, false},  // 쥔 것을 그 종류 회수통에 (deliver)  // 팔 · 바퀴를 안 쥔다 — 주행 (goto · home · 조이스틱) 과 같이 돌고, 팔이 실제로 움직이면 비켜 준다 (skills/drive_track.cpp)

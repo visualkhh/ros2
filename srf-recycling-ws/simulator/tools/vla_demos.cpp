@@ -39,6 +39,8 @@
 #include "hardwares/opencr/simulator_opencr.hpp"
 #include "hardwares/realsense/align_depth.hpp"
 #include "hardwares/realsense/simulator_realsense.hpp"
+#include "nodes/vla/vla_pilot.hpp"  // --vla: 엔진 vla_pilot 과 같은 요청 (vla_request · parse_vla_reply)
+#include "srf/util/http.hpp"
 #include "robot/arm_collision.hpp"
 #include "robot/waffle_pi_arm.hpp"
 #include "srf/manipulation/arm_chain.hpp"
@@ -265,6 +267,7 @@ int main(int argc, char** argv) {
   double dart_ratio = 0.5;
   int max_steps = static_cast<int>(35.0 / kActionPeriod);  // 35초
   std::string teacher_path = "ml/vla/teacher.json";
+  std::string vla_url;   // --vla <서버>/act/<run>/<step>: 조교 대신 VLA 서버 행동으로 닫힌 고리 (집기만, --pick-only --eval 과 같이 — 사용자 2026-12-14)
   double carry_s = 0.0;  // --carry-s: 놓기 전에 쥔 채로 들고 다니는 시간 (미션처럼, 2026-12-14)
   const srf::Args args(argc, argv, {"--view", "--pick-only", "--eval"});
   if (args.help()) {
@@ -286,6 +289,7 @@ int main(int argc, char** argv) {
     max_steps = args.get("--max-steps", max_steps);
     teacher_path = args.get("--teacher", teacher_path);
     carry_s = args.get("--carry-s", carry_s);
+    vla_url = args.get("--vla", vla_url);
     view = args.flag("--view");
     pick_only = args.flag("--pick-only");
     eval_only = args.flag("--eval");
@@ -529,6 +533,10 @@ int main(int argc, char** argv) {
     Phase last_phase = phase;
     std::array<double, 3> grasp{};  // 닫기 시작할 때의 물체 위치 (들어 올리면 물체가 손과 같이 움직인다)
     const auto descend_ik = [&](double x, double y, double z, const std::array<double, 4>& seed) { return descend_ik_for(x, y, z, item.lying, seed); };
+    std::vector<srf_recycling_ws::VlaAction> vla_chunk;  // --vla: 받은 행동 묶음
+    std::size_t vla_used = 2;
+    int vla_requests = 0;
+    double vla_ms = 0.0;
 
     for (int k = 0; k < max_steps && phase != Phase::Done; ++k) {
       // ---- 관측 (행동 전) ----
@@ -583,6 +591,58 @@ int main(int argc, char** argv) {
         QImage(depth->data.data(), static_cast<int>(depth->width), static_cast<int>(depth->height),
                static_cast<int>(depth->step), QImage::Format_Grayscale16)
             .save(QString::fromStdString((dir / depth_name).string()), "PNG");
+      }
+
+      // ---- VLA 행동 (--vla): 엔진 vla_pilot 과 같이 — 상태 9 (관절 4 · 그리퍼 · 그리퍼 전류 · 대상 xyz base_link), 영상 RealSense RGB · 컬러에 맞춘 깊이 (학습과 같다),
+      //   행동 묶음에서 2 칸 쓰면 다시 묻는다. done (8 번째) 이 서면 끝 ----
+      if (!vla_url.empty()) {
+        if (vla_used >= 2 || vla_used >= vla_chunk.size()) {
+          const auto color = camera.snapshot_color();
+          const auto depth = camera.snapshot_depth();
+          if (!color || !depth) {
+            reason = "vla_no_image";
+            phase = Phase::Done;
+            continue;
+          }
+          srf::msgs::Image c;
+          c.width = color->width, c.height = color->height, c.encoding = "rgb8", c.step = color->step, c.data = color->data;
+          std::vector<std::uint16_t> mm(static_cast<std::size_t>(depth_k.width) * static_cast<std::size_t>(depth_k.height));
+          for (int y = 0; y < depth_k.height; ++y)
+            std::memcpy(mm.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(depth_k.width), depth->data.data() + static_cast<std::size_t>(y) * depth->step,
+                        static_cast<std::size_t>(depth_k.width) * 2);
+          const auto aligned = srf_recycling_ws::align_depth_to_color(mm, depth_k, color_k, color_from_depth);
+          srf::msgs::Image d;
+          d.width = static_cast<std::uint32_t>(color_k.width), d.height = static_cast<std::uint32_t>(color_k.height), d.encoding = "16UC1", d.step = d.width * 2;
+          d.data.resize(aligned.size() * 2);
+          std::memcpy(d.data.data(), aligned.data(), d.data.size());
+          std::vector<double> state(status.position.begin(), status.position.begin() + 5);
+          state.push_back(status.current[4]);
+          state.insert(state.end(), target_truth.begin(), target_truth.end());
+          const auto req = srf_recycling_ws::vla_request(instruction, state, c, d);
+          const auto t0 = std::chrono::steady_clock::now();
+          const auto response = srf::http::post(vla_url, req.content_type, req.body, 10.0);
+          vla_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), ++vla_requests;
+          std::string error;
+          const auto actions = srf_recycling_ws::parse_vla_reply(response.body, error);
+          if (!actions) {
+            reason = "vla_error";
+            fail_phase = error;
+            phase = Phase::Done;
+            continue;
+          }
+          vla_chunk = *actions, vla_used = 0;
+        }
+        const auto& act = vla_chunk[vla_used++];
+        Action run{};
+        run.joints = {act[2], act[3], act[4], act[5]};
+        run.gripper = act[6];
+        execute(run);
+        ++recorded;
+        if (act[7] > 0.5) {
+          reason = "vla_done";
+          phase = Phase::Done;
+        }
+        continue;
       }
 
       // ---- 조교 행동 (진실값, 닫힌 루프) ----
@@ -860,7 +920,14 @@ int main(int argc, char** argv) {
       }
       execute(run);
     }
-    if (eval_only && success) {  // 놓기 (사용자 2026-12-14: 열린 그리퍼에 종이팩이 붙어 따라다녔다): 미션처럼 쥔 채로 오래 들고 다닌 뒤 (--carry-s 초, joint1 을 천천히 좌우)
+    if (!vla_url.empty()) {  // VLA: 끝났을 때 쥐고 있고 물체가 바닥에서 떠 있으면 성공
+      success = robot->holding() && item.z > 0.03;
+      if (success) reason = "ok";
+      else if (reason == "vla_done" || reason == "timeout") reason = robot->holding() ? "vla_not_lifted" : (reason == "vla_done" ? "vla_done_empty" : "vla_timeout_empty");
+      std::fprintf(stderr, "[vla] %s %s %s → %s (요청 %d 번 · 평균 %.0f ms · 행동 %d 칸)\n", name, srf_recycling_ws::sim::category_name(item.category), item.lying ? "누움" : "섬",
+                   reason.c_str(), vla_requests, vla_requests ? vla_ms / vla_requests : 0.0, recorded);
+    }
+    if (eval_only && success && vla_url.empty()) {  // 놓기 (사용자 2026-12-14: 열린 그리퍼에 종이팩이 붙어 따라다녔다): 미션처럼 쥔 채로 오래 들고 다닌 뒤 (--carry-s 초, joint1 을 천천히 좌우)
       //   그리퍼를 열고 1.5 s — 안 떨어지면 실패
       for (int t = 0; t < static_cast<int>(carry_s / kActionPeriod); ++t) {
         Action hold{};

@@ -808,6 +808,12 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
     const auto e = skill_reorder_depth(handle, generation, args, result);
     return finish(e.state, e.detail);
   }
+  if (command == "pick_vla") {  // 3D lockon 마커 pick(VLA) — pick(depth) 와 같은 측정 · 끝 처리, 집기만 VLA (IK 가 안 나오면 그렇다고)
+    srf::Json a = args;
+    a["by"] = "vla";
+    const auto e = skill_pick_depth(handle, generation, a, result);
+    return finish(e.state, e.detail);
+  }
   if (command == "pick_depth") {
     const auto e = skill_pick_depth(handle, generation, args, result);
     return finish(e.state, e.detail);

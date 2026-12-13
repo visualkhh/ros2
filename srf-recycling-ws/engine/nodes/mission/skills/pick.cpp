@@ -135,7 +135,16 @@ MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int ge
   // 집기 방식 스위치 (viz VLA 패널 · model.json planner.mode = script | vla → pol_.pick.vla.enabled): 입력은 같다 (대상 가운데 base_link · 종류),
   //   쥔 뒤 (들고 가는 자세 · 쥠 확인 · 종류) 는 같은 코드. VLA 로 attempts 번 못 쥐면 fallback 이면 아래 스크립트 (IK · MoveIt) 집기
   bool held_by_vla = false;
-  if (k.vla.enabled) {
+  // 3D lockon 마커 pick(VLA) (args by = "vla", 사용자 2026-12-14): IK 가 나오는 자리인지 먼저 보고 — 안 나오면 그렇다고 끝 (몸은 안 움직인다) —
+  //   나오면 VLA 만 (스크립트 집기로 넘어가지 않는다)
+  const bool vla_only = args["by"].as_string() == "vla";
+  result["by_request"] = vla_only ? "vla" : "policy";
+  if (vla_only && !grasp_reaches(p.x, p.y, z, k.pre_grasp_m, prefer, floor_z)) {
+    result["target"] = name;
+    return {"failed", name + " 몸 앞 (" + std::to_string(static_cast<int>(std::round(p.x * 100))) + ", " + std::to_string(static_cast<int>(std::round(p.y * 100))) +
+                          ") cm — IK 가 안 나온다 (먼저 '3D lockon 마커 접근(depth)')"};
+  }
+  if (k.vla.enabled || vla_only) {
     for (int attempt = 1; attempt <= std::max(1, k.vla.attempts) && !held_by_vla; ++attempt) {
       if (attempt > 1) {
         logger().warn("MissionManager: [VLA] %s %d 번째 못 집었다 (%s) → 다시 (%d/%d)", name.c_str(), attempt - 1, error.c_str(), attempt, k.vla.attempts);
@@ -147,7 +156,7 @@ MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int ge
       if (!alive(handle, generation)) return fail("중지");
     }
     if (!held_by_vla) {
-      if (!k.vla.fallback) return fail(error);
+      if (!k.vla.fallback || vla_only) return fail(error);
       logger().warn("MissionManager: [VLA] %s 못 집었다 (%s) → 스크립트 집기 (IK · MoveIt)", name.c_str(), error.c_str());
       std::string ignore;
       (void)release(handle, generation, ignore);

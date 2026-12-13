@@ -239,13 +239,16 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     simulator/hardwares/opencr/simulator_opencr.cpp
     simulator/hardwares/opencr/simulator_buzzer.cpp
     simulator/hardwares/realsense/simulator_realsense.cpp
-    engine/hardwares/realsense/frame_encode.cpp)
+    engine/hardwares/realsense/frame_encode.cpp
+    engine/nodes/vla/vla_pilot.cpp  # --vla: 엔진과 같은 요청 (vla_request · parse_vla_reply)
+    engine/nodes/mission/mission_policy.cpp)
   target_link_libraries(srf_recycling_ws_vla_demos PRIVATE JPEG::JPEG)
   target_include_directories(srf_recycling_ws_vla_demos PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/simulator)
   target_link_libraries(srf_recycling_ws_vla_demos PRIVATE srf::core srf::simulator srf::simulator_assets
     srf_recycling_ws_sim_world Qt6::Gui Qt6::Widgets)
   target_compile_definitions(srf_recycling_ws_vla_demos PRIVATE
+    SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/policy/mission"
     SRF_RECYCLING_WS_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf"
     SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf")
 
