@@ -4,6 +4,7 @@
 //   서 있거나 둥근 것은 어느 쪽에서 가도 되니 지금 쪽에서. 선 뒤 긴 축이 15° 넘게 어긋났으면 제자리에서 돌아 맞춘다
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <thread>
 
 #include "nodes/mission/mission_manager.hpp"
@@ -165,6 +166,14 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
   const double off = lying ? std::remainder(fresh.yaw - srf::tfmath::yaw_of(tf.rotation), kPi) : 0.0;
   logger().info("MissionManager: [다가가기] 끝 — 물체 몸 앞 (%.1f, %.1f) cm, 긴 축 어긋남 %.0f°", in_base.x * 100, in_base.y * 100, off * 180 / kPi);
   result["target"] = name;
+  // 정면에 못 섰으면 (벽 옆이라 설 자리에 못 갔다 — 미세 접근이 19 cm 에서 안 줄었다) 집으러 가지 않는다: 옆 17 cm 의 물체를 팔이 못 집었다 (IK 도달 불가, seed 42)
+  if (std::abs(in_base.y) > 0.06 || in_base.x < 0.12 || in_base.x > 0.32) {
+    result["front_cm"] = std::round(in_base.x * 1000) / 10.0;
+    result["side_cm"] = std::round(in_base.y * 1000) / 10.0;
+    char text[120];
+    std::snprintf(text, sizeof(text), "%s 정면에 못 섰다 (몸 앞 %.0f · 옆 %.0f cm)", name.c_str(), in_base.x * 100, in_base.y * 100);
+    return {"failed", text};
+  }
   result["lying"] = lying;
   result["straight"] = straight;
   result["front_cm"] = std::round(in_base.x * 1000) / 10.0;

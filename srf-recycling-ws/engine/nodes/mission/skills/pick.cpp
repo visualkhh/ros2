@@ -82,7 +82,7 @@ MissionManager::SkillEnd MissionManager::skill_pick(Handle& handle, int generati
     floor_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
   } catch (const std::exception&) {
   }
-  const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top / 2.0 - 0.005, k.lie_z_min_m, k.lie_z_max_m));
+  const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top / 2.0 - 0.005, k.lie_z_min_m, k.lie_z_max_m));  // 더 낮게 쥐어 봤으나 (캔 −1.2 cm · 페트 35 %) 3 번 모두 실패 — 되돌렸다
   const double prefer = standing ? k.wrist_standing_deg : k.wrist_lying_deg;
   logger().info("MissionManager: [줍기] %s 몸 앞 (%.3f, %.3f) 윗면 %.3f → %s, 손끝 높이 %.3f 손목 %.0f°", name.c_str(), p.x, p.y, top, standing ? "서 있다 (위에서)" : "누웠다", z, prefer);
   std::string error;
@@ -136,16 +136,24 @@ MissionManager::SkillEnd MissionManager::skill_pick(Handle& handle, int generati
   close.grip = k.grip_closed;
   close.speed = k.arm_fast;
   close.cartesian = false;
+  const auto check = [&](const char* when) {  // 어느 단계에서 풀리는지 — 닫은 뒤 · 들어올린 뒤 · 들고 가는 자세 뒤
+    std::string w;
+    const auto h = holding(w);
+    logger().info("MissionManager: [줍기] %s: %s → %s", when, w.c_str(), h ? (*h ? "쥠" : "빈손") : "모름");
+  };
   if (!arm(handle, generation, close, error)) return fail(error);
-  sim_sleep(0.5);  // 손가락이 물체를 꽉 문 뒤 든다 (닫히는 중에 들면 빠졌다)
+  sim_sleep(0.5);
+  check("닫은 뒤");  // 손가락이 물체를 꽉 문 뒤 든다 (닫히는 중에 들면 빠졌다)
   // 쥔 채로는 덜 빠르게 (arm_sweep 의 반) — 기본 속도로 들고 가는 자세로 휙 돌려 손끝이 0.10 → 0.15 m 로 오를 때 쥔 캔이 빠졌다 (seed 42 2026-12-13, 옛 코드는 carry.speed = arm_sweep)
   if (!arm_to(handle, generation, above, -1.0, k.arm_sweep * 0.5, error, prefer)) return fail(error);
+  check("들어올린 뒤");
   srf::msgs::moveit::MoveGroupGoal carry;
   carry.joint_goal = {pose("carry")[0], pose("carry")[1], pose("carry")[2], pose("carry")[3]};
-  carry.grip = k.grip_closed;
+  carry.grip = k.grip_closed;  // -1.0 (목표 없음) 으로 바꿨더니 들고 가는 자세로 갈 때 쥔 것이 풀렸다 (그립 유지 가설은 틀렸다 — 종이가 매번 들어가던 것이 0/13 으로)
   carry.speed = k.arm_sweep * 0.5;
   carry.cartesian = false;
   if (!arm(handle, generation, carry, error)) return fail(error);
+  check("들고 가는 자세 뒤");
   std::string why;
   const auto held = holding(why);
   logger().info("MissionManager: [줍기] 든 뒤 %s → %s", why.c_str(), held ? (*held ? "쥐었다" : "빈손") : "모른다 (얇은 것은 끝까지 닫혀 전류가 없다 — 쥔 것으로 본다)");

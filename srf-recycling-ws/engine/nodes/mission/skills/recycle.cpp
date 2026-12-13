@@ -1,7 +1,7 @@
 // 분리수거 (사용자 2026-12-13 — 플랜을 처음부터 다시): 스킬을 이어 붙인다. 종류 (캔 · 페트 · 종이) 마다 하나씩 회수통에 넣으면 끝.
 //   셀마다 (지금 셀 → 가까운 셀 차례, 셀 사이는 nav_cell): 형태 마커 (shape_*) 중 가까운 것으로 바로 —
 //     다가가기 (긴 축이 어긋나면 팔로 정렬하고 다시) → 종류 확인 (10 번 투표) → 집기 → 넣기. 후보가 없으면 팔로 둘러보다 하나가 생기면 거기서 멈추고 간다
-//   (전체를 다 스캔하고 가지 않는다). 상자 (box) · 이미 넣은 종류 · 종류를 못 정한 것은 건너뛴다. 못 집은 것은 두 번까지.
+//   (전체를 다 스캔하고 가지 않는다). 상자 (box) · 이미 넣은 종류 · 종류를 못 정한 것은 건너뛴다. 못 집은 것은 다섯 번까지 (집기 성공이 한 번에 35~40 %).
 //   한 바퀴 다 둘러봐도 더 없으면 다음 셀
 #include <algorithm>
 #include <cmath>
@@ -148,7 +148,8 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
       (void)follow();
       if (step("줍기", name, [&](srf::Json& r) { return skill_pick(handle, generation, args, r); }).state != "done") {
         if (!alive(handle, generation)) return stop("중지");
-        if (++tries[name] >= 2) give_up("두 번 못 집었다");
+        // 시뮬레이터의 스크립트 집기는 한 번에 35~40 % (벤치 120 회 — 힘 · 마찰 · 동작 값을 바꿔도 잡음 안) — 다시 다가가 5 번까지 (88 %)
+        if (++tries[name] >= 5) give_up("다섯 번 못 집었다");
         continue;
       }
       // 쥔 채로는 다음 물체로 가지 않는다: 못 넣으면 다시 (2 번 더). 끝내 못 넣으면 그 자리 바닥에 내려놓고 나서 다음으로
