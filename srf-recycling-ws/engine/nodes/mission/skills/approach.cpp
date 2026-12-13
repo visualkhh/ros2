@@ -35,6 +35,33 @@ std::optional<srf::msgs::MapMarker> MissionManager::lock_target(const std::strin
   return best;
 }
 
+std::optional<detector::FoundObject> MissionManager::live_shape(Handle& handle, int generation, const srf::msgs::Point& near) {
+  detector::Frame frame;
+  std::string why;
+  if (!grab_frame(handle, generation, frame, why)) {
+    logger().warn("MissionManager: [깊이] 영상을 못 잡았다: %s", why.c_str());
+    return std::nullopt;
+  }
+  srf::msgs::Transform map_from_base;
+  try {  // 영상 시각의 TF (없으면 가장 최근)
+    try {
+      map_from_base = tf_buffer_.lookup_transform("map", "base_link", frame.color.header.stamp).transform;
+    } catch (const std::exception&) {
+      map_from_base = tf_buffer_.lookup_transform("map", "base_link").transform;
+    }
+  } catch (const std::exception& e) {
+    logger().warn("MissionManager: [깊이] TF: %s", e.what());
+    return std::nullopt;
+  }
+  std::optional<detector::FoundObject> best;
+  double best_d = 0.15;
+  for (auto& f : detector::locate_shapes(frame, 0.30, 40, {}, {-0.217, 0.09, 0.16})) {  // 몸체 상자 (base_link) 는 뺀다
+    const auto w = srf::tfmath::apply(map_from_base, srf::msgs::Point{f.center.x, f.center.y, f.center.z});
+    if (const double d = std::hypot(w.x - near.x, w.y - near.y); d < best_d) best_d = d, best = std::move(f);
+  }
+  return best;
+}
+
 MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
   publish_status("running", "approach", "다가가기");
   srf::msgs::Pose2D robot;
@@ -170,8 +197,19 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     } catch (const std::exception& e) {
       return {"failed", std::string("TF: ") + e.what()};
     }
-    const bool standing = std::any_of(m->properties.begin(), m->properties.end(), [](const auto& kv) { return kv.key == "pose" && kv.value == "standing"; });
-    const double top = m->scale.z, axis = srf::tfmath::yaw_of(m->pose.orientation);
+    // 쥘 자리는 지금 깊이 한 장으로 (마커는 lock on — 어느 물체인지만): 가운데 · 윗면 높이 · 긴 축. 깊이로 못 잡으면 마커로
+    bool standing = std::any_of(m->properties.begin(), m->properties.end(), [](const auto& kv) { return kv.key == "pose" && kv.value == "standing"; });
+    double top = m->scale.z, axis = srf::tfmath::yaw_of(m->pose.orientation);
+    const auto live = live_shape(handle, generation, m->pose.position);
+    if (live) {
+      const srf::msgs::Point marker_b = b;
+      b = {live->center.x, live->center.y, live->center.z}, top = live->height, standing = live->height > live->footprint[1];
+      if (live->elongation >= 1.3) axis = live->axis_yaw + robot.theta;
+      logger().info("MissionManager: [3D lockon 접근] 지금 깊이: 몸 앞 (%.1f, %.1f) cm · 높이 %.1f cm · 길쭉함 %.1f — 마커와 (%+.1f, %+.1f) cm", b.x * 100, b.y * 100, top * 100, live->elongation,
+                    (b.x - marker_b.x) * 100, (b.y - marker_b.y) * 100);
+    } else {
+      logger().warn("MissionManager: [3D lockon 접근] 지금 깊이에 %s 가 안 잡힌다 — 마커 값으로", m->name.c_str());
+    }
     const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
     const double pitch = (standing ? k.wrist_standing_deg : k.wrist_lying_deg) * kPi / 180.0;
     const bool ik = arm_reaches({b.x, b.y, z}, pitch, floor_z) && arm_reaches({b.x, b.y, z + k.pre_grasp_m}, pitch, floor_z);
@@ -186,9 +224,10 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
       return {"done", m->name + " 를 쥘 수 있는 자리 (IK 됨) — " + std::to_string(i + 1) + " 번"};
     }
     // 설 자리를 새 마커로: 누운 것은 긴 축의 두 끝 중 몸 방향에 가까운 쪽, 서 있는 것은 지금 쪽에서
-    const double h = standing ? std::atan2(m->pose.position.y - robot.y, m->pose.position.x - robot.x)
+    const double h = standing ? robot.theta + std::atan2(b.y, b.x)
                               : (std::abs(std::remainder(axis - robot.theta, 2 * kPi)) <= kPi / 2 ? axis : axis + kPi);
-    const srf::msgs::Point want{m->pose.position.x - stand * std::cos(h), m->pose.position.y - stand * std::sin(h), 0.0};
+    const auto c_map = srf::tfmath::apply(tf_buffer_.lookup_transform("map", "base_link").transform, b);  // 물체 가운데 (지금 깊이, map)
+    const srf::msgs::Point want{c_map.x - stand * std::cos(h), c_map.y - stand * std::sin(h), 0.0};
     const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;
     const auto e = srf::tfmath::apply(srf::tfmath::inverse(tf), want);
     if (const double dist = std::hypot(e.x, e.y); dist > 0.02) {

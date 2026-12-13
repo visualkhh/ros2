@@ -27,8 +27,16 @@ MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int ge
     return {"failed", std::string("TF: ") + e.what()};
   }
   const auto& k = pol_.pick;
-  const bool standing = std::any_of(m->properties.begin(), m->properties.end(), [](const auto& kv) { return kv.key == "pose" && kv.value == "standing"; });
-  const double top = m->scale.z;
+  bool standing = std::any_of(m->properties.begin(), m->properties.end(), [](const auto& kv) { return kv.key == "pose" && kv.value == "standing"; });
+  double top = m->scale.z;
+  // 쥘 자리는 지금 깊이 한 장으로 (마커는 lock on — 어느 물체인지만). 못 잡으면 마커로
+  if (const auto live = live_shape(handle, generation, m->pose.position)) {
+    logger().info("MissionManager: [pick depth] 지금 깊이: 몸 앞 (%.3f, %.3f) 높이 %.3f — 마커와 (%+.1f, %+.1f) cm", live->center.x, live->center.y, live->height, (live->center.x - p.x) * 100,
+                  (live->center.y - p.y) * 100);
+    p = {live->center.x, live->center.y, live->center.z}, top = live->height, standing = live->height > live->footprint[1];
+  } else {
+    logger().warn("MissionManager: [pick depth] 지금 깊이에 %s 가 안 잡힌다 — 마커 값으로", name.c_str());
+  }
   const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
   const double prefer = standing ? k.wrist_standing_deg : k.wrist_lying_deg;
   logger().info("MissionManager: [pick depth] %s 몸 앞 (%.3f, %.3f) 높이 %.3f %s → 손끝 높이 %.3f (바닥 위 %.3f) 손목 %.0f°", name.c_str(), p.x, p.y, top,
