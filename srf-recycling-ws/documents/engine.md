@@ -335,7 +335,6 @@ map ──(cartographer_node)──▶ odom ──(ekf_filter_node)──▶ bas
 | `detector/real_realsense_ignore.json` (`sim_…`) | object_detector | 켤 때 | `rgb`: 클래스별 상자 넓이로 헛 검출 거르기 · `depth`: 깊이만으로 잡는 형태 감지 거르기 (그리퍼 마스크 · 벽 · 긴 것 · 높이) |
 | `detector/real_realsense_gripper_ignore_mask.json` (`sim_…`) | object_detector | 켤 때 | 손목 화면에서 그리퍼가 비치는 영역 (그리퍼 열림별 다각형 — `rgb`: 컬러 영상 좌표로 검출 상자를 거르고, `depth`: depth 영상 좌표로 깊이 화소를 지운다. 지금 depth 는 rgb 를 화각으로 환산한 근사) |
 | `offset/real_vla_gripper_offset.json` (`sim_…`) | mission_manager · vla_pilot | 명령마다 | lock on 조준 offset (px), VLA 관절 offset (rad) |
-| `detector/real_picam_ignore.json` (`sim_…`) | — | — | Pi 카메라용. 지금 엔진은 읽지 않는다 |
 
 엔진 안의 값(Nav2 · MoveIt · 충돌 감시 · 컨트롤러 파라미터)은 파일이 아니라 `engine/engine.cpp` 에 코드로 있다.
 

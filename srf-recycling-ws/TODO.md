@@ -34,7 +34,7 @@
 - [ ] `deliver.square_back_m` 은 정의만 있고 쓰이지 않는다.
 
 ## 5. 지울 것 — 남은 것 (옛 선별장 흔적 코드는 2026-12-11 에 지웠다)
-- [ ] 받는 곳 없는 `sim_graspable` 토픽 · `sim/deck_free` 서비스, 읽지 않는 `detector/*_picam_ignore.json`, 쓰지 않는 `EngineOptions.schedule_dir`.
+- [ ] 받는 곳 없는 `sim_graspable` 토픽 · `sim/deck_free` 서비스, 쓰지 않는 `EngineOptions.schedule_dir`.
 - [ ] 옛 지도 `artifacts/maps/map_2026112*` (지금 미로와 맞지 않음).
 - [ ] `ml/*.sh` (`make-vla-data.sh` 등) — `ml/vla`·`ml/vlm` 스크립트의 옛 사본. 옛 VLA 헤드 코드 (`ml/vla/data.py` 등) 는 지금 시범 꼴을 못 읽는다.
 - [ ] Pi 카메라를 쓰지 않는다면 `data-maker` 기본 `pi_required=true` 와 `run-engine.sh` 의 `--pi-camera-*` 도.
