@@ -1128,8 +1128,9 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
       if (empty_since >= 0.0 && now() - empty_since > 1.0) {
         (void)nav->cancel();
         error = "들고 가다 떨어뜨렸다 (" + why + ")";
-        logger().warn("MissionManager: %s → 선다 (부른 쪽이 형태 스캔으로 떨어진 것을 다시 찍는다)", error.c_str());
+        logger().warn("MissionManager: %s → 서서 차체 위를 쓸어 낸다 (상판에 떨어졌으면 바닥으로 — 분리수거가 가까운 마커로 다시 간다)", error.c_str());
         base(0.0);
+        clear_deck(handle, generation);  // 상판에 실린 캔을 210 s 싣고 다니다 회수통 앞에 떨궈 못 찾았다 (사용자 2026-12-14)
         return Drive::Failed;
       }
     }
@@ -1548,6 +1549,7 @@ bool MissionManager::deliver(Handle& handle, int generation, const std::string& 
     std::string why;
     if (const auto held = holding(why); held && !*held) {
       error = "넣기 전에 보니 쥔 것이 없다 (" + why + ")";
+      clear_deck(handle, generation);  // 상판에 떨어졌으면 바닥으로
       return false;
     }
   }
