@@ -165,6 +165,31 @@ MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int ge
         std::string ignore;
         (void)release(handle, generation, ignore);
         error.clear();
+        // 다시 하기 전에 지금 깊이로 다시 잰다 — 앞 시도에서 손이 물체를 쳐 옮겼는데 처음 잰 자리를 그대로 줘 8 cm 옆을 짚었다 (사용자 2026-12-14)
+        {  // 형태 보기 자세로 물체 쪽을 본다 (놓기는 팔을 주행 자세로 접어 카메라에 물체가 안 든다)
+          srf::msgs::moveit::MoveGroupGoal look;
+          look.joint_goal = {std::clamp(std::atan2(p.y, p.x + kArmYawX), -pol_.search.look_pan_rad, pol_.search.look_pan_rad), pose("shape_look")[1], pose("shape_look")[2], pose("shape_look")[3]};
+          look.grip = k.grip_open;
+          look.speed = pol_.search.look_speed;
+          look.cartesian = false;
+          std::string why;
+          if (!arm(handle, generation, look, why)) logger().warn("MissionManager: [VLA] 형태 보기 자세로 못 갔다: %s", why.c_str());
+          sim_sleep(0.5);
+        }
+        if (const auto live = live_shape(handle, generation, m->pose.position)) {
+          const srf::msgs::Point before = p;
+          p = {live->center.x, live->center.y, live->center.z}, top = live->height, standing = live->height > live->footprint[1] && live->height > pol_.pick.standing_top_m;
+          if (category == "pet")
+            if (const auto pc = pet_center(p)) p.x = pc->x, p.y = pc->y;
+          logger().info("MissionManager: [VLA] %s 다시 잰 자리 몸 앞 (%.3f, %.3f) — 앞 시도와 (%+.1f, %+.1f) cm", name.c_str(), p.x, p.y, (p.x - before.x) * 100, (p.y - before.y) * 100);
+        } else {
+          logger().warn("MissionManager: [VLA] %s 지금 깊이에 안 잡힌다 — 그대로", name.c_str());
+        }
+        const double zz = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
+        if (!grasp_reaches(p.x, p.y, zz, k.pre_grasp_m, standing ? k.wrist_standing_deg : k.wrist_lying_deg, floor_z)) {
+          error = "다시 재 보니 IK 가 안 나오는 자리로 밀렸다 (몸 앞 " + std::to_string(static_cast<int>(std::round(p.x * 100))) + ", " + std::to_string(static_cast<int>(std::round(p.y * 100))) + " cm)";
+          break;
+        }
       }
       held_by_vla = vla_pick(handle, generation, name, category, p, error);
       if (!alive(handle, generation)) return fail("중지");
