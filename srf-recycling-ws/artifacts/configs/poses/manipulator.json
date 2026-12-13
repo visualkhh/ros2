@@ -6,7 +6,8 @@
     "home": {"title": "home", "joints": [0.5, -1.75, 1.35, 0.8]},
     "pick_lying_ready": {"title": "누운 것 집기 준비", "joints": [0, 0.3559, -0.6228, 1.3852], "grip": "open"},
     "pick_standing_ready": {"title": "세워진 것 집기 준비", "joints": [0, 0.4694, 0.8958, -1.2517], "grip": "open"},
-    "shape_scan": {"title": "형태 스캔", "joints": [0, 0, -1.5708, 1.5708], "grip": "open"}
+    "shape_scan": {"title": "형태 스캔", "joints": [0, 0, -1.5708, 1.5708], "grip": "open"},
+    "shape_look": {"title": "형태 보기 (위에서 내려다보기)", "joints": [0, -1.3021, 0.0256, 1.5975], "grip": "open"}
   },
   "actions": {
     "shape_scan": {"title": "형태 스캔 (joint1 한 바퀴 × 손목 90° · 117° · 발밑, 끝은 가운데)", "steps": [{"pose": "shape_scan", "joint1_deg": 180}, {"pose": "shape_scan", "joint1_deg": -180, "speed": "sweep"}, {"joints": [0, 0, -1.5708, 2.042], "grip": "open", "joint1_deg": -180}, {"joints": [0, 0, -1.5708, 2.042], "grip": "open", "joint1_deg": 180, "speed": "sweep"}, {"joints": [0, -1.3021, 0.0256, 1.5975], "grip": "open", "joint1_deg": 180}, {"joints": [0, -1.3021, 0.0256, 1.5975], "grip": "open", "joint1_deg": -180, "speed": "sweep"}, {"joints": [0, -1.3021, 0.0256, 1.5975], "grip": "open", "joint1_deg": 0}]},

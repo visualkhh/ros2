@@ -117,7 +117,7 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
   return {"done", name + " 앞에 섰다"};
 }
 
-// 3D lockon 마커 접근 (바퀴 · 팔 · 카메라, 사용자 2026-12-13): 다가간 뒤부터는 깊이만 본다 — lock on 한 형태 마커 (locked) 를 다시 읽으며
+// 3D lockon 마커 접근 (depth) (바퀴 · 팔 · 카메라, 사용자 2026-12-13): 다가간 뒤부터는 깊이만 본다 (팔은 형태 보기 자세 — 위에서 내려다본다) — lock on 한 형태 마커 (locked) 를 다시 읽으며
 //   그 물체를 쥘 손끝 (쥘 높이 · 그 위 pre_grasp) 에 IK 가 나오고, 누운 것은 긴 축이 몸 앞과 10° 안이 될 때까지 몸을 조금씩 옮긴다 (10 번까지).
 //   한 번: 설 자리 (긴 축 끝, 물체 가운데가 몸 정면 lockon.pick_x_m) 를 새 마커로 다시 구해 → 그쪽으로 돌고 (뒤면 반대로) → 가고 · 물러나고 → 방향을 맞춘다
 MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
@@ -137,8 +137,25 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     }
     base(0.0);
   };
+  // 팔은 형태 보기 자세 (스캔의 마지막 — 위에서 내려다본다, 사용자 2026-12-13), joint1 만 lock on 마커 쪽 — 접근하는 동안 물체가 화면에 들게
+  const auto look = [&]() {
+    const auto t = locked();
+    if (!t) return;
+    try {
+      const auto b = srf::tfmath::apply(srf::tfmath::inverse(tf_buffer_.lookup_transform("map", "base_link").transform), t->pose.position);
+      srf::msgs::moveit::MoveGroupGoal goal;
+      goal.joint_goal = {std::clamp(std::atan2(b.y, b.x + kArmYawX), -pol_.search.look_pan_rad, pol_.search.look_pan_rad), pose("shape_look")[1], pose("shape_look")[2], pose("shape_look")[3]};
+      goal.grip = pol_.pick.grip_open;
+      goal.speed = pol_.search.look_speed;
+      goal.cartesian = false;
+      std::string why;
+      if (!arm(handle, generation, goal, why)) logger().warn("MissionManager: [3D lockon 접근] 형태 보기 자세로 못 갔다: %s", why.c_str());
+    } catch (const std::exception&) {
+    }
+  };
   auto tries = srf::Json::array();
   for (int i = 0; i < 10 && alive(handle, generation); ++i) {
+    look();
     sim_sleep(0.5);  // 깊이 몇 장으로 마커가 다시 재지게 (로봇 시간)
     const auto m = locked();
     if (!m) return {"failed", "lock on 한 형태 마커가 없다 (먼저 '3D 마커 중 가까운 곳으로 접근')"};
