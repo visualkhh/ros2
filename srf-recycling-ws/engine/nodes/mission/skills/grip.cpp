@@ -70,14 +70,7 @@ MissionManager::SkillEnd MissionManager::skill_place(Handle& handle, int generat
   std::string error;
   const bool ok = deliver(handle, generation, category, error);
   result["took_s"] = std::round((now() - t0) * 10.0) / 10.0;
-  if (!ok && alive(handle, generation) && error.find("떨어뜨렸다") != std::string::npos) {
-    // 들고 가다 떨어뜨렸다 — 형태 스캔으로 떨어진 것을 다시 찍는다 (사용자 2026-12-13: 옛 둘러보기 · 탐색 점 말고)
-    logger().warn("MissionManager: [넣기] %s → 형태 스캔으로 다시 찍는다", error.c_str());
-    srf::Json scan = srf::Json::object();
-    const auto e = skill_shape_scan(handle, generation, scan);
-    result["rescan"] = scan;
-    return {alive(handle, generation) ? "failed" : "stopped", error + " → 형태 스캔: " + e.detail};
-  }
+  // 들고 가다 떨어뜨렸으면 형태 스캔을 하지 않는다 — 분리수거가 바로 가장 가까운 3D 마커로 간다 (사용자 2026-12-14). 형태 감지는 켜 둔 채라 떨어진 것도 보이면 마커가 된다
   if (!ok) return {alive(handle, generation) ? "failed" : "stopped", error};
   {
     std::lock_guard<std::mutex> lock(mutex_);

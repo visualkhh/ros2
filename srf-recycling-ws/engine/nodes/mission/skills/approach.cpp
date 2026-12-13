@@ -152,15 +152,31 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
   else
     headings = {axis, axis + kPi};
   srf::msgs::Pose2D goal;
-  double best_room = -1e9;
+  double best_room = -1e9, best_score = -1e9;
   auto candidates = srf::Json::array();
+  // 지금 자리에서 그 후보까지 곧게 가는 길이 물체 (반지름 + 12 cm) 를 지나면 뒤로 미룬다 — 누운 캔은 라이다보다 낮아, 반대편 자리로 가는 길이 캔 위를 지나
+  //   몸으로 밀고 다녔다 (캔 마커가 40 cm 씩 옮겨 가며 lock on 이 세 번 풀렸다, 사용자 2026-12-14)
+  srf::msgs::Point me{c.x, c.y, 0.0};
+  try {
+    const auto t = tf_buffer_.lookup_transform("map", "base_link").transform.translation;
+    me = {t.x, t.y, 0.0};
+  } catch (const std::exception&) {
+  }
+  const double body_r = std::max(target->scale.x, target->scale.y) / 2.0 + 0.12;
+  const auto crosses = [&](double x, double y) {  // 선분 me → (x, y) 와 물체 가운데 거리 < body_r
+    const double vx = x - me.x, vy = y - me.y, l2 = vx * vx + vy * vy;
+    const double t = l2 > 1e-9 ? std::clamp(((c.x - me.x) * vx + (c.y - me.y) * vy) / l2, 0.0, 1.0) : 0.0;
+    return std::hypot(me.x + t * vx - c.x, me.y + t * vy - c.y) < body_r;
+  };
   for (const double h : headings) {
     const double x = c.x - stand * std::cos(h), y = c.y - stand * std::sin(h);
     const double r = room(x, y);
-    char text[96];
-    std::snprintf(text, sizeof(text), "(%.2f, %.2f) 방향 %.0f° 둘레 %.0f cm", x, y, std::remainder(h, 2 * kPi) * 180 / kPi, r * 100);
+    const bool cross = r >= 0 && crosses(x, y);
+    const double score = r - (cross ? 1.0 : 0.0);
+    char text[120];
+    std::snprintf(text, sizeof(text), "(%.2f, %.2f) 방향 %.0f° 둘레 %.0f cm%s", x, y, std::remainder(h, 2 * kPi) * 180 / kPi, r * 100, cross ? " · 가는 길이 물체를 지난다" : "");
     candidates.push(std::string(text));
-    if (r > best_room) best_room = r, goal = {x, y, h};
+    if (score > best_score) best_score = score, best_room = r, goal = {x, y, h};
   }
   logger().info("MissionManager: [다가가기] %s (%.2f, %.2f) %s 긴 축 %.0f° — 설 자리 후보 %zu 곳 중 둘레가 가장 넓은 (%.2f, %.2f) 방향 %.0f° (%.0f cm)", name.c_str(), c.x, c.y,
                 standing ? "서 있다" : "누웠다", axis * 180 / kPi, headings.size(), goal.x, goal.y, std::remainder(goal.theta, 2 * kPi) * 180 / kPi, best_room * 100);
@@ -169,7 +185,10 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
   if (best_room < 0) return {"failed", name + " 둘레에 설 자리가 없다 (후보가 모두 벽 속)"};
   // 3) nav_cell 로 간다 — 가는 동안 고개는 그 마커 쪽 (lock on)
   std::string error;
-  const auto d = drive(handle, generation, {goal}, false, error, &c);
+  // 마지막 15 cm 는 물체를 마주 보고 곧게 들어간다 — 먼저 그 방향 15 cm 뒤 자리 (벽 속이면 바로)
+  std::vector<srf::msgs::Pose2D> path{goal};
+  if (const double px = goal.x - 0.15 * std::cos(goal.theta), py = goal.y - 0.15 * std::sin(goal.theta); room(px, py) >= 0 && !crosses(px, py)) path.insert(path.begin(), {px, py, goal.theta});
+  const auto d = drive(handle, generation, path, false, error, &c);
   try {
     const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;
     const auto b = srf::tfmath::apply(srf::tfmath::inverse(tf), c);

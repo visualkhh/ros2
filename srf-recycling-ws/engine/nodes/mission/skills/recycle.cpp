@@ -2,7 +2,7 @@
 //   스캔 자리마다 (지금 자리 → 3D 마커가 없으면 search_11 → search_12 → search_13, 사이는 nav_cell):
 //     1) 오브젝트 형태 스캔 → 2) 형태 마커 중 가장 가까운 것: 3D 마커 중 가까운 곳으로 접근 → 3D lockon 마커 접근(depth) (YOLO 로 종류를 마커에)
 //     → 3) 상자 · 이미 넣은 종류면 건너뛰고, 아니면 3D lockon 마커 pick(depth) → 넣기 (그 종류 회수통)
-//   다시 하기: 접근은 두 번, 집기는 세 번까지 (그 물체를 건너뛴다). 들고 가다 떨어뜨리면 넣기가 형태 스캔으로 다시 찍는다 — 그 물체를 다시 고른다.
+//   다시 하기: 접근은 두 번, 집기는 세 번까지 (그 물체를 건너뛴다). 들고 가다 떨어뜨리면 가장 가까운 3D 마커로 바로 간다.
 //   스캔 중 대상 마커 (YOLO 종류가 나왔고 5 장 · 2 방향 넘게 본 것, 상자 · 넣은 종류 빼고) 가 찍히면 그 자리에서 멈추고 간다.
 //   넣은 뒤 남은 마커 중 가까운 것으로 — 없으면 다음 탐색 지점 (search_11 → 12 → 13) 에서 형태 스캔 (스캔 중 찍히면 바로 따라간다).
 //   더 없으면 다음 탐색 지점. 다 돌면 처음 자리로
@@ -154,8 +154,11 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
       }
       if (put.state != "done") {
         if (!alive(handle, generation)) return stop("중지");
-        if (put.detail.find("통 밖에 떨어졌다") != std::string::npos) continue;  // 놓았다 — 바닥에 떨어진 것 (새 마커) 을 다시 고른다
-        if (put.detail.find("떨어뜨렸다") == std::string::npos) {  // 떨어뜨린 것은 넣기가 다시 스캔했다 — 그대로 다시 고른다. 그 밖은 바닥에 내려놓고 센다
+        if (put.detail.find("떨어뜨렸다") != std::string::npos || put.detail.find("통 밖에 떨어졌다") != std::string::npos) {
+          skip.pop_back();  // 집은 자리를 건너뛸 자리에서 뺀다 — 떨어진 것이 그 둘레면 다시 고른다
+          continue;
+        }  // 놓았다 — 바닥에 떨어진 것 (새 마커) 을 다시 고른다
+        if (put.detail.find("떨어뜨렸다") == std::string::npos) {  // 떨어뜨린 것은 그대로 가까운 마커를 다시 고른다. 그 밖은 바닥에 내려놓고 센다
           (void)release(handle, generation, ignore);
           if (++tries[name] >= 3) give_up("세 번 못 넣었다");
         }
