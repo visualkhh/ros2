@@ -268,8 +268,9 @@ void ObjectDetector::shape_loop() {
     std::set<std::tuple<int, int, int>> cells;
     srf::msgs::Vector3 at, scale;  // 지도 · (긴 축, 짧은 축, 높이)
     double yaw = 0.0, last_seen = 0.0, floor_z = 0.0, height = 0.0;
-    int seen = 1, sectors = 0;  // 본 장 수 · 본 방향 (45° 8 칸 중 몇 칸)
-    bool top = false;           // 윗면 위에서 본 적 있다
+    int seen = 1;
+    std::set<std::tuple<int, int, int>> views;  // 본 자리 (카메라 높이 6 cm · 방위 22.5° · 거리 10 cm 칸) — 팔로 높이 · 각도를 바꿔 본 만큼 는다
+    bool top = false;                           // 윗면 위에서 본 적 있다
   };
   constexpr double kCell = 0.03;
   const auto key = [](const srf::msgs::Point& p) {
@@ -287,15 +288,32 @@ void ObjectDetector::shape_loop() {
     }
     m.yaw = 0.5 * std::atan2(2 * sxy, sxx - syy);
     const double cs = std::cos(m.yaw), sn = std::sin(m.yaw);
-    double lo_a = 1e9, hi_a = -1e9, lo_b = 1e9, hi_b = -1e9;
+    // 끝에서 끝이 아니라 2 ~ 98 백분위 — 튀는 점 몇 개가 크기를 키우지 않게
+    std::vector<double> as, bs;
     for (const auto& c : m.cells) {
       const double dx = (std::get<0>(c) + 0.5) * kCell - mx, dy = (std::get<1>(c) + 0.5) * kCell - my;
-      const double a = dx * cs + dy * sn, b = -dx * sn + dy * cs;
-      lo_a = std::min(lo_a, a), hi_a = std::max(hi_a, a), lo_b = std::min(lo_b, b), hi_b = std::max(hi_b, b);
+      as.push_back(dx * cs + dy * sn), bs.push_back(-dx * sn + dy * cs);
     }
+    std::sort(as.begin(), as.end()), std::sort(bs.begin(), bs.end());
+    const std::size_t lo_i = as.size() * 2 / 100, hi_i = as.size() - 1 - as.size() * 2 / 100;
+    const double lo_a = as[lo_i], hi_a = as[hi_i], lo_b = bs[lo_i], hi_b = bs[hi_i];
     m.scale = {std::max(hi_a - lo_a, kCell), std::max(hi_b - lo_b, kCell), std::max(m.height, 0.02)};  // 격자 한 칸이 최소
     const double ca = (lo_a + hi_a) / 2, cb = (lo_b + hi_b) / 2;
     m.at = {mx + ca * cs - cb * sn, my + ca * sn + cb * cs, m.floor_z + m.scale.z / 2};
+  };
+  // 두 마커의 점이 (이웃 칸 포함) 겹치는 수
+  const auto overlap = [](const Shape& a, const Shape& b) {
+    const Shape& small = a.cells.size() <= b.cells.size() ? a : b;
+    const Shape& big = &small == &a ? b : a;
+    int hits = 0;
+    for (const auto& c : small.cells) {
+      bool hit = false;
+      for (int dx = -1; dx <= 1 && !hit; ++dx)
+        for (int dy = -1; dy <= 1 && !hit; ++dy)
+          for (int dz = -1; dz <= 1 && !hit; ++dz) hit = big.cells.count({std::get<0>(c) + dx, std::get<1>(c) + dy, std::get<2>(c) + dz}) > 0;
+      hits += hit;
+    }
+    return hits;
   };
   std::vector<Shape> shapes;
   int next_id = 0;
@@ -312,6 +330,7 @@ void ObjectDetector::shape_loop() {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     detector::Frame frame;
     std::optional<srf::msgs::OccupancyGrid> map;
+    std::vector<srf::msgs::MapZone> bins;  // 회수통 구역 — 안의 덩어리는 회수통이라 뺀다
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (!(color_seen_ && depth_seen_) || color_.header.stamp <= claimed) continue;
@@ -321,6 +340,9 @@ void ObjectDetector::shape_loop() {
         return std::abs(a.header.stamp - color_.header.stamp) < std::abs(b.header.stamp - color_.header.stamp);
       });
       map = map_;
+      bins.clear();
+      for (const auto& z : markers_.zones)
+        if (z.kind == "bin") bins.push_back(z);
     }
     frame.model = options_.camera;
     const double stamp = frame.color.header.stamp;
@@ -380,6 +402,14 @@ void ObjectDetector::shape_loop() {
         note(f, "벽 속", -1);
         continue;
       }
+      // 회수통 구역 + 8 cm (회수통 테두리 · 바깥 벽은 구역 밖에 걸친다)
+      if (std::any_of(bins.begin(), bins.end(), [&](const auto& z) {
+            const double yaw = srf::tfmath::yaw_of(z.pose.orientation), dx = center.x - z.pose.position.x, dy = center.y - z.pose.position.y;
+            return std::abs(std::cos(yaw) * dx + std::sin(yaw) * dy) <= z.size.x / 2.0 + 0.08 && std::abs(-std::sin(yaw) * dx + std::cos(yaw) * dy) <= z.size.y / 2.0 + 0.08;
+          })) {
+        note(f, "회수통 둘레", -1);
+        continue;
+      }
       std::vector<std::tuple<int, int, int>> keys;
       int walls = 0;
       for (const auto& p : f.points) {
@@ -417,8 +447,8 @@ void ObjectDetector::shape_loop() {
       m.last_seen = stamp;
       m.top = m.top || cam.z > m.floor_z + m.height + 0.03;
       refit(m);
-      const double bearing = std::atan2(cam.y - m.at.y, cam.x - m.at.x);
-      m.sectors |= 1 << (static_cast<int>(std::floor((bearing + 3.14159265358979) / (3.14159265358979 / 4))) & 7);
+      const double bearing = std::atan2(cam.y - m.at.y, cam.x - m.at.x), away = std::hypot(cam.x - m.at.x, cam.y - m.at.y);
+      m.views.insert({static_cast<int>(std::floor(cam.z / 0.06)), static_cast<int>(std::floor(bearing / (3.14159265358979 / 8))), static_cast<int>(std::floor(away / 0.10))});
       ++m.seen;
     }
     // 못 본 마커: 지금 화면 안이고 1.5 s 넘게 못 봤으면 지운다 (화면 밖은 둔다)
@@ -433,6 +463,25 @@ void ObjectDetector::shape_loop() {
         shapes.erase(shapes.begin() + static_cast<std::ptrdiff_t>(k));
       }
     }
+    // 겹친 마커는 하나로 — 처음 한 면만 보고 만든 마커와 나중에 여러 면이 모인 마커가 같은 물체일 때. 번호가 작은 쪽에 합친다
+    for (std::size_t i = 0; i < shapes.size(); ++i) {
+      for (std::size_t j = shapes.size(); j-- > i + 1;) {
+        if (std::hypot(shapes[i].at.x - shapes[j].at.x, shapes[i].at.y - shapes[j].at.y) > 0.30) continue;
+        const int hits = overlap(shapes[i], shapes[j]);
+        if (hits < 3 && hits * 20 < static_cast<int>(std::min(shapes[i].cells.size(), shapes[j].cells.size()))) continue;  // 겹침이 적다 (3 칸 미만 · 작은 쪽의 5 % 미만)
+        auto& a = shapes[i];
+        const auto& b = shapes[j];
+        a.cells.insert(b.cells.begin(), b.cells.end());
+        a.views.insert(b.views.begin(), b.views.end());
+        a.height = std::max(a.height, b.height);
+        a.seen += b.seen;
+        a.last_seen = std::max(a.last_seen, b.last_seen);
+        a.top = a.top || b.top;
+        refit(a);
+        gone.push_back(name_of(b));
+        shapes.erase(shapes.begin() + static_cast<std::ptrdiff_t>(j));
+      }
+    }
     srf::msgs::MapMarkers out;
     for (const auto& m : shapes) {
       srf::msgs::MapMarker marker;
@@ -444,8 +493,7 @@ void ObjectDetector::shape_loop() {
       marker.pose.orientation = srf::tfmath::from_yaw(m.yaw);
       marker.scale = m.scale;
       const auto mm = [](double v) { return std::to_string(std::round(v * 1000.0) / 1000.0).substr(0, 5); };
-      int views = 0;
-      for (int b = 0; b < 8; ++b) views += (m.sectors >> b) & 1;
+      const std::size_t views = m.views.size();
       marker.properties = {{"color", "#7cff7c"}, {"category", "shape"}, {"pose", m.scale.z > m.scale.x ? "standing" : "lying"}, {"height", mm(m.scale.z)},
                            {"seen", std::to_string(m.seen)}, {"views", std::to_string(views)}, {"top", m.top ? "yes" : "no"}};
       out.markers.push_back(marker);
