@@ -132,9 +132,17 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
         if (++fails(target->pose.position) >= 2) give_up("두 번 못 다가갔다");
         continue;
       }
-      const std::string klass = out["class"].as_string();  // 접근 (depth) 이 YOLO 로 센 종류
-      if (klass.empty() || klass == "box" || !wanted.count(klass)) {
-        give_up(klass.empty() ? "종류를 못 정했다" : klass == "box" ? "상자" : "이미 넣은 종류 " + klass);
+      std::string klass = out["class"].as_string();  // 접근 (depth) 이 YOLO 로 센 종류
+      if (klass.empty() && wanted.size() == 1) {  // 종류를 못 정했는데 남은 종류가 하나뿐 — 그것으로 본다 (투명 페트는 YOLO 표가 잘 안 모인다, 사용자 2026-12-14)
+        klass = *wanted.begin();
+        logger().info("MissionManager: [분리수거] %s 종류를 못 정했다 — 남은 종류가 %s 하나뿐이라 그것으로 집는다", name.c_str(), klass.c_str());
+      }
+      if (klass.empty()) {  // 못 정했다 — 영구로 빼지 않고 실패 한 번으로 센다
+        if (++fails(target->pose.position) >= 3) give_up("세 번 종류를 못 정했다");
+        continue;
+      }
+      if (klass == "box" || !wanted.count(klass)) {
+        give_up(klass == "box" ? "상자" : "이미 넣은 종류 " + klass);
         continue;
       }
       if (step("집기 (depth)", name, [&](srf::Json& r) { return skill_pick_depth(handle, generation, args, r); }).state != "done") {
