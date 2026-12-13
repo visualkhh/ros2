@@ -4,6 +4,7 @@
 //   물체 가운데가 몸 정면 lockon.pick_x_m 에 오게 선다. 길은 nav_cell (drive), 가는 동안 고개는 그 마커 쪽 (lock on)
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <cstdio>
 
 #include "nodes/detect/object_marks.hpp"
@@ -148,7 +149,47 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
 //   그 물체를 쥘 손끝 (쥘 높이 · 그 위 pre_grasp) 에 IK 가 나오고, 누운 것은 긴 축이 몸 앞과 10° 안이 될 때까지 몸을 조금씩 옮긴다 (10 번까지).
 //   한 번: 설 자리 (긴 축 끝, 물체 가운데가 몸 정면 lockon.pick_x_m) 를 새 마커로 다시 구해 → 그쪽으로 돌고 (뒤면 반대로) → 가고 · 물러나고 → 방향을 맞춘다
 MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
-  publish_status("running", "approach_fine", "3D lockon 마커 접근");
+  publish_status("running", "approach_fine", "3D lockon 마커 접근 (depth)");
+  // 접근하는 동안 YOLO 로 종류를 센다 (사용자 2026-12-13): 잴 때마다 물체 20 cm 안에 나온 종류 한 표 — 안 잡힌 번은 건너뛴다.
+  //   2 표 이상 · 2 등보다 많으면 그 종류를 lock on 마커에 class 로 적는다 (1 등이 바뀌면 다시). 끝나면 YOLO 는 처음 상태로
+  set_watch(true);
+  struct WatchOff {
+    MissionManager& self;
+    ~WatchOff() { self.set_watch(false); }  // 다른 스킬 (주행 트래킹) 이 켜 둔 것은 set_watch 가 안 끈다
+  } watch_off{*this};
+  std::map<std::string, int> votes;
+  std::string written;  // 마커에 적은 종류
+  const auto vote = [&](const std::string& shape, const srf::msgs::Point& at_base) {
+    std::string seen;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      double best = pol_.lockon.near_vote_m;
+      for (const auto& o : seen_)
+        if (const double d = std::hypot(o.base.x - at_base.x, o.base.y - at_base.y); o.has_base && d < best) best = d, seen = o.category == "obstacle" ? "box" : o.category;
+    }
+    if (seen.empty()) return;
+    ++votes[seen];
+    std::string top;
+    int first = 0, second = 0;
+    for (const auto& [c, v] : votes) {
+      if (v > first) second = first, first = v, top = c;
+      else if (v > second) second = v;
+    }
+    logger().info("MissionManager: [3D lockon 접근] YOLO → %s (1 등 %s %d 표 · 2 등 %d 표)", seen.c_str(), top.c_str(), first, second);
+    if (first < 2 || first <= second || top == written) return;
+    try {
+      (void)call_service<srf::msgs::String, srf::msgs::String>("object_detector/set_shape_class", srf::msgs::String{"{\"name\":\"" + shape + "\",\"class\":\"" + top + "\"}"});
+      written = top;
+      logger().info("MissionManager: [3D lockon 접근] %s 의 종류를 %s 로 적었다", shape.c_str(), top.c_str());
+    } catch (const std::exception& e) {
+      logger().warn("MissionManager: [3D lockon 접근] 종류를 못 적었다: %s", e.what());
+    }
+  };
+  const auto tally = [&] {
+    auto j = srf::Json::object();
+    for (const auto& [c, v] : votes) j[c] = v;
+    return j;
+  };
   const std::string wanted = args["target"].as_string();
   const auto locked = [&] { return lock_target(wanted); };
   const double stand = pol_.lockon.pick_x_m;
@@ -218,9 +259,17 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     std::snprintf(text, sizeof(text), "%d: %s 몸 앞 (%.1f, %.1f) cm · 긴 축 %.0f° · IK %s", i + 1, m->name.c_str(), b.x * 100, b.y * 100, off * 180 / kPi, ik ? "됨" : "안 됨");
     tries.push(std::string(text));
     logger().info("MissionManager: [3D lockon 접근] %s", text);
+    vote(m->name, b);
     if (ik && std::abs(off) < 0.17) {
+      // 섰는데 종류를 아직 못 정했으면 그 자리에서 몇 장 더 본다 (최대 6 장 — 바로 서면 한 표뿐이다)
+      for (int extra = 0; written.empty() && extra < 6 && alive(handle, generation); ++extra) {
+        sim_sleep(0.4);
+        vote(m->name, b);
+      }
       result["tries"] = tries;
       result["target"] = m->name;
+      result["votes"] = tally();
+      result["class"] = written;
       return {"done", m->name + " 를 쥘 수 있는 자리 (IK 됨) — " + std::to_string(i + 1) + " 번"};
     }
     // 설 자리를 새 마커로: 누운 것은 긴 축의 두 끝 중 몸 방향에 가까운 쪽, 서 있는 것은 지금 쪽에서
@@ -241,6 +290,8 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     if (!turn_to(std::remainder(h - srf::tfmath::yaw_of(tf2.rotation), 2 * kPi))) return {alive(handle, generation) ? "failed" : "stopped", "제자리에서 못 돌았다"};
   }
   result["tries"] = tries;
+  result["votes"] = tally();
+  result["class"] = written;
   if (!alive(handle, generation)) return {"stopped", "3D lockon 접근: 중지"};
   return {"failed", "10 번 옮겨도 쥘 자리 (IK) 가 안 나왔다"};
 }
