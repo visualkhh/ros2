@@ -148,7 +148,7 @@ class ObjectDetector final : public srf::Node {
   std::mutex shape_class_mutex_;
   std::map<std::string, std::string> shape_class_;
   // YOLO 종류 표 (사용자 2026-12-14): 형태 마커에만 적는다 — 이 장의 형태 마커 가운데 (map) · 마커마다 종류별 표 (shape_class_mutex_)
-  std::map<std::string, srf::msgs::Point> shape_at_;
+  std::map<std::string, std::pair<srf::msgs::Pose, srf::msgs::Vector3>> shape_at_;  // 자리 · 긴 축 · (긴, 짧은, 높이)
   std::map<std::string, std::map<std::string, int>> shape_votes_;
   std::string shape_lock_;
   srf::msgs::Pose shape_lock_at_;     // lock on 마커의 마지막 자리 · 긴 축 (map) — 지워지면 그 상자와 겹치는 (또는 15 cm 안) 새 마커가 이어받는다 (shape_class_mutex_)

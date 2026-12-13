@@ -1,11 +1,13 @@
 // 잡기 확인 (계속, 자원 없음 — 다른 스킬과 같이 켜 둔다) · 넣기 (끝이 있는 것, 팔 · 바퀴 · 그리퍼 · 카메라) — 사용자 2026-12-10
 //   잡기 확인: 1 s 마다 holding() (그리퍼 전류 · 벌림) 으로 잡음 / 빈손 / 모름 + 그리퍼 mm + 쥔 것의 종류 (held_category_)
 //   넣기: {"skill":"place", "category"?} — 그 종류 회수통으로 가서 넣는다 (deliver). 종류가 없으면 지금 쥔 것 (줍기 · 분리수거가 쥔 종류)
+#include <set>
 #include <chrono>
 #include <cmath>
 #include <thread>
 
 #include "nodes/mission/mission_manager.hpp"
+#include "srf/nodes/map/map_marker.hpp"
 
 namespace srf_recycling_ws {
 
@@ -80,6 +82,31 @@ MissionManager::SkillEnd MissionManager::skill_place(Handle& handle, int generat
   {
     std::lock_guard<std::mutex> lock(mutex_);
     held_category_.clear();
+  }
+  // 통 밖에 떨어졌나 (사용자 2026-12-14 — 놓은 손끝은 통 위였는데 캔이 턱에 맞아 통 앞 바닥으로 튕겨 나갔고, 넣은 줄 알았다):
+  //   1 s 뒤 그 종류 회수통 둘레 35 cm 안 · 통 구역 밖에 새로 생긴 형태 마커가 있으면 못 넣은 것 — 분리수거가 그것을 다시 집는다
+  std::set<std::string> before;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& m : markers_.markers)
+      if (m.name.rfind("shape_", 0) == 0) before.insert(m.name);
+  }
+  shape_watch(true);
+  sim_sleep(1.0);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& z : markers_.zones) {
+      if (z.kind != "bin") continue;
+      if (const auto it = std::find_if(z.properties.begin(), z.properties.end(), [](const auto& kv) { return kv.key == "category"; }); it == z.properties.end() || it->value != category) continue;
+      for (const auto& m : markers_.markers) {
+        const auto& q = m.pose.position;
+        if (m.name.rfind("shape_", 0) != 0 || before.count(m.name) || srf::nodes::zone_contains(z, q.x, q.y)) continue;
+        if (std::hypot(q.x - z.pose.position.x, q.y - z.pose.position.y) > std::max(z.size.x, z.size.y) / 2 + 0.35) continue;
+        logger().warn("MissionManager: [넣기] %s 회수통 밖 (%.2f, %.2f) 에 새 형태 마커 %s — 통 밖에 떨어졌다", z.name.c_str(), q.x, q.y, m.name.c_str());
+        result["fell_outside"] = m.name;
+        return {"failed", category + " 이 통 밖에 떨어졌다 (" + m.name + ")"};
+      }
+    }
   }
   return {"done", category + " 회수통에 넣었다"};
 }

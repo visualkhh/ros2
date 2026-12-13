@@ -481,6 +481,9 @@ void ObjectDetector::shape_loop() {
         const double c = std::cos(shapes[k].yaw), s = std::sin(shapes[k].yaw), dx = center.x - shapes[k].at.x, dy = center.y - shapes[k].at.y;
         const bool inside = !shapes[k].cells.empty() && std::abs(c * dx + s * dy) <= shapes[k].scale.x / 2 + 0.02 && std::abs(-s * dx + c * dy) <= shapes[k].scale.y / 2 + 0.02;
         if (inside) hits += 1000;  // 상자 안이 겹침보다 앞선다
+        // 높이가 두 배 넘게 다르면 다른 물체 — 상자 안이어도 (상자 21 cm 옆에 누운 투명 페트 6 cm: 조각이 상자에 붙어 상자가 커지고, 그 뒤로는 페트가 "상자 안" 이 돼
+        //   페트 마커가 영영 안 생겼다). 비슷한 크기끼리만 뭉친다 (사용자 2026-12-14)
+        if (const double a = std::max(f.height, 0.01), b = std::max(shapes[k].height, 0.01); std::max(a, b) > 2.0 * std::min(a, b)) hits = 0;
         if (hits > most) most = hits, best = k;
       }
       if (best == shapes.size()) {  // 겹친 곳이 없으면 새로 재는 마커 중 가까운 것 (20 cm 안) 이 이어받는다
@@ -564,6 +567,8 @@ void ObjectDetector::shape_loop() {
         // 바닥에서 본 상자 (긴 축 방향 사각형) 가 겹치거나, 모은 점이 3 칸 넘게 겹치면 같은 물체 — 다른 면을 따로 본 마커는 칸은 안 겹쳐도 상자는 겹친다
         // 닿기만 한 이웃 (종이 옆 상자) 을 합치지 않는다 — 작은 쪽 가운데가 큰 쪽 상자 안 (2 cm 여유) 에 들거나, 모은 점이 3 칸 넘게 겹쳐야 같은 물체
         if (!center_inside(shapes[i], shapes[j]) && overlap(shapes[i], shapes[j]) < 3) continue;
+        // 높이가 두 배 넘게 다르면 합치지 않는다 — 상자 안이어도 (상자 옆 누운 페트, 사용자 2026-12-14: 비슷한 크기끼리만)
+        if (const double ha = std::max(shapes[i].height, 0.01), hb = std::max(shapes[j].height, 0.01); std::max(ha, hb) > 2.0 * std::min(ha, hb)) continue;
         auto& a = shapes[i];
         const auto& b = shapes[j];
         a.cells.insert(b.cells.begin(), b.cells.end());
@@ -598,7 +603,7 @@ void ObjectDetector::shape_loop() {
       {
         std::lock_guard<std::mutex> lock(shape_class_mutex_);
         if (const auto it = shape_class_.find(marker.name); it != shape_class_.end()) marker.properties.push_back({"class", it->second});  // 종류 (YOLO 표 · 미션이 정했다)
-        shape_at_[marker.name] = marker.pose.position;
+        shape_at_[marker.name] = {marker.pose, marker.scale};
         if (marker.name == shape_lock_)  // lock on: 진한 초록 · 자리를 적어 둔다 (지워져도 그 자리에 새로 생기는 마커가 이어받게)
           marker.properties[0].value = "#0a8f2a", marker.properties.push_back({"locked", "yes"}), shape_lock_at_ = marker.pose, shape_lock_size_ = marker.scale;
       }
@@ -1105,15 +1110,21 @@ ObjectDetector::MarkUpdate ObjectDetector::update_marks(const detector::Frame& f
     if (item && in_bin(s, 0.0)) continue;  // 회수통 안 (이미 넣은 것)
     keep.push_back(s);
   }
-  {  // YOLO 종류를 형태 마커에 표로 (사용자 2026-12-14): 검출 20 cm 안의 가장 가까운 형태 마커에 한 표 — 형태 마커 곁이 아닌 검출은 버린다.
-    //   2 표 이상 · 2 등보다 많으면 그 마커의 종류 (상자는 box). lock on 한 것은 미션 (접근(depth)) 이 가까이서 센다 — 건드리지 않는다
+  {  // YOLO 종류를 형태 마커에 표로 (사용자 2026-12-14): 검출 가운데가 그 마커 바닥 상자 (3 cm 여유) 안일 때만, 한 장에 마커마다 한 표 — 형태 마커 곁이 아닌 검출은 버린다.
+    //   20 cm 안 가장 가까운 것으로 세면 상자 바로 옆 페트에 상자 표가 섞여 pet ↔ box 로 뒤집혔다 (217 : 216 표). 2 표 이상 · 2 등보다 많으면 그 마커의 종류 (상자는 box).
+    //   lock on 한 것은 미션 (접근(depth)) 이 가까이서 센다 — 건드리지 않는다
     std::lock_guard<std::mutex> lock(shape_class_mutex_);
+    std::set<std::string> voted;
     for (const auto& s : keep) {
       const std::string* best = nullptr;
-      double near = 0.20;
-      for (const auto& [name, at] : shape_at_)
-        if (const double d = std::hypot(s.at.x - at.x, s.at.y - at.y); d < near) near = d, best = &name;
-      if (best == nullptr || *best == shape_lock_) continue;
+      double near = 1e9;
+      for (const auto& [name, at] : shape_at_) {
+        const auto& [pose, scale] = at;
+        const double yaw = srf::tfmath::yaw_of(pose.orientation), dx = s.at.x - pose.position.x, dy = s.at.y - pose.position.y;
+        if (std::abs(std::cos(yaw) * dx + std::sin(yaw) * dy) > scale.x / 2 + 0.03 || std::abs(-std::sin(yaw) * dx + std::cos(yaw) * dy) > scale.y / 2 + 0.03) continue;
+        if (const double d = std::hypot(dx, dy); d < near) near = d, best = &name;
+      }
+      if (best == nullptr || *best == shape_lock_ || !voted.insert(*best).second) continue;
       auto& v = shape_votes_[*best];
       ++v[s.category == "obstacle" ? "box" : s.category];
       std::string top;

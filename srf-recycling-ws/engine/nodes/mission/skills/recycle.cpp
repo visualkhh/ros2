@@ -153,6 +153,7 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
       }
       if (put.state != "done") {
         if (!alive(handle, generation)) return stop("중지");
+        if (put.detail.find("통 밖에 떨어졌다") != std::string::npos) continue;  // 놓았다 — 바닥에 떨어진 것 (새 마커) 을 다시 고른다
         if (put.detail.find("떨어뜨렸다") == std::string::npos) {  // 떨어뜨린 것은 넣기가 다시 스캔했다 — 그대로 다시 고른다. 그 밖은 바닥에 내려놓고 센다
           (void)release(handle, generation, ignore);
           if (++tries[name] >= 3) give_up("세 번 못 넣었다");
