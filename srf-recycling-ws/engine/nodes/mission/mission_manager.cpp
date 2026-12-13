@@ -843,7 +843,8 @@ MissionManager::Drive MissionManager::drive(Handle& handle, int generation, cons
     if (d != Drive::Failed || attempt >= pol_.drive.stuck_retries) return d;
     // 길 계획이 "시작이 벽 안" — 로봇 자리에 검출기가 올린 물체 keepout 구역이 걸렸다 (카메라에 안 보이는 뒤쪽 마커의 것은 검출기가 못 내린다 —
     //   seed 7 에서 50 번, 사용자 2026-12-14): 둘레 60 cm 안의 그 구역을 지우고 다시
-    if (error.find("시작이 벽 안") != std::string::npos) {
+    //   (미션이 받는 문구는 bt_navigator 의 "경로 계획 실패" 뿐이다 — planner 의 "시작이 벽 안" 은 로그에만, 그래서 이 처리가 한 번도 안 불렸다)
+    if (error.find("경로 계획 실패") != std::string::npos || error.find("시작이 벽 안") != std::string::npos) {
       std::vector<std::string> near;
       try {
         const auto t = tf_buffer_.lookup_transform("map", "base_link").transform.translation;
