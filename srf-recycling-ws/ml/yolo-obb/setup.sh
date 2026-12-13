@@ -8,6 +8,7 @@ PY=ml/.venv/bin/python
 [ -x "$PY" ] || { echo "ml/.venv 없음 — ./ml/setting-venv.sh 먼저" >&2; exit 1; }
 pins=$(mktemp)
 trap 'rm -f "$pins"' EXIT
-"$PY" -m pip freeze | grep -iE '^(torch|torchvision|numpy)==' > "$pins"
-"$PY" -m pip install -c "$pins" ultralytics onnx onnxslim  # onnx · onnxslim: ONNX 내보내기 (없으면 ultralytics 가 export 중에 받아 numpy 까지 올린다)
-"$PY" -c "import ultralytics, torch; print('ultralytics', ultralytics.__version__, '· torch', torch.__version__, '· cuda', torch.cuda.is_available())"
+# ml/.venv 는 uv 로 만들어 pip 가 없다 → uv pip. 버전의 +cu128 같은 꼬리는 뗀다.
+"$PY" -c "import torch, torchvision, numpy; print(f'torch=={torch.__version__.split(\"+\")[0]}\ntorchvision=={torchvision.__version__.split(\"+\")[0]}\nnumpy=={numpy.__version__}')" > "$pins"
+uv pip install --python "$PY" -c "$pins" ultralytics onnx onnxslim  # onnx · onnxslim: ONNX 내보내기 (없으면 ultralytics 가 export 중에 받아 numpy 까지 올린다)
+"$PY" -c "import ultralytics, torch; print('ultralytics', ultralytics.__version__, '· torch', torch.__version__, '· cuda', torch.cuda.is_available(), '· mps', torch.backends.mps.is_available())"
