@@ -15,8 +15,8 @@ SRF_TEST(skills_resource_reject_and_states) {
   CHECK_EQ(std::string("팔을 치우기가 쓰는 중"), b.start("track", 1.5));
   CHECK_EQ(std::string("치우기는 이미 사용중"), b.start("clear", 1.5));
   CHECK(!b.running("track"));
-  // 카메라만 쓰는 감지는 같이 돈다
-  CHECK(b.start("detect", 2.0).empty());
+  // 카메라만 쓰는 주행 트래킹은 같이 돈다
+  CHECK(b.start("drive_track", 2.0).empty());
   auto j = b.json(2.0);
   CHECK_EQ(std::string("치우기"), j["resources"]["팔"].as_string());
   CHECK(!j["resources"].contains("카메라"));
@@ -43,18 +43,18 @@ SRF_TEST(skills_resource_reject_and_states) {
 SRF_TEST(skills_continuous_stop) {
   using namespace srf_recycling_ws;
   SkillBoard b;
-  CHECK(find_skill("detect")->continuous);
+  CHECK(find_skill("drive_track")->continuous);
   CHECK(find_skill("shape_detect")->continuous);
   CHECK(!find_skill("clear")->continuous);
-  CHECK(b.start("detect", 0.0).empty());
+  CHECK(b.start("drive_track", 0.0).empty());
   CHECK(b.start("track", 0.0).empty());
   b.result("track", srf::Json("cup"));
-  CHECK(b.camera_busy("detect"));  // 감지를 멈춰도 트래킹이 카메라를 쓴다
-  b.finish("detect", "중지", srf::Json::object(), 1.0);
-  CHECK(!b.running("detect"));
+  CHECK(b.camera_busy("drive_track"));  // 주행 트래킹을 멈춰도 트래킹이 카메라를 쓴다
+  b.finish("drive_track", "중지", srf::Json::object(), 1.0);
+  CHECK(!b.running("drive_track"));
   CHECK(b.running("track"));
   b.finish("track", "중지", srf::Json::object(), 2.0);
-  CHECK(!b.camera_busy("detect"));
+  CHECK(!b.camera_busy("drive_track"));
   CHECK(!b.start("nope", 0.0).empty());  // 모르는 스킬
   // 기억: 자원이 없어 팔 · 바퀴를 쓰는 스킬과 같이 돈다
   CHECK(b.start("clear", 3.0).empty());
@@ -126,7 +126,7 @@ SRF_TEST(skills_goto_goal_and_conflicts) {
   CHECK(b.start("goto", 0.0).empty());
   CHECK_EQ(std::string("팔을 이동이 쓰는 중"), b.start("look_around", 0.0));
   CHECK(!b.start("track", 0.0).empty());
-  CHECK(b.start("detect", 0.0).empty());
+  CHECK(b.start("drive_track", 0.0).empty());
 }
 
 SRF_TEST(skills_look_around_new_markers) {

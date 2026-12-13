@@ -75,7 +75,7 @@ inline void register_recycle_action_codec() {
   });
 }
 
-// 명령 문장 → 스킬 이름 ("recycle" · "home" (중지하고 처음위치로) · "track" · "clear" · "detect"). 모르는 문장이면 nullopt
+// 명령 문장 → 스킬 이름 ("recycle" · "home" (중지하고 처음위치로) · "track" · "clear" ). 모르는 문장이면 nullopt
 std::optional<std::string> parse_command(const std::string& text);
 // 탐색 경로: 마커 kind=search (search_1, search_2, … 번호 순) 의 자리·방향. 없으면 빈 목록
 std::vector<srf::msgs::Pose2D> search_route(const srf::msgs::MapMarkers& markers);
@@ -172,7 +172,6 @@ class MissionManager final : public srf::Node {
   srf::msgs::String run(Handle& handle);  // 스킬 하나: 자원을 쥐고 → run_skill → 상태판에 끝
   srf::msgs::String run_skill(Handle& handle, const std::string& command, const std::string& text, const srf::Json& args);
   srf::msgs::String shape_detect(Handle& handle);  // 형태 감지: 깊이만으로 3D 마킹 (shape_* 마커) — 중지할 때까지
-  srf::msgs::String detect(Handle& handle);  // 감지: 검출을 켜고 중지할 때까지 — 결과는 확정 트랙 (1 s 마다)
   srf::msgs::String remember(const srf::Json& args);  // 기억: 이름 붙인 위치 마커 넣기 · 지우기 (object_detector/remember · forget)
   SkillEnd skill_track(Handle& handle, int generation, const std::string& target, srf::Json& result);  // skills/track.cpp — target: 트랙 id · 마커 이름 ("" = + 에 가장 가까운 것)
   void shape_watch(bool on);  // object_detector/set_shape_watch
@@ -285,7 +284,6 @@ class MissionManager final : public srf::Node {
   std::vector<ArmAction> actions_;  // 팔 행동 (같은 파일의 actions — 자세를 차례로)
   SkillBoard skills_;
   srf::Timer skills_timer_;            // skills/status 1 초마다
-  std::atomic<bool> detect_stop_{false};
   std::atomic<bool> shape_detect_stop_{false};
   std::atomic<bool> shape_watch_on_{false};  // 형태 감지 (object_detector) 가 켜져 있나 — 끄면 형태 마커가 다 지워진다
   std::atomic<bool> drive_track_stop_{false};

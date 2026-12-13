@@ -42,7 +42,6 @@ std::optional<std::string> parse_command(const std::string& text) {
   if (has("치우") || has("clear")) return "clear";        // 단계 버튼: 앞 막은 것 치우기
   if ((has("형태") || has("shape")) && (has("스캔") || has("scan"))) return "shape_scan";  // 팔로 훑어 형태를 모은다
   if (has("형태") || has("shape")) return "shape_detect";  // 깊이만으로 3D 마킹 ("감지" 보다 먼저)
-  if (has("감지") || has("detect")) return "detect";      // 검출 켜기 (중지할 때까지)
   if (has("기억") || has("remember")) return "remember";  // 지금 자리를 "here" 로 기억
   if (has("분리수거") || has("recycle")) return "recycle";
   return std::nullopt;
@@ -399,9 +398,8 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
     return srf::msgs::String{out.dump()};
   });
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("recycle/stop", [this](const srf::msgs::TriggerRequest&) {
-    if (active_.load() == 0 && !skills_.running("detect") && !skills_.running("shape_detect") && !skills_.running("drive_track") && !skills_.running("grip_check")) return srf::msgs::TriggerResponse{false, "하던 미션이 없다"};
+    if (active_.load() == 0 && !skills_.running("shape_detect") && !skills_.running("drive_track") && !skills_.running("grip_check")) return srf::msgs::TriggerResponse{false, "하던 미션이 없다"};
     ++generation_;  // 스킬 전부 (모두 중지)
-    detect_stop_ = true;
     shape_detect_stop_ = true;
     drive_track_stop_ = true;
     grip_check_stop_ = true;
@@ -420,8 +418,7 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
       out["message"] = skill->title + ": 사용중이 아니다";
     } else {
       // shortcut: 팔 · 바퀴 스킬은 모두 팔을 써서 한 번에 하나뿐 — generation 하나로 멈춘다. 자원이 안 겹치는 구동 스킬이 같이 돌게 되면 스킬마다 generation 으로
-      if (name == "detect") detect_stop_ = true;
-      else if (name == "shape_detect") shape_detect_stop_ = true;
+      if (name == "shape_detect") shape_detect_stop_ = true;
       else if (name == "drive_track") drive_track_stop_ = true;
       else if (name == "grip_check") grip_check_stop_ = true;
       else ++generation_;
@@ -505,7 +502,6 @@ srf::msgs::String MissionManager::run(Handle& handle) {
     if (skills_.holder("팔").empty()) publish_status("failed", "", result["error"].as_string());
     return srf::msgs::String{result.dump()};
   }
-  if (name == "detect") return detect(handle);
   if (name == "shape_detect") return shape_detect(handle);
   if (name == "grip_check") return grip_check(handle);  // 감지처럼 generation 밖 — 다른 스킬과 같이 돈다
   if (name == "drive_track") return drive_track(handle, args);  // 감지처럼 generation 밖 — run_skill 은 시작마다 generation 을 올려 같이 도는 goto 가 이것을 멈췄을 것이다
@@ -544,53 +540,6 @@ srf::msgs::String MissionManager::run(Handle& handle) {
   return out;
 }
 
-srf::msgs::String MissionManager::detect(Handle& handle) {
-  srf::Json result = srf::Json::object();
-  result["command"] = "detect";
-  if (const auto why = skills_.start("detect", now()); !why.empty()) {
-    skills_.reject("detect", why, now());
-    publish_skills();
-    result["ok"] = false;
-    result["state"] = "rejected";
-    result["error"] = "거부: " + why;
-    return srf::msgs::String{result.dump()};
-  }
-  logger().info("MissionManager: [스킬] 감지 시작");
-  detect_stop_ = false;
-  set_watch(true);
-  skills_.detail("detect", "검출 켜짐 (object_detector/set_watch)");
-  publish_skills();
-  // 결과 (1 s 마다): 확정 트랙 (확정 · 유지 — 후보 · 기억 마커는 빼고). 트랙 관리는 object_detector (object_marks)
-  for (int tick = 0; !detect_stop_ && !handle.is_cancel_requested() && !closing_; ++tick) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    if (tick % 10) continue;
-    srf::Json tracks;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      tracks = tracks_;
-    }
-    srf::Json out = srf::Json::object(), list = srf::Json::array();
-    int tentative = 0;
-    for (const auto& t : tracks.as_array()) {
-      const auto state = t["state"].as_string();
-      if (state == "tentative") ++tentative;
-      if (state == "confirmed" || state == "coasting") list.push(t);
-    }
-    out["count"] = static_cast<std::int64_t>(list.as_array().size());
-    out["tentative"] = static_cast<std::int64_t>(tentative);
-    out["tracks"] = std::move(list);
-    skills_.detail("detect", "확정 트랙 " + std::to_string(out["count"].as_int()) + " 개 · 후보 " + std::to_string(tentative) + " 개");
-    skills_.result("detect", std::move(out));
-  }
-  result["ok"] = true;
-  result["state"] = "stopped";
-  result["detail"] = "감지: 중지";
-  const double took = skills_.finish("detect", "중지", result, now());
-  if (!skills_.camera_busy("detect")) set_watch(false);  // 트래킹 · 분리수거가 쓰는 중이면 켜 둔다
-  logger().info("MissionManager: [스킬] 감지 시작 → 중지 (%.1f s)", took);
-  publish_skills();
-  return srf::msgs::String{result.dump()};
-}
 
 srf::msgs::String MissionManager::shape_detect(Handle& handle) {
   srf::Json result = srf::Json::object();
@@ -1062,11 +1011,8 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
       stall_swept = true;
       if (const auto f = front(); f && f->x < pol_.drive.stop_x_m + 0.05) {
         srf::msgs::Point at = *f;
-        double yaw = 0.0;
         try {
-          const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;
-          at = srf::tfmath::apply(tf, *f);
-          yaw = srf::tfmath::yaw_of(tf.rotation);
+          at = srf::tfmath::apply(tf_buffer_.lookup_transform("map", "base_link").transform, *f);
         } catch (const std::exception&) {
         }
         // 앞 점이 cell 가장자리 8 cm 안 (또는 밖) 이면 벽이다 — 벽을 박스로 보고 팔로 쓸어 벽에 수십 번 부딪혔다 (seed 26·30)
@@ -1848,7 +1794,7 @@ void MissionManager::base(double vx, double wz) {
 }
 
 void MissionManager::set_watch(bool on) {
-  if (!on && (skills_.running("detect") || skills_.running("drive_track"))) return;  // 감지 · 주행 트래킹이 켜 둔 것은 끄지 않는다
+  if (!on && skills_.running("drive_track")) return;  // 주행 트래킹이 켜 둔 것은 끄지 않는다
   try {
     (void)call_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_watch", srf::msgs::SetBoolRequest{on});
   } catch (const std::exception& e) {

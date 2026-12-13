@@ -118,7 +118,7 @@ export function init(host) {
     return null;
   };
   // 실행 버튼 묶음 (사용자 2026-12-10 "카테고리 좀 나눠라") — 스킬 이름 → 묶음. 표에 없는 새 스킬은 "기타"
-  const GROUPS = [['작업', ['recycle', 'clear']], ['분리수거 단계', ['place']], ['팔', ['track', 'drive_track', 'grip_check']], ['manipulator 자세', ['pose']], ['manipulator 행동', ['look_around', 'action']], ['wheel 이동', ['goto', 'home']], ['인식', ['detect', 'shape_detect', 'shape_scan', 'remember']], ['기타', []]];
+  const GROUPS = [['작업', ['recycle', 'clear']], ['분리수거 단계', ['place']], ['팔', ['track', 'drive_track', 'grip_check']], ['manipulator 자세', ['pose']], ['manipulator 행동', ['look_around', 'action']], ['wheel 이동', ['goto', 'home']], ['인식', ['shape_detect', 'shape_scan', 'remember']], ['기타', []]];
   const groupBoxes = new Map();
   const groupOf = (skill) => {
     const name = (GROUPS.find(([, names]) => names.includes(skill)) || GROUPS[GROUPS.length - 1])[0];
@@ -147,7 +147,6 @@ export function init(host) {
   };
   // 버튼에 마우스를 올리면 보이는 한 줄 설명 (헷갈리기 쉬운 인식 스킬)
   const HINT = {
-    detect: '검출기 서버 (YOLO) 로 물체의 종류 · 자리를 알아 item_* · box_* 마커를 올린다. 카메라를 쓴다',
     shape_detect: '검출기 없이 깊이만으로, 카메라에 보이는 덩어리를 shape_* 마커 (3D 상자) 로 올린다. 팔은 안 움직인다 — 보이는 만큼만',
     shape_scan: '형태 감지가 잡은 곳마다 팔을 움직여 여러 높이 · 각도에서 보고 형태를 확정한다 (형태 감지를 알아서 켠다). 시작할 때 보이는 shape_* 마커가 있어야 한다',
   };

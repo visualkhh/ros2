@@ -955,12 +955,8 @@ bool ObjectDetector::look(std::string& error) {
   }
   publish<srf::msgs::String>("object_detector/seen", srf::msgs::String{out.dump()});
   if (!marks.tracks.empty()) publish<srf::msgs::String>("object_detector/tracks", srf::msgs::String{marks.tracks}, srf::QOS_LATCHED);
-  try {
-    if (!marks.upsert.markers.empty()) (void)call_service<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", marks.upsert);
-    for (const auto& name : marks.removed) (void)call_service<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name});
-  } catch (const std::exception& e) {
-    logger().warn("ObjectDetector: map_marker 에 못 넣었다: %s", e.what());
-  }
+  // YOLO 트랙은 지도 마커 (item_* · box_*) 로 올리지 않는다 (사용자 2026-12-13): YOLO 는 집기 전에 무슨 물건인지 확인하는 데만 쓴다.
+  //   물체 자리 · 모양은 깊이 형태 마커 (shape_*, shape_loop) 가 맡는다. 트랙 목록 (object_detector/tracks) · 화면 검출 (seen) 은 그대로 — 트래킹이 쓴다
   return true;
 }
 
