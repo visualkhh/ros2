@@ -38,6 +38,7 @@
 //   지도 마커: 물품 (item_<종류>_<번호>) · 박스 (box_<번호>) 를 map_marker 에 바로 올린다 (휘발성, kind=dynamic, owner=object_detector).
 //           마커 = 트랙: 다시 보이면 자리 평균, 후보 → 확정 → 유지, 보일 자리에서 depth 로 빈 자리이거나 오래 못 보면 지운다 (object_marks.hpp).
 //           seen 의 물체마다 "track": {"id", "state" (tentative|confirmed|coasting), "confidence"} — 마커 속성 track · state · confidence 도. 회수통 구역 안 · 몸 위 · 그리퍼 둘레는 뺀다
+//   service object_detector/set_shape_watch (SetBool): 형태 감지 켜기/끄기 — 깊이만으로 마커 shape_<번호> (속성 pose · height · seen). 검출기 서버를 쓰지 않는다 (미션 "오브젝트 형태 감지")
 //   lock on: set_lock(트랙 id) — 그 트랙 물체에 "locked" (미션 트래킹이 쥔 것 — viz LOCK)
 namespace srf_recycling_ws {
 
@@ -73,6 +74,9 @@ class ObjectDetector final : public srf::Node {
 
  private:
   void set_watch(bool on);
+  // 형태 감지: 검출기 없이 깊이만으로 바닥 위 덩어리의 3D 상자를 shape_<번호> 마커로 올린다 (휘발성) — 끄면 마커도 지운다
+  void set_shape_watch(bool on);
+  void shape_loop();
   // kInFlight 개가 겹쳐 보낸다 (WiFi 왕복이 길어 하나씩이면 3~5 장/s) — 영상 시각의 TF 를 같이 잡으므로 답이 늦어도 3D 는 맞다
   void watch_loop();
   // 새 영상 하나를 검출기에 보내 낸다. 새 영상이 없으면 false
@@ -121,6 +125,9 @@ class ObjectDetector final : public srf::Node {
   detector::DetectIgnore ignore_realsense_;  // ignore_path_realsense 에서 (클래스별 넓이 · 버림, 마스크 덮임)
   std::atomic<bool> watching_{false};
   std::vector<std::thread> watchers_;
+  std::mutex shape_mutex_;
+  std::thread shape_thread_;
+  std::atomic<bool> shaping_{false};
   std::thread health_;                 // 3 s 마다 검출기 서버 /health → status "server"
   std::atomic<bool> closing_{false};
   std::string status_error_;           // mutex_

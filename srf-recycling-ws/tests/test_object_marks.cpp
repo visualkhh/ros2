@@ -2,6 +2,7 @@
 #include "nodes/detect/detect_ignore.hpp"
 #include "nodes/detect/gripper_mask.hpp"
 #include "nodes/detect/object_marks.hpp"
+#include "nodes/detect/perception.hpp"
 #include "test_framework.hpp"
 
 SRF_TEST(object_marks_average_and_forget) {
@@ -203,4 +204,22 @@ SRF_TEST(detect_ignore_max_box_area) {
   CHECK(d.drop("pet", "monster_ball_soda_220ml_bare", 400000));     // 종류 전체 300000
   CHECK(d.drop("pet", "monster_ball_soda_220ml_bare", 5000));       // min 은 그대로
   CHECK(!DetectIgnore::parse(*srf::Json::parse("{}")).drop("pet", "x", 1e6));  // 키 없음 = 끔
+}
+
+// find_shapes: 깊이만으로 바닥 위 덩어리를 3D 상자로 — 위에서 내려다보는 카메라 (바닥 0.50 m), 가운데 20×10 화소 상자 (윗면 0.40 m = 높이 10 cm)
+SRF_TEST(find_shapes_from_depth_only) {
+  using namespace srf_recycling_ws::detector;
+  DepthCamera cam;
+  cam.fx = cam.fy = 100.0, cam.cx = 50.0, cam.cy = 40.0, cam.width = 100, cam.height = 80;
+  std::vector<std::uint16_t> mm(100 * 80, 500);
+  for (int y = 30; y < 40; ++y)
+    for (int x = 30; x < 50; ++x) mm[static_cast<std::size_t>(y * 100 + x)] = 400;
+  srf::msgs::Transform base_from_optical;
+  base_from_optical.translation = {0.0, 0.0, 0.49};
+  base_from_optical.rotation = {1.0, 0.0, 0.0, 0.0};  // 광학 z (앞) → base -z (아래)
+  const auto shapes = find_shapes(mm, cam, base_from_optical, -0.01);
+  CHECK_EQ(1u, shapes.size());
+  CHECK(std::abs(shapes[0].height - 0.10) < 0.02);
+  CHECK(shapes[0].footprint[1] > shapes[0].footprint[0]);  // 긴 변이 짧은 변보다 길다
+  CHECK(find_shapes(std::vector<std::uint16_t>(100 * 80, 500), cam, base_from_optical, -0.01).empty());  // 바닥만: 없다
 }

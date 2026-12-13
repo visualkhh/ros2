@@ -103,6 +103,10 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
     set_watch(r.data);
     return srf::msgs::SetBoolResponse{true, r.data ? "검출 보기 켬" : "검출 보기 끔"};
   });
+  create_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_shape_watch", [this](const srf::msgs::SetBoolRequest& r) {
+    set_shape_watch(r.data);
+    return srf::msgs::SetBoolResponse{true, r.data ? "형태 감지 켬" : "형태 감지 끔"};
+  });
   // 모델은 노드가 고른다 (서버에 기본 모델이 없다): 그 뒤 요청은 POST <서버>/detect/<모델>
   create_service<srf::msgs::String, srf::msgs::String>("object_detector/model", [this](const srf::msgs::String& r) {
     const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
@@ -244,6 +248,135 @@ ObjectDetector::~ObjectDetector() {
   if (health_.joinable()) health_.join();
   watching_.store(false);
   for (auto& t : watchers_) t.join();
+  shaping_.store(false);
+  if (shape_thread_.joinable()) shape_thread_.join();
+}
+
+void ObjectDetector::set_shape_watch(bool on) {
+  std::lock_guard<std::mutex> guard(shape_mutex_);
+  if (shaping_.load() == on) return;
+  shaping_.store(on);
+  if (shape_thread_.joinable()) shape_thread_.join();
+  if (on) shape_thread_ = std::thread([this] { shape_loop(); });
+}
+
+void ObjectDetector::shape_loop() {
+  struct Shape {
+    int id = 0;
+    srf::msgs::Vector3 at, scale;  // 지도 · (긴 축, 짧은 축, 높이)
+    double yaw = 0.0, last_seen = 0.0;
+    int seen = 1;
+  };
+  std::vector<Shape> shapes;
+  int next_id = 0;
+  double claimed = 0.0;
+  const auto name_of = [](const Shape& m) { return "shape_" + std::to_string(m.id); };
+  const auto remove = [this](const std::string& name) {
+    try {
+      (void)call_service<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name});
+    } catch (const std::exception& e) {
+      logger().warn("ObjectDetector: map_marker 에서 못 지웠다: %s", e.what());
+    }
+  };
+  while (shaping_.load() && !closing_.load()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    detector::Frame frame;
+    std::optional<srf::msgs::OccupancyGrid> map;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!(color_seen_ && depth_seen_) || color_.header.stamp <= claimed) continue;
+      claimed = color_.header.stamp;
+      frame.color = color_;
+      frame.depth = *std::min_element(depths_.begin(), depths_.end(), [&](const auto& a, const auto& b) {
+        return std::abs(a.header.stamp - color_.header.stamp) < std::abs(b.header.stamp - color_.header.stamp);
+      });
+      map = map_;
+    }
+    frame.model = options_.camera;
+    const double stamp = frame.color.header.stamp;
+    try {
+      frame.base_from_camera = tf_buffer_.lookup_transform("base_link", options_.camera_frame, stamp).transform;
+      frame.base_from_depth = tf_buffer_.lookup_transform("base_link", options_.depth_frame, stamp).transform;
+      frame.tcp = tf_buffer_.lookup_transform("base_link", "end_effector_link", stamp).transform.translation;
+      frame.gripper_z = frame.tcp->z;
+      frame.map_from_base = tf_buffer_.lookup_transform("map", "base_link", stamp).transform;
+    } catch (const std::exception&) {
+      continue;  // 영상 시각 TF 가 아직 없다 — 다음 장에
+    }
+    const auto& map_from_base = *frame.map_from_base;
+    const double base_yaw = srf::tfmath::yaw_of(map_from_base.rotation);
+    // 1) 이 장의 덩어리 → 지도. 벽 속 · 벽 같은 긴 것 (>0.5 m) 은 뺀다
+    std::vector<char> matched(shapes.size(), 0);
+    std::vector<Shape> fresh;
+    for (const auto& f : detector::locate_shapes(frame)) {
+      if (f.footprint[1] > 0.5) continue;
+      const auto at = srf::tfmath::apply(map_from_base, srf::msgs::Point{f.center.x, f.center.y, f.center.z});
+      if (map && !detector::on_floor(*map, at.x, at.y)) continue;
+      Shape s;
+      s.at = {at.x, at.y, at.z};
+      s.yaw = base_yaw + f.axis_yaw;
+      s.scale = {std::max(f.footprint[1], 0.02), std::max(f.footprint[0], 0.02), std::max(f.height, 0.02)};
+      s.last_seen = stamp;
+      fresh.push_back(s);
+    }
+    // 2) 가까운 (12 cm) 마커와 같은 물체 — 자리 · 크기를 절반씩 섞는다. 없으면 새 마커
+    for (auto& s : fresh) {
+      std::size_t best = shapes.size();
+      double nearest = 0.12;
+      for (std::size_t k = 0; k < shapes.size(); ++k) {
+        const double d = std::hypot(shapes[k].at.x - s.at.x, shapes[k].at.y - s.at.y);
+        if (!matched[k] && d < nearest) nearest = d, best = k;
+      }
+      if (best == shapes.size()) {
+        s.id = next_id++;
+        shapes.push_back(s);
+        matched.push_back(1);
+        continue;
+      }
+      auto& m = shapes[best];
+      matched[best] = 1;
+      const auto mix = [](double a, double b) { return (a + b) / 2.0; };
+      m.at = {mix(m.at.x, s.at.x), mix(m.at.y, s.at.y), mix(m.at.z, s.at.z)};
+      m.scale = {mix(m.scale.x, s.scale.x), mix(m.scale.y, s.scale.y), mix(m.scale.z, s.scale.z)};
+      m.yaw = s.yaw;
+      m.last_seen = stamp;
+      ++m.seen;
+    }
+    // 3) 못 본 마커: 지금 화면 안이고 1.5 s 넘게 못 봤으면 지운다 (화면 밖은 둔다)
+    srf::msgs::MapMarkers out;
+    std::vector<std::string> gone;
+    for (std::size_t k = shapes.size(); k-- > 0;) {
+      if (k < matched.size() && matched[k]) continue;
+      const auto base = srf::tfmath::apply(srf::tfmath::inverse(map_from_base), srf::msgs::Point{shapes[k].at.x, shapes[k].at.y, shapes[k].at.z});
+      const auto uv = detector::project(frame, srf::msgs::Vector3{base.x, base.y, base.z});
+      const bool in_view = uv && (*uv)[0] > 50 && (*uv)[0] < 950 && (*uv)[1] > 50 && (*uv)[1] < 950;
+      if (in_view && stamp - shapes[k].last_seen > 1.5) {
+        gone.push_back(name_of(shapes[k]));
+        shapes.erase(shapes.begin() + static_cast<std::ptrdiff_t>(k));
+      }
+    }
+    for (const auto& m : shapes) {
+      srf::msgs::MapMarker marker;
+      marker.name = name_of(m);
+      marker.kind = "dynamic";
+      marker.owner = "object_detector";
+      marker.persistent = false;
+      marker.pose.position = srf::msgs::Point{m.at.x, m.at.y, m.at.z};
+      marker.pose.orientation = srf::tfmath::from_yaw(m.yaw);
+      marker.scale = m.scale;
+      const auto mm = [](double v) { return std::to_string(std::round(v * 1000.0) / 1000.0).substr(0, 5); };
+      marker.properties = {{"color", "#7cff7c"}, {"category", "shape"}, {"pose", m.scale.z > m.scale.x ? "standing" : "lying"},
+                           {"height", mm(m.scale.z)}, {"seen", std::to_string(m.seen)}};
+      out.markers.push_back(marker);
+    }
+    try {
+      if (!out.markers.empty()) (void)call_service<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", out);
+    } catch (const std::exception& e) {
+      logger().warn("ObjectDetector: map_marker 에 못 넣었다: %s", e.what());
+    }
+    for (const auto& name : gone) remove(name);
+  }
+  for (const auto& m : shapes) remove(name_of(m));  // 휘발성: 끄면 같이 지운다
 }
 
 void ObjectDetector::set_watch(bool on) {

@@ -83,6 +83,7 @@ struct FoundObject {
   double axis_yaw = 0.0;
   double elongation = 1.0;
   std::array<double, 2> footprint{};  // 발자국 짧은 축 · 긴 축 길이 (m, 고른 직사각형으로 보고 √(12·분산))
+  double height = 0.0;                // 바닥 위 윗면 높이 (m)
 };
 struct FindStats {  // 진단용: 왜 못 찾았나
   int window_pixels = 0, valid = 0, solid = 0, blobs = 0, best_inside = 0, best_size = 0;
@@ -93,6 +94,10 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
                                        double floor_z, double radius, FindStats* stats = nullptr,
                                        double top_z = 1e9,  // 이보다 높은 점은 뺀다 (그리퍼 끝 — 손목 카메라에 비친 자기 그리퍼)
                                        double max_height = 0.25);  // 바닥 위 이 높이까지가 덩어리 (물품 25 cm · 회수통 0.30 · 박스 0.45)
+
+// 깊이만으로: 전체 영상에서 바닥 위로 솟은 덩어리를 전부 (검출기 없이). min_pixels 보다 작은 덩어리는 잡음. 자리는 보이는 면 (반지름 0)
+std::vector<FoundObject> find_shapes(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera, const srf::msgs::Transform& base_from_optical,
+                                     double floor_z, double top_z = 1e9, double max_height = 0.45, int min_pixels = 40);
 
 // 카메라 화각 (컬러·깊이). RealSense D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
 struct CameraModel {
@@ -121,6 +126,8 @@ std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::a
 // max_height: 덩어리로 보는 바닥 위 높이 한계 (큰 물체는 키운다). radius 0 이면 보이는 면 (앞면) 의 자리
 // stats: 깊이 창 진단 (덩어리를 못 잡았을 때 창에 바닥이 보였나 — object_detector 가 빈 자리 증거로)
 std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius, double max_height = 0.25, FindStats* stats = nullptr);
+// find_shapes 를 한 장 (Frame) 에: 깊이만 쓴다 (그리퍼 끝보다 높은 점은 뺀다)
+std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height = 0.45, int min_pixels = 40);
 // bbox 안 한 점(0~1000)의 3D: 그 둘레 깊이의 percentile (0~1). 회수통처럼 큰 것의 앞면·윗면에 쓴다.
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile);
 // base_link 의 점 → 컬러 영상 좌표 (0~1000). 카메라 뒤면 nullopt (화면 밖이어도 값은 준다: 0~1000 밖)

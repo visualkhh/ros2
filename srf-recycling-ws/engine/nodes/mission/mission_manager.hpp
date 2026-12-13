@@ -173,6 +173,7 @@ class MissionManager final : public srf::Node {
   };
   srf::msgs::String run(Handle& handle);  // 스킬 하나: 자원을 쥐고 → run_skill → 상태판에 끝
   srf::msgs::String run_skill(Handle& handle, const std::string& command, const std::string& text, const srf::Json& args);
+  srf::msgs::String shape_detect(Handle& handle);  // 형태 감지: 깊이만으로 3D 마킹 (shape_* 마커) — 중지할 때까지
   srf::msgs::String detect(Handle& handle);  // 감지: 검출을 켜고 중지할 때까지 — 결과는 확정 트랙 (1 s 마다)
   srf::msgs::String remember(const srf::Json& args);  // 기억: 이름 붙인 위치 마커 넣기 · 지우기 (object_detector/remember · forget)
   SkillEnd skill_track(Handle& handle, int generation, const std::string& target, srf::Json& result);  // skills/track.cpp — target: 트랙 id · 마커 이름 ("" = + 에 가장 가까운 것)
@@ -309,6 +310,7 @@ class MissionManager final : public srf::Node {
   SkillBoard skills_;
   srf::Timer skills_timer_;            // skills/status 1 초마다
   std::atomic<bool> detect_stop_{false};
+  std::atomic<bool> shape_detect_stop_{false};
   std::atomic<bool> drive_track_stop_{false};
   std::atomic<bool> grip_check_stop_{false};
   std::string held_category_;  // 지금 쥔 것의 종류 (줍기 · 분리수거가 쥐면, 넣으면 비운다) — mutex_

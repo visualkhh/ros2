@@ -44,6 +44,7 @@ SRF_TEST(skills_continuous_stop) {
   using namespace srf_recycling_ws;
   SkillBoard b;
   CHECK(find_skill("detect")->continuous);
+  CHECK(find_skill("shape_detect")->continuous);
   CHECK(!find_skill("clear")->continuous);
   CHECK(b.start("detect", 0.0).empty());
   CHECK(b.start("track", 0.0).empty());

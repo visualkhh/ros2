@@ -135,7 +135,8 @@ flowchart TD
 | `clear` | 치우기 | 팔 · 바퀴 · 그리퍼 · 카메라 | | 몸 앞 0.6 m 안 막은 것에 붙어 깊이로 재고 팔로 옆으로 쓸기 | `skills/clear.cpp` |
 | `pose` | 자세 | 팔 · 그리퍼 | | `{name}` — `manipulator.json` 자세 (stow · cruise · carry · home · pick_lying_ready · pick_standing_ready) | `skills/pose.cpp` |
 | `action` | 행동 | 팔 · 그리퍼 | | `{name}` — `manipulator.json` actions (push/pull/knock_…) 자세 차례 | `skills/action.cpp` |
-| `detect` | 감지 | 카메라 | 예 | 검출 켜고 1 s 마다 확정 트랙 목록 | `mission_manager.cpp:535-581` |
+| `detect` | 오브젝트 정보 감지 | 카메라 | 예 | 검출기로 종류·자리를 알아 `item_*`·`box_*` 마커 · 1 s 마다 확정 트랙 목록 | `mission_manager.cpp:535-581` |
+| `shape_detect` | 오브젝트 형태 감지 | 없음 | 예 | 깊이만으로 바닥 위 덩어리의 3D 상자를 `shape_*` 마커로 (검출기 서버 안 씀, `object_detector/set_shape_watch`) | `mission_manager.cpp` · `object_detector.cpp shape_loop` |
 | `grip_check` | 잡기 확인 | 없음 | 예 | 1 s 마다 잡음 / 빈손 / 모름 + 그리퍼 mm + 쥔 종류 | `skills/grip.cpp` |
 | `remember` | 기억 | 없음 | | `{name, x?, y?, yaw?, category?, forget?}` 기억 마커 넣기 · 지우기 | `mission_manager.cpp:583-633` |
 

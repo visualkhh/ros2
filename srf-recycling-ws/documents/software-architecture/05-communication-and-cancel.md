@@ -84,7 +84,7 @@ flowchart LR
 ```
 
 - **generation**: `run_skill()` 은 시작할 때 `generation_` 을 올리고 그 값을 들고 다닌다. 모든 기다림 고리에서 `alive(handle, generation)` (= 숫자가 그대로이고 action 취소가 없다) 을 보고, 거짓이면 하위 goal 을 취소하고 빠진다 (`mission_manager.hpp:238`, `:1044-1047`, `:2599-2603`, `:2663-2667`).
-- **팔 · 바퀴 스킬은 한 번에 하나**라 generation 하나로 충분하다. 자원을 안 쥐는 계속 스킬 (`detect` · `drive_track` · `grip_check`) 은 각자 멈춤 깃발을 쓴다 (`:392-420`).
+- **팔 · 바퀴 스킬은 한 번에 하나**라 generation 하나로 충분하다. 자원을 안 쥐는 계속 스킬 (`detect` · `shape_detect` · `drive_track` · `grip_check`) 은 각자 멈춤 깃발을 쓴다 (`:392-420`).
 - `recycle/stop` 은 도는 것이 없으면 `false, "하던 미션이 없다"` 를 돌려준다.
 - 멈추면 로봇은 **그 자리에 선다** (팔은 마지막 자세). 처음 자리로 가려면 `중지하고 처음위치로`.
 - `vla_pilot` 은 자기 goal 이 취소되면 바퀴를 세우고 `reason: cancel` 로 끝낸다 (`vla_pilot.cpp:399`).

@@ -40,6 +40,7 @@ std::optional<std::string> parse_command(const std::string& text) {
   // 종류는 나누지 않는다: 보이는 것을 다 집어 종류대로 회수통에 넣는다
   if (has("트래킹") || has("tracking")) return "track";  // 단계 버튼: 매니퓰레이터 오브젝트 tracking
   if (has("치우") || has("clear")) return "clear";        // 단계 버튼: 앞 막은 것 치우기
+  if (has("형태") || has("shape")) return "shape_detect";  // 깊이만으로 3D 마킹 ("감지" 보다 먼저)
   if (has("감지") || has("detect")) return "detect";      // 검출 켜기 (중지할 때까지)
   if (has("기억") || has("remember")) return "remember";  // 지금 자리를 "here" 로 기억
   if (has("분리수거") || has("recycle")) return "recycle";
@@ -390,9 +391,10 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
     return srf::msgs::String{out.dump()};
   });
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>("recycle/stop", [this](const srf::msgs::TriggerRequest&) {
-    if (active_.load() == 0 && !skills_.running("detect") && !skills_.running("drive_track") && !skills_.running("grip_check")) return srf::msgs::TriggerResponse{false, "하던 미션이 없다"};
+    if (active_.load() == 0 && !skills_.running("detect") && !skills_.running("shape_detect") && !skills_.running("drive_track") && !skills_.running("grip_check")) return srf::msgs::TriggerResponse{false, "하던 미션이 없다"};
     ++generation_;  // 스킬 전부 (모두 중지)
     detect_stop_ = true;
+    shape_detect_stop_ = true;
     drive_track_stop_ = true;
     grip_check_stop_ = true;
     return srf::msgs::TriggerResponse{true, "중지"};
@@ -411,6 +413,7 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
     } else {
       // shortcut: 팔 · 바퀴 스킬은 모두 팔을 써서 한 번에 하나뿐 — generation 하나로 멈춘다. 자원이 안 겹치는 구동 스킬이 같이 돌게 되면 스킬마다 generation 으로
       if (name == "detect") detect_stop_ = true;
+      else if (name == "shape_detect") shape_detect_stop_ = true;
       else if (name == "drive_track") drive_track_stop_ = true;
       else if (name == "grip_check") grip_check_stop_ = true;
       else ++generation_;
@@ -495,6 +498,7 @@ srf::msgs::String MissionManager::run(Handle& handle) {
     return srf::msgs::String{result.dump()};
   }
   if (name == "detect") return detect(handle);
+  if (name == "shape_detect") return shape_detect(handle);
   if (name == "grip_check") return grip_check(handle);  // 감지처럼 generation 밖 — 다른 스킬과 같이 돈다
   if (name == "drive_track") return drive_track(handle, args);  // 감지처럼 generation 밖 — run_skill 은 시작마다 generation 을 올려 같이 도는 goto 가 이것을 멈췄을 것이다
   if (name == "remember") return remember(args);  // 팔 · 바퀴를 안 쓴다 — run_skill (generation 을 올려 도는 스킬을 멈춘다) 을 거치지 않는다
@@ -576,6 +580,40 @@ srf::msgs::String MissionManager::detect(Handle& handle) {
   const double took = skills_.finish("detect", "중지", result, now());
   if (!skills_.camera_busy("detect")) set_watch(false);  // 트래킹 · 분리수거가 쓰는 중이면 켜 둔다
   logger().info("MissionManager: [스킬] 감지 시작 → 중지 (%.1f s)", took);
+  publish_skills();
+  return srf::msgs::String{result.dump()};
+}
+
+srf::msgs::String MissionManager::shape_detect(Handle& handle) {
+  srf::Json result = srf::Json::object();
+  result["command"] = "shape_detect";
+  if (const auto why = skills_.start("shape_detect", now()); !why.empty()) {
+    skills_.reject("shape_detect", why, now());
+    publish_skills();
+    result["ok"] = false;
+    result["state"] = "rejected";
+    result["error"] = "거부: " + why;
+    return srf::msgs::String{result.dump()};
+  }
+  logger().info("MissionManager: [스킬] 형태 감지 시작");
+  shape_detect_stop_ = false;
+  try {
+    (void)call_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_shape_watch", srf::msgs::SetBoolRequest{true});
+  } catch (const std::exception& e) {
+    logger().warn("MissionManager: 형태 감지 켜기 실패: %s", e.what());  // 카메라 없는 실행 (enable_camera=false)
+  }
+  skills_.detail("shape_detect", "깊이로 3D 마킹 켜짐 (object_detector/set_shape_watch)");
+  publish_skills();
+  while (!shape_detect_stop_ && !handle.is_cancel_requested() && !closing_) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  try {
+    (void)call_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_shape_watch", srf::msgs::SetBoolRequest{false});
+  } catch (const std::exception&) {
+  }
+  result["ok"] = true;
+  result["state"] = "stopped";
+  result["detail"] = "형태 감지: 중지";
+  const double took = skills_.finish("shape_detect", "중지", result, now());
+  logger().info("MissionManager: [스킬] 형태 감지 시작 → 중지 (%.1f s)", took);
   publish_skills();
   return srf::msgs::String{result.dump()};
 }

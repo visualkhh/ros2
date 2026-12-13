@@ -72,6 +72,25 @@ srf::msgs::Vector3 ray_point(const Frame& frame, const Pinhole& p, double u, dou
   return srf::tfmath::apply(frame.base_from_camera, optical);
 }
 
+// 16UC1 깊이 영상 → mm 배열
+std::vector<std::uint16_t> depth_mm_of(const Frame& frame, const Pinhole& p) {
+  std::vector<std::uint16_t> mm(static_cast<std::size_t>(p.dw) * static_cast<std::size_t>(p.dh));
+  for (int y = 0; y < p.dh; ++y) {
+    for (int x = 0; x < p.dw; ++x) {
+      const std::size_t at = static_cast<std::size_t>(y) * static_cast<std::size_t>(p.step) + static_cast<std::size_t>(x) * 2;
+      mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(p.dw) + static_cast<std::size_t>(x)] =
+          static_cast<std::uint16_t>(frame.depth.data[at] | (frame.depth.data[at + 1] << 8));
+    }
+  }
+  return mm;
+}
+
+DepthCamera depth_camera_of(const Pinhole& p) {
+  DepthCamera dc;
+  dc.fx = p.d_fx, dc.fy = p.d_fy, dc.cx = p.dw * 0.5, dc.cy = p.dh * 0.5, dc.width = p.dw, dc.height = p.dh;
+  return dc;
+}
+
 }  // namespace
 
 DetectRequest detect_request(const srf::msgs::Image& image, const std::optional<srf::msgs::Transform>& odom_from_base, double hfov_deg, double tag_size,
@@ -161,24 +180,29 @@ std::optional<Seen> parse_detect_reply(const std::string& body, std::string& err
   return seen;
 }
 
-std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera,
-                                       const srf::msgs::Transform& base_from_optical, const std::array<int, 4>& box,
-                                       double floor_z, double radius, FindStats* stats, double top_z, double max_height) {
-  FindStats local;
-  FindStats& st = stats != nullptr ? *stats : local;
-  const int w = camera.width, h = camera.height;
-  if (w <= 0 || h <= 0 || depth_mm.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) return std::nullopt;
-  // 찾는 창: bbox 를 가로세로 60 % 씩 넓힌다 (bbox 가 빗나가도 옆의 덩어리를 잡도록)
-  const int bw = box[2] - box[0], bh = box[3] - box[1];
-  const int pad = std::max({bw, bh, 60});  // 검출기 bbox 가 빗나가도 옆의 덩어리가 창 안에 들어오게
-  const int x0 = std::max(0, box[0] - pad), x1 = std::min(w, box[2] + pad);
-  const int y0 = std::max(0, box[1] - pad), y1 = std::min(h, box[3] + pad);
-  if (x1 - x0 < 3 || y1 - y0 < 3) return std::nullopt;
-  const int cw = x1 - x0, ch = y1 - y0;
+namespace {
+
+struct Blob {
+  std::vector<std::size_t> cells;
+  int inside = 0;  // 검출기 bbox 안에 든 화소 수
+};
+// 창 [x0,x1)×[y0,y1) 의 깊이를 base_link 점으로 옮기고, 바닥 위로 솟은 점을 덩어리로 나눈다
+struct Cloud {
+  int x0 = 0, y0 = 0, cw = 0, ch = 0;
+  std::vector<srf::msgs::Vector3> point;
+  std::vector<Blob> blobs;
+};
+
+constexpr double kMinHeight = 0.015;  // 바닥 위 1.5 cm 부터 (바닥 잡음 빼기)
+
+Cloud segment(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera, const srf::msgs::Transform& base_from_optical, int x0, int y0, int x1,
+              int y1, const std::array<int, 4>& box, double floor_z, double top_z, double max_height, FindStats& st) {
+  Cloud cloud;
+  cloud.x0 = x0, cloud.y0 = y0, cloud.cw = x1 - x0, cloud.ch = y1 - y0;
+  const int w = camera.width, cw = cloud.cw, ch = cloud.ch;
   st.window_pixels = cw * ch;
-  constexpr double kMinHeight = 0.015;  // 바닥 위 1.5 cm 부터 (바닥 잡음 빼기) ~ max_height: 물품 25 cm (더 높은 것은 팔·사람·벽). 회수통·박스는 부른 쪽이 키운다
-  const double kMaxHeight = max_height;
-  std::vector<srf::msgs::Vector3> point(static_cast<std::size_t>(cw) * static_cast<std::size_t>(ch));
+  auto& point = cloud.point;
+  point.resize(static_cast<std::size_t>(cw) * static_cast<std::size_t>(ch));
   std::vector<char> solid(point.size(), 0);
   for (int y = y0; y < y1; ++y) {
     for (int x = x0; x < x1; ++x) {
@@ -188,7 +212,7 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
       const auto p = srf::tfmath::apply(base_from_optical, optical);
       const std::size_t i = static_cast<std::size_t>(y - y0) * static_cast<std::size_t>(cw) + static_cast<std::size_t>(x - x0);
       point[i] = p;
-      solid[i] = p.z - floor_z >= kMinHeight && p.z - floor_z <= kMaxHeight && p.z < top_z;
+      solid[i] = p.z - floor_z >= kMinHeight && p.z - floor_z <= max_height && p.z < top_z;
       ++st.valid;
       st.solid += solid[i];
       st.min_z = std::min(st.min_z, p.z);
@@ -197,16 +221,11 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
   }
   // 덩어리: 4 이웃, 이웃끼리 깊이 차 4 cm 이하
   std::vector<int> label(point.size(), -1);
-  struct Blob {
-    std::vector<std::size_t> cells;
-    int inside = 0;
-  };
-  std::vector<Blob> blobs;
   for (std::size_t seed = 0; seed < point.size(); ++seed) {
     if (!solid[seed] || label[seed] >= 0) continue;
     Blob blob;
     std::vector<std::size_t> stack{seed};
-    label[seed] = static_cast<int>(blobs.size());
+    label[seed] = static_cast<int>(cloud.blobs.size());
     while (!stack.empty()) {
       const std::size_t i = stack.back();
       stack.pop_back();
@@ -225,8 +244,79 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
         stack.push_back(j);
       }
     }
-    blobs.push_back(std::move(blob));
+    cloud.blobs.push_back(std::move(blob));
   }
+  return cloud;
+}
+
+// 덩어리 하나의 3D: 중심 · 높이 · 발자국 긴 축 · 크기
+FoundObject describe(const Cloud& cloud, const Blob& blob, const srf::msgs::Transform& base_from_optical, double floor_z, double radius) {
+  std::vector<double> xs, ys, zs;
+  FoundObject out;
+  out.box = {1 << 30, 1 << 30, -1, -1};
+  for (const std::size_t i : blob.cells) {
+    xs.push_back(cloud.point[i].x);
+    ys.push_back(cloud.point[i].y);
+    zs.push_back(cloud.point[i].z);
+    const int px = static_cast<int>(i % static_cast<std::size_t>(cloud.cw)) + cloud.x0, py = static_cast<int>(i / static_cast<std::size_t>(cloud.cw)) + cloud.y0;
+    out.box = {std::min(out.box[0], px), std::min(out.box[1], py), std::max(out.box[2], px + 1), std::max(out.box[3], py + 1)};
+  }
+  const auto median = [](std::vector<double>& v) {
+    std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+    return v[v.size() / 2];
+  };
+  std::vector<double> xs_sorted = xs, ys_sorted = ys;  // median 이 순서를 바꾼다 (주축 계산은 x·y 짝이 그대로여야 한다)
+  const double mx = median(xs_sorted), my = median(ys_sorted);
+  std::sort(zs.begin(), zs.end());
+  const double top = zs[zs.size() * 9 / 10];  // 윗면 (잡음 한 점에 흔들리지 않게 90 백분위)
+  // 보이는 면 → 중심: 옆에서 보면 앞면이라 시선 방향(수평)으로 반지름만큼 안쪽, 위에서 내려다보면 윗면이라 그대로.
+  //   그 사이는 시선이 수평인 만큼 (카메라에서 물체로 가는 방향의 수평 성분 비율) 만 민다.
+  const auto& cam = base_from_optical.translation;
+  const double hx = mx - cam.x, hy = my - cam.y, hz = (top + floor_z) / 2.0 - cam.z;
+  const double horizontal = std::hypot(hx, hy);
+  const double level = horizontal / std::max(1e-6, std::hypot(horizontal, hz));  // 1 = 수평으로 봄, 0 = 바로 위에서
+  out.center.x = horizontal > 1e-6 ? mx + radius * level * hx / horizontal : mx;
+  out.center.y = horizontal > 1e-6 ? my + radius * level * hy / horizontal : my;
+  out.center.z = (top + floor_z) / 2.0;  // 바닥~윗면의 가운데 = 물체 중심 높이
+  out.height = top - floor_z;
+  out.pixels = static_cast<int>(blob.cells.size());
+  // 발자국 주축: xy 공분산의 고유벡터
+  double sxx = 0.0, syy = 0.0, sxy = 0.0;
+  for (std::size_t k = 0; k < xs.size(); ++k) {
+    sxx += (xs[k] - mx) * (xs[k] - mx);
+    syy += (ys[k] - my) * (ys[k] - my);
+    sxy += (xs[k] - mx) * (ys[k] - my);
+  }
+  const double n = std::max<double>(1.0, static_cast<double>(xs.size()));
+  sxx /= n;
+  syy /= n;
+  sxy /= n;
+  const double mean = (sxx + syy) / 2, spread = std::sqrt(std::max(0.0, (sxx - syy) * (sxx - syy) / 4 + sxy * sxy));
+  const double big = mean + spread, small = std::max(1e-9, mean - spread);
+  out.axis_yaw = 0.5 * std::atan2(2 * sxy, sxx - syy);
+  out.elongation = std::sqrt(big / small);
+  out.footprint = {std::sqrt(12.0 * std::max(0.0, mean - spread)), std::sqrt(12.0 * big)};
+  return out;
+}
+
+}  // namespace
+
+std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera,
+                                       const srf::msgs::Transform& base_from_optical, const std::array<int, 4>& box,
+                                       double floor_z, double radius, FindStats* stats, double top_z, double max_height) {
+  FindStats local;
+  FindStats& st = stats != nullptr ? *stats : local;
+  const int w = camera.width, h = camera.height;
+  if (w <= 0 || h <= 0 || depth_mm.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) return std::nullopt;
+  // 찾는 창: bbox 를 가로세로 60 % 씩 넓힌다 (bbox 가 빗나가도 옆의 덩어리를 잡도록)
+  const int bw = box[2] - box[0], bh = box[3] - box[1];
+  const int pad = std::max({bw, bh, 60});  // 검출기 bbox 가 빗나가도 옆의 덩어리가 창 안에 들어오게
+  const int x0 = std::max(0, box[0] - pad), x1 = std::min(w, box[2] + pad);
+  const int y0 = std::max(0, box[1] - pad), y1 = std::min(h, box[3] + pad);
+  if (x1 - x0 < 3 || y1 - y0 < 3) return std::nullopt;
+  const Cloud cloud = segment(depth_mm, camera, base_from_optical, x0, y0, x1, y1, box, floor_z, top_z, max_height, st);
+  const int cw = cloud.cw;
+  const auto& blobs = cloud.blobs;
   // bbox 안에 가장 많이 들어 있는 덩어리 (너무 작으면 잡음)
   const Blob* best = nullptr;
   for (const auto& blob : blobs) {
@@ -259,50 +349,18 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
     }
     if (best == nullptr) return std::nullopt;
   }
-  std::vector<double> xs, ys, zs;
-  FoundObject out;
-  out.box = {1 << 30, 1 << 30, -1, -1};
-  for (const std::size_t i : best->cells) {
-    xs.push_back(point[i].x);
-    ys.push_back(point[i].y);
-    zs.push_back(point[i].z);
-    const int px = static_cast<int>(i % static_cast<std::size_t>(cw)) + x0, py = static_cast<int>(i / static_cast<std::size_t>(cw)) + y0;
-    out.box = {std::min(out.box[0], px), std::min(out.box[1], py), std::max(out.box[2], px + 1), std::max(out.box[3], py + 1)};
-  }
-  const auto median = [](std::vector<double>& v) {
-    std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
-    return v[v.size() / 2];
-  };
-  std::vector<double> xs_sorted = xs, ys_sorted = ys;  // median 이 순서를 바꾼다 (주축 계산은 x·y 짝이 그대로여야 한다)
-  const double mx = median(xs_sorted), my = median(ys_sorted);
-  std::sort(zs.begin(), zs.end());
-  const double top = zs[zs.size() * 9 / 10];  // 윗면 (잡음 한 점에 흔들리지 않게 90 백분위)
-  // 보이는 면 → 중심: 옆에서 보면 앞면이라 시선 방향(수평)으로 반지름만큼 안쪽, 위에서 내려다보면 윗면이라 그대로.
-  //   그 사이는 시선이 수평인 만큼 (카메라에서 물체로 가는 방향의 수평 성분 비율) 만 민다.
-  const auto& cam = base_from_optical.translation;
-  const double hx = mx - cam.x, hy = my - cam.y, hz = (top + floor_z) / 2.0 - cam.z;
-  const double horizontal = std::hypot(hx, hy);
-  const double level = horizontal / std::max(1e-6, std::hypot(horizontal, hz));  // 1 = 수평으로 봄, 0 = 바로 위에서
-  out.center.x = horizontal > 1e-6 ? mx + radius * level * hx / horizontal : mx;
-  out.center.y = horizontal > 1e-6 ? my + radius * level * hy / horizontal : my;
-  out.center.z = (top + floor_z) / 2.0;  // 바닥~윗면의 가운데 = 물체 중심 높이
-  out.pixels = static_cast<int>(best->cells.size());
-  // 발자국 주축: xy 공분산의 고유벡터
-  double sxx = 0.0, syy = 0.0, sxy = 0.0;
-  for (std::size_t k = 0; k < xs.size(); ++k) {
-    sxx += (xs[k] - mx) * (xs[k] - mx);
-    syy += (ys[k] - my) * (ys[k] - my);
-    sxy += (xs[k] - mx) * (ys[k] - my);
-  }
-  const double n = std::max<double>(1.0, static_cast<double>(xs.size()));
-  sxx /= n;
-  syy /= n;
-  sxy /= n;
-  const double mean = (sxx + syy) / 2, spread = std::sqrt(std::max(0.0, (sxx - syy) * (sxx - syy) / 4 + sxy * sxy));
-  const double big = mean + spread, small = std::max(1e-9, mean - spread);
-  out.axis_yaw = 0.5 * std::atan2(2 * sxy, sxx - syy);
-  out.elongation = std::sqrt(big / small);
-  out.footprint = {std::sqrt(12.0 * std::max(0.0, mean - spread)), std::sqrt(12.0 * big)};
+  return describe(cloud, *best, base_from_optical, floor_z, radius);
+}
+
+std::vector<FoundObject> find_shapes(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera, const srf::msgs::Transform& base_from_optical,
+                                     double floor_z, double top_z, double max_height, int min_pixels) {
+  const int w = camera.width, h = camera.height;
+  if (w <= 0 || h <= 0 || depth_mm.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) return {};
+  FindStats st;
+  const Cloud cloud = segment(depth_mm, camera, base_from_optical, 0, 0, w, h, {0, 0, 0, 0}, floor_z, top_z, max_height, st);
+  std::vector<FoundObject> out;
+  for (const auto& blob : cloud.blobs)
+    if (static_cast<int>(blob.cells.size()) >= min_pixels) out.push_back(describe(cloud, blob, base_from_optical, floor_z, 0.0));  // 반지름 0: 보이는 면의 자리
   return out;
 }
 
@@ -323,21 +381,8 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
     box[static_cast<std::size_t>(2 * k + 1)] = static_cast<int>(p->dh * 0.5 + p->d_fy * (by[k] - p->ch * 0.5) / p->c_fx);
   }
   box = {std::clamp(box[0], 0, p->dw - 1), std::clamp(box[1], 0, p->dh - 1), std::clamp(box[2], 1, p->dw), std::clamp(box[3], 1, p->dh)};
-  std::vector<std::uint16_t> mm(static_cast<std::size_t>(p->dw) * static_cast<std::size_t>(p->dh));
-  for (int y = 0; y < p->dh; ++y) {
-    for (int x = 0; x < p->dw; ++x) {
-      const std::size_t at = static_cast<std::size_t>(y) * static_cast<std::size_t>(p->step) + static_cast<std::size_t>(x) * 2;
-      mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(p->dw) + static_cast<std::size_t>(x)] =
-          static_cast<std::uint16_t>(frame.depth.data[at] | (frame.depth.data[at + 1] << 8));
-    }
-  }
-  DepthCamera dc;
-  dc.fx = p->d_fx;
-  dc.fy = p->d_fy;
-  dc.cx = p->dw * 0.5;
-  dc.cy = p->dh * 0.5;
-  dc.width = p->dw;
-  dc.height = p->dh;
+  const auto mm = depth_mm_of(frame, *p);
+  const DepthCamera dc = depth_camera_of(*p);
   if (const auto found = find_object(mm, dc, frame.base_from_depth.value_or(frame.base_from_camera), box, kFloorZ, radius, stats,
                                      frame.gripper_z - 0.035, max_height))  // 손가락 끝은 그리퍼 끝(TCP) 보다 3 cm 쯤 아래까지
     return found;
@@ -348,6 +393,13 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
   FoundObject fallback;
   fallback.center = ray_point(frame, *p, u, v, depths[depths.size() / 5] + radius);
   return fallback;
+}
+
+std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, int min_pixels) {
+  const auto p = pinhole(frame);
+  if (!p) return {};
+  return find_shapes(depth_mm_of(frame, *p), depth_camera_of(*p), frame.base_from_depth.value_or(frame.base_from_camera), kFloorZ, frame.gripper_z - 0.035,
+                     max_height, min_pixels);
 }
 
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile) {
