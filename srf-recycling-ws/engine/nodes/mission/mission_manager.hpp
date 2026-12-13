@@ -100,9 +100,6 @@ std::vector<SeenObject> parse_seen(const srf::Json& seen, bool with_boxes = fals
 // 팔 (joint1~4) 자세에서 카메라 (link5 에서 본 cam) 와 손끝 (그리퍼 사이) 의 base_link 자리 — URDF 기구학
 // 손끝 (base_link) 을 그 pitch (rad, 아래로 +) 로 둘 수 있나 — OpenMANIPULATOR-X 기하
 bool arm_reaches(const srf::msgs::Point& tcp, double pitch, double footprint_z);
-// 누운 것의 긴 축 (axis, base_link) 이 팔 방향과 off_limit 넘게 어긋났으면 먼 끝을 밀 호: {반지름 (joint1 축에서), 시작 각, 끝 각 (= 물체 방향), 어긋난 각}.
-//   먼 끝 바깥 over 에서 물체 방향 선까지 민다. 어긋나지 않았으면 nullopt (skills/nudge.cpp)
-std::optional<std::array<double, 4>> align_push_arc(double px, double py, double axis, double length, double arm_x, double off_limit, double over);
 constexpr double kArmYawX = 0.08;  // joint1 축이 base_link 뒤 0.08 m
 std::array<srf::msgs::Point, 2> arm_camera_tcp(const std::array<double, 4>& q, const srf::msgs::Point& cam, double footprint_z);
 // 그리퍼 축 (손목 → 손끝) 이 at 을 지나고 at 이 카메라 화면 안에 드는 팔 자세 — 손끝이 at 에서 standoff 쯤, 손목 pitch_deg 쪽.
@@ -178,29 +175,6 @@ class MissionManager final : public srf::Node {
   srf::msgs::String detect(Handle& handle);  // 감지: 검출을 켜고 중지할 때까지 — 결과는 확정 트랙 (1 s 마다)
   srf::msgs::String remember(const srf::Json& args);  // 기억: 이름 붙인 위치 마커 넣기 · 지우기 (object_detector/remember · forget)
   SkillEnd skill_track(Handle& handle, int generation, const std::string& target, srf::Json& result);  // skills/track.cpp — target: 트랙 id · 마커 이름 ("" = + 에 가장 가까운 것)
-  SkillEnd skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/approach.cpp — {target, standoff_m}
-  SkillEnd skill_pick(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/pick.cpp — {target: 형태 마커}: MoveIt 로 집고 들고 가는 자세로 (놓지 않는다)
-  SkillEnd skill_classify(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/classify.cpp — {target, n}: 검출기에 n 번 물어 종류 투표 → 형태 마커에 적는다
-  SkillEnd skill_nudge(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/nudge.cpp — {target}: 팔로 당기기 (벽에서) · 밀기 (비스듬한 긴 축)
-  SkillEnd skill_recycle(Handle& handle, int generation, srf::Json& result);  // skills/recycle.cpp — 셀마다 스캔 → 가까운 것 접근 → 종류 → 집기 → 넣기 (위 스킬을 잇는다)
-  // 형태 마커 (shape_*, object_detector) 한 개: 지도 자리 · 긴 축 · 크기 (긴 · 짧은 · 높이) · 서 있나 · 적어 둔 종류 (class)
-  struct Shape {
-    std::string name, klass;
-    srf::msgs::Point map;
-    double yaw = 0.0;
-    srf::msgs::Vector3 size;
-    bool standing = false;
-    int seen = 0;  // object_detector 가 본 장 수 — 새로 갱신됐나 볼 때
-  };
-  std::optional<Shape> shape_of(const std::string& name);
-  // 팔이 선 뒤 새 데이터가 올 때까지 기다린다 (고정 대기 대신 — 벽시계 1~2 s 고정이 10 배속에서 로봇 시간 10~20 s 로 서 있었다). 늦으면 timeout_s (벽시계) 에서 그만
-  void wait_shape(const std::string& name, double timeout_s);  // 그 형태 마커가 새 깊이로 두 번 갱신될 때까지
-  void wait_seen(double timeout_s);                            // 새 검출 결과 (object_detector/seen) 가 두 번 올 때까지
-  std::vector<Shape> shapes();
-  // 손목 카메라가 지도의 한 점을 화면에 넣게 팔을 겨눈다 (aim_joints — 카메라 광축 우선). standoff: 손끝 거리 · pitch_deg: 내려다보는 각 · pan_rad: joint1 을 더 틀 만큼
-  bool look_at(Handle& handle, int generation, const srf::msgs::Point& map_point, double standoff, double pitch_deg, double pan_rad, std::string& why);
-  // 손 위 (height) 에서 깊이로 잰 형태 마커 가운데가 손끝 (TF) 아래에 오게 p (base_link) 를 고친다 (skills/pick.cpp)
-  void align_between_fingers(Handle& handle, int generation, const std::string& shape_name, srf::msgs::Point& p, double height, double prefer);
   void shape_watch(bool on);  // object_detector/set_shape_watch
   // 화면 서보 상태 (skills/track.cpp): 물체 자리는 odom 에 (검출 사이는 TF 로 예측), 틱마다 arm_servo/joint_target
   struct Tracker {

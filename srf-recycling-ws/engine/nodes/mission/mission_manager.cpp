@@ -829,14 +829,6 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
     const auto e = skill_track(handle, generation, args["target"].is_number() ? std::to_string(args["target"].as_int()) : args["target"].as_string(), result);
     return finish(e.state, e.detail);
   }
-  if (command == "approach") {
-    const auto e = skill_approach(handle, generation, args, result);
-    return finish(e.state, e.detail);
-  }
-  if (command == "pick") {
-    const auto e = skill_pick(handle, generation, args, result);
-    return finish(e.state, e.detail);
-  }
   if (command == "place") {
     const auto e = skill_place(handle, generation, args, result);
     return finish(e.state, e.detail);
@@ -853,23 +845,12 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
     const auto e = skill_shape_scan(handle, generation, result);
     return finish(e.state, e.detail);
   }
-  if (command == "nudge") {
-    const auto e = skill_nudge(handle, generation, args, result);
-    return finish(e.state, e.detail);
-  }
-  if (command == "classify") {
-    const auto e = skill_classify(handle, generation, args, result);
-    return finish(e.state, e.detail);
-  }
   if (command == "look_around") {
     const auto e = skill_look_around(handle, generation, result);
     return finish(e.state, e.detail);
   }
 
-  if (command == "recycle") {
-    const auto e = skill_recycle(handle, generation, result);
-    return finish(e.state, e.detail);
-  }
+  if (command == "recycle") return finish("failed", "분리수거 플랜을 처음부터 다시 짜는 중 (사용자 2026-12-13) — 단계 스킬로 하나씩");
   return finish("failed", "모르는 스킬: " + command);
 }
 

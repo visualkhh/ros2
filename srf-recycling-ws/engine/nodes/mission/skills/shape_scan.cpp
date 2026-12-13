@@ -10,6 +10,15 @@
 
 namespace srf_recycling_ws {
 
+void MissionManager::shape_watch(bool on) {
+  try {
+    (void)call_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_shape_watch", srf::msgs::SetBoolRequest{on});
+    shape_watch_on_ = on;
+  } catch (const std::exception& e) {
+    logger().warn("MissionManager: 형태 감지 %s 실패: %s", on ? "켜기" : "끄기", e.what());
+  }
+}
+
 MissionManager::SkillEnd MissionManager::skill_shape_scan(Handle& handle, int generation, srf::Json& result) {
   publish_status("running", "shape_scan", "오브젝트 형태 스캔");
   set_phase("형태 스캔");
