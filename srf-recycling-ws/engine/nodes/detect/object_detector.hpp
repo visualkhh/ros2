@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -143,6 +144,8 @@ class ObjectDetector final : public srf::Node {
   std::optional<srf::msgs::OccupancyGrid> map_;  // 지도 밖 · 벽 속 검출은 버린다 (mutex_)
   srf::msgs::MapMarkers markers_;  // 회수통 구역 (mutex_)
   std::mutex marks_mutex_;
+  std::mutex shape_class_mutex_;
+  std::map<std::string, std::string> shape_class_;  // 형태 마커 이름 → 종류 (미션이 눈으로 확인해 적는다 — shape_class_mutex_)
   std::vector<detector::Mark> marks_;  // map_marker 에 올린 것과 같다 (검출 스레드들이 함께 고친다)
   int next_mark_id_ = 0;
   double tracks_at_ = -1e9;  // object_detector/tracks 를 마지막으로 낸 영상 시각 (marks_mutex_)

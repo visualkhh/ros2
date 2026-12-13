@@ -1,40 +1,163 @@
-// 줍기 스킬 (끝이 있는 것, 팔 · 바퀴 · 그리퍼 · 카메라): {"skill":"pick", "target": 트랙 id · 마커 이름 · "" (+ 에 가장 가까운 것)}
-//   대상은 다가가기와 같이 고르고 (skill_target), 집기 (pick — 다가가 lock on · 집기 준비 자세 · 쥐고 cruise 높이로 든다) 로 쥔 채 끝낸다 (놓지 않는다)
+// 줍기 스킬 (팔 · 그리퍼): {"target": 형태 마커} — 선 자리에서 MoveIt 로 집는다. 물체 가운데 (마커) 를 몸 기준으로 바꿔
+//   닿게 (fit_reach) → 위 (pre_grasp) 에서 열고 → 내려가 → 닫고 → 올려 → 들고 가는 자세 (carry) → 쥐었나 (그리퍼 · 전류).
+//   서 있는 것은 위에서 (손목 88°) 윗면 4 cm 아래를, 누운 것은 가운데 5 mm 아래를 60° 로. 쥔 채 끝낸다 (놓지 않는다)
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <thread>
+#include <thread>
 
 #include "nodes/mission/mission_manager.hpp"
+#include "srf/tf/math.hpp"
 
 namespace srf_recycling_ws {
 
-MissionManager::SkillEnd MissionManager::skill_pick(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
-  const std::string target = args["target"].is_number() ? std::to_string(args["target"].as_int()) : args["target"].as_string();
-  publish_status("running", "pick", "줍기" + (target.empty() ? std::string() : ": " + target));
-  set_phase("줍기", target);
-  set_watch(true);
-  struct Leave {
-    MissionManager& self;
-    ~Leave() {
-      self.set_watch(false);
-      self.lock_stand_x_ = 0.0;
-      self.show_target(std::nullopt);
+// 그리퍼 사이로 맞춘다 — 깊이 기준 (사용자 2026-12-13): 손 위 (height) 에서 깊이로 잰 형태 마커 가운데와 손끝 (TF end_effector_link) 의 앞뒤 · 좌우 차이를
+//   p (base_link) 에 고쳐 다시 내려 보낸다. 최대 max_iters 번, 한 번에 step_m 까지, 합쳐서 total_m 넘게 고칠 일이면 다른 것을 본 것으로 보고 그만둔다.
+//   (깊이 영상 좌표로 상자 가운데와 십자를 빼는 것은 서 있는 것에서 시차가 커 — 높이 18 cm 상자 가운데 ≠ 손끝 높이 — 0.5 cm 안이던 것을 1.6 cm 벌렸다: 같은 높이의 3D 로 비교한다)
+void MissionManager::align_between_fingers(Handle& handle, int generation, const std::string& shape_name, srf::msgs::Point& p, double height, double prefer) {
+  const srf::msgs::Point start = p;
+  for (int k = 0; k < pol_.pick.align.max_iters && alive(handle, generation); ++k) {
+    std::this_thread::sleep_for(std::chrono::duration<double>(pol_.search.first_detect_wait_s * 0.5));  // 팔이 선 뒤 깊이 몇 장 (벽시계)
+    const auto s = shape_of(shape_name);
+    if (!s) return;
+    srf::msgs::Point obj, tcp;
+    try {
+      const auto o = srf::tfmath::apply(srf::tfmath::inverse(tf_buffer_.lookup_transform("map", "base_link").transform), s->map);
+      const auto t = tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation;
+      obj = {o.x, o.y, o.z}, tcp = {t.x, t.y, t.z};
+    } catch (const std::exception&) {
+      return;
     }
-  } leave{*this};
-  const double t0 = now();
-  result["target"] = target;
-  Target t;
-  std::int64_t id = -1;
+    double cx = obj.x - tcp.x, cy = obj.y - tcp.y;
+    if (const double e = std::hypot(cx, cy); e < 0.008) {
+      logger().info("MissionManager: [집기 시야] %s 그리퍼 사이에 들어왔다 (손끝 − 물체 %+.1f, %+.1f cm) — 고친 양 (%+.1f, %+.1f) cm", shape_name.c_str(), -cx * 100, -cy * 100, (p.x - start.x) * 100, (p.y - start.y) * 100);
+      return;
+    }
+    cx *= pol_.pick.align.gain, cy *= pol_.pick.align.gain;
+    if (const double n = std::hypot(cx, cy); n > pol_.pick.align.step_m) cx *= pol_.pick.align.step_m / n, cy *= pol_.pick.align.step_m / n;
+    const srf::msgs::Point next{p.x + cx, p.y + cy, p.z};
+    if (std::hypot(next.x - start.x, next.y - start.y) > pol_.pick.align.total_m) {
+      logger().info("MissionManager: [집기 시야] %s %.0f cm 넘게 고쳐야 한다 — 다른 것을 본 것 같아 그만", shape_name.c_str(), pol_.pick.align.total_m * 100);
+      return;
+    }
+    std::string why;
+    if (!arm_to(handle, generation, {next.x, next.y, height}, pol_.pick.grip_open, pol_.pick.arm_fast, why, prefer)) {
+      logger().info("MissionManager: [집기 시야] %s 손을 (%.3f, %.3f) 로 못 옮긴다 (%s)", shape_name.c_str(), next.x, next.y, why.c_str());
+      return;
+    }
+    logger().info("MissionManager: [집기 시야] %s 손끝 − 물체 (%+.1f, %+.1f) cm → 손끝 %+.1f, %+.1f cm", shape_name.c_str(), -(obj.x - tcp.x) * 100, -(obj.y - tcp.y) * 100, cx * 100.0, cy * 100.0);
+    p.x = next.x, p.y = next.y;
+  }
+}
+
+MissionManager::SkillEnd MissionManager::skill_pick(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
+  std::string name = args["target"].as_string();  // 비면 가장 가까운 형태 마커
+  publish_status("running", "pick", "줍기: " + name);
+  set_phase("줍기", name);
+  // 집을 자리는 깊이로 (검출기는 종류 확인에서만): 집기 직전 팔을 물체 쪽으로 겨눠 형태 마커를 다시 재게 하고 (shape_loop) 그 값을 쓴다
+  shape_watch(true);
+  if (const auto first = shape_of(name)) {
+    name = first->name;
+    std::string why;
+    if (look_at(handle, generation, first->map, pol_.clear.look_standoff_m, pol_.clear.look_pitch_deg, 0.0, why)) std::this_thread::sleep_for(std::chrono::duration<double>(pol_.search.first_detect_wait_s));  // 깊이 몇 장 (벽시계)
+  }
+  const auto s = shape_of(name);
+  if (!s) return {"failed", "형태 마커가 없다: " + name};
+  name = s->name;
+  srf::msgs::Point p;
+  try {
+    p = srf::tfmath::apply(srf::tfmath::inverse(tf_buffer_.lookup_transform("map", "base_link").transform), s->map);
+  } catch (const std::exception& e) {
+    return {"failed", std::string("로봇 위치가 없다: ") + e.what()};
+  }
+  const auto& k = pol_.pick;
+  const double top = s->size.z;
+  const bool standing = s->standing && top > k.standing_top_m;
+  // 바닥 기준 높이 → base_link 높이: base_link 는 바닥 (base_footprint) 보다 floor_z (약 −1 cm) 위에 있다 — 그대로 쓰면 손끝이 1 cm 높아 누운 캔의 중심 위를 쥐어
+  //   원통이 손가락 사이로 빠져 빈손이었다 (seed 42: 손끝 3.7 cm vs 캔 중심 2.65 cm, 들면서 벌림 14 → 9.6 mm)
+  double floor_z = 0.0;
+  try {
+    floor_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
+  } catch (const std::exception&) {
+  }
+  const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top / 2.0 - 0.005, k.lie_z_min_m, k.lie_z_max_m));
+  const double prefer = standing ? k.wrist_standing_deg : k.wrist_lying_deg;
+  logger().info("MissionManager: [줍기] %s 몸 앞 (%.3f, %.3f) 윗면 %.3f → %s, 손끝 높이 %.3f 손목 %.0f°", name.c_str(), p.x, p.y, top, standing ? "서 있다 (위에서)" : "누웠다", z, prefer);
   std::string error;
-  if (!skill_target(handle, generation, target, t, id, error)) return {alive(handle, generation) ? "failed" : "stopped", error};
-  result["category"] = t.category;
-  result["track"] = id;
-  const bool ok = pick(handle, generation, t, error);
-  result["took_s"] = std::round((now() - t0) * 10.0) / 10.0;
-  if (!ok) return {alive(handle, generation) ? "failed" : "stopped", error};
+  const auto fail = [&](const std::string& why) -> SkillEnd {
+    std::string ignore;
+    (void)release(handle, generation, ignore);  // 쥐다 만 것을 놓고 팔을 든다
+    return {alive(handle, generation) ? "failed" : "stopped", name + " 못 집었다: " + why};
+  };
+  const srf::msgs::Point above{p.x, p.y, z + k.pre_grasp_m};
+  if (!fit_reach(handle, generation, p, {z, z + k.pre_grasp_m}, error) || !arm_to(handle, generation, above, k.grip_open, k.arm_fast, error, prefer)) return fail(error);
+  if (k.align.enabled) align_between_fingers(handle, generation, name, p, z + k.pre_grasp_m, prefer);  // 손 위에서 화면으로 한 번 더 맞춘다
+  if (!arm_to(handle, generation, {p.x, p.y, z}, -1.0, k.arm_sweep, error, prefer)) return fail(error);
+  // 누운 것인데 손끝이 바란 높이보다 finger_stuck_m 넘게 위에서 멈췄다 = 열린 손가락이 물체 위에 얹혔다 (마커가 1~2 cm 어긋났다 — 캔 윗면 6.2 cm 에서 멈춰 빈손 4번, seed 42)
+  //   → 손목을 세워 (88°) 쥐는 방향 (base y) 으로 side_steps_m 만큼 비켜 다시 내려 본다. 들어간 곳이 있으면 p.y 를 그만큼 고친다
+  const auto tip_z = [&]() {
+    try {
+      return tf_buffer_.lookup_transform("base_link", "end_effector_link").transform.translation.z;
+    } catch (const std::exception&) {
+      return z;
+    }
+  };
+  if (!standing && tip_z() - z > 2.0 * k.finger_stuck_m) {  // 2 cm: 바닥 쪽은 손끝이 목표까지 못 내려가는 한계가 1 cm 쯤 있다 (바닥 오프셋 반영 뒤 1 cm 로는 오판했다)
+    logger().warn("MissionManager: [줍기] %s 손끝이 %.1f cm 높게 멈췄다 — 손가락이 물체 위에 얹혔다 → 옆으로 비켜 다시 내려 본다", name.c_str(), (tip_z() - z) * 100.0);
+    bool fit = false;
+    std::string why;
+    for (const double dy : k.side_steps_m) {
+      if (dy == 0.0) continue;  // 방금 그 자리
+      if (!arm_to(handle, generation, {p.x, p.y + dy, z + 0.04}, k.grip_open, k.arm_fast, why, 88.0) || !arm_to(handle, generation, {p.x, p.y + dy, z}, -1.0, k.arm_sweep, why, 88.0)) continue;
+      if (tip_z() - z <= 2.0 * k.finger_stuck_m) {
+        p.y += dy;
+        fit = true;
+        logger().info("MissionManager: [줍기] %s 옆으로 %+.1f cm 에서 내려갔다", name.c_str(), dy * 100.0);
+        break;
+      }
+    }
+    if (!alive(handle, generation)) return fail("중지");
+    if (!fit) {  // 비켜도 안 내려간다 — 포기하지 않고 처음 자리로 돌아와 그 높이에서 쥐어 본다
+      logger().warn("MissionManager: [줍기] %s 비켜도 안 내려간다 — 처음 자리에서 그대로 쥐어 본다", name.c_str());
+      (void)arm_to(handle, generation, {p.x, p.y, z + 0.04}, k.grip_open, k.arm_fast, why, prefer);
+      (void)arm_to(handle, generation, {p.x, p.y, z}, -1.0, k.arm_sweep, why, prefer);
+    }
+  }
+  std::optional<std::array<double, 5>> q;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    held_category_ = eyed_category_.empty() ? t.category : eyed_category_;  // 넣기 · 잡기 확인이 쓴다
+    q = joints_;
   }
-  return {"done", t.name + " 를 쥐었다"};
+  if (!q) return fail("팔 관절 (joint_states) 을 모른다");
+  srf::msgs::moveit::MoveGroupGoal close;
+  close.joint_goal = {(*q)[0], (*q)[1], (*q)[2], (*q)[3]};
+  close.grip = k.grip_closed;
+  close.speed = k.arm_fast;
+  close.cartesian = false;
+  if (!arm(handle, generation, close, error)) return fail(error);
+  sim_sleep(0.5);  // 손가락이 물체를 꽉 문 뒤 든다 (닫히는 중에 들면 빠졌다)
+  // 쥔 채로는 덜 빠르게 (arm_sweep 의 반) — 기본 속도로 들고 가는 자세로 휙 돌려 손끝이 0.10 → 0.15 m 로 오를 때 쥔 캔이 빠졌다 (seed 42 2026-12-13, 옛 코드는 carry.speed = arm_sweep)
+  if (!arm_to(handle, generation, above, -1.0, k.arm_sweep * 0.5, error, prefer)) return fail(error);
+  srf::msgs::moveit::MoveGroupGoal carry;
+  carry.joint_goal = {pose("carry")[0], pose("carry")[1], pose("carry")[2], pose("carry")[3]};
+  carry.grip = k.grip_closed;
+  carry.speed = k.arm_sweep * 0.5;
+  carry.cartesian = false;
+  if (!arm(handle, generation, carry, error)) return fail(error);
+  std::string why;
+  const auto held = holding(why);
+  logger().info("MissionManager: [줍기] 든 뒤 %s → %s", why.c_str(), held ? (*held ? "쥐었다" : "빈손") : "모른다 (얇은 것은 끝까지 닫혀 전류가 없다 — 쥔 것으로 본다)");
+  if (held && !*held) return fail("빈손 (" + why + ")");
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    held_category_ = s->klass;  // 넣기가 쓴다
+  }
+  result["target"] = name;
+  result["standing"] = standing;
+  result["tip_z"] = std::round(z * 1000.0) / 1000.0;
+  return {"done", name + " 를 쥐었다"};
 }
 
 }  // namespace srf_recycling_ws

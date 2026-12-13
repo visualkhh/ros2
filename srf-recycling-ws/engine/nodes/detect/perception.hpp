@@ -137,6 +137,13 @@ std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height = 0
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile);
 // base_link 의 점 → 컬러 영상 좌표 (0~1000). 카메라 뒤면 nullopt (화면 밖이어도 값은 준다: 0~1000 밖)
 std::optional<std::array<double, 2>> project(const Frame& frame, const srf::msgs::Vector3& base_point);
+// base_link 의 점 → 깊이 영상 좌표 (0~1000, 깊이 카메라 내부 파라미터 · 깊이 광학 프레임). 카메라 뒤면 nullopt (영상 밖이어도 값은 준다)
+std::optional<std::array<double, 2>> project_depth(const Frame& frame, const srf::msgs::Vector3& base_point);
+// base_link 의 center 둘레 radius 안에 든 깊이 점 수 (그리퍼 마스크 안 = 손가락 자신은 뺀다) — 손끝 사이에 쥔 것이 있나
+int points_near(const Frame& frame, const std::vector<Polygon>& mask, const srf::msgs::Vector3& center, double radius);
+// base_link 점들 (형태 마커에 모은 점) 마다: 지금 깊이 영상이 그 점 뒤까지 비어 보이면 (그 자리 깊이가 점보다 margin_m 넘게 멀다) true —
+//   물체가 움직여 떠난 칸을 지우는 데 쓴다. 영상 밖 · 깊이 없음 (0) · 앞이 가려진 점은 false (모른다)
+std::vector<bool> seen_through(const Frame& frame, const std::vector<srf::msgs::Vector3>& base_points, double margin_m);
 // 영상 점(0~1000) 의 시선이 base_link 높이 height 평면과 만나는 점 — 바운딩 박스 아래 끝 = 물체가 바닥에 닿는 가장 가까운 점
 std::optional<srf::msgs::Vector3> floor_point(const Frame& frame, double u, double v, double height = 0.0);
 // bbox 의 가로·세로 실제 길이 (m): 거리 z 에서 화소 → m

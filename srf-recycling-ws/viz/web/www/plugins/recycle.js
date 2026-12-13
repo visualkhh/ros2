@@ -11,7 +11,7 @@ export function init(host) {
   const body = host.addPanel('분리수거');
   const tidy = (node) => { node.style.whiteSpace = 'nowrap'; node.style.flex = '1 0 auto'; return node; };
   const controls = buttonRow(body);
-  tidy(button(controls, '분리수거', () => start('분리수거해'), 'primary')).title = '분리수거해: 보이는 것을 다 집어 종류대로 회수통에 넣는다 (지금은 플랜을 다시 짜는 중 — 단계 버튼을 쓴다)';  tidy(button(controls, '중지', async () => {
+  tidy(button(controls, '분리수거', () => start('분리수거해'), 'primary')).title = '분리수거해: 셀마다 형태 마커로 가까운 것부터 다가가 → 종류 확인 → 집기 → 종류별 회수통에 넣기 (캔 · 페트 · 종이 하나씩). 단계 버튼은 [분리수거 단계]';  tidy(button(controls, '중지', async () => {
     try {
       const result = await host.rpc('recycle/stop', {});
       setLevel(reply, result.success ? '중지 요청' : `중지: ${result.message}`, result.success ? 'warn' : 'bad');

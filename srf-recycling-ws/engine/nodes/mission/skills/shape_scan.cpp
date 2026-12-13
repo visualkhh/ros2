@@ -13,17 +13,10 @@ namespace srf_recycling_ws {
 MissionManager::SkillEnd MissionManager::skill_shape_scan(Handle& handle, int generation, srf::Json& result) {
   publish_status("running", "shape_scan", "오브젝트 형태 스캔");
   set_phase("형태 스캔");
-  const bool had_shape_detect = skills_.running("shape_detect");
-  const auto shape_watch = [&](bool on) {
-    try {
-      (void)call_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_shape_watch", srf::msgs::SetBoolRequest{on});
-    } catch (const std::exception& e) {
-      logger().warn("MissionManager: 형태 감지 %s 실패: %s", on ? "켜기" : "끄기", e.what());
-    }
-  };
-  shape_watch(true);  // 이미 켜져 있으면 그대로
+  const bool had_shape_watch = shape_watch_on_;  // 이미 켜져 있으면 (형태 감지 · 분리수거) 끝나도 그대로 — 끄면 마커가 다 지워진다
+  shape_watch(true);
   const auto done = [&](SkillEnd end) {
-    if (!had_shape_detect) shape_watch(false);
+    if (!had_shape_watch) shape_watch(false);
     return end;
   };
   const double pan = pol_.search.look_pan_rad;

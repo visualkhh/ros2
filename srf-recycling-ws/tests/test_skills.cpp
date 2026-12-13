@@ -98,7 +98,7 @@ SRF_TEST(skills_arm_poses_file) {
   CHECK(find_skill("pick") != nullptr);
   CHECK(find_skill("grip_check") != nullptr && find_skill("grip_check")->continuous && find_skill("grip_check")->uses.empty());
   CHECK(find_skill("place") != nullptr);
-  CHECK_EQ(std::size_t(4), find_skill("pick")->uses.size());  // 팔 · 바퀴 · 그리퍼 · 카메라
+  CHECK_EQ(std::size_t(2), find_skill("pick")->uses.size());  // 팔 · 그리퍼 — 몸은 안 움직인다 (다가가기가 선 뒤)  // 팔 · 바퀴 · 그리퍼 · 카메라
 }
 
 SRF_TEST(skills_goto_goal_and_conflicts) {

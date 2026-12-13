@@ -342,6 +342,19 @@ export function init(host) {
       ctx.fill();
       ctx.stroke();
     }
+    if (Array.isArray(found.gripper)) {  // 그리퍼 사이 (깊이 영상 기준): 손끝 (end_effector_link) 을 깊이 카메라로 비춘 자리 — 형태 박스를 여기에 맞춘다
+      const gx = (found.gripper[0] / 1000) * width, gy = (found.gripper[1] / 1000) * height, r = Math.max(8, width / 40);
+      ctx.strokeStyle = '#ffe14d';
+      ctx.lineWidth = line;
+      ctx.beginPath();
+      ctx.moveTo(gx - r, gy); ctx.lineTo(gx + r, gy); ctx.moveTo(gx, gy - r); ctx.lineTo(gx, gy + r);
+      ctx.moveTo(gx + r * 0.6, gy); ctx.arc(gx, gy, r * 0.6, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#ffe14d';
+      ctx.textBaseline = 'top';
+      ctx.fillText('그리퍼 사이', gx + r + 4, gy + 2);
+      ctx.textBaseline = 'bottom';
+    }
     for (const shape of found.shapes || []) {
       const b = shape.box;
       if (!Array.isArray(b) || b.length !== 4) continue;

@@ -108,6 +108,15 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
     set_shape_watch(r.data);
     return srf::msgs::SetBoolResponse{true, r.data ? "형태 감지 켬" : "형태 감지 끔"};
   });
+  // 형태 마커에 종류 적기 (미션이 접근해서 검출기에 여러 번 물어 정한다): {"name": "shape_3", "class": "can"} — class "" 이면 지운다
+  create_service<srf::msgs::String, srf::msgs::String>("object_detector/set_shape_class", [this](const srf::msgs::String& r) {
+    const auto j = srf::Json::parse(r.data).value_or(srf::Json::object());
+    const std::string name = j["name"].as_string(), klass = j["class"].as_string();
+    std::lock_guard<std::mutex> lock(shape_class_mutex_);
+    if (klass.empty()) shape_class_.erase(name);
+    else shape_class_[name] = klass;
+    return srf::msgs::String{"{\"ok\":true}"};
+  });
   // 모델은 노드가 고른다 (서버에 기본 모델이 없다): 그 뒤 요청은 POST <서버>/detect/<모델>
   create_service<srf::msgs::String, srf::msgs::String>("object_detector/model", [this](const srf::msgs::String& r) {
     const auto req = srf::Json::parse(r.data).value_or(srf::Json::object());
@@ -315,6 +324,25 @@ void ObjectDetector::shape_loop() {
     }
     return hits;
   };
+  // 두 마커의 바닥 상자 (가운데 · 긴 축 yaw · 긴 · 짧은 변) 가 겹치나 — 분리축 (네 변 방향) 검사
+  const auto footprints_overlap = [](const Shape& a, const Shape& b) {
+    const auto half = [](const Shape& m, double ux, double uy) {  // 상자를 (ux, uy) 축에 비춘 반 길이
+      const double c = std::cos(m.yaw), s = std::sin(m.yaw);
+      return m.scale.x / 2 * std::abs(c * ux + s * uy) + m.scale.y / 2 * std::abs(-s * ux + c * uy);
+    };
+    const double dx = b.at.x - a.at.x, dy = b.at.y - a.at.y;
+    for (const double yaw : {a.yaw, a.yaw + 1.5707963267948966, b.yaw, b.yaw + 1.5707963267948966}) {
+      const double ux = std::cos(yaw), uy = std::sin(yaw);
+      if (std::abs(dx * ux + dy * uy) > half(a, ux, uy) + half(b, ux, uy)) return false;  // 이 축에서 떨어져 있다
+    }
+    return true;
+  };
+  const auto center_inside = [&](const Shape& a, const Shape& b) {
+    const auto& small = a.scale.x * a.scale.y <= b.scale.x * b.scale.y ? a : b;
+    const auto& big = &small == &a ? b : a;
+    const double dx = small.at.x - big.at.x, dy = small.at.y - big.at.y, c = std::cos(big.yaw), s = std::sin(big.yaw);
+    return std::abs(c * dx + s * dy) <= big.scale.x / 2 + 0.02 && std::abs(-s * dx + c * dy) <= big.scale.y / 2 + 0.02;
+  };
   std::vector<Shape> shapes;
   int next_id = 0;
   double claimed = 0.0;
@@ -392,6 +420,10 @@ void ObjectDetector::shape_loop() {
       meta["gripper_z"] = frame.gripper_z;
       std::ofstream(std::string(dump) + ".json") << meta.dump();
     }
+    if (frame.tcp) {  // 손끝 둘레 5 cm 의 깊이 점 수 — 미션이 쥐고 있나 계속 본다 (그리퍼 사이에 든 것은 손가락 마스크 밖에 점으로 보인다)
+      const int n = detector::points_near(frame, gripper, *frame.tcp, 0.05);
+      publish<srf::msgs::String>("object_detector/held", srf::msgs::String{"{\"stamp\":" + std::to_string(stamp) + ",\"points\":" + std::to_string(n) + "}"});
+    }
     for (const auto& f : detector::locate_shapes(frame, cfg.max_height, cfg.min_pixels, gripper, {cfg.body_x_min, cfg.body_x_max, cfg.body_y_abs})) {
       if (cfg.max_footprint > 0.0 && f.footprint[1] > cfg.max_footprint) {  // 벽 같은 긴 것
         note(f, "긴 것 (벽?)", -1);
@@ -451,14 +483,35 @@ void ObjectDetector::shape_loop() {
       m.views.insert({static_cast<int>(std::floor(cam.z / 0.06)), static_cast<int>(std::floor(bearing / (3.14159265358979 / 8))), static_cast<int>(std::floor(away / 0.10))});
       ++m.seen;
     }
+    // 지운 칸 (움직인 물체가 떠난 자리 — 안 지우면 지나간 길만큼 마커가 길게 번진다): 지금 깊이가 그 칸 뒤까지 비어 보이면 뺀다
+    {
+      const auto base_from_map = srf::tfmath::inverse(map_from_base);
+      for (std::size_t k = 0; k < shapes.size(); ++k) {
+        std::vector<std::tuple<int, int, int>> ks(shapes[k].cells.begin(), shapes[k].cells.end());
+        std::vector<srf::msgs::Vector3> pts;
+        for (const auto& c : ks) {
+          const auto q = srf::tfmath::apply(base_from_map, srf::msgs::Point{(std::get<0>(c) + 0.5) * kCell, (std::get<1>(c) + 0.5) * kCell, (std::get<2>(c) + 0.5) * kCell});
+          pts.push_back({q.x, q.y, q.z});
+        }
+        const auto free = detector::seen_through(frame, pts, 0.06);
+        std::size_t carved = 0;
+        for (std::size_t i = 0; i < ks.size(); ++i)
+          if (free[i]) shapes[k].cells.erase(ks[i]), ++carved;
+        if (carved == 0) continue;
+        if (carved * 4 >= ks.size())  // 4 분의 1 넘게 지웠을 때만 (움직인 물체) — 프레임마다 몇 칸씩은 잡음
+          logger().info("ObjectDetector: [형태] %s 칸 %zu 개를 지웠다 (깊이로 비어 보인다) → 남은 %zu", name_of(shapes[k]).c_str(), carved, shapes[k].cells.size());
+        if (shapes[k].cells.size() >= 3) refit(shapes[k]);
+        else shapes[k].cells.clear();  // 남은 게 거의 없다 — 아래에서 지운다
+      }
+    }
     // 못 본 마커: 지금 화면 안이고 1.5 s 넘게 못 봤으면 지운다 (화면 밖은 둔다)
     std::vector<std::string> gone;
     for (std::size_t k = shapes.size(); k-- > 0;) {
-      if (k < matched.size() && matched[k]) continue;
+      if (k < matched.size() && matched[k] && !shapes[k].cells.empty()) continue;
       const auto base = srf::tfmath::apply(srf::tfmath::inverse(map_from_base), srf::msgs::Point{shapes[k].at.x, shapes[k].at.y, shapes[k].at.z});
       const auto uv = detector::project(frame, srf::msgs::Vector3{base.x, base.y, base.z});
       const bool in_view = uv && (*uv)[0] > 50 && (*uv)[0] < 950 && (*uv)[1] > 50 && (*uv)[1] < 950;
-      if (in_view && stamp - shapes[k].last_seen > 1.5) {
+      if (shapes[k].cells.empty() || (in_view && stamp - shapes[k].last_seen > 1.5)) {
         gone.push_back(name_of(shapes[k]));
         shapes.erase(shapes.begin() + static_cast<std::ptrdiff_t>(k));
       }
@@ -466,9 +519,9 @@ void ObjectDetector::shape_loop() {
     // 겹친 마커는 하나로 — 처음 한 면만 보고 만든 마커와 나중에 여러 면이 모인 마커가 같은 물체일 때. 번호가 작은 쪽에 합친다
     for (std::size_t i = 0; i < shapes.size(); ++i) {
       for (std::size_t j = shapes.size(); j-- > i + 1;) {
-        if (std::hypot(shapes[i].at.x - shapes[j].at.x, shapes[i].at.y - shapes[j].at.y) > 0.30) continue;
-        const int hits = overlap(shapes[i], shapes[j]);
-        if (hits < 3 && hits * 20 < static_cast<int>(std::min(shapes[i].cells.size(), shapes[j].cells.size()))) continue;  // 겹침이 적다 (3 칸 미만 · 작은 쪽의 5 % 미만)
+        // 바닥에서 본 상자 (긴 축 방향 사각형) 가 겹치거나, 모은 점이 3 칸 넘게 겹치면 같은 물체 — 다른 면을 따로 본 마커는 칸은 안 겹쳐도 상자는 겹친다
+        // 닿기만 한 이웃 (종이 옆 상자) 을 합치지 않는다 — 작은 쪽 가운데가 큰 쪽 상자 안 (2 cm 여유) 에 들거나, 모은 점이 3 칸 넘게 겹쳐야 같은 물체
+        if (!center_inside(shapes[i], shapes[j]) && overlap(shapes[i], shapes[j]) < 3) continue;
         auto& a = shapes[i];
         const auto& b = shapes[j];
         a.cells.insert(b.cells.begin(), b.cells.end());
@@ -496,12 +549,20 @@ void ObjectDetector::shape_loop() {
       const std::size_t views = m.views.size();
       marker.properties = {{"color", "#7cff7c"}, {"category", "shape"}, {"pose", m.scale.z > m.scale.x ? "standing" : "lying"}, {"height", mm(m.scale.z)},
                            {"seen", std::to_string(m.seen)}, {"views", std::to_string(views)}, {"top", m.top ? "yes" : "no"}};
+      {
+        std::lock_guard<std::mutex> lock(shape_class_mutex_);
+        if (const auto it = shape_class_.find(marker.name); it != shape_class_.end()) marker.properties.push_back({"class", it->second});  // 종류 (미션이 정했다)
+      }
       out.markers.push_back(marker);
     }
     try {
       if (!out.markers.empty()) (void)call_service<srf::msgs::MapMarkers, srf::msgs::Bool>("map_marker/upsert", out);
     } catch (const std::exception& e) {
       logger().warn("ObjectDetector: map_marker 에 못 넣었다: %s", e.what());
+    }
+    {
+      std::lock_guard<std::mutex> lock(shape_class_mutex_);
+      for (const auto& name : gone) shape_class_.erase(name);
     }
     for (const auto& name : gone) remove(name);
     srf::Json report = srf::Json::object(), mask = srf::Json::array();
@@ -511,6 +572,8 @@ void ObjectDetector::shape_loop() {
       mask.push(std::move(one));
     }
     report["stamp"] = stamp;
+    if (frame.tcp)  // 손끝 사이가 깊이 영상에 비치는 자리 — 정렬 (미션) 과 십자 표시 (viz) 가 쓴다
+      if (const auto at = detector::project_depth(frame, *frame.tcp)) report["gripper"] = numbers({(*at)[0], (*at)[1]}, 0);
     report["shapes"] = std::move(boxes);
     report["ignore_mask"] = std::move(mask);  // depth 영상 좌표 — 이 안의 깊이는 지웠다
     publish<srf::msgs::String>("object_detector/shapes", srf::msgs::String{report.dump()});

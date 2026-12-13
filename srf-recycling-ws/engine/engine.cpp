@@ -308,8 +308,8 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
           {"global_frame", std::string("map")},
           {"robot_base_frame", std::string("base_footprint")},
           // keepout_filter·speed_filter: 지도 마커의 keepout·speed 구역 (Nav2 costmap filter 대응)
-          // obstacle_layer: 라이다로 본 박스 · 사람을 길 계획 (1 s 마다 다시) 에 넣어 돌아간다 (사용자 2026-12-11: 박스 치우기 대신 피해 간다)
-          {"plugins", std::vector<std::string>{"static_layer", "obstacle_layer", "keepout_filter", "inflation_layer", "speed_filter"}},
+          // 지도만 (사용자 2026-12-13): 라이다 장애물 층은 뺀다 — 길을 막은 상자는 피하지 않고 drive() 가 붙어서 팔로 치운다 (blocker → clear_aside)
+          {"plugins", std::vector<std::string>{"static_layer", "keepout_filter", "inflation_layer", "speed_filter"}},
           {"observation_sources", std::vector<std::string>{"scan"}},
           {"scan.topic", options_.scan_topic},
           {"resolution", 0.05},
@@ -325,9 +325,9 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
       std::map<std::string, srf::ParamValue>{
           {"global_frame", std::string("odom")},
           {"robot_base_frame", std::string("base_footprint")},
-          // 라이다 장애물 층을 다시 살린다 (사용자 2026-12-11: 박스를 팔로 치우지 않고 피해 간다) — controller (RPP 충돌 검사) · spin · backup 이 본다.
-          //   돌아가는 길은 global costmap 의 obstacle_layer 로 planner 가 낸다 (RPP 는 경로를 벗어나 피하지 않는다)
-          {"plugins", std::vector<std::string>{"obstacle_layer", "inflation_layer"}},
+          // 라이다 장애물 층을 끈다 (사용자 2026-12-13): 쥐고 넣으러 갈 때 바로 앞 상자에 RPP 가 첫 걸음부터 "앞 경로가 벽에 닿는다" 로 거부해
+          //   물러나다 상자 앞에 내려놓았다. 길을 막은 상자는 drive() 가 붙어서 팔로 치운다 (blocker → clear_aside). 돌아가는 길은 global costmap 의 obstacle_layer 로 planner 가 낸다
+          {"plugins", std::vector<std::string>{"inflation_layer"}},
           {"observation_sources", std::vector<std::string>{"scan"}},
           {"scan.topic", options_.scan_topic},
           {"rolling_window", true},

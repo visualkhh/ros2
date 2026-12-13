@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <limits>
@@ -99,6 +100,9 @@ std::vector<SeenObject> parse_seen(const srf::Json& seen, bool with_boxes = fals
 // 팔 (joint1~4) 자세에서 카메라 (link5 에서 본 cam) 와 손끝 (그리퍼 사이) 의 base_link 자리 — URDF 기구학
 // 손끝 (base_link) 을 그 pitch (rad, 아래로 +) 로 둘 수 있나 — OpenMANIPULATOR-X 기하
 bool arm_reaches(const srf::msgs::Point& tcp, double pitch, double footprint_z);
+// 누운 것의 긴 축 (axis, base_link) 이 팔 방향과 off_limit 넘게 어긋났으면 먼 끝을 밀 호: {반지름 (joint1 축에서), 시작 각, 끝 각 (= 물체 방향), 어긋난 각}.
+//   먼 끝 바깥 over 에서 물체 방향 선까지 민다. 어긋나지 않았으면 nullopt (skills/nudge.cpp)
+std::optional<std::array<double, 4>> align_push_arc(double px, double py, double axis, double length, double arm_x, double off_limit, double over);
 constexpr double kArmYawX = 0.08;  // joint1 축이 base_link 뒤 0.08 m
 std::array<srf::msgs::Point, 2> arm_camera_tcp(const std::array<double, 4>& q, const srf::msgs::Point& cam, double footprint_z);
 // 그리퍼 축 (손목 → 손끝) 이 at 을 지나고 at 이 카메라 화면 안에 드는 팔 자세 — 손끝이 at 에서 standoff 쯤, 손목 pitch_deg 쪽.
@@ -116,9 +120,6 @@ double joint1_aim(const std::array<double, 4>& q, const srf::msgs::Transform& li
 // 흔들림 줄이기 한 틱: 목표 aim 을 want 쪽으로 smooth 만큼 (저역 통과). aim 이 q 에서 deadband (rad) 안이면 그 자리,
 //   밖이면 넘은 만큼만 joint1 을 옮긴다 (한 틱 max_step 까지 — 속도 제한). 돌려줌 {다음 joint1, 다음 aim}
 std::array<double, 2> joint1_follow(double q, double aim, double want, double deadband, double smooth, double max_step);
-// 누운 것 정렬 (사용자 2026-12-10): 물체 가운데 (base_link x,y) · 긴 축 (base_link rad) · 길이 → 긴 축이 팔 방향 (joint1 축 = base_link x -arm_x) 과
-//   off_limit 넘게 어긋났으면 먼 끝을 팔 방향 선 쪽으로 미는 바닥 호 {반지름 (joint1 축에서), 시작 각, 끝 각, 어긋난 각}. 안 어긋났으면 없음
-std::optional<std::array<double, 4>> align_push_arc(double px, double py, double axis, double length, double arm_x, double off_limit, double over);
 // 한 걸음: 물체가 + 시선 위 · 카메라에서 standoff 에 오게 (+ 에 두기가 먼저 — 닿지 않으면 거리는 덜 맞춘다) 남은 오차의 gain 만큼, 관절마다 max_step 까지
 std::array<double, 4> visual_servo_step(const std::array<double, 4>& q, const srf::msgs::Transform& link5_camera, const srf::msgs::Point& obj,
                                         const std::array<double, 2>& ray, double standoff, double pitch_rad, double footprint_z, double gain, double max_step);
@@ -178,9 +179,25 @@ class MissionManager final : public srf::Node {
   srf::msgs::String remember(const srf::Json& args);  // 기억: 이름 붙인 위치 마커 넣기 · 지우기 (object_detector/remember · forget)
   SkillEnd skill_track(Handle& handle, int generation, const std::string& target, srf::Json& result);  // skills/track.cpp — target: 트랙 id · 마커 이름 ("" = + 에 가장 가까운 것)
   SkillEnd skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/approach.cpp — {target, standoff_m}
-  // skills/approach.cpp — 스킬 대상 (다가가기 · 줍기): 마커 이름이면 그 마커, 아니면 지금 화면에서 (트랙 id 또는 + 에 가장 가까운 물품, 3 s 까지). id = 트랙 (없으면 -1). 못 찾으면 false (error)
-  bool skill_target(Handle& handle, int generation, const std::string& target, Target& t, std::int64_t& id, std::string& error);
-  SkillEnd skill_pick(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/pick.cpp — {target}: 골라 집고 쥔 채 끝낸다
+  SkillEnd skill_pick(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/pick.cpp — {target: 형태 마커}: MoveIt 로 집고 들고 가는 자세로 (놓지 않는다)
+  SkillEnd skill_classify(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/classify.cpp — {target, n}: 검출기에 n 번 물어 종류 투표 → 형태 마커에 적는다
+  SkillEnd skill_nudge(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/nudge.cpp — {target}: 팔로 당기기 (벽에서) · 밀기 (비스듬한 긴 축)
+  SkillEnd skill_recycle(Handle& handle, int generation, srf::Json& result);  // skills/recycle.cpp — 셀마다 스캔 → 가까운 것 접근 → 종류 → 집기 → 넣기 (위 스킬을 잇는다)
+  // 형태 마커 (shape_*, object_detector) 한 개: 지도 자리 · 긴 축 · 크기 (긴 · 짧은 · 높이) · 서 있나 · 적어 둔 종류 (class)
+  struct Shape {
+    std::string name, klass;
+    srf::msgs::Point map;
+    double yaw = 0.0;
+    srf::msgs::Vector3 size;
+    bool standing = false;
+  };
+  std::optional<Shape> shape_of(const std::string& name);
+  std::vector<Shape> shapes();
+  // 손목 카메라가 지도의 한 점을 화면에 넣게 팔을 겨눈다 (aim_joints — 카메라 광축 우선). standoff: 손끝 거리 · pitch_deg: 내려다보는 각 · pan_rad: joint1 을 더 틀 만큼
+  bool look_at(Handle& handle, int generation, const srf::msgs::Point& map_point, double standoff, double pitch_deg, double pan_rad, std::string& why);
+  // 손 위 (height) 에서 깊이로 잰 형태 마커 가운데가 손끝 (TF) 아래에 오게 p (base_link) 를 고친다 (skills/pick.cpp)
+  void align_between_fingers(Handle& handle, int generation, const std::string& shape_name, srf::msgs::Point& p, double height, double prefer);
+  void shape_watch(bool on);  // object_detector/set_shape_watch
   // 화면 서보 상태 (skills/track.cpp): 물체 자리는 odom 에 (검출 사이는 TF 로 예측), 틱마다 arm_servo/joint_target
   struct Tracker {
     std::string wanted;                     // 트랙 id (숫자) · 마커 이름 · "" (+ 에 가장 가까운 것)
@@ -243,35 +260,15 @@ class MissionManager final : public srf::Node {
   std::optional<Target> refresh(const Target& t, double radius = 0.15);
   std::optional<bool> holding(std::string& why);  // 쥐고 있나: 전류 (있으면) · 그리퍼 위치. 모르면 nullopt (끝까지 닫혔는데 전류가 없다)
   bool still_on_floor(const std::string& category, const srf::msgs::Point& spot);  // 그 자리 (map, floor_match_m) 트랙이 집은 뒤에 다시 보였나 (object_detector/tracks)          // 같은 이름 마커의 새 자리 (없으면 nullopt)
-  bool collect(Handle& handle, int generation, const Target& t, std::string& error);  // 집기 → 회수통 넣기
-  bool pick(Handle& handle, int generation, const Target& t, std::string& error);
-  bool vla_pick(Handle& handle, int generation, const Target& t, const srf::msgs::Point& at, std::string& error);
   // 팔이 선 뒤의 손목 color · depth 한 쌍 + 그 시각 TF (locate_shape 에 넣는 꼴)
   bool grab_frame(Handle& handle, int generation, detector::Frame& frame, std::string& why);
-  // AI 서버 (tools/cloude/cloude_ai_server.py POST /<provider>/vla) 한 번의 답: 몸 미세 조정 (돌고 → 앞으로) 다음 팔 관절 차례 (j1~j4 · 그리퍼)
-  struct AiPlan {
-    std::optional<bool> standing;                // 서 있나 (모르면 nullopt)
-    double turn_rad = 0.0, forward_m = 0.0;      // 먼저 제자리에서 돌고 (+ 왼쪽) 앞으로
-    std::vector<std::array<double, 5>> joints;   // 그다음 이 차례로 (준비 → 내려가기 → 쥐기 → 들기)
-  };
-  // 손목 영상 + 지금 상태 (TF · 관절 · 카메라 · lock on 대상) 를 한 번 보낸다 (사용자 2026-12-11: 호출 한 번에 다 받는다).
-  //   상자를 depth 로 재면 p (base_link) 를 고친다 — AI 관절로 못 집으면 스크립트 집기가 그 p 로
-  AiPlan claude_plan(Handle& handle, int generation, const Target& t, srf::msgs::Point& p);
-  // AI 답대로 몸을 움직이고 관절 차례를 밟아 쥔다 (범위 · 바닥 검사에 걸리면 움직이지 않고 false). 몸을 움직였으면 p 를 새 몸 기준으로 고친다
-  bool claude_grasp(Handle& handle, int generation, const Target& t, const AiPlan& plan, srf::msgs::Point& p, std::string& error);
-  // 쥔 뒤: 들고 가는 자세 (carry) 로 옮기고 쥐었나 본다 (그리퍼 · 전류, 모르면 집은 자리를 다시 본다)
-  bool carry_and_check(Handle& handle, int generation, const Target& t, const srf::msgs::Point& pick_spot, std::string& error);
   // tcp (base_link) 가 heights 높이마다 팔이 닿게: 안 닿으면 몸을 앞뒤로 (15 cm 까지) 옮기고 tcp 를 다시 잰다
   bool fit_reach(Handle& handle, int generation, srf::msgs::Point& tcp, const std::vector<double>& heights, std::string& error);
-  // skills/approach.cpp — 화면 서보로 물체를 붙든 채 바퀴로 몸 정면 stand_x (lock_stand_x_ 또는 lockon.pick_x_m) 까지. where = 몸 앞 물체 (base_link)
-  //   align: 누운 것은 긴 축이 몸 앞 방향과 realign_off_rad 안이 되게 (멀면 실패 + lie_axis (map) — 부른 쪽이 긴 축 끝으로 다시 간다)
-  bool approach_to(Handle& handle, int generation, const Target& t, srf::msgs::Point& where, std::string& error, bool align = false, double* lie_axis = nullptr,
-                   std::int64_t track_id = -1);
   // 그리퍼 사이 시야로 맞춘다: 손 위 (height) 에서 손목 카메라 화면의 물체 상자 가운데를 손끝이 비치는 화면 자리로 오게 p (base_link) 를 고친다
-  void align_between_fingers(Handle& handle, int generation, const Target& t, srf::msgs::Point& p, double height, double prefer);  // 눈 lock on 접근 → where = 몸 앞 물체 (base_link)
   bool deliver(Handle& handle, int generation, const std::string& category, std::string& error);
   bool release(Handle& handle, int generation, std::string& error);  // 그리퍼를 연다 (쥔 것을 놓는다)
-  Drive look_around(Handle& handle, int generation, std::string& error);  // 선 자리에서 고개·몸을 돌려 본다 (Found · Arrived = 다 봤다)
+  // stop: 이게 true 를 내면 (걸음마다 본다) Found 로 멈춘다 — 없으면 찾는 종류 (wanted_) 가 눈에 보일 때
+  Drive look_around(Handle& handle, int generation, std::string& error, const std::function<bool()>& stop = {});  // 선 자리에서 고개·몸을 돌려 본다 (Found · Arrived = 다 봤다)
   bool turn(Handle& handle, int generation, double radians, double speed = 1.6);  // 제자리 회전 (cmd_vel_nav — 충돌 감시를 받는다). 못 돌면 false
   std::optional<srf::msgs::Point> front();                 // 원본 scan 으로 몸 앞 통로의 가장 가까운 점 (base_link)
   std::optional<Blocker> blocker(double stop_x);           // 그 점이 stop_x 보다 가깝고 검출한 물체면
@@ -312,6 +309,7 @@ class MissionManager final : public srf::Node {
   srf::Timer skills_timer_;            // skills/status 1 초마다
   std::atomic<bool> detect_stop_{false};
   std::atomic<bool> shape_detect_stop_{false};
+  std::atomic<bool> shape_watch_on_{false};  // 형태 감지 (object_detector) 가 켜져 있나 — 끄면 형태 마커가 다 지워진다
   std::atomic<bool> drive_track_stop_{false};
   std::atomic<bool> grip_check_stop_{false};
   std::string held_category_;  // 지금 쥔 것의 종류 (줍기 · 분리수거가 쥐면, 넣으면 비운다) — mutex_
@@ -324,7 +322,9 @@ class MissionManager final : public srf::Node {
   std::unique_ptr<srf::TransformListener> tf_listener_;
   srf::Subscription<srf::msgs::MapMarkers> markers_subscription_;
   srf::Subscription<srf::msgs::String> seen_subscription_;
-  srf::Subscription<srf::msgs::String> tracks_subscription_;
+  srf::Subscription<srf::msgs::String> tracks_subscription_, held_subscription_;
+  int held_points_ = -1;       // object_detector/held: 손끝 둘레 깊이 점 수 (mutex_)
+  double held_at_ = -1e9;      // 그 시각 (로봇 시간)
   srf::Json tracks_ = srf::Json::array();  // object_detector/tracks (mutex_) — 감지 결과 · 집은 자리 다시 보기 · 트래킹
   std::vector<SeenObject> seen_;  // 마지막 RealSense 검출 (mutex_)
   int seen_seq_ = 0;

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <QApplication>
+#include <QEvent>
 #include <QLabel>
 #include <QPixmap>
 #include <QTimer>
@@ -60,6 +61,14 @@ namespace {
 
 std::atomic<bool> g_stop{false};
 void request_stop(int) { g_stop.store(true); }
+// 앱 종료 요청 (macOS Cmd+Q · Dock 종료 → QEvent::Quit): 메인 루프는 exec() 가 아니라 processEvents() 라 Qt 의 quit 이 루프를 못 끝냈다
+//   — 창만 사라지고 프로세스가 "응답 없음" 으로 남았다 (사용자 2026-12-13)
+struct QuitFilter : QObject {
+  bool eventFilter(QObject*, QEvent* event) override {
+    if (event->type() == QEvent::Quit) g_stop.store(true);
+    return false;
+  }
+};
 
 // 재활용 월드 진실값. 시뮬레이션 스레드(listener)가 0.5초마다 만들고 메인 스레드는 복사만 한다.
 struct TruthCache {
@@ -165,6 +174,9 @@ int main(int argc, char** argv) {
     qputenv("SRF_RECYCLING_WS_VIEW", "cpu");  // 창이 없으면 GPU 컨텍스트를 만들지 않는다
   }
   QApplication application(argc, argv);
+  QuitFilter quit_filter;
+  application.installEventFilter(&quit_filter);
+  QObject::connect(&application, &QGuiApplication::lastWindowClosed, [] { g_stop.store(true); });  // 창을 닫으면 끝낸다
 
   int port = 9000;
   double duration = 0.0;
@@ -648,9 +660,10 @@ int main(int argc, char** argv) {
 
   std::printf("[srf_recycling_ws_sim] 정지 중...\n");
   std::fflush(stdout);
+  window.close();  // 먼저 창을 닫는다 — 아래 정지 동안은 이벤트를 안 돌려 창이 "응답 없음" 으로 보였다
+  application.processEvents();
   engine.stop();
   simulator.stop();
-  window.close();
   context.shutdown();
   std::printf("[srf_recycling_ws_sim] 종료\n");
   return 0;

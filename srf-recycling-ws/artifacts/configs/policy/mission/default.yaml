@@ -142,6 +142,7 @@ lockon:  # lock on — 눈으로 보며 집는 자리까지 붙기
 pick:  # 집기
   empty_grip: -0.008  # 닫은 뒤 이보다 작으면 끝까지 닫혔다
   hold_current_a: 0.30  # 쥠 판단 전류
+  hold_points_min: 25  # 쥠 판단 깊이: 손끝 둘레 5 cm 의 깊이 점 수 (형태 감지가 켜져 있으면 전류보다 먼저 본다)
   grip_open: 0.0175  # 손가락 하나 (m) — 17.5 mm 가 끝 (사용자 2026-12-11). 19 mm 는 끝에 걸려 버티다 과부하 (err 32)
   grip_closed: -0.010
   arm_fast: 3.0

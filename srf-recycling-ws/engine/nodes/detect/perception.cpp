@@ -85,6 +85,23 @@ std::vector<std::uint16_t> depth_mm_of(const Frame& frame, const Pinhole& p) {
   return mm;
 }
 
+// 다각형은 depth 영상 좌표 (0~1000): 화소 가운데를 0~1000 으로 → 짝홀 규칙으로 안이면 값을 지운다
+void mask_out(std::vector<std::uint16_t>& mm, const Pinhole& p, const std::vector<Polygon>& mask) {
+  if (mask.empty()) return;
+  const auto inside = [&](double u, double v) {
+    for (const auto& poly : mask) {
+      bool in = false;
+      for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
+        if ((poly[i][1] > v) != (poly[j][1] > v) && u < (poly[j][0] - poly[i][0]) * (v - poly[i][1]) / (poly[j][1] - poly[i][1]) + poly[i][0]) in = !in;
+      if (in) return true;
+    }
+    return false;
+  };
+  for (int y = 0; y < p.dh; ++y)
+    for (int x = 0; x < p.dw; ++x)
+      if (inside((x + 0.5) / p.dw * 1000.0, (y + 0.5) / p.dh * 1000.0)) mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(p.dw) + static_cast<std::size_t>(x)] = 0;
+}
+
 DepthCamera depth_camera_of(const Pinhole& p) {
   DepthCamera dc;
   dc.fx = p.d_fx, dc.fy = p.d_fy, dc.cx = p.dw * 0.5, dc.cy = p.dh * 0.5, dc.width = p.dw, dc.height = p.dh;
@@ -405,21 +422,7 @@ std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, in
   const auto p = pinhole(frame);
   if (!p) return {};
   auto mm = depth_mm_of(frame, *p);
-  if (!mask.empty()) {
-    // 다각형은 depth 영상 좌표 (0~1000): 화소 가운데를 0~1000 으로 → 짝홀 규칙으로 안이면 값을 지운다
-    const auto inside = [&](double u, double v) {
-      for (const auto& poly : mask) {
-        bool in = false;
-        for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
-          if ((poly[i][1] > v) != (poly[j][1] > v) && u < (poly[j][0] - poly[i][0]) * (v - poly[i][1]) / (poly[j][1] - poly[i][1]) + poly[i][0]) in = !in;
-        if (in) return true;
-      }
-      return false;
-    };
-    for (int y = 0; y < p->dh; ++y)
-      for (int x = 0; x < p->dw; ++x)
-        if (inside((x + 0.5) / p->dw * 1000.0, (y + 0.5) / p->dh * 1000.0)) mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(p->dw) + static_cast<std::size_t>(x)] = 0;
-  }
+  mask_out(mm, *p, mask);
   return find_shapes(mm, depth_camera_of(*p), frame.base_from_depth.value_or(frame.base_from_camera), kFloorZ, frame.gripper_z - 0.035,
                      max_height, min_pixels, body);
 }
@@ -442,6 +445,49 @@ std::optional<std::array<double, 2>> project(const Frame& frame, const srf::msgs
   const double f = (cw * 0.5) / std::tan(frame.model.color_hfov_deg * kPi / 360.0);
   const double u = cw * 0.5 + f * p.x / p.z, v = ch * 0.5 + f * p.y / p.z;
   return std::array<double, 2>{u / cw * 1000.0, v / ch * 1000.0};
+}
+
+std::optional<std::array<double, 2>> project_depth(const Frame& frame, const srf::msgs::Vector3& base_point) {
+  const auto p = pinhole(frame);
+  if (!p) return std::nullopt;
+  const auto o = srf::tfmath::apply(srf::tfmath::inverse(frame.base_from_depth.value_or(frame.base_from_camera)), base_point);
+  if (o.z <= 1e-3) return std::nullopt;
+  const double u = p->dw * 0.5 + p->d_fx * o.x / o.z, v = p->dh * 0.5 + p->d_fy * o.y / o.z;
+  return std::array<double, 2>{u / p->dw * 1000.0, v / p->dh * 1000.0};
+}
+
+int points_near(const Frame& frame, const std::vector<Polygon>& mask, const srf::msgs::Vector3& center, double radius) {
+  const auto p = pinhole(frame);
+  if (!p) return 0;
+  auto mm = depth_mm_of(frame, *p);
+  mask_out(mm, *p, mask);
+  const auto base_from_optical = frame.base_from_depth.value_or(frame.base_from_camera);
+  int n = 0;
+  for (int y = 0; y < p->dh; y += 2)
+    for (int x = 0; x < p->dw; x += 2) {
+      const double z = mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(p->dw) + static_cast<std::size_t>(x)] * 0.001;
+      if (z < 0.10 || z > 2.5) continue;
+      const auto q = srf::tfmath::apply(base_from_optical, srf::msgs::Vector3{(x - p->dw * 0.5) * z / p->d_fx, (y - p->dh * 0.5) * z / p->d_fy, z});
+      n += std::hypot(q.x - center.x, q.y - center.y, q.z - center.z) <= radius;
+    }
+  return n;
+}
+
+std::vector<bool> seen_through(const Frame& frame, const std::vector<srf::msgs::Vector3>& base_points, double margin_m) {
+  std::vector<bool> out(base_points.size(), false);
+  const auto p = pinhole(frame);
+  if (!p) return out;
+  const auto mm = depth_mm_of(frame, *p);
+  const auto optical_from_base = srf::tfmath::inverse(frame.base_from_depth.value_or(frame.base_from_camera));
+  for (std::size_t i = 0; i < base_points.size(); ++i) {
+    const auto o = srf::tfmath::apply(optical_from_base, base_points[i]);
+    if (o.z < 0.15) continue;  // 카메라 뒤 · 너무 가깝다
+    const int x = static_cast<int>(std::lround(p->dw * 0.5 + p->d_fx * o.x / o.z - 0.5)), y = static_cast<int>(std::lround(p->dh * 0.5 + p->d_fy * o.y / o.z - 0.5));
+    if (x < 2 || y < 2 || x >= p->dw - 2 || y >= p->dh - 2) continue;
+    const double d = mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(p->dw) + static_cast<std::size_t>(x)] * 0.001;
+    out[i] = d > 0.0 && d > o.z + margin_m;
+  }
+  return out;
 }
 
 std::optional<srf::msgs::Vector3> floor_point(const Frame& frame, double u, double v, double height) {

@@ -151,6 +151,7 @@ struct MissionPolicy {
   struct Pick {
     double empty_grip = -0.008;          // 닫은 뒤 이보다 작으면 끝까지 닫혔다
     double hold_current_a = 0.30;        // 쥠 판단 전류
+    int hold_points_min = 25;            // 쥠 판단 깊이: 손끝 둘레 5 cm 의 깊이 점이 이만큼 이상 (object_detector/held — 형태 감지가 켜져 있을 때)
     double grip_open = 0.0175, grip_closed = -0.010;  // 열림 17.5 mm 가 끝 (사용자 2026-12-11) — 19 mm 는 끝에 걸려 전류 0.3~0.4 A 로 버티다 과부하 (err 32) · 46 °C
     double arm_fast = 3.0, arm_sweep = 2.0;
     double lying_height_m = 0.08, lying_elongation = 1.6;
@@ -327,6 +328,7 @@ void visit_policy(P& p, F&& f) {
   f("lockon.release_wait_s", p.lockon.release_wait_s);
   f("pick.empty_grip", p.pick.empty_grip);
   f("pick.hold_current_a", p.pick.hold_current_a);
+  f("pick.hold_points_min", p.pick.hold_points_min);
   f("pick.grip_open", p.pick.grip_open);
   f("pick.grip_closed", p.pick.grip_closed);
   f("pick.arm_fast", p.pick.arm_fast);

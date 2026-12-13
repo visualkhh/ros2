@@ -118,7 +118,7 @@ export function init(host) {
     return null;
   };
   // 실행 버튼 묶음 (사용자 2026-12-10 "카테고리 좀 나눠라") — 스킬 이름 → 묶음. 표에 없는 새 스킬은 "기타"
-  const GROUPS = [['작업', ['recycle', 'clear']], ['팔', ['track', 'drive_track', 'approach', 'pick', 'grip_check', 'place']], ['manipulator 자세', ['pose']], ['manipulator 행동', ['look_around', 'action']], ['wheel 이동', ['goto', 'home']], ['인식', ['detect', 'shape_detect', 'shape_scan', 'remember']], ['기타', []]];
+  const GROUPS = [['작업', ['recycle', 'clear']], ['분리수거 단계', ['approach', 'classify', 'nudge', 'pick', 'place']], ['팔', ['track', 'drive_track', 'grip_check']], ['manipulator 자세', ['pose']], ['manipulator 행동', ['look_around', 'action']], ['wheel 이동', ['goto', 'home']], ['인식', ['detect', 'shape_detect', 'shape_scan', 'remember']], ['기타', []]];
   const groupBoxes = new Map();
   const groupOf = (skill) => {
     const name = (GROUPS.find(([, names]) => names.includes(skill)) || GROUPS[GROUPS.length - 1])[0];
@@ -168,8 +168,7 @@ export function init(host) {
         ? (s.poses || []).map((p) => [`pose:${p.name}`, p.title, { skill: 'pose', name: p.name }])  // 자세 묶음 안이라 "자세 ·" 는 뺀다
         : k.name === 'action'
           ? (s.actions || []).map((a) => [`action:${a.name}`, a.title, { skill: 'action', name: a.name }])  // 팔 행동 (manipulator.json actions)
-          : [[k.name, k.title, k.name === 'goto' ? gotoGoal : { skill: k.name }],
-             ...(k.name === 'pick' ? [['pick:vla', `${k.title} (VLA)`, { skill: 'pick', vla: true }], ['pick:claude', `${k.title} (Claude)`, { skill: 'pick', planner: 'claude' }]] : [])];  // 쥐는 것을 VLA 서버에 (pick.vla.url)
+          : [[k.name, k.title, k.name === 'goto' ? gotoGoal : { skill: k.name }],];
       for (const [key, label, goal] of goals) {
         const b = runButton(key, label, goal);
         const busy = k.state === '사용중';

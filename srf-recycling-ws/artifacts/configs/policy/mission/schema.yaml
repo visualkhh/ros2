@@ -605,6 +605,12 @@ properties:
         minimum: 0
         maximum: 2
         description: "쥠 판단 전류"
+      hold_points_min:
+        type: integer
+        default: 25
+        minimum: 1
+        maximum: 2000
+        description: "쥠 판단 깊이: 손끝 둘레 5 cm 의 깊이 점 수 (형태 감지가 켜져 있으면 전류보다 먼저 본다)"
       grip_open:
         type: number
         default: 0.0175
