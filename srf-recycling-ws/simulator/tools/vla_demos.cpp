@@ -267,6 +267,7 @@ int main(int argc, char** argv) {
   double dart_ratio = 0.5;
   int max_steps = static_cast<int>(35.0 / kActionPeriod);  // 35초
   std::string teacher_path = "ml/vla/teacher.json";
+  std::string task_override;  // --task "<문장>": VLA 에 주는 명령을 이것으로 (종류 이름이 필요한지 비교, 사용자 2026-12-14)
   std::string vla_url;   // --vla <서버>/act/<run>/<step>: 조교 대신 VLA 서버 행동으로 닫힌 고리 (집기만, --pick-only --eval 과 같이 — 사용자 2026-12-14)
   double carry_s = 0.0;  // --carry-s: 놓기 전에 쥔 채로 들고 다니는 시간 (미션처럼, 2026-12-14)
   const srf::Args args(argc, argv, {"--view", "--pick-only", "--eval"});
@@ -290,6 +291,7 @@ int main(int argc, char** argv) {
     teacher_path = args.get("--teacher", teacher_path);
     carry_s = args.get("--carry-s", carry_s);
     vla_url = args.get("--vla", vla_url);
+    task_override = args.get("--task", task_override);
     view = args.flag("--view");
     pick_only = args.flag("--pick-only");
     eval_only = args.flag("--eval");
@@ -533,8 +535,17 @@ int main(int argc, char** argv) {
     Phase last_phase = phase;
     std::array<double, 3> grasp{};  // 닫기 시작할 때의 물체 위치 (들어 올리면 물체가 손과 같이 움직인다)
     const auto descend_ik = [&](double x, double y, double z, const std::array<double, 4>& seed) { return descend_ik_for(x, y, z, item.lying, seed); };
+    srf::Json summary_extra = srf::Json::object();  // --vla 진단 (episodes.jsonl 의 vla)
     std::vector<srf_recycling_ws::VlaAction> vla_chunk;  // --vla: 받은 행동 묶음
+    srf::Json vla_chunk_json = srf::Json::array();     // 그 묶음 (기록용)
+    std::vector<double> vla_sent_state;                // 마지막 요청에 보낸 상태 9
+    int vla_asked_at = -1;                              // 마지막 요청을 보낸 걸음
     std::size_t vla_used = 2;
+    // 진단 (왜 못 집었나): 닫기 명령 횟수 · 그리퍼가 가장 닫힌 값 · 처음 닫을 때 손끝 − 물체 (base_link) · 회차 동안 손끝과 물체 가장 가까운 거리 · 손가락이 닿았나
+    int vla_close_cmds = 0;
+    double vla_min_grip = 1.0, vla_min_dist = 1e9;
+    std::optional<std::array<double, 3>> vla_close_off;
+    bool vla_touched = false;
     int vla_requests = 0;
     double vla_ms = 0.0;
 
@@ -618,7 +629,9 @@ int main(int argc, char** argv) {
           std::vector<double> state(status.position.begin(), status.position.begin() + 5);
           state.push_back(status.current[4]);
           state.insert(state.end(), target_truth.begin(), target_truth.end());
-          const auto req = srf_recycling_ws::vla_request(instruction, state, c, d);
+          vla_sent_state = state;
+          vla_asked_at = k;
+          const auto req = srf_recycling_ws::vla_request(task_override.empty() ? instruction : task_override, state, c, d);
           const auto t0 = std::chrono::steady_clock::now();
           const auto response = srf::http::post(vla_url, req.content_type, req.body, 10.0);
           vla_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), ++vla_requests;
@@ -631,11 +644,52 @@ int main(int argc, char** argv) {
             continue;
           }
           vla_chunk = *actions, vla_used = 0;
+          vla_chunk_json = srf::Json::array();
+          for (const auto& row : vla_chunk) vla_chunk_json.push(numbers(row.data(), row.size()));
         }
         const auto& act = vla_chunk[vla_used++];
+        {
+          const double dx = tcp.x - target_truth[0], dy = tcp.y - target_truth[1], dz = tcp.z - target_truth[2];
+          vla_min_dist = std::min(vla_min_dist, std::sqrt(dx * dx + dy * dy + dz * dz));
+          vla_min_grip = std::min(vla_min_grip, status.position[4]);
+          vla_touched = vla_touched || status.current[4] > 0.5;
+          if (act[6] < 0.0) {
+            ++vla_close_cmds;
+            if (!vla_close_off) vla_close_off = std::array<double, 3>{dx, dy, dz};
+          }
+        }
         Action run{};
         run.joints = {act[2], act[3], act[4], act[5]};
         run.gripper = act[6];
+        {  // 걸음마다 다 남긴다 (원인 분석, 사용자 2026-12-14): 영상 이름 · 보낸 것 · 받은 것 · 실제 상태 · 진실값
+          srf::Json line = srf::Json::object();
+          line["step"] = k;
+          line["time"] = world.time();
+          line["rgb"] = rgb_name;
+          line["depth_aligned"] = depth_name;
+          srf::Json& sent = line["vla_sent"];
+          sent["task"] = task_override.empty() ? instruction : task_override;
+          sent["state"] = numbers(vla_sent_state.data(), vla_sent_state.size());
+          sent["asked_at_step"] = vla_asked_at;
+          srf::Json& got = line["vla_got"];
+          got["chunk"] = vla_chunk_json;
+          got["index"] = static_cast<std::int64_t>(vla_used - 1);
+          got["action"] = numbers(act.data(), act.size());
+          got["done"] = act[7];
+          srf::Json& st = line["state"];
+          st["arm"]["position"] = numbers(status.position.data(), 5);
+          st["arm"]["velocity"] = numbers(status.velocity.data(), 5);
+          st["arm"]["current"] = numbers(status.current.data(), 5);
+          st["tcp"] = numbers(std::array<double, 3>{tcp.x, tcp.y, tcp.z}.data(), 3);
+          srf::Json& tr = line["truth"];
+          tr["target_xyz"] = numbers(target_truth.data(), 3);
+          tr["item"] = numbers(std::array<double, 4>{item.pose.x, item.pose.y, item.z, item.pose.theta}.data(), 4);
+          tr["lying"] = item.lying;
+          tr["holding"] = robot->holding();
+          tr["blocked"] = robot->arm_blocked_by();
+          tr["tcp_minus_target_cm"] = numbers(std::array<double, 3>{(tcp.x - target_truth[0]) * 100, (tcp.y - target_truth[1]) * 100, (tcp.z - target_truth[2]) * 100}.data(), 3);
+          steps << line.dump() << "\n";
+        }
         execute(run);
         ++recorded;
         if (act[7] > 0.5) {
@@ -926,6 +980,15 @@ int main(int argc, char** argv) {
       else if (reason == "vla_done" || reason == "timeout") reason = robot->holding() ? "vla_not_lifted" : (reason == "vla_done" ? "vla_done_empty" : "vla_timeout_empty");
       std::fprintf(stderr, "[vla] %s %s %s → %s (요청 %d 번 · 평균 %.0f ms · 행동 %d 칸)\n", name, srf_recycling_ws::sim::category_name(item.category), item.lying ? "누움" : "섬",
                    reason.c_str(), vla_requests, vla_requests ? vla_ms / vla_requests : 0.0, recorded);
+      std::fprintf(stderr, "[vla]    닫기 명령 %d 칸 · 그리퍼 가장 닫힘 %.1f mm · 손가락 닿음 %s · 손끝-물체 가장 가까이 %.1f cm", vla_close_cmds, vla_min_grip * 1000, vla_touched ? "예" : "아니오",
+                   vla_min_dist * 100);
+      if (vla_close_off) std::fprintf(stderr, " · 처음 닫을 때 손끝-물체 앞뒤 %+.1f 좌우 %+.1f 높이 %+.1f cm", (*vla_close_off)[0] * 100, (*vla_close_off)[1] * 100, (*vla_close_off)[2] * 100);
+      std::fprintf(stderr, "\n");
+      summary_extra["close_cmds"] = vla_close_cmds;
+      summary_extra["min_grip_mm"] = vla_min_grip * 1000;
+      summary_extra["touched"] = vla_touched;
+      summary_extra["min_dist_cm"] = vla_min_dist * 100;
+      if (vla_close_off) summary_extra["close_off_cm"] = numbers(std::array<double, 3>{(*vla_close_off)[0] * 100, (*vla_close_off)[1] * 100, (*vla_close_off)[2] * 100}.data(), 3);
     }
     if (eval_only && success && vla_url.empty()) {  // 놓기 (사용자 2026-12-14: 열린 그리퍼에 종이팩이 붙어 따라다녔다): 미션처럼 쥔 채로 오래 들고 다닌 뒤 (--carry-s 초, joint1 을 천천히 좌우)
       //   그리퍼를 열고 1.5 s — 안 떨어지면 실패
@@ -958,6 +1021,7 @@ int main(int argc, char** argv) {
     summary["steps"] = recorded;
     if (close_seen) summary["close_tcp_item"] = numbers(close_tcp.data(), 6);
     if (pick_only) summary["pick"] = episode_meta;
+    if (!vla_url.empty()) summary["vla"] = summary_extra;
     index << summary.dump() << "\n";
     index.flush();
     return success;

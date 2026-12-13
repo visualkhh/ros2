@@ -1369,8 +1369,7 @@ std::optional<bool> MissionManager::holding(std::string& why) {
     current = grip_current_;
   }
   why = "그리퍼 " + std::to_string(grip * 1000.0).substr(0, 5) + " mm · 전류 " + (std::isnan(current) ? std::string("?") : std::to_string(current).substr(0, 5)) + " A";
-  // 깊이 (손끝 둘레 5 cm 의 점 수): 손끝이 바닥 위로 올라와 있는데 점이 보이면 아직 쥐고 있다 — 전류가 잠깐 0 이어도 (연성 물품은 닿음이 끊긴다,
-  //   그걸로 떨어뜨렸다 하고 넣기를 그만뒀다 — 사용자 2026-12-14). 점 0 은 빈손의 증거로 안 쓴다 (쥐고 16 cm 들었는데 0 점이라 놓았다 — 그리퍼 마스크에 가린다, 2026-12-13)
+  // 깊이 (손끝 둘레 5 cm 의 점 수) 는 기록만 한다 — 판정에 쓰면 열린 손 앞 물체를 쥔 것으로 봤다
   int points = -1;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1381,13 +1380,10 @@ std::optional<bool> MissionManager::holding(std::string& why) {
     tip_up = tf_buffer_.lookup_transform("base_footprint", "end_effector_link").transform.translation.z;
   } catch (const std::exception&) {
   }
-  const bool seen = points >= 10 && tip_up > 0.08;
-  if (points >= 0) why += " · 깊이 점 " + std::to_string(points) + (tip_up > 0.08 ? " (손끝 바닥 위 " + std::to_string(static_cast<int>(tip_up * 100)) + " cm)" : "");
-  // 전류가 있으면 전류로 (얇은 것을 쥐면 끝까지 닫혀도 누르고 있다) — 전류가 없어도 깊이로 보이면 쥐고 있다. 전류를 모르면 끝까지 닫혔나로
-  if (!std::isnan(current)) {
-    if (current < pol_.pick.hold_current_a && seen) why += " → 전류는 없지만 깊이로 보인다";
-    return current >= pol_.pick.hold_current_a || seen;
-  }
+  if (points >= 0) why += " · 깊이 점 " + std::to_string(points) + (tip_up > 0.08 ? " (손끝 바닥 위 " + std::to_string(static_cast<int>(tip_up * 100)) + " cm)" : "");  // 기록만
+  // 쥐었나는 그리퍼 부하 (전류) 로 (사용자 2026-12-14) — 깊이 점으로 "쥐고 있다" 를 더했더니 열린 손 앞 페트를 쥔 것으로 봐 VLA 를 닫기 전에 멈췄다.
+  //   들고 가다 전류가 잠깐 0 으로 튀는 것은 drive 가 빈손이 1 s 넘게 이어져야 떨어뜨린 것으로 본다. 전류를 모르면 끝까지 닫혔나로
+  if (!std::isnan(current)) return current >= pol_.pick.hold_current_a;
   if (grip < pol_.pick.empty_grip) return std::nullopt;  // 끝까지 닫혔다 — 얇은 것을 쥐었을 수도 (눈으로 본다)
   return true;
 }
