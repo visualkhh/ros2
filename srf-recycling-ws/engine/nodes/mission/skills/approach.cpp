@@ -114,6 +114,8 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
     map = map_;
     for (const auto& m : markers_.markers) {
       if (m.name.rfind("shape_", 0) != 0 || (!wanted.empty() && m.name != wanted)) continue;
+      // YOLO 가 상자로 센 형태 마커는 대상이 아니다 (사용자 2026-12-14) — 이름으로 고른 것은 그대로
+      if (wanted.empty() && std::any_of(m.properties.begin(), m.properties.end(), [](const auto& kv) { return kv.key == "class" && kv.value == "box"; })) continue;
       const auto d = [&](const srf::msgs::MapMarker& k) { return std::hypot(k.pose.position.x - robot.x, k.pose.position.y - robot.y); };
       if (!target || d(m) < d(*target)) target = m;
     }

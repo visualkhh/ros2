@@ -16,12 +16,13 @@ void MissionManager::shape_watch(bool on) {
   }
 }
 
-MissionManager::SkillEnd MissionManager::skill_shape_scan(Handle& handle, int generation, srf::Json& result) {
+MissionManager::SkillEnd MissionManager::skill_shape_scan(Handle& handle, int generation, srf::Json& result, const std::function<bool()>& stop) {
   publish_status("running", "shape_scan", "오브젝트 형태 스캔");
   set_phase("형태 스캔");
   shape_watch(true);  // 끝나도 켠 채로 둔다 — 끄면 찍은 마커가 다 지워져 다음 접근이 대상을 못 찾았다 (사용자 2026-12-13)
   srf::Json action = srf::Json::object();
-  const auto e = skill_action(handle, generation, "shape_scan", action);
+  const auto e = skill_action(handle, generation, "shape_scan", action, stop);
+  result["cut"] = action["cut"].as_bool(false);
   srf::msgs::MapMarkers markers;
   {
     std::lock_guard<std::mutex> lock(mutex_);

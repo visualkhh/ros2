@@ -273,6 +273,7 @@ void RecyclableItem::add_body(srf::simulator::Physics& physics) const {
     volumes[k] = std::max(1e-9, (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]));
     volume_sum += volumes[k];
   }
+  std::vector<float> paper_all;  // 종이팩: 모든 부품 꼭짓점 (속이 찬 껍질 하나)
   for (std::size_t k = 0; k < parts.size(); ++k) {
     const auto& part = parts[k];
     std::vector<float> vertices;
@@ -289,6 +290,14 @@ void RecyclableItem::add_body(srf::simulator::Physics& physics) const {
         vertices.push_back(static_cast<float>(w.y));
         vertices.push_back(static_cast<float>(w.z));
       }
+    }
+    // 종이팩: 판 (0.8 mm) 여러 장이라 부품마다 껍질이면 속이 빈다 — 쥐는 힘에 패드가 판을 뚫고 안에 들어가 손가락이 안쪽 벽에 걸린 채
+    //   열어도 안 떨어졌다 (사용자 2026-12-14). 부품을 다 모아 속이 찬 볼록 껍질 하나로 (무게도 그 하나에)
+    if (category == Category::Paper) {
+      paper_all.insert(paper_all.end(), vertices.begin(), vertices.end());
+      if (k + 1 < parts.size()) continue;
+      vertices = paper_all;
+      volumes[k] = volume_sum;
     }
     if (vertices.size() < 12) continue;
     const std::string mesh_name = body + "_part" + std::to_string(k);

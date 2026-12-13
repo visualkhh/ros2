@@ -338,7 +338,8 @@ void ObjectDetector::shape_loop() {
           for (int dz = -1; dz <= 1 && !hit; ++dz) hit = big.cells.count({std::get<0>(c) + dx, std::get<1>(c) + dy, std::get<2>(c) + dz}) > 0;
       hits += hit;
     }
-    return hits;
+    // 작은 쪽 칸의 절반 넘게 겹쳐야 센다 — 닿기만 한 옆 물체 (가장자리 몇 칸) 는 합치지 않는다 (2026-12-14)
+    return hits * 2 >= static_cast<int>(small.cells.size()) ? hits : 0;
   };
   const auto center_inside = [&](const Shape& a, const Shape& b) {
     const auto& small = a.scale.x * a.scale.y <= b.scale.x * b.scale.y ? a : b;
@@ -430,6 +431,11 @@ void ObjectDetector::shape_loop() {
         note(f, "긴 것 (벽?)", -1);
         continue;
       }
+      // 손에 든 것 (손끝 10 cm 안 덩어리) 은 바닥 물체가 아니다 — 든 종이팩이 옆 상자 마커에 붙어 상자가 로봇만큼 커졌다 (사용자 2026-12-14). YOLO 도 같은 10 cm 로 거른다
+      if (frame.tcp && std::hypot(f.center.x - frame.tcp->x, f.center.y - frame.tcp->y, f.center.z - frame.tcp->z) < 0.10) {
+        note(f, "손에 든 것", -1);
+        continue;
+      }
       const auto center = srf::tfmath::apply(map_from_base, srf::msgs::Point{f.center.x, f.center.y, f.center.z});
       if (map && !detector::on_floor(*map, center.x, center.y)) {  // 벽 속
         note(f, "벽 속", -1);
@@ -454,15 +460,24 @@ void ObjectDetector::shape_loop() {
         note(f, "벽에 붙음", -1);
         continue;
       }
-      // 같은 물체: 모은 점과 (이웃 칸 포함) 2 곳 넘게 겹친다 — 새 면이 모서리로 이어 붙어도 겹친다
+      // 같은 물체: 이 덩어리 칸의 절반 넘게가 모은 점과 (이웃 칸 포함) 겹치거나, 이 덩어리 가운데가 그 마커 상자 안 (2 cm 여유 — 다른 면을 본 것).
+      //   겹친 칸 수로만 세면 닿기만 한 옆 물체 (상자 옆 캔 · 페트 — 가장자리 몇 칸만 겹친다) 가 상자 마커에 붙어 캔은 마커가 안 생기고 상자는 엄청 커졌다.
+      //   같은 칸만 세면 다가가 1~2 cm 어긋나 보인 같은 캔이 새 마커가 되어 lock on 이 풀렸다 (사용자 2026-12-14)
       std::size_t best = shapes.size();
       int most = 1;
       for (std::size_t k = 0; k < shapes.size(); ++k) {
         int hits = 0;
-        for (const auto& c : keys)
-          for (int dx = -1; dx <= 1; ++dx)
-            for (int dy = -1; dy <= 1; ++dy)
-              for (int dz = -1; dz <= 1; ++dz) hits += shapes[k].cells.count({std::get<0>(c) + dx, std::get<1>(c) + dy, std::get<2>(c) + dz}) > 0 ? 1 : 0;
+        for (const auto& c : keys) {
+          bool hit = false;
+          for (int dx = -1; dx <= 1 && !hit; ++dx)
+            for (int dy = -1; dy <= 1 && !hit; ++dy)
+              for (int dz = -1; dz <= 1 && !hit; ++dz) hit = shapes[k].cells.count({std::get<0>(c) + dx, std::get<1>(c) + dy, std::get<2>(c) + dz}) > 0;
+          hits += hit;
+        }
+        if (hits * 2 < static_cast<int>(keys.size())) hits = 0;  // 절반이 안 겹친다 — 옆 물체
+        const double c = std::cos(shapes[k].yaw), s = std::sin(shapes[k].yaw), dx = center.x - shapes[k].at.x, dy = center.y - shapes[k].at.y;
+        const bool inside = !shapes[k].cells.empty() && std::abs(c * dx + s * dy) <= shapes[k].scale.x / 2 + 0.02 && std::abs(-s * dx + c * dy) <= shapes[k].scale.y / 2 + 0.02;
+        if (inside) hits += 1000;  // 상자 안이 겹침보다 앞선다
         if (hits > most) most = hits, best = k;
       }
       if (best == shapes.size()) {  // 겹친 곳이 없으면 새로 재는 마커 중 가까운 것 (20 cm 안) 이 이어받는다
@@ -578,7 +593,8 @@ void ObjectDetector::shape_loop() {
                            {"seen", std::to_string(m.seen)}, {"views", std::to_string(views)}, {"top", m.top ? "yes" : "no"}};
       {
         std::lock_guard<std::mutex> lock(shape_class_mutex_);
-        if (const auto it = shape_class_.find(marker.name); it != shape_class_.end()) marker.properties.push_back({"class", it->second});  // 종류 (미션이 정했다)
+        if (const auto it = shape_class_.find(marker.name); it != shape_class_.end()) marker.properties.push_back({"class", it->second});  // 종류 (YOLO 표 · 미션이 정했다)
+        shape_at_[marker.name] = marker.pose.position;
         if (marker.name == shape_lock_)  // lock on: 진한 초록 · 자리를 적어 둔다 (지워져도 그 자리에 새로 생기는 마커가 이어받게)
           marker.properties[0].value = "#0a8f2a", marker.properties.push_back({"locked", "yes"}), shape_lock_at_ = marker.pose, shape_lock_size_ = marker.scale;
       }
@@ -592,7 +608,7 @@ void ObjectDetector::shape_loop() {
     {
       std::lock_guard<std::mutex> lock(shape_class_mutex_);
       for (const auto& name : gone)
-        if (name != shape_lock_) shape_class_.erase(name);  // lock on 한 것의 종류는 남긴다 — 같은 자리에 새로 생기는 마커가 이어받는다
+        if (shape_at_.erase(name), shape_votes_.erase(name), name != shape_lock_) shape_class_.erase(name);  // lock on 한 것의 종류는 남긴다 — 같은 자리에 새로 생기는 마커가 이어받는다
     }
     for (const auto& name : gone) remove(name);
     srf::Json report = srf::Json::object(), mask = srf::Json::array();
@@ -1058,6 +1074,29 @@ ObjectDetector::MarkUpdate ObjectDetector::update_marks(const detector::Frame& f
     if (off_floor(s.at.x, s.at.y)) continue;  // 지도 밖 · 벽 속 (깊이 헛것 · 벽 너머)
     if (item && in_bin(s, 0.0)) continue;  // 회수통 안 (이미 넣은 것)
     keep.push_back(s);
+  }
+  {  // YOLO 종류를 형태 마커에 표로 (사용자 2026-12-14): 검출 20 cm 안의 가장 가까운 형태 마커에 한 표 — 형태 마커 곁이 아닌 검출은 버린다.
+    //   2 표 이상 · 2 등보다 많으면 그 마커의 종류 (상자는 box). lock on 한 것은 미션 (접근(depth)) 이 가까이서 센다 — 건드리지 않는다
+    std::lock_guard<std::mutex> lock(shape_class_mutex_);
+    for (const auto& s : keep) {
+      const std::string* best = nullptr;
+      double near = 0.20;
+      for (const auto& [name, at] : shape_at_)
+        if (const double d = std::hypot(s.at.x - at.x, s.at.y - at.y); d < near) near = d, best = &name;
+      if (best == nullptr || *best == shape_lock_) continue;
+      auto& v = shape_votes_[*best];
+      ++v[s.category == "obstacle" ? "box" : s.category];
+      std::string top;
+      int first = 0, second = 0;
+      for (const auto& [k, n] : v) {
+        if (n > first) second = first, first = n, top = k;
+        else if (n > second) second = n;
+      }
+      if (const auto it = shape_class_.find(*best); first >= 2 && first > second && (it == shape_class_.end() || it->second != top)) {
+        shape_class_[*best] = top;
+        logger().info("ObjectDetector: [형태] %s 종류 = %s (YOLO %d 표 · 2 등 %d 표)", best->c_str(), top.c_str(), first, second);
+      }
+    }
   }
   const auto base_from_map = srf::tfmath::inverse(map_from_base);
   const auto camera = frame.base_from_camera.translation;

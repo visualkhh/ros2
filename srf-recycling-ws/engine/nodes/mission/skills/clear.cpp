@@ -177,15 +177,8 @@ bool MissionManager::clear_aside(Handle& handle, int generation, const Blocker& 
     return found;
   };
   const auto m = depth_measure();
-  if (looked && before) {  // 쓸기는 재기 전과 같은 자세에서 시작한다 (쓸기 동작은 그대로)
-    srf::msgs::moveit::MoveGroupGoal back;
-    back.joint_goal = {(*before)[0], (*before)[1], (*before)[2], (*before)[3]};
-    back.grip = -1.0;
-    back.speed = pol_.pick.arm_fast;
-    back.cartesian = false;
-    std::string ignore;
-    if (!arm(handle, generation, back, ignore)) logger().warn("MissionManager: [치우기] 재고 나서 팔을 되돌리지 못했다: %s", ignore.c_str());
-  }
+  // 잰 자세에서 바로 쓸기 시작점으로 간다 — 예전엔 쓸기 전 자세로 접었다가 다시 펴 의미 없는 동작이 한 번 더 있었다 (사용자 2026-12-14)
+  (void)looked;
   if (m) {
     double floor_z = 0.0;  // find_object 의 center.z = (윗면 + 바닥) / 2
     try {

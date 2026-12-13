@@ -218,16 +218,17 @@ class MissionManager final : public srf::Node {
   SkillEnd skill_clear(Handle& handle, int generation);  // skills/clear.cpp
   SkillEnd skill_pose(Handle& handle, int generation, const std::string& name, srf::Json& result);  // skills/pose.cpp
   SkillEnd skill_goto(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/goto.cpp
-  SkillEnd skill_shape_scan(Handle& handle, int generation, srf::Json& result);
+  SkillEnd skill_shape_scan(Handle& handle, int generation, srf::Json& result, const std::function<bool()>& stop = {});  // stop: 참이 되면 스캔을 그 자리에서 멈춘다 (result.cut)
   SkillEnd skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result);
   std::optional<srf::msgs::MapMarker> lock_target(const std::string& wanted);
   // 지금 깊이 한 장 (grab_frame — 팔이 선 뒤 · 그 영상 시각의 TF) 에서 near (map) 15 cm 안의 덩어리 — lock on 마커는 어느 물체인지 정하는 데만, 쥘 자리는 이 값으로 (사용자 2026-12-13)
   std::optional<detector::FoundObject> live_shape(Handle& handle, int generation, const srf::msgs::Point& near);  // lock on 한 형태 마커 (없으면 이름 · 가장 가까운 것)
   SkillEnd skill_recycle(Handle& handle, int generation, srf::Json& result);  // skills/recycle.cpp — 셀마다 스캔 → 접근 → 접근(depth) · 종류 → pick(depth) → 넣기
+  SkillEnd skill_reorder_depth(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/reorder.cpp — 벽 · 모서리의 lock on 물체를 팔로 끌어내 쥘 수 있게
   SkillEnd skill_pick_depth(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/pick.cpp — lock on 마커를 깊이로 본 그대로 집는다
   SkillEnd skill_approach_fine(Handle& handle, int generation, const srf::Json& args, srf::Json& result);  // skills/approach.cpp — lock on 마커를 깊이로 보며 IK 가 나올 때까지 몸을 옮긴다  // skills/approach.cpp — 가장 가까운 형태 마커의 긴 축 끝 (둘레 넓은 쪽) 으로  // skills/shape_scan.cpp
   SkillEnd skill_look_around(Handle& handle, int generation, srf::Json& result);  // skills/look_around.cpp
-  SkillEnd skill_action(Handle& handle, int generation, const std::string& name, srf::Json& result);  // skills/action.cpp — 팔 행동 (actions_)
+  SkillEnd skill_action(Handle& handle, int generation, const std::string& name, srf::Json& result, const std::function<bool()>& stop = {});  // skills/action.cpp — 팔 행동 (actions_)
   const std::array<double, 4>& pose(const std::string& name) const;  // poses_ 의 관절 — 없으면 예외 "자세 없음: …"
   void publish_skills();
   // 셀 이동: 지금 자리 → 자리들 (goals) 을 차례로. look 이면 가는 동안 wanted 가 보이면 멈춘다 (Found, found_ 에 종류)
@@ -257,7 +258,7 @@ class MissionManager final : public srf::Node {
   std::optional<srf::msgs::Point> front();                 // 원본 scan 으로 몸 앞 통로의 가장 가까운 점 (base_link)
   std::optional<Blocker> blocker(double stop_x);           // 그 점이 stop_x 보다 가깝고 검출한 물체면
   bool clear_aside(Handle& handle, int generation, const Blocker& b, std::string& error);  // 붙어서 팔로 옆으로 쓴다
-  bool arm(Handle& handle, int generation, srf::msgs::moveit::MoveGroupGoal goal, std::string& error);
+  bool arm(Handle& handle, int generation, srf::msgs::moveit::MoveGroupGoal goal, std::string& error, const std::function<bool()>& stop = {});  // stop 이 참이면 그 자리에서 멈춘다 (false)
   bool arm_pose(Handle& handle, int generation, const std::array<double, 4>& q, const std::string& preset, std::string& error);  // 관절 자세 또는 자세 이름 (poses_ — stow · cruise …)
   // prefer: 먼저 해 볼 손목 각 (도, 아래로 +) — 서 있는 것 집기는 88 (위에서), 그 밖 60
   bool arm_to(Handle& handle, int generation, const srf::msgs::Point& tcp, double grip, double speed, std::string& error, double prefer = 60.0);
@@ -281,6 +282,7 @@ class MissionManager final : public srf::Node {
   srf::Subscription<srf::msgs::JointState> joint_subscription_;
   std::optional<std::array<double, 5>> joints_;
   double grip_current_ = 0.0 / 0.0;  // 그리퍼 모터 전류 (A, joint_states effort) — 없으면 NaN
+  std::atomic<bool> recycle_ending_{false};  // 분리수거가 끝나며 YOLO 를 끈다 (set_watch)
   std::atomic<bool> carrying_{false};     // 쥔 채 회수통으로 가는 중 — drive 가 걸음마다 쥐고 있나 본다  // joint1~4 · gripper_left_joint (쓸기 끝나면 이 자세로 돌아간다)
   std::atomic<bool> holding_base_{false};  // 치우는 중: 팔이 움직이는 동안도 cmd_vel_recycle 로 세워 둔다
   bool head_held_ = false;  // 미션이 고개를 직접 쥐었다 (arm_joint_command_mission) — 다음 MoveIt 동작 전에 mux timeout (0.5 s) 만큼 놓는다

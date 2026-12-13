@@ -265,6 +265,7 @@ int main(int argc, char** argv) {
   double dart_ratio = 0.5;
   int max_steps = static_cast<int>(35.0 / kActionPeriod);  // 35초
   std::string teacher_path = "ml/vla/teacher.json";
+  double carry_s = 0.0;  // --carry-s: 놓기 전에 쥔 채로 들고 다니는 시간 (미션처럼, 2026-12-14)
   const srf::Args args(argc, argv, {"--view", "--pick-only", "--eval"});
   if (args.help()) {
     std::cout << "usage: srf_recycling_ws_vla_demos --out DIR [--episodes 20] [--seed 1] [--camera 640x360]\n"
@@ -284,6 +285,7 @@ int main(int argc, char** argv) {
     dart_ratio = args.get("--dart", dart_ratio);
     max_steps = args.get("--max-steps", max_steps);
     teacher_path = args.get("--teacher", teacher_path);
+    carry_s = args.get("--carry-s", carry_s);
     view = args.flag("--view");
     pick_only = args.flag("--pick-only");
     eval_only = args.flag("--eval");
@@ -857,6 +859,20 @@ int main(int argc, char** argv) {
         for (auto& j : run.joints) j += gauss(rng) * 0.03;
       }
       execute(run);
+    }
+    if (eval_only && success) {  // 놓기 (사용자 2026-12-14: 열린 그리퍼에 종이팩이 붙어 따라다녔다): 미션처럼 쥔 채로 오래 들고 다닌 뒤 (--carry-s 초, joint1 을 천천히 좌우)
+      //   그리퍼를 열고 1.5 s — 안 떨어지면 실패
+      for (int t = 0; t < static_cast<int>(carry_s / kActionPeriod); ++t) {
+        Action hold{};
+        hold.joints = {lifted[0] + 0.3 * std::sin(t * kActionPeriod * 0.8), lifted[1], lifted[2], lifted[3]};
+        hold.gripper = teacher.grip_close;
+        execute(hold);
+      }
+      Action open{};
+      open.joints = {commanded[0], commanded[1], commanded[2], commanded[3]};
+      open.gripper = teacher.grip_open;
+      for (int t = 0; t < static_cast<int>(1.5 / kActionPeriod); ++t) execute(open);
+      if (robot->holding() || item.z > 0.03) success = false, reason = "stuck_on_release";
     }
     opencr.write(srf::msgs::Twist{});
     ++written;

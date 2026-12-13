@@ -183,6 +183,17 @@ void WafflePiArm::attach_physics(srf::simulator::Physics& physics) {
   range("joint2", -kPi, kPi);
   range("joint3", -kPi, kPi);
   range("joint4", -kPi * 0.57, kPi * 0.65);
+  // 그리퍼 손가락: URDF 그대로 −10 ~ 19 mm 를 단단히 (사용자 2026-12-14). 기본 한계 (solref 0.02) 는 물러서 쥐는 힘에 −15 mm 까지 넘어갔다 —
+  //   두 손가락이 엇갈려 종이팩 속심 안에 들어가고, 열어도 (10 N) 접촉이 손가락을 붙잡아 종이팩이 안 떨어졌다
+  for (const char* name : {"gripper_left_joint", "gripper_right_joint"}) {
+    if (mjsJoint* j = mjs_asJoint(mjs_findElement(robot_spec_, mjOBJ_JOINT, name))) {
+      j->limited = mjLIMITED_TRUE;
+      j->range[0] = -0.010;
+      j->range[1] = 0.019;
+      j->solref_limit[0] = 0.005;  // 패드 · 속심 접촉과 같은 단단함
+      j->solimp_limit[0] = 0.99, j->solimp_limit[1] = 0.999;
+    }
+  }
 
   mjsFrame* frame = mjs_addFrame(physics.world_body(), nullptr);
   frame->pos[0] = pose.x;
@@ -260,9 +271,9 @@ void WafflePiArm::tick(double time, double dt) {
     measured_ = arm_target;
   }
   if (physics != nullptr && physics->model() != nullptr && std::getenv("SIM_DEBUG_GRASP") != nullptr) {  // DEBUG grasp
-    // 닫히기 시작하면 3 s 동안 0.25 s 마다: 그리퍼 명령·실제, 손끝, 가까운 물체 높이·쥠
+    // 닫히거나 열기 시작하면 3 s 동안 0.25 s 마다: 그리퍼 명령·실제 (왼 · 오른), 손끝, 가까운 물체 높이·쥠 (열어도 낀 종이팩 2026-12-14)
     static double last_grip = 1.0, until = -1.0, next = 0.0;
-    if (last_grip >= 0.0 && arm_target[4] < 0.0) {
+    if ((last_grip >= 0.0) != (arm_target[4] >= 0.0)) {
       until = time + 3.0;
       next = time;
     }
@@ -270,11 +281,30 @@ void WafflePiArm::tick(double time, double dt) {
     if (time <= until && time >= next) {
       next = time + 0.25;
       const auto tip = physics->body_pose(physics->body("end_effector_link"));
-      std::fprintf(stderr, "[DEBUG grasp] t+%.2f 명령 %.4f 실제 %.4f 힘 %.1f 손끝 (%.3f,%.3f,%.3f)", 3.0 - (until - time), arm_target[4], measured_[4], effort_[4],
-                   tip.x, tip.y, tip.z);
+      const mjModel* mm = physics->model();
+      const int rj = mj_name2id(mm, mjOBJ_JOINT, "gripper_right_joint");
+      std::fprintf(stderr, "[DEBUG grasp] t+%.2f 명령 %.4f 실제 %.4f 오른 %.4f 힘 %.1f 손끝 (%.3f,%.3f,%.3f)", 3.0 - (until - time), arm_target[4], measured_[4],
+                   rj >= 0 ? physics->data()->qpos[mm->jnt_qposadr[rj]] : 0.0, effort_[4], tip.x, tip.y, tip.z);
       for (auto& o : world->objects()) {
         if (o && o->graspable && std::hypot(o->pose.x - tip.x, o->pose.y - tip.y) < 0.2)
+        {
           std::fprintf(stderr, " | 물체 (%.3f,%.3f,z%.3f) 쥠 %d", o->pose.x, o->pose.y, o->z, o->held);
+          if (arm_target[4] >= 0.0 && o->z > 0.03) {  // 열었는데 떠 있다: 무엇에 닿아 있나 (로봇 몸 이름 · 껍질/속심 · 파고든 깊이)
+            const mjModel* mm = physics->model();
+            const mjData* dd = physics->data();
+            const int ob = physics->body(o->body);
+            for (int c = 0; c < dd->ncon; ++c) {
+              const mjContact& con = dd->contact[c];
+              int side[2];
+              for (int k = 0; k < 2; ++k)
+                side[k] = con.geom[k] >= 0 ? mm->geom_bodyid[con.geom[k]] : con.flex[k] >= 0 ? mm->body_parentid[mm->flex_nodebodyid[mm->flex_nodeadr[con.flex[k]]]] : -1;
+              const int mine = side[0] == ob ? 1 : side[1] == ob ? 0 : -1;
+              if (mine < 0) continue;
+              const char* other = side[mine] >= 0 ? mj_id2name(mm, mjOBJ_BODY, side[mine]) : "?";
+              std::fprintf(stderr, " [닿음 %s %s %.1fmm]", other ? other : "?", con.flex[1 - mine] >= 0 ? "껍질" : "속심", con.dist * 1000);
+            }
+          }
+        }
       }
       std::fprintf(stderr, "\n");
     }
@@ -404,6 +434,20 @@ void WafflePiArm::sync(const srf::simulator::Physics& physics) {
     }
   }
   gripping_ = held_ != nullptr;
+  if (std::getenv("SIM_DEBUG_GRASP") != nullptr && held_ != nullptr) {  // DEBUG hold: 쥔 동안 1 s 마다 손가락이 쥔 것에 가장 깊이 파고든 깊이 (열어도 안 떨어진 종이팩, 2026-12-14)
+    static double next_print = 0.0;
+    if (d->time >= next_print) {
+      next_print = d->time + 1.0;
+      const int ob = physics.body(held_->body);
+      double deepest = 0.0;
+      for (int c = 0; c < d->ncon; ++c) {
+        const int b1 = contact_body(d->contact[c], 0), b2 = contact_body(d->contact[c], 1);
+        if ((b1 == ob && (b2 == left || b2 == right)) || (b2 == ob && (b1 == left || b1 == right))) deepest = std::min(deepest, d->contact[c].dist);
+      }
+      std::fprintf(stderr, "[DEBUG hold] 쥔 중 t=%.1f 그리퍼 %.4f 힘 %.1f 가장 깊이 %.1f mm 관절 %.2f %.2f %.2f %.2f\n", d->time, measured_[4], effort_[4], deepest * 1000, measured_[0], measured_[1],
+                   measured_[2], measured_[3]);
+    }
+  }
   if (std::getenv("SIM_DEBUG_GRASP") != nullptr && was_held != held_) {  // DEBUG grasp: 쥠·놓침 순간
     const auto tip = physics.body_pose(physics.body("end_effector_link"));
     std::fprintf(stderr, "[DEBUG hold] %s t=%.2f 손끝 (%.3f,%.3f,%.3f) 그리퍼 %.4f 관절 %.2f %.2f %.2f %.2f\n", held_ ? "쥠" : "놓침", d->time, tip.x, tip.y,

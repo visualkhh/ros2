@@ -797,6 +797,10 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
     const auto e = skill_goto(handle, generation, args, result);
     return finish(e.state, e.detail);
   }
+  if (command == "reorder_depth") {
+    const auto e = skill_reorder_depth(handle, generation, args, result);
+    return finish(e.state, e.detail);
+  }
   if (command == "pick_depth") {
     const auto e = skill_pick_depth(handle, generation, args, result);
     return finish(e.state, e.detail);
@@ -880,6 +884,7 @@ MissionManager::Drive MissionManager::drive(Handle& handle, int generation, cons
 
 MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation, const std::vector<srf::msgs::Pose2D>& goals, bool look,
                                            std::string& error, const srf::msgs::Point* aim) {
+  double empty_since = -1.0;  // 들고 가는 중 빈손으로 잰 첫 시각
   srf::msgs::Pose2D start;
   try {
     const auto t = tf_buffer_.lookup_transform("map", "base_link").transform;
@@ -905,7 +910,7 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
   // 제자리 감시: 로봇 시간 40 s 동안 5 cm 도 못 옮겼으면 그만 (seed 7: 회수통 칸 안에서 Nav2 가 제자리 돌기만 7 분 — 실패로 끝내지도 않았다)
   srf::msgs::Point stall_at{start.x, start.y, 0.0};
   double stall_since = now();
-  bool stall_swept = false;  // 마커 없는 것에 막혀 선 것을 한 번은 박스로 보고 쓸어 본다
+  int stall_pushes = 0;  // 못 움직이고 선 채 앞 물체를 팔로 민 횟수 (교착 — 사용자 2026-12-14)
   int cleared = 0;           // 이 길에서 팔로 쳐낸 횟수
   // 제자리 돌기 감시: 30 cm 안에서 몸이 한 바퀴 (360°) 넘게 돌았으면 그 목표는 그만 — 실기 (2026-12-08) gate 둘레에서 Nav2 가 3.4 분 동안
   //   26 바퀴를 돌았다 (위치 보정이 튀어 5 cm 제자리 감시는 계속 새로 시작했다). 회전은 localization 을 깨고, 깨진 위치가 다시 회전을 부른다
@@ -1028,9 +1033,9 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
         continue;
       }
     }
-    if (now() - stall_since > pol_.drive.stall_s && !stall_swept) {  // 들고 가는 중에도 쓴다 (사용자 2026-12-09: 길 막은 박스는 기본으로 밀친다)
-      // 충돌 감시가 세웠는데 앞 물체에 마커가 없다 (아직 못 봤다 — seed 15·16·17: 상자 앞에 서서 그대로 끝났다) → 박스로 보고 한 번 쓴다
-      stall_swept = true;
+    // 못 움직이고 선 지 stall_s 의 40 % (8 s) — 교착: 앞이 물체면 팔로 민다 (세 번까지, 들고 가는 중에도). 20 s 를 다 기다려 물러나기만 했다 (사용자 2026-12-14)
+    if (now() - stall_since > pol_.drive.stall_s * 0.4 && stall_pushes < 3) {
+      ++stall_pushes;
       if (const auto f = front(); f && f->x < pol_.drive.stop_x_m + 0.05) {
         srf::msgs::Point at = *f;
         try {
@@ -1054,7 +1059,14 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
           stall_since = now();
           continue;
         }
-        // 쳐내도 안 비켰다 (위에서 3 번) — 물러나 다시 붙는다
+        if (const auto b = blocker(pol_.drive.stop_x_m + 0.05); b && (!aim || std::hypot(b->map.x - aim->x, b->map.y - aim->y) > 0.12)) {
+          logger().warn("MissionManager: [주행] 못 움직이고 섰다 (교착) — 앞 %.2f m 물체를 팔로 민다 (%d번째)", b->front.x, stall_pushes);
+          std::string why;
+          if (!clear_aside(handle, generation, *b, why)) logger().warn("MissionManager: [주행] 못 밀었다: %s", why.c_str());
+          stall_since = now();
+          continue;
+        }
+        // 밀 것이 안 잡힌다 — 물러나 다시 붙는다
         logger().warn("MissionManager: [주행] 쳐내도 앞 %.2f m 가 막혔다 → 물러나 다시", f->x);
         back_out(handle, generation, pol_.drive.wall_backoff_m);
         cleared = 0;
@@ -1101,9 +1113,13 @@ MissionManager::Drive MissionManager::drive_once(Handle& handle, int generation,
     }
     // 앞을 검출한 물체가 막았다: 경로는 그대로 두고 (취소하지 않는다) 바닥은 twist_mux 우선순위로 잠깐 가져와 (cmd_vel_recycle 50 > Nav2 10)
     //   붙어서 팔로 치운다 → 다시 Nav2 에 맡기면 같은 경로를 이어 간다. 그동안 Nav2 진행 감시가 끊지 않게 engine 이 movement_time_allowance 를 넉넉히 준다
-    if (carrying_) {  // 들고 가는 중: 걸음마다 아직 쥐고 있나 (v1 still_holding)
+    if (carrying_) {  // 들고 가는 중: 걸음마다 아직 쥐고 있나 (v1 still_holding) — 빈손이 1 s 넘게 이어져야 떨어뜨린 것
+      //   (한 번 잰 전류 0 으로 떨어뜨렸다 하고 넣기를 그만둬, 쥔 종이팩을 든 채 형태 스캔을 했다 — 사용자 2026-12-14. 연성 물품은 닿음이 잠깐씩 끊긴다)
       std::string why;
-      if (const auto held = holding(why); held && !*held) {
+      const auto held = holding(why);
+      if (!held || *held) empty_since = -1.0;
+      else if (empty_since < 0.0) empty_since = now();
+      if (empty_since >= 0.0 && now() - empty_since > 1.0) {
         (void)nav->cancel();
         error = "들고 가다 떨어뜨렸다 (" + why + ")";
         logger().warn("MissionManager: %s → 선다 (부른 쪽이 형태 스캔으로 떨어진 것을 다시 찍는다)", error.c_str());
@@ -1313,13 +1329,25 @@ std::optional<bool> MissionManager::holding(std::string& why) {
     current = grip_current_;
   }
   why = "그리퍼 " + std::to_string(grip * 1000.0).substr(0, 5) + " mm · 전류 " + (std::isnan(current) ? std::string("?") : std::to_string(current).substr(0, 5)) + " A";
-  // 깊이 (손끝 둘레 점 수) 는 아직 판정에 안 쓴다 — 쥐고 16 cm 들었는데 0 점이라 빈손으로 보고 놓았다 (seed 42, 2026-12-13). 값을 모아 보정한 뒤 쓴다
+  // 깊이 (손끝 둘레 5 cm 의 점 수): 손끝이 바닥 위로 올라와 있는데 점이 보이면 아직 쥐고 있다 — 전류가 잠깐 0 이어도 (연성 물품은 닿음이 끊긴다,
+  //   그걸로 떨어뜨렸다 하고 넣기를 그만뒀다 — 사용자 2026-12-14). 점 0 은 빈손의 증거로 안 쓴다 (쥐고 16 cm 들었는데 0 점이라 놓았다 — 그리퍼 마스크에 가린다, 2026-12-13)
+  int points = -1;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (now() - held_at_ < 1.0) why += " · 깊이 점 " + std::to_string(held_points_) + " (판정 안 씀)";
+    if (now() - held_at_ < 1.0) points = held_points_;
   }
-  // 전류가 있으면 전류로 (얇은 것을 쥐면 끝까지 닫혀도 누르고 있다), 없으면 끝까지 닫혔나로
-  if (!std::isnan(current)) return current >= pol_.pick.hold_current_a;
+  double tip_up = -1.0;
+  try {
+    tip_up = tf_buffer_.lookup_transform("base_footprint", "end_effector_link").transform.translation.z;
+  } catch (const std::exception&) {
+  }
+  const bool seen = points >= 10 && tip_up > 0.08;
+  if (points >= 0) why += " · 깊이 점 " + std::to_string(points) + (tip_up > 0.08 ? " (손끝 바닥 위 " + std::to_string(static_cast<int>(tip_up * 100)) + " cm)" : "");
+  // 전류가 있으면 전류로 (얇은 것을 쥐면 끝까지 닫혀도 누르고 있다) — 전류가 없어도 깊이로 보이면 쥐고 있다. 전류를 모르면 끝까지 닫혔나로
+  if (!std::isnan(current)) {
+    if (current < pol_.pick.hold_current_a && seen) why += " → 전류는 없지만 깊이로 보인다";
+    return current >= pol_.pick.hold_current_a || seen;
+  }
   if (grip < pol_.pick.empty_grip) return std::nullopt;  // 끝까지 닫혔다 — 얇은 것을 쥐었을 수도 (눈으로 본다)
   return true;
 }
@@ -1711,7 +1739,7 @@ bool MissionManager::grab_frame(Handle& handle, int generation, detector::Frame&
   return true;
 }
 
-bool MissionManager::arm(Handle& handle, int generation, srf::msgs::moveit::MoveGroupGoal goal, std::string& error) {
+bool MissionManager::arm(Handle& handle, int generation, srf::msgs::moveit::MoveGroupGoal goal, std::string& error, const std::function<bool()>& stop) {
   // 관절 목표는 한계 안으로 (재 둔 관절 값이 한계를 조금 넘으면 MoveIt 이 거부했다 — 집기 닫기)
   for (std::size_t i = 0; i < goal.joint_goal.size() && i < 4; ++i) goal.joint_goal[i] = std::clamp(goal.joint_goal[i], kArmLower[i] + 1e-4, kArmUpper[i] - 1e-4);
   // 들고 가는 중 (carrying_) 의 팔 동작 — 밀쳐내기 등 — 은 그리퍼를 닫힘으로 고정하고 느리게: 그리퍼 목표 없음 (-1) 이면 풀려 쥔 캔이 빠졌다 (넣으러 가다 쳐내기, 사용자 2026-12-13)
@@ -1743,6 +1771,11 @@ bool MissionManager::arm(Handle& handle, int generation, srf::msgs::moveit::Move
     if (!alive(handle, generation)) {
       (void)h->cancel();
       error = "중지";
+      return false;
+    }
+    if (stop && stop()) {  // 부른 쪽이 멈추라 했다 (스캔 중 대상 마커가 찍혔다)
+      (void)h->cancel();
+      error = "멈춤";
       return false;
     }
   }
@@ -1827,6 +1860,7 @@ void MissionManager::base(double vx, double wz) {
 
 void MissionManager::set_watch(bool on) {
   if (!on && skills_.running("drive_track")) return;  // 주행 트래킹이 켜 둔 것은 끄지 않는다
+  if (!on && skills_.running("recycle") && !recycle_ending_) return;  // 분리수거가 처음부터 켜 둔 것도 (단계 스킬이 끝나며 끄지 않게, 사용자 2026-12-14)
   try {
     (void)call_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_watch", srf::msgs::SetBoolRequest{on});
   } catch (const std::exception& e) {

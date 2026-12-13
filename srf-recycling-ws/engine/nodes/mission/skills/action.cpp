@@ -7,7 +7,7 @@
 
 namespace srf_recycling_ws {
 
-MissionManager::SkillEnd MissionManager::skill_action(Handle& handle, int generation, const std::string& name, srf::Json& result) {
+MissionManager::SkillEnd MissionManager::skill_action(Handle& handle, int generation, const std::string& name, srf::Json& result, const std::function<bool()>& stop) {
   const ArmAction* a = find_action(actions_, name);
   if (!a) {
     std::string have;
@@ -35,8 +35,12 @@ MissionManager::SkillEnd MissionManager::skill_action(Handle& handle, int genera
     goal.speed = s.speed == "sweep" ? pol_.pick.arm_sweep : pol_.pick.arm_fast;
     goal.cartesian = false;
     std::string error;
-    if (!arm(handle, generation, goal, error)) {
+    if (!arm(handle, generation, goal, error, stop)) {
       took();
+      if (alive(handle, generation) && error == "멈춤") {  // 멈추라 해서 멈췄다 — 실패가 아니다
+        result["cut"] = true;
+        return {"done", a->title + " — " + what + " 에서 멈췄다"};
+      }
       return {alive(handle, generation) ? "failed" : "stopped", a->title + " " + what + ": " + error};
     }
   }
