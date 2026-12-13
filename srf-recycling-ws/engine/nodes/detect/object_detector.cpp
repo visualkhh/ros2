@@ -111,6 +111,13 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
   // 형태 마커에 종류 적기 (미션이 접근해서 검출기에 여러 번 물어 정한다): {"name": "shape_3", "class": "can"} — class "" 이면 지운다
   // 형태 마커 새로 재기 (미션이 팔로 밀거나 휘저어 물체가 움직였다): {"name": "shape_3"} — 모은 점을 비우고 지금 보이는 깊이로 다시 쌓는다 (이름은 그대로)
   //   안 비우면 예전 자리의 점과 섞여 가운데가 5.7 cm 어긋났고 그 자리를 쥐어 빈손이었다 (seed 42, 2026-12-13)
+  // 형태 마커 lock on (미션이 다가가는 대상): {"name": "shape_3"} — 그 마커를 진한 색 · locked 로 낸다. name "" 이면 푼다
+  create_service<srf::msgs::String, srf::msgs::String>("object_detector/shape_lock", [this](const srf::msgs::String& r) {
+    const auto j = srf::Json::parse(r.data).value_or(srf::Json::object());
+    std::lock_guard<std::mutex> lock(shape_class_mutex_);
+    shape_lock_ = j["name"].as_string();
+    return srf::msgs::String{"{\"ok\":true}"};
+  });
   create_service<srf::msgs::String, srf::msgs::String>("object_detector/shape_reset", [this](const srf::msgs::String& r) {
     const auto j = srf::Json::parse(r.data).value_or(srf::Json::object());
     std::lock_guard<std::mutex> lock(shape_class_mutex_);
@@ -530,6 +537,10 @@ void ObjectDetector::shape_loop() {
         a.last_seen = std::max(a.last_seen, b.last_seen);
         a.top = a.top || b.top;
         refit(a);
+        {  // lock on 한 마커가 합쳐지면 합친 쪽이 넘겨받는다 — 크기가 조금씩 바뀌어 겹쳐도 같은 물체로 계속 lock on
+          std::lock_guard<std::mutex> lock(shape_class_mutex_);
+          if (shape_lock_ == name_of(b)) shape_lock_ = name_of(a);
+        }
         gone.push_back(name_of(b));
         shapes.erase(shapes.begin() + static_cast<std::ptrdiff_t>(j));
       }
@@ -551,6 +562,7 @@ void ObjectDetector::shape_loop() {
       {
         std::lock_guard<std::mutex> lock(shape_class_mutex_);
         if (const auto it = shape_class_.find(marker.name); it != shape_class_.end()) marker.properties.push_back({"class", it->second});  // 종류 (미션이 정했다)
+        if (marker.name == shape_lock_) marker.properties[0].value = "#0a8f2a", marker.properties.push_back({"locked", "yes"});  // lock on: 진한 초록
       }
       out.markers.push_back(marker);
     }

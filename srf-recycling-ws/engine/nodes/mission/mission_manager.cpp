@@ -790,6 +790,10 @@ srf::msgs::String MissionManager::run_skill(Handle& handle, const std::string& c
     const auto e = skill_goto(handle, generation, args, result);
     return finish(e.state, e.detail);
   }
+  if (command == "approach_fine") {
+    const auto e = skill_approach_fine(handle, generation, args, result);
+    return finish(e.state, e.detail);
+  }
   if (command == "approach") {
     const auto e = skill_approach(handle, generation, args, result);
     return finish(e.state, e.detail);

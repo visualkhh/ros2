@@ -2,6 +2,7 @@
 //   설 자리: 마커의 긴 축 (상자 안의 선) 을 따라 바라보는 방향 — 로봇이 보면 물체가 세로로 놓인다 (손가락이 몸 옆으로 닫혀 폭을 가로질러 쥔다).
 //   긴 축의 두 끝 중 둘레가 더 넓은 쪽 (지도 벽까지 거리) 을 고른다. 서 있는 것 (긴 축 없음) 은 8 방향 중 가장 넓은 쪽.
 //   물체 가운데가 몸 정면 lockon.pick_x_m 에 오게 선다. 길은 nav_cell (drive), 가는 동안 고개는 그 마커 쪽 (lock on)
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -43,6 +44,11 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
   const double axis = srf::tfmath::yaw_of(target->pose.orientation);  // 긴 축 (scale.x 방향)
   const bool standing = std::any_of(target->properties.begin(), target->properties.end(), [](const auto& kv) { return kv.key == "pose" && kv.value == "standing"; });
   set_phase("다가가기", name);
+  try {  // lock on — 마커가 진한 색 · locked 로 보이고, 크기가 바뀌어 합쳐져도 검출기가 넘겨받는다
+    (void)call_service<srf::msgs::String, srf::msgs::String>("object_detector/shape_lock", srf::msgs::String{"{\"name\":\"" + name + "\"}"});
+  } catch (const std::exception& e) {
+    logger().warn("MissionManager: [다가가기] lock on 실패: %s", e.what());
+  }
   // 2) 설 자리 후보: 긴 축의 두 끝 (서 있는 것은 8 방향). 그 자리의 둘레 넓이 = 가장 가까운 지도 벽까지 거리 (40 cm 까지 본다)
   const double stand = pol_.lockon.pick_x_m;
   const auto room = [&](double x, double y) {
@@ -90,6 +96,97 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
   if (d == Drive::Stopped) return {"stopped", "다가가기: 중지"};
   if (d != Drive::Arrived) return {"failed", "다가가기: " + error};
   return {"done", name + " 앞에 섰다"};
+}
+
+// 3D lockon 마커 접근 (바퀴 · 팔 · 카메라, 사용자 2026-12-13): 다가간 뒤부터는 깊이만 본다 — lock on 한 형태 마커 (locked) 를 다시 읽으며
+//   그 물체를 쥘 손끝 (쥘 높이 · 그 위 pre_grasp) 에 IK 가 나오고, 누운 것은 긴 축이 몸 앞과 10° 안이 될 때까지 몸을 조금씩 옮긴다 (10 번까지).
+//   한 번: 설 자리 (긴 축 끝, 물체 가운데가 몸 정면 lockon.pick_x_m) 를 새 마커로 다시 구해 → 그쪽으로 돌고 (뒤면 반대로) → 가고 · 물러나고 → 방향을 맞춘다
+MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
+  publish_status("running", "approach_fine", "3D lockon 마커 접근");
+  const std::string wanted = args["target"].as_string();
+  // lock on 한 마커 (locked) — 없으면 이름 · 가장 가까운 것
+  const auto locked = [&]() -> std::optional<srf::msgs::MapMarker> {
+    std::optional<srf::msgs::MapMarker> best;
+    srf::msgs::Point me{};
+    try {
+      const auto t = tf_buffer_.lookup_transform("map", "base_link").transform.translation;
+      me = {t.x, t.y, 0.0};
+    } catch (const std::exception&) {
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& m : markers_.markers) {
+      if (m.name.rfind("shape_", 0) != 0) continue;
+      const bool lk = std::any_of(m.properties.begin(), m.properties.end(), [](const auto& kv) { return kv.key == "locked" && kv.value == "yes"; });
+      if (lk) return m;
+      if ((!wanted.empty() && m.name == wanted) || (wanted.empty() && (!best || std::hypot(m.pose.position.x - me.x, m.pose.position.y - me.y) <
+                                                                                    std::hypot(best->pose.position.x - me.x, best->pose.position.y - me.y))))
+        best = m;
+    }
+    return best;
+  };
+  const double stand = pol_.lockon.pick_x_m;
+  const auto& k = pol_.pick;
+  const auto turn_to = [&](double rad) { return std::abs(rad) <= 0.05 || turn(handle, generation, rad, std::abs(rad) > 0.6 ? 1.0 : 0.3); };
+  const auto forward = [&](double meters) {  // 앞 라이다를 보며 — 남은 거리 + 몸 앞 끝 8 cm 보다 가까운 것 (가는 물체 자신은 빼고) 이 있으면 선다
+    const int steps = static_cast<int>(meters / 0.006);
+    for (int i = 0; alive(handle, generation) && i < steps; ++i) {
+      const auto f = front();
+      if (f && f->x < (steps - i) * 0.006 + 0.08 && std::abs(f->y) > 0.04) break;
+      base(0.06);
+      sim_sleep(0.1);
+    }
+    base(0.0);
+  };
+  auto tries = srf::Json::array();
+  for (int i = 0; i < 10 && alive(handle, generation); ++i) {
+    sim_sleep(0.5);  // 깊이 몇 장으로 마커가 다시 재지게 (로봇 시간)
+    const auto m = locked();
+    if (!m) return {"failed", "lock on 한 형태 마커가 없다 (먼저 '3D 마커 중 가까운 곳으로 접근')"};
+    srf::msgs::Pose2D robot;
+    srf::msgs::Point b;
+    double floor_z = 0.0;
+    try {
+      const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;
+      robot = {tf.translation.x, tf.translation.y, srf::tfmath::yaw_of(tf.rotation)};
+      b = srf::tfmath::apply(srf::tfmath::inverse(tf), m->pose.position);
+      floor_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
+    } catch (const std::exception& e) {
+      return {"failed", std::string("TF: ") + e.what()};
+    }
+    const bool standing = std::any_of(m->properties.begin(), m->properties.end(), [](const auto& kv) { return kv.key == "pose" && kv.value == "standing"; });
+    const double top = m->scale.z, axis = srf::tfmath::yaw_of(m->pose.orientation);
+    const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
+    const double pitch = (standing ? k.wrist_standing_deg : k.wrist_lying_deg) * kPi / 180.0;
+    const bool ik = arm_reaches({b.x, b.y, z}, pitch, floor_z) && arm_reaches({b.x, b.y, z + k.pre_grasp_m}, pitch, floor_z);
+    const double off = standing ? 0.0 : std::remainder(axis - robot.theta, kPi);  // 긴 축 − 몸 앞 (π 주기)
+    char text[160];
+    std::snprintf(text, sizeof(text), "%d: %s 몸 앞 (%.1f, %.1f) cm · 긴 축 %.0f° · IK %s", i + 1, m->name.c_str(), b.x * 100, b.y * 100, off * 180 / kPi, ik ? "됨" : "안 됨");
+    tries.push(std::string(text));
+    logger().info("MissionManager: [3D lockon 접근] %s", text);
+    if (ik && std::abs(off) < 0.17) {
+      result["tries"] = tries;
+      result["target"] = m->name;
+      return {"done", m->name + " 를 쥘 수 있는 자리 (IK 됨) — " + std::to_string(i + 1) + " 번"};
+    }
+    // 설 자리를 새 마커로: 누운 것은 긴 축의 두 끝 중 몸 방향에 가까운 쪽, 서 있는 것은 지금 쪽에서
+    const double h = standing ? std::atan2(m->pose.position.y - robot.y, m->pose.position.x - robot.x)
+                              : (std::abs(std::remainder(axis - robot.theta, 2 * kPi)) <= kPi / 2 ? axis : axis + kPi);
+    const srf::msgs::Point want{m->pose.position.x - stand * std::cos(h), m->pose.position.y - stand * std::sin(h), 0.0};
+    const auto tf = tf_buffer_.lookup_transform("map", "base_link").transform;
+    const auto e = srf::tfmath::apply(srf::tfmath::inverse(tf), want);
+    if (const double dist = std::hypot(e.x, e.y); dist > 0.02) {
+      const double facing = std::atan2(e.y, e.x);
+      const bool behind = std::abs(facing) > kPi / 2;
+      if (!turn_to(behind ? std::remainder(facing + kPi, 2 * kPi) : facing)) return {alive(handle, generation) ? "failed" : "stopped", "제자리에서 못 돌았다"};
+      if (behind) back_out(handle, generation, dist);
+      else forward(dist);
+    }
+    const auto tf2 = tf_buffer_.lookup_transform("map", "base_link").transform;
+    if (!turn_to(std::remainder(h - srf::tfmath::yaw_of(tf2.rotation), 2 * kPi))) return {alive(handle, generation) ? "failed" : "stopped", "제자리에서 못 돌았다"};
+  }
+  result["tries"] = tries;
+  if (!alive(handle, generation)) return {"stopped", "3D lockon 접근: 중지"};
+  return {"failed", "10 번 옮겨도 쥘 자리 (IK) 가 안 나왔다"};
 }
 
 }  // namespace srf_recycling_ws

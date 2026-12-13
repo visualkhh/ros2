@@ -147,6 +147,7 @@ class ObjectDetector final : public srf::Node {
   std::mutex marks_mutex_;
   std::mutex shape_class_mutex_;
   std::map<std::string, std::string> shape_class_;
+  std::string shape_lock_;            // lock on 한 형태 마커 이름 (미션이 다가가는 대상) — 진한 색 · locked 표시, 합쳐지면 넘겨받는다 (shape_class_mutex_)
   std::set<std::string> shape_reset_;  // 새로 잴 형태 마커 (미션이 건드려 움직였다) — 다음 장에서 모은 점을 비운다 (shape_class_mutex_)  // 형태 마커 이름 → 종류 (미션이 눈으로 확인해 적는다 — shape_class_mutex_)
   std::vector<detector::Mark> marks_;  // map_marker 에 올린 것과 같다 (검출 스레드들이 함께 고친다)
   int next_mark_id_ = 0;
