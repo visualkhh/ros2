@@ -62,7 +62,7 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
     std::stringstream text;
     text << in.rdbuf();
     if (const auto json = in ? srf::Json::parse(text.str()) : std::nullopt) {
-      d = detector::DetectIgnore::parse(*json);
+      d = detector::DetectIgnore::from_file(*json);
       logger().info("ObjectDetector: 거르기 %s %s — 클래스 %zu 개, default 넓이 %.0f, 마스크 덮임 %.2f", camera, path.c_str(), d.classes.size(), d.fallback.min_area, d.mask_cover);
     } else {
       logger().warn("ObjectDetector: 거르기 %s %s 를 못 읽었다 — 넓이로 거르지 않는다", camera, path.c_str());
@@ -336,7 +336,7 @@ void ObjectDetector::shape_loop() {
     const auto& map_from_base = *frame.map_from_base;
     const auto cam = srf::tfmath::apply(map_from_base, srf::msgs::Point{frame.base_from_camera.translation.x, frame.base_from_camera.translation.y, frame.base_from_camera.translation.z});
     std::vector<char> matched(shapes.size(), 0);
-    // 거르기 (*_realsense_ignore.json 의 depth): 자기 그리퍼 마스크 · 벽 · 긴 것
+    // 거르기 (*_realsense_ignore.json 의 depth 항목): 자기 그리퍼 마스크 · 벽 · 긴 것
     const auto& cfg = ignore_realsense_.depth;
     std::vector<detector::Polygon> gripper;
     if (cfg.gripper_mask && !gripper_mask_.empty()) {

@@ -38,16 +38,21 @@ struct DetectIgnore {
     };
     DetectIgnore d;
     d.mask_cover = json["gripper_mask_cover"].as_double(0.6);
-    if (const auto& j = json["depth"]; j.is_object()) {
+    d.fallback = read(json["default"], {});
+    if (json["classes"].is_object())
+      for (const auto& [name, rule] : json["classes"].as_object()) d.classes[name] = read(rule, d.fallback);
+    return d;
+  }
+  // 파일 하나 (카메라마다): "rgb" = 컬러 영상 검출 상자 거르기 (parse) · "depth" = 깊이만으로 잡는 형태 감지 거르기
+  static DetectIgnore from_file(const srf::Json& file) {
+    DetectIgnore d = parse(file["rgb"]);
+    if (const auto& j = file["depth"]; j.is_object()) {
       d.depth.gripper_mask = j["gripper_mask"].as_bool(d.depth.gripper_mask);
       d.depth.wall_ratio = j["wall_ratio"].as_double(d.depth.wall_ratio);
       d.depth.max_footprint = j["max_footprint_m"].as_double(d.depth.max_footprint);
       d.depth.max_height = j["max_height_m"].as_double(d.depth.max_height);
       d.depth.min_pixels = static_cast<int>(j["min_pixels"].as_int(d.depth.min_pixels));
     }
-    d.fallback = read(json["default"], {});
-    if (json["classes"].is_object())
-      for (const auto& [name, rule] : json["classes"].as_object()) d.classes[name] = read(rule, d.fallback);
     return d;
   }
   const IgnoreRule& rule(const std::string& category, const std::string& label) const {

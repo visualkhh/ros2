@@ -191,6 +191,12 @@ SRF_TEST(detect_ignore_per_class) {
   CHECK(!d.drop("bin", "can", 10));
   CHECK_NEAR(0.6, DetectIgnore::parse(*srf::Json::parse("{}")).mask_cover, 1e-9);  // 빈 파일: 마스크 덮임 0.6, 거르지 않는다
   CHECK(!DetectIgnore::parse(*srf::Json::parse("{}")).drop("pet", "x", 1));
+  // 파일 하나 = rgb + depth
+  const auto f = DetectIgnore::from_file(*srf::Json::parse(R"({"rgb": {"default": {"min_box_area": 7}}, "depth": {"max_footprint_m": 0.3, "min_pixels": 9}})"));
+  CHECK(f.drop("pet", "x", 1));
+  CHECK_NEAR(0.3, f.depth.max_footprint, 1e-9);
+  CHECK_EQ(9, f.depth.min_pixels);
+  CHECK(DetectIgnore::from_file(*srf::Json::parse("{}")).depth.gripper_mask);  // 빠진 값은 기본
 }
 
 SRF_TEST(detect_ignore_max_box_area) {
