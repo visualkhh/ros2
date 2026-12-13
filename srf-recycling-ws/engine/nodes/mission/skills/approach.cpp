@@ -16,6 +16,25 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 }  // namespace
 
+// lock on 한 형태 마커 (locked) — 없으면 이름 (wanted) · 가장 가까운 형태 마커
+std::optional<srf::msgs::MapMarker> MissionManager::lock_target(const std::string& wanted) {
+  std::optional<srf::msgs::MapMarker> best;
+  srf::msgs::Point me{};
+  try {
+    const auto t = tf_buffer_.lookup_transform("map", "base_link").transform.translation;
+    me = {t.x, t.y, 0.0};
+  } catch (const std::exception&) {
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  for (const auto& m : markers_.markers) {
+    if (m.name.rfind("shape_", 0) != 0) continue;
+    if (std::any_of(m.properties.begin(), m.properties.end(), [](const auto& kv) { return kv.key == "locked" && kv.value == "yes"; })) return m;
+    const auto d = [&](const srf::msgs::MapMarker& k) { return std::hypot(k.pose.position.x - me.x, k.pose.position.y - me.y); };
+    if ((!wanted.empty() && m.name == wanted) || (wanted.empty() && (!best || d(m) < d(*best)))) best = m;
+  }
+  return best;
+}
+
 MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
   publish_status("running", "approach", "다가가기");
   srf::msgs::Pose2D robot;
@@ -104,26 +123,7 @@ MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int gene
 MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {
   publish_status("running", "approach_fine", "3D lockon 마커 접근");
   const std::string wanted = args["target"].as_string();
-  // lock on 한 마커 (locked) — 없으면 이름 · 가장 가까운 것
-  const auto locked = [&]() -> std::optional<srf::msgs::MapMarker> {
-    std::optional<srf::msgs::MapMarker> best;
-    srf::msgs::Point me{};
-    try {
-      const auto t = tf_buffer_.lookup_transform("map", "base_link").transform.translation;
-      me = {t.x, t.y, 0.0};
-    } catch (const std::exception&) {
-    }
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& m : markers_.markers) {
-      if (m.name.rfind("shape_", 0) != 0) continue;
-      const bool lk = std::any_of(m.properties.begin(), m.properties.end(), [](const auto& kv) { return kv.key == "locked" && kv.value == "yes"; });
-      if (lk) return m;
-      if ((!wanted.empty() && m.name == wanted) || (wanted.empty() && (!best || std::hypot(m.pose.position.x - me.x, m.pose.position.y - me.y) <
-                                                                                    std::hypot(best->pose.position.x - me.x, best->pose.position.y - me.y))))
-        best = m;
-    }
-    return best;
-  };
+  const auto locked = [&] { return lock_target(wanted); };
   const double stand = pol_.lockon.pick_x_m;
   const auto& k = pol_.pick;
   const auto turn_to = [&](double rad) { return std::abs(rad) <= 0.05 || turn(handle, generation, rad, std::abs(rad) > 0.6 ? 1.0 : 0.3); };
