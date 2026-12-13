@@ -23,7 +23,15 @@ MissionManager::SkillEnd MissionManager::skill_classify(Handle& handle, int gene
     MissionManager& self;
     ~Off() { self.set_watch(false); }
   } off{*this};
-  const auto s = shape_of(name);
+  // 마커가 잠깐 없으면 (다가가 선 직후 — 가까워 깊이가 가린다) 부른 쪽이 넘긴 마지막 자리 (x, y) 로 묻는다
+  auto s = shape_of(name);
+  if (!s && args["x"].is_number() && args["y"].is_number()) {
+    Shape last;
+    last.name = name;
+    last.map = {args["x"].as_double(), args["y"].as_double(), 0.03};
+    s = last;
+    logger().info("MissionManager: [종류 확인] %s 마커가 잠깐 없다 — 마지막 자리 (%.2f, %.2f) 로 묻는다", name.c_str(), last.map.x, last.map.y);
+  }
   if (!s) return {"failed", "형태 마커가 없다: " + name};
   name = s->name;
   static constexpr double kPan[4] = {0.0, 0.12, -0.12, 0.24};  // rad — 높이 셋을 돌고 나면 좌우를 바꾼다

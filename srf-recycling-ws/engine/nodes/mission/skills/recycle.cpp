@@ -121,7 +121,18 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
       // 다가가기 → 누운 것의 긴 축이 8° 넘게 어긋났으면 (몸으로 못 맞췄다 · 벽 옆) 팔로 정렬하고 다시 다가간다 (2 번까지)
       bool near = false;
       for (int n = 0; n < 5; ++n) {
-        if (step("다가가기", name, [&](srf::Json& r) { return skill_approach(handle, generation, args, r); }).state != "done") break;
+        if (step("다가가기", name, [&](srf::Json& r) { return skill_approach(handle, generation, args, r); }).state != "done") {
+          // 정면에 못 섰지만 팔이 닿는 데 (옆 25 cm 안) 있으면 — 벽 옆이라 설 자리에 못 간 것: 팔로 꺼내 (끌어오기 · 밀기) 다시 다가간다
+          if (!alive(handle, generation) || n == 4 || !out["side_cm"].is_number() || std::abs(out["side_cm"].as_double()) > 25.0) break;
+          logger().info("MissionManager: [분리수거] %s 정면에 못 섰다 (옆 %.0f cm) → 팔로 꺼내고 다시 다가간다", name.c_str(), out["side_cm"].as_double());
+          (void)follow();
+          if (step("정렬", name, [&](srf::Json& r) { return skill_nudge(handle, generation, args, r); }).state == "stopped") return stop("중지");
+          try {
+            (void)call_service<srf::msgs::String, srf::msgs::String>("object_detector/shape_reset", srf::msgs::String{"{\"name\":\"" + name + "\"}"});
+          } catch (const std::exception&) {
+          }
+          continue;
+        }
         near = true;
         const double off = out["axis_off_deg"].as_double();
         if (!out["lying"].as_bool() || std::abs(off) <= 10.0 || n == 4) break;
@@ -144,6 +155,7 @@ MissionManager::SkillEnd MissionManager::skill_recycle(Handle& handle, int gener
         continue;
       }
       (void)follow();
+      args["x"] = target->map.x, args["y"] = target->map.y;  // 마커가 잠깐 없을 때 물을 자리
       if (step("종류 확인", name, [&](srf::Json& r) { return skill_classify(handle, generation, args, r); }).state != "done") {
         if (!alive(handle, generation)) return stop("중지");
         give_up("종류를 못 정했다");

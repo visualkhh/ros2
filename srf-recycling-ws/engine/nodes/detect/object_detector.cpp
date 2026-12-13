@@ -505,7 +505,10 @@ void ObjectDetector::shape_loop() {
       if (k < matched.size() && matched[k] && !shapes[k].cells.empty()) continue;
       const auto base = srf::tfmath::apply(srf::tfmath::inverse(map_from_base), srf::msgs::Point{shapes[k].at.x, shapes[k].at.y, shapes[k].at.z});
       const auto uv = detector::project(frame, srf::msgs::Vector3{base.x, base.y, base.z});
-      const bool in_view = uv && (*uv)[0] > 50 && (*uv)[0] < 950 && (*uv)[1] > 50 && (*uv)[1] < 950;
+      // 카메라 40 cm 안은 "못 봤다" 로 지우지 않는다 — 다가가 선 물체 (22 cm) 는 그리퍼 마스크 · 화각에 깊이가 가려 1.5 s 만에 지워졌고,
+      //   바로 다음 종류 확인이 "형태 마커가 없다" 로 4 번 실패했다 (seed 42, 2026-12-13). 떠난 물체는 깊이로 비어 보이는 칸 지우기가 맡는다
+      const bool near_camera = std::hypot(shapes[k].at.x - cam.x, shapes[k].at.y - cam.y, shapes[k].at.z - cam.z) < 0.40;
+      const bool in_view = !near_camera && uv && (*uv)[0] > 50 && (*uv)[0] < 950 && (*uv)[1] > 50 && (*uv)[1] < 950;
       if (shapes[k].cells.empty() && stamp < shapes[k].fresh_until) continue;  // 새로 재는 중 — 아직 안 보였을 뿐
       if (shapes[k].cells.empty() || (in_view && stamp - shapes[k].last_seen > 1.5)) {
         gone.push_back(name_of(shapes[k]));

@@ -1526,8 +1526,20 @@ bool MissionManager::deliver(Handle& handle, int generation, const std::string& 
     std::atomic<bool>& flag;
     ~Release() { flag = false; }
   } hold{holding_base_};
+  // 앞면까지 거리 (몸 기준 x): 라이다 앞 점. 쥔 물체 (서 있는 페트 18 cm) 가 라이다 높이 (13 cm) 를 정면에서 가리면 앞 점이 안 나와
+  //   "앞면을 라이다로 못 찾았다" 로 4 번 실패했다 (seed 42, 2026-12-13) → 그때는 지도의 회수통 구역 (bin zone) 과 TF 로 앞면을 계산한다
+  const auto gap = [&]() -> std::optional<srf::msgs::Point> {
+    if (const auto f = front(); f && f->x > 0.10) return f;  // 0.10 안은 쥔 물체 자신
+    if (!bin) return std::nullopt;
+    try {
+      const auto b = srf::tfmath::apply(srf::tfmath::inverse(tf_buffer_.lookup_transform("map", "base_link").transform), bin->pose.position);
+      return srf::msgs::Point{b.x - bin->size.x / 2.0, b.y, 0.0};  // 통 가운데 − 반 길이 = 앞면 (몸 앞으로 들어간다)
+    } catch (const std::exception&) {
+      return std::nullopt;
+    }
+  };
   for (int k = 0; k < 100 && alive(handle, generation); ++k) {
-    const auto f = front();
+    const auto f = gap();
     if (!f || f->x <= pol_.deliver.bin_stop_m) break;
     base(0.03);
     sim_sleep(0.1);
@@ -1537,11 +1549,12 @@ bool MissionManager::deliver(Handle& handle, int generation, const std::string& 
     error = "중지";
     return false;
   }
-  const auto f = front();
+  const auto f = gap();
   if (!f || f->x > pol_.deliver.bin_stop_m + 0.08) {
-    error = category + " 회수통 앞면을 라이다로 못 찾았다";
+    error = category + " 회수통 앞면을 못 찾았다 (라이다 · 지도 모두)";
     return false;
   }
+  logger().info("MissionManager: [넣기] 통 앞면 %.2f m (%s)", f->x, front() && front()->x > 0.10 ? "라이다" : "지도 · TF — 쥔 것이 라이다를 가렸다");
   // 3) 통 위로 (앞 턱 6 cm 안쪽, 통 높이 + 6 cm) → 놓는다 → 팔을 든다 → 조금 물러난다
   set_phase("place", approach_name);
   double floor_z = 0.0;
