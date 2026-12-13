@@ -52,9 +52,11 @@ SoftSpec soft_spec(const RecyclableItem& item) {
   }();
   if (!enabled) return {};
   switch (item.category) {
-    case Category::Pet: return {300.0 + 3000.0 * item.fill, 0.6, 0.008};
-    case Category::Can: return {6000.0 + 5000.0 * item.fill, 0.85, 0.0015};
-    case Category::Paper: return {800.0, 0.7, 0.002};
+    // 덜 찌그러지게 (사용자 2026-12-13): 쥐어도 그리퍼에 잡힐 만큼만 — 빈 PET 300 N/m · 속심 60 % 는 10 N 에 3 cm 넘게 눌려 손가락 사이로 빠졌다.
+    //   집기 벤치 (진실값 위치, 120 회): 예전 값 51 · 이 값 61 · 연성 끔 66, 흔들면 빠짐 29 → 14 (단단할 때 13)
+    case Category::Pet: return {1500.0 + 3000.0 * item.fill, 0.85, 0.008};
+    case Category::Can: return {6000.0 + 5000.0 * item.fill, 0.92, 0.0015};
+    case Category::Paper: return {2000.0, 0.85, 0.002};
     default: return {};
   }
 }
