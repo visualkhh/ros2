@@ -841,6 +841,29 @@ MissionManager::Drive MissionManager::drive(Handle& handle, int generation, cons
     const Drive d = drive_once(handle, generation, goals, look, error, aim);
     // 구석에서 앞이 막혀 (충돌 감시가 세움) 제자리였다: 뒤로 조금 빼서 돌 자리를 내고 길을 다시 낸다
     if (d != Drive::Failed || attempt >= pol_.drive.stuck_retries) return d;
+    // 길 계획이 "시작이 벽 안" — 로봇 자리에 검출기가 올린 물체 keepout 구역이 걸렸다 (카메라에 안 보이는 뒤쪽 마커의 것은 검출기가 못 내린다 —
+    //   seed 7 에서 50 번, 사용자 2026-12-14): 둘레 60 cm 안의 그 구역을 지우고 다시
+    if (error.find("시작이 벽 안") != std::string::npos) {
+      std::vector<std::string> near;
+      try {
+        const auto t = tf_buffer_.lookup_transform("map", "base_link").transform.translation;
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& z : markers_.zones)
+          if (z.kind == "keepout" && z.owner == "object_detector" && std::hypot(z.pose.position.x - t.x, z.pose.position.y - t.y) < 0.60) near.push_back(z.name);
+      } catch (const std::exception&) {
+      }
+      if (near.empty()) return d;
+      for (const auto& name : near) {
+        logger().warn("MissionManager: [주행] 시작 자리가 물체 keepout %s 에 걸렸다 → 지우고 다시", name.c_str());
+        try {
+          (void)call_service<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name});
+        } catch (const std::exception&) {
+        }
+      }
+      sim_sleep(0.5);  // costmap 이 새 구역을 받게
+      error.clear();
+      continue;
+    }
     // 몸이 지도 벽에 붙어 컨트롤러가 첫 걸음부터 거부했다 ("…벽에 닿는다" — 칸막이 옆에서 집고 넣으러 갈 때, seed 42 2026-12-13):
     //   가장 가까운 지도 벽 (40 cm 안) 의 반대쪽으로 돌아 12 cm 나간 뒤 다시. back_out 은 몸 방향으로만 물러나 옆 벽에서는 못 벗어났다
     if (error.find("벽에 닿는다") != std::string::npos) {
