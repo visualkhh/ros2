@@ -355,6 +355,7 @@ void ObjectDetector::shape_loop() {
     try {
       (void)call_service<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name});
       (void)call_service<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{name + "_keepout"});  // 같이 올린 keepout 구역
+      keepout_on_.erase(name);
     } catch (const std::exception& e) {
       logger().warn("ObjectDetector: map_marker 에서 못 지웠다: %s", e.what());
     }
@@ -611,7 +612,9 @@ void ObjectDetector::shape_loop() {
       out.markers.push_back(marker);
       // 물품만 한 형태 마커는 keepout 구역도 (nav costmap 의 keepout_filter) — 길 계획이 물체를 돌아간다. 누운 캔은 라이다보다 낮아 탐색 지점으로 가는 길이
       //   그 위를 지나 몸으로 밀고 다녔다 (사용자 2026-12-14). 상자는 넣지 않는다 (길을 막으면 팔로 쳐낸다)
-      if (marker.scale.z <= 0.22 && std::max(marker.scale.x, marker.scale.y) <= 0.25) {
+      //   몸 가까이 (몸 중심 35 cm 안) 는 넣지 않는다 — 로봇 자리가 keepout (+ 팽창) 에 걸려 "시작이 벽 안이다" 로 길 계획이 다 실패했다 (2026-12-14)
+      if (marker.scale.z <= 0.22 && std::max(marker.scale.x, marker.scale.y) <= 0.25 &&
+          std::hypot(marker.pose.position.x - map_from_base.translation.x, marker.pose.position.y - map_from_base.translation.y) > 0.35) {
         srf::msgs::MapZone zone;
         zone.name = marker.name + "_keepout";
         zone.kind = "keepout";
@@ -621,6 +624,12 @@ void ObjectDetector::shape_loop() {
         zone.pose = marker.pose;
         zone.size = {marker.scale.x + 0.04, marker.scale.y + 0.04, std::max(0.05, marker.scale.z)};
         out.zones.push_back(zone);
+        keepout_on_.insert(marker.name);
+      } else if (keepout_on_.erase(marker.name) > 0) {
+        try {  // 몸 가까이 왔다 (또는 커졌다) — 올려 둔 keepout 을 내린다
+          (void)call_service<srf::msgs::String, srf::msgs::Bool>("map_marker/remove", srf::msgs::String{marker.name + "_keepout"});
+        } catch (const std::exception&) {
+        }
       }
     }
     try {
