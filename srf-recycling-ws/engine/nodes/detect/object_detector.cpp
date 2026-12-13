@@ -470,6 +470,19 @@ void ObjectDetector::shape_loop() {
         Shape s;
         s.id = next_id++;
         s.floor_z = center.z - f.height / 2;
+        {  // lock on 마커가 지워진 뒤 그 자리 (15 cm 안) 에 새로 생기면 lock on 을 이어받는다 — 다가가 서면 가까워 지워졌다 새로 생겨 lock on 이 풀렸다
+          std::lock_guard<std::mutex> lock(shape_class_mutex_);
+          const bool lost = !shape_lock_.empty() && std::none_of(shapes.begin(), shapes.end(), [&](const Shape& o) { return name_of(o) == shape_lock_; });
+          // 예전 lock on 상자 (긴 축 방향, 여유 3 cm) 와 겹치거나 가운데가 15 cm 안이면 같은 물체
+          const double ly = srf::tfmath::yaw_of(shape_lock_at_.orientation), dx = center.x - shape_lock_at_.position.x, dy = center.y - shape_lock_at_.position.y;
+          const bool inside = std::abs(std::cos(ly) * dx + std::sin(ly) * dy) <= shape_lock_size_.x / 2 + 0.03 + f.footprint[1] / 2 &&
+                              std::abs(-std::sin(ly) * dx + std::cos(ly) * dy) <= shape_lock_size_.y / 2 + 0.03 + f.footprint[0] / 2;
+          if (lost && (inside || std::hypot(dx, dy) < 0.15)) {
+            logger().info("ObjectDetector: [형태] lock on 한 %s 가 없어졌다 → 같은 자리의 shape_%d 가 이어받는다", shape_lock_.c_str(), s.id);
+            if (const auto it = shape_class_.find(shape_lock_); it != shape_class_.end()) shape_class_["shape_" + std::to_string(s.id)] = it->second;  // 적어 둔 종류도
+            shape_lock_ = "shape_" + std::to_string(s.id);
+          }
+        }
         shapes.push_back(std::move(s));
         matched.push_back(0);
       }
@@ -562,7 +575,8 @@ void ObjectDetector::shape_loop() {
       {
         std::lock_guard<std::mutex> lock(shape_class_mutex_);
         if (const auto it = shape_class_.find(marker.name); it != shape_class_.end()) marker.properties.push_back({"class", it->second});  // 종류 (미션이 정했다)
-        if (marker.name == shape_lock_) marker.properties[0].value = "#0a8f2a", marker.properties.push_back({"locked", "yes"});  // lock on: 진한 초록
+        if (marker.name == shape_lock_)  // lock on: 진한 초록 · 자리를 적어 둔다 (지워져도 그 자리에 새로 생기는 마커가 이어받게)
+          marker.properties[0].value = "#0a8f2a", marker.properties.push_back({"locked", "yes"}), shape_lock_at_ = marker.pose, shape_lock_size_ = marker.scale;
       }
       out.markers.push_back(marker);
     }
@@ -573,7 +587,8 @@ void ObjectDetector::shape_loop() {
     }
     {
       std::lock_guard<std::mutex> lock(shape_class_mutex_);
-      for (const auto& name : gone) shape_class_.erase(name);
+      for (const auto& name : gone)
+        if (name != shape_lock_) shape_class_.erase(name);  // lock on 한 것의 종류는 남긴다 — 같은 자리에 새로 생기는 마커가 이어받는다
     }
     for (const auto& name : gone) remove(name);
     srf::Json report = srf::Json::object(), mask = srf::Json::array();
