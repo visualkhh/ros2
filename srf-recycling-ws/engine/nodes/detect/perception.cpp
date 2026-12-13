@@ -360,7 +360,12 @@ std::vector<FoundObject> find_shapes(const std::vector<std::uint16_t>& depth_mm,
   const Cloud cloud = segment(depth_mm, camera, base_from_optical, 0, 0, w, h, {0, 0, 0, 0}, floor_z, top_z, max_height, st);
   std::vector<FoundObject> out;
   for (const auto& blob : cloud.blobs)
-    if (static_cast<int>(blob.cells.size()) >= min_pixels) out.push_back(describe(cloud, blob, base_from_optical, floor_z, 0.0));  // 반지름 0: 보이는 면의 자리
+    if (static_cast<int>(blob.cells.size()) >= min_pixels) {
+      auto shape = describe(cloud, blob, base_from_optical, floor_z, 0.0);  // 반지름 0: 보이는 면의 자리
+      const std::size_t step = blob.cells.size() / 600 + 1;                  // 점은 600 개쯤으로 솎는다
+      for (std::size_t k = 0; k < blob.cells.size(); k += step) shape.points.push_back(cloud.point[blob.cells[k]]);
+      out.push_back(std::move(shape));
+    }
   return out;
 }
 

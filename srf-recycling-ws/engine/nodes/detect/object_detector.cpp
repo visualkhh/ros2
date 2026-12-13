@@ -11,6 +11,7 @@
 #include <sstream>
 #include <random>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #include "srf/nodes/map/map_marker.hpp"
@@ -261,11 +262,40 @@ void ObjectDetector::set_shape_watch(bool on) {
 }
 
 void ObjectDetector::shape_loop() {
+  // 마커 하나 = 지도 좌표 3 cm 격자에 모은 덩어리 점들. 여러 방향에서 볼수록 면이 더해져 형태가 정확해진다 (장마다 평균 내지 않는다)
   struct Shape {
     int id = 0;
+    std::set<std::tuple<int, int, int>> cells;
     srf::msgs::Vector3 at, scale;  // 지도 · (긴 축, 짧은 축, 높이)
-    double yaw = 0.0, last_seen = 0.0;
-    int seen = 1;
+    double yaw = 0.0, last_seen = 0.0, floor_z = 0.0, height = 0.0;
+    int seen = 1, sectors = 0;  // 본 장 수 · 본 방향 (45° 8 칸 중 몇 칸)
+    bool top = false;           // 윗면 위에서 본 적 있다
+  };
+  constexpr double kCell = 0.03;
+  const auto key = [](const srf::msgs::Point& p) {
+    return std::make_tuple(static_cast<int>(std::floor(p.x / kCell)), static_cast<int>(std::floor(p.y / kCell)), static_cast<int>(std::floor(p.z / kCell)));
+  };
+  // 모은 점 → 크기 · 방향 · 자리: 바닥 위 xy 주축을 잡고 그 축으로 끝에서 끝까지 (보이는 만큼)
+  const auto refit = [&](Shape& m) {
+    double mx = 0, my = 0;
+    for (const auto& c : m.cells) mx += std::get<0>(c) + 0.5, my += std::get<1>(c) + 0.5;
+    mx = mx / static_cast<double>(m.cells.size()) * kCell, my = my / static_cast<double>(m.cells.size()) * kCell;
+    double sxx = 0, syy = 0, sxy = 0;
+    for (const auto& c : m.cells) {
+      const double dx = (std::get<0>(c) + 0.5) * kCell - mx, dy = (std::get<1>(c) + 0.5) * kCell - my;
+      sxx += dx * dx, syy += dy * dy, sxy += dx * dy;
+    }
+    m.yaw = 0.5 * std::atan2(2 * sxy, sxx - syy);
+    const double cs = std::cos(m.yaw), sn = std::sin(m.yaw);
+    double lo_a = 1e9, hi_a = -1e9, lo_b = 1e9, hi_b = -1e9;
+    for (const auto& c : m.cells) {
+      const double dx = (std::get<0>(c) + 0.5) * kCell - mx, dy = (std::get<1>(c) + 0.5) * kCell - my;
+      const double a = dx * cs + dy * sn, b = -dx * sn + dy * cs;
+      lo_a = std::min(lo_a, a), hi_a = std::max(hi_a, a), lo_b = std::min(lo_b, b), hi_b = std::max(hi_b, b);
+    }
+    m.scale = {std::max(hi_a - lo_a, kCell), std::max(hi_b - lo_b, kCell), std::max(m.height, 0.02)};  // 격자 한 칸이 최소
+    const double ca = (lo_a + hi_a) / 2, cb = (lo_b + hi_b) / 2;
+    m.at = {mx + ca * cs - cb * sn, my + ca * sn + cb * cs, m.floor_z + m.scale.z / 2};
   };
   std::vector<Shape> shapes;
   int next_id = 0;
@@ -304,46 +334,44 @@ void ObjectDetector::shape_loop() {
       continue;  // 영상 시각 TF 가 아직 없다 — 다음 장에
     }
     const auto& map_from_base = *frame.map_from_base;
-    const double base_yaw = srf::tfmath::yaw_of(map_from_base.rotation);
-    // 1) 이 장의 덩어리 → 지도. 벽 속 · 벽 같은 긴 것 (>0.5 m) 은 뺀다
+    const auto cam = srf::tfmath::apply(map_from_base, srf::msgs::Point{frame.base_from_camera.translation.x, frame.base_from_camera.translation.y, frame.base_from_camera.translation.z});
     std::vector<char> matched(shapes.size(), 0);
-    std::vector<Shape> fresh;
     for (const auto& f : detector::locate_shapes(frame)) {
-      if (f.footprint[1] > 0.5) continue;
-      const auto at = srf::tfmath::apply(map_from_base, srf::msgs::Point{f.center.x, f.center.y, f.center.z});
-      if (map && !detector::on_floor(*map, at.x, at.y)) continue;
-      Shape s;
-      s.at = {at.x, at.y, at.z};
-      s.yaw = base_yaw + f.axis_yaw;
-      s.scale = {std::max(f.footprint[1], 0.02), std::max(f.footprint[0], 0.02), std::max(f.height, 0.02)};
-      s.last_seen = stamp;
-      fresh.push_back(s);
-    }
-    // 2) 가까운 (12 cm) 마커와 같은 물체 — 자리 · 크기를 절반씩 섞는다. 없으면 새 마커
-    for (auto& s : fresh) {
+      if (f.footprint[1] > 0.5) continue;  // 벽 같은 긴 것
+      const auto center = srf::tfmath::apply(map_from_base, srf::msgs::Point{f.center.x, f.center.y, f.center.z});
+      if (map && !detector::on_floor(*map, center.x, center.y)) continue;  // 벽 속
+      std::vector<std::tuple<int, int, int>> keys;
+      for (const auto& p : f.points) keys.push_back(key(srf::tfmath::apply(map_from_base, srf::msgs::Point{p.x, p.y, p.z})));
+      // 같은 물체: 모은 점과 (이웃 칸 포함) 2 곳 넘게 겹친다 — 새 면이 모서리로 이어 붙어도 겹친다
       std::size_t best = shapes.size();
-      double nearest = 0.12;
+      int most = 1;
       for (std::size_t k = 0; k < shapes.size(); ++k) {
-        const double d = std::hypot(shapes[k].at.x - s.at.x, shapes[k].at.y - s.at.y);
-        if (!matched[k] && d < nearest) nearest = d, best = k;
+        int hits = 0;
+        for (const auto& c : keys)
+          for (int dx = -1; dx <= 1; ++dx)
+            for (int dy = -1; dy <= 1; ++dy)
+              for (int dz = -1; dz <= 1; ++dz) hits += shapes[k].cells.count({std::get<0>(c) + dx, std::get<1>(c) + dy, std::get<2>(c) + dz}) > 0 ? 1 : 0;
+        if (hits > most) most = hits, best = k;
       }
       if (best == shapes.size()) {
+        Shape s;
         s.id = next_id++;
-        shapes.push_back(s);
-        matched.push_back(1);
-        continue;
+        s.floor_z = center.z - f.height / 2;
+        shapes.push_back(std::move(s));
+        matched.push_back(0);
       }
-      auto& m = shapes[best];
+      Shape& m = shapes[best];
       matched[best] = 1;
-      const auto mix = [](double a, double b) { return (a + b) / 2.0; };
-      m.at = {mix(m.at.x, s.at.x), mix(m.at.y, s.at.y), mix(m.at.z, s.at.z)};
-      m.scale = {mix(m.scale.x, s.scale.x), mix(m.scale.y, s.scale.y), mix(m.scale.z, s.scale.z)};
-      m.yaw = s.yaw;
+      m.cells.insert(keys.begin(), keys.end());
+      m.height = std::max(m.height, f.height);
       m.last_seen = stamp;
+      m.top = m.top || cam.z > m.floor_z + m.height + 0.03;
+      refit(m);
+      const double bearing = std::atan2(cam.y - m.at.y, cam.x - m.at.x);
+      m.sectors |= 1 << (static_cast<int>(std::floor((bearing + 3.14159265358979) / (3.14159265358979 / 4))) & 7);
       ++m.seen;
     }
-    // 3) 못 본 마커: 지금 화면 안이고 1.5 s 넘게 못 봤으면 지운다 (화면 밖은 둔다)
-    srf::msgs::MapMarkers out;
+    // 못 본 마커: 지금 화면 안이고 1.5 s 넘게 못 봤으면 지운다 (화면 밖은 둔다)
     std::vector<std::string> gone;
     for (std::size_t k = shapes.size(); k-- > 0;) {
       if (k < matched.size() && matched[k]) continue;
@@ -355,6 +383,7 @@ void ObjectDetector::shape_loop() {
         shapes.erase(shapes.begin() + static_cast<std::ptrdiff_t>(k));
       }
     }
+    srf::msgs::MapMarkers out;
     for (const auto& m : shapes) {
       srf::msgs::MapMarker marker;
       marker.name = name_of(m);
@@ -365,8 +394,10 @@ void ObjectDetector::shape_loop() {
       marker.pose.orientation = srf::tfmath::from_yaw(m.yaw);
       marker.scale = m.scale;
       const auto mm = [](double v) { return std::to_string(std::round(v * 1000.0) / 1000.0).substr(0, 5); };
-      marker.properties = {{"color", "#7cff7c"}, {"category", "shape"}, {"pose", m.scale.z > m.scale.x ? "standing" : "lying"},
-                           {"height", mm(m.scale.z)}, {"seen", std::to_string(m.seen)}};
+      int views = 0;
+      for (int b = 0; b < 8; ++b) views += (m.sectors >> b) & 1;
+      marker.properties = {{"color", "#7cff7c"}, {"category", "shape"}, {"pose", m.scale.z > m.scale.x ? "standing" : "lying"}, {"height", mm(m.scale.z)},
+                           {"seen", std::to_string(m.seen)}, {"views", std::to_string(views)}, {"top", m.top ? "yes" : "no"}};
       out.markers.push_back(marker);
     }
     try {

@@ -84,6 +84,7 @@ struct FoundObject {
   double elongation = 1.0;
   std::array<double, 2> footprint{};  // 발자국 짧은 축 · 긴 축 길이 (m, 고른 직사각형으로 보고 √(12·분산))
   double height = 0.0;                // 바닥 위 윗면 높이 (m)
+  std::vector<srf::msgs::Vector3> points;  // 덩어리의 점들 (base_link, 솎은 것) — 여러 장을 지도에 모아 형태를 다시 잴 때 (find_shapes 만 채운다)
 };
 struct FindStats {  // 진단용: 왜 못 찾았나
   int window_pixels = 0, valid = 0, solid = 0, blobs = 0, best_inside = 0, best_size = 0;
