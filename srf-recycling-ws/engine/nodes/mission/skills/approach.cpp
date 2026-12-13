@@ -83,7 +83,7 @@ std::optional<detector::FoundObject> MissionManager::live_shape(Handle& handle, 
     try {
       const auto cam = tf_buffer_.lookup_transform("base_link", "camera_depth_optical_frame").transform.translation;
       const double vx = f.center.x - cam.x, vy = f.center.y - cam.y, n = std::hypot(vx, vy);
-      const bool lying = f.height <= f.footprint[1];
+      const bool lying = f.height <= f.footprint[1] || f.height <= pol_.pick.standing_top_m;  // 8 cm 아래는 누운 것 (서 있는 물품은 10 cm 넘는다)
       const double shift = 0.85 * (lying ? f.height : f.footprint[0]) / 2.0;
       if (n > 1e-3) f.center.x += shift * vx / n, f.center.y += shift * vy / n;
     } catch (const std::exception&) {
@@ -363,7 +363,7 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     const auto live = live_shape(handle, generation, m->pose.position);
     if (live) {
       const srf::msgs::Point marker_b = b;
-      b = {live->center.x, live->center.y, live->center.z}, top = live->height, standing = live->height > live->footprint[1];
+      b = {live->center.x, live->center.y, live->center.z}, top = live->height, standing = live->height > live->footprint[1] && live->height > pol_.pick.standing_top_m;
       if (live->elongation >= 1.3) axis = live->axis_yaw + robot.theta;
       logger().info("MissionManager: [3D lockon 접근] 지금 깊이: 몸 앞 (%.1f, %.1f) cm · 높이 %.1f cm · 길쭉함 %.1f — 마커와 (%+.1f, %+.1f) cm", b.x * 100, b.y * 100, top * 100, live->elongation,
                     (b.x - marker_b.x) * 100, (b.y - marker_b.y) * 100);

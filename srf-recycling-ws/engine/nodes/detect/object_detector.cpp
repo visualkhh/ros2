@@ -600,7 +600,7 @@ void ObjectDetector::shape_loop() {
       marker.scale = m.scale;
       const auto mm = [](double v) { return std::to_string(std::round(v * 1000.0) / 1000.0).substr(0, 5); };
       const std::size_t views = m.views.size();
-      marker.properties = {{"color", "#7cff7c"}, {"category", "shape"}, {"pose", m.scale.z > m.scale.x ? "standing" : "lying"}, {"height", mm(m.scale.z)},
+      marker.properties = {{"color", "#7cff7c"}, {"category", "shape"}, {"pose", m.scale.z > m.scale.x && m.scale.z > 0.08 ? "standing" : "lying"}, {"height", mm(m.scale.z)},
                            {"seen", std::to_string(m.seen)}, {"views", std::to_string(views)}, {"top", m.top ? "yes" : "no"}};
       {
         std::lock_guard<std::mutex> lock(shape_class_mutex_);

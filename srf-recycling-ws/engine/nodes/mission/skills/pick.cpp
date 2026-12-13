@@ -110,7 +110,7 @@ MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int ge
   if (const auto live = live_shape(handle, generation, m->pose.position)) {
     logger().info("MissionManager: [pick depth] 지금 깊이: 몸 앞 (%.3f, %.3f) 높이 %.3f — 마커와 (%+.1f, %+.1f) cm", live->center.x, live->center.y, live->height, (live->center.x - p.x) * 100,
                   (live->center.y - p.y) * 100);
-    p = {live->center.x, live->center.y, live->center.z}, top = live->height, standing = live->height > live->footprint[1];
+    p = {live->center.x, live->center.y, live->center.z}, top = live->height, standing = live->height > live->footprint[1] && live->height > pol_.pick.standing_top_m;
   } else {
     logger().warn("MissionManager: [pick depth] 지금 깊이에 %s 가 안 잡힌다 — 마커 값으로", name.c_str());
   }

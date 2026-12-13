@@ -852,7 +852,7 @@ MissionManager::Drive MissionManager::drive(Handle& handle, int generation, cons
           if (z.kind == "keepout" && z.owner == "object_detector" && std::hypot(z.pose.position.x - t.x, z.pose.position.y - t.y) < 0.60) near.push_back(z.name);
       } catch (const std::exception&) {
       }
-      if (near.empty()) return d;
+      if (near.empty()) error += " (몸이 벽에 닿는다)";  // 물체 keepout 이 아니다 — 지도 벽 팽창 안: 아래 벽 반대쪽으로 빠져나가기로
       for (const auto& name : near) {
         logger().warn("MissionManager: [주행] 시작 자리가 물체 keepout %s 에 걸렸다 → 지우고 다시", name.c_str());
         try {
@@ -860,9 +860,11 @@ MissionManager::Drive MissionManager::drive(Handle& handle, int generation, cons
         } catch (const std::exception&) {
         }
       }
-      sim_sleep(0.5);  // costmap 이 새 구역을 받게
-      error.clear();
-      continue;
+      if (!near.empty()) {
+        sim_sleep(0.5);  // costmap 이 새 구역을 받게
+        error.clear();
+        continue;
+      }
     }
     // 몸이 지도 벽에 붙어 컨트롤러가 첫 걸음부터 거부했다 ("…벽에 닿는다" — 칸막이 옆에서 집고 넣으러 갈 때, seed 42 2026-12-13):
     //   가장 가까운 지도 벽 (40 cm 안) 의 반대쪽으로 돌아 12 cm 나간 뒤 다시. back_out 은 몸 방향으로만 물러나 옆 벽에서는 못 벗어났다

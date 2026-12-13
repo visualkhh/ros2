@@ -52,7 +52,7 @@ MissionManager::SkillEnd MissionManager::skill_reorder_depth(Handle& handle, int
     s.standing = std::any_of(m->properties.begin(), m->properties.end(), [](const auto& kv) { return kv.key == "pose" && kv.value == "standing"; });
     s.radius = std::min(m->scale.x, m->scale.y) / 2.0;
     if (const auto live = live_shape(handle, generation, m->pose.position)) {
-      s.p = {live->center.x, live->center.y, live->center.z}, s.top = live->height, s.standing = live->height > live->footprint[1];
+      s.p = {live->center.x, live->center.y, live->center.z}, s.top = live->height, s.standing = live->height > live->footprint[1] && live->height > pol_.pick.standing_top_m;
       s.radius = std::min(live->footprint[0], live->footprint[1]) / 2.0;
     } else {
       logger().warn("MissionManager: [재정렬] 지금 깊이에 %s 가 안 잡힌다 — 마커 값으로", m->name.c_str());
