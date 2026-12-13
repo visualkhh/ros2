@@ -101,6 +101,12 @@ std::string prop(const M& m, const std::string& key) {
 }  // namespace
 
 // OpenMANIPULATOR-X 기하 (v1 arm_reaches, simulator/robot/arm_ik.hpp 와 같다): 손끝 (base_link) 을 그 pitch (rad, 아래로 +) 로 둘 수 있나
+bool grasp_reaches(double x, double y, double z, double pre, double prefer_deg, double footprint_z) {
+  for (double d = std::max(-60.0, prefer_deg - 40.0); d <= 90.0; d += 5.0)
+    if (arm_reaches({x, y, z}, d * kPi / 180.0, footprint_z) && arm_reaches({x, y, z + pre}, d * kPi / 180.0, footprint_z)) return true;
+  return false;
+}
+
 bool arm_reaches(const srf::msgs::Point& tcp, double pitch, double footprint_z) {
   const double X = std::hypot(tcp.y, tcp.x + 0.080), Z = tcp.z - footprint_z - 0.1775;
   const double a = std::hypot(0.024, 0.128), e0 = std::atan2(0.128, 0.024), b = 0.124, c = 0.126;

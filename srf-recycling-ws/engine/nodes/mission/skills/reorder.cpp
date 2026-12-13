@@ -59,7 +59,7 @@ MissionManager::SkillEnd MissionManager::skill_reorder_depth(Handle& handle, int
     }
     const double z = s.floor_z + (s.standing ? std::min(k.standing_max_z_m, std::max(s.top / 2.0, s.top - k.standing_grip_below_m)) : std::clamp(s.top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
     const double pitch = (s.standing ? k.wrist_standing_deg : k.wrist_lying_deg) * kPi / 180.0;
-    s.ik = arm_reaches({s.p.x, s.p.y, z}, pitch, s.floor_z) && arm_reaches({s.p.x, s.p.y, z + k.pre_grasp_m}, pitch, s.floor_z);
+    s.ik = grasp_reaches(s.p.x, s.p.y, z, k.pre_grasp_m, pitch * 180.0 / kPi, s.floor_z);
     return s;
   };
   for (int i = 0; i < 6 && alive(handle, generation); ++i) {

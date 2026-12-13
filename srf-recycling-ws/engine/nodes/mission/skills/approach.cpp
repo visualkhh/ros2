@@ -354,7 +354,7 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     }
     const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
     const double pitch = (standing ? k.wrist_standing_deg : k.wrist_lying_deg) * kPi / 180.0;
-    const bool ik = arm_reaches({b.x, b.y, z}, pitch, floor_z) && arm_reaches({b.x, b.y, z + k.pre_grasp_m}, pitch, floor_z);
+    const bool ik = grasp_reaches(b.x, b.y, z, k.pre_grasp_m, pitch * 180.0 / kPi, floor_z);  // 집기 (arm_to) 와 같이 선호 손목 둘레 각도 다
     const double off = standing ? 0.0 : std::remainder(axis - robot.theta, kPi);  // 긴 축 − 몸 앞 (π 주기)
     char text[160];
     std::snprintf(text, sizeof(text), "%d: %s 몸 앞 (%.1f, %.1f) cm · 긴 축 %.0f° · IK %s", i + 1, m->name.c_str(), b.x * 100, b.y * 100, off * 180 / kPi, ik ? "됨" : "안 됨");
@@ -383,7 +383,7 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
     if (!ik) {
       std::optional<double> fit;
       for (double s = 0.12; s <= 0.3201; s += 0.01)
-        if (arm_reaches({s, 0.0, z}, pitch, floor_z) && arm_reaches({s, 0.0, z + k.pre_grasp_m}, pitch, floor_z) && (!fit || std::abs(s - pol_.lockon.pick_x_m) < std::abs(*fit - pol_.lockon.pick_x_m)))
+        if (grasp_reaches(s, 0.0, z, k.pre_grasp_m, pitch * 180.0 / kPi, floor_z) && (!fit || std::abs(s - pol_.lockon.pick_x_m) < std::abs(*fit - pol_.lockon.pick_x_m)))
           fit = s;
       if (fit && std::abs(*fit - stand) > 0.005) logger().info("MissionManager: [3D lockon 접근] 이 높이 (손끝 바닥 위 %.0f cm) 는 몸 앞 %.0f cm 에서 IK 가 나온다 → 거기 선다", (z - floor_z) * 100, *fit * 100);
       if (fit) stand = *fit;

@@ -1133,9 +1133,17 @@ ObjectDetector::MarkUpdate ObjectDetector::update_marks(const detector::Frame& f
         if (n > first) second = first, first = n, top = k;
         else if (n > second) second = n;
       }
-      if (const auto it = shape_class_.find(*best); first >= 2 && first > second && (it == shape_class_.end() || it->second != top)) {
-        shape_class_[*best] = top;
-        logger().info("ObjectDetector: [형태] %s 종류 = %s (YOLO %d 표 · 2 등 %d 표)", best->c_str(), top.c_str(), first, second);
+      // 1 등이 2 등의 1.5 배 넘을 때만 그 종류, 비슷하면 모른다 (종류를 비운다 — 대상에서 빠지지 않고 다가가 접근(depth) 이 가까이서 센다).
+      //   pet 82 : box 81 표로 뒤집히다 box 로 적힌 순간 분리수거가 상자로 보고 안 갔다 (사용자 2026-12-14)
+      const auto it = shape_class_.find(*best);
+      if (first >= 2 && first * 2 > second * 3) {
+        if (it == shape_class_.end() || it->second != top) {
+          shape_class_[*best] = top;
+          logger().info("ObjectDetector: [형태] %s 종류 = %s (YOLO %d 표 · 2 등 %d 표)", best->c_str(), top.c_str(), first, second);
+        }
+      } else if (it != shape_class_.end() && first >= 2) {
+        logger().info("ObjectDetector: [형태] %s 종류를 모른다로 (YOLO 1 등 %s %d 표 · 2 등 %d 표 — 비슷하다)", best->c_str(), top.c_str(), first, second);
+        shape_class_.erase(it);
       }
     }
   }
