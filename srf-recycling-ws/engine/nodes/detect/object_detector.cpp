@@ -345,18 +345,52 @@ void ObjectDetector::shape_loop() {
       } catch (const std::exception&) {
       }
     }
-    for (const auto& f : detector::locate_shapes(frame, cfg.max_height, cfg.min_pixels, gripper)) {
-      if (cfg.max_footprint > 0.0 && f.footprint[1] > cfg.max_footprint) continue;  // 벽 같은 긴 것
+    // 이 장의 덩어리 상자 (depth 영상 0~1000) — object_detector/shapes 로 낸다 (viz Camera 탭이 depth 위에 그린다). 거른 것은 까닭과 함께
+    srf::Json boxes = srf::Json::array();
+    const double dw = std::max<double>(1.0, frame.depth.width), dh = std::max<double>(1.0, frame.depth.height);
+    const auto note = [&](const detector::FoundObject& f, const std::string& why, int id) {
+      srf::Json one = srf::Json::object();
+      one["box"] = numbers({f.box[0] / dw * 1000.0, f.box[1] / dh * 1000.0, f.box[2] / dw * 1000.0, f.box[3] / dh * 1000.0}, 0);
+      one["size"] = numbers({f.footprint[1], f.footprint[0], f.height}, 3);
+      if (!why.empty()) one["rejected"] = why;
+      else one["id"] = static_cast<std::int64_t>(id);
+      boxes.push(std::move(one));
+    };
+    if (const char* dump = std::getenv("SRF_SHAPE_DUMP"); dump != nullptr && !std::ifstream(std::string(dump) + ".json")) {  // 진단용: 이 프레임의 깊이 · TF 를 한 번 저장
+      std::ofstream(std::string(dump) + ".bin", std::ios::binary).write(reinterpret_cast<const char*>(frame.depth.data.data()), static_cast<std::streamsize>(frame.depth.data.size()));
+      const auto& t = frame.base_from_depth.value_or(frame.base_from_camera);
+      srf::Json meta = srf::Json::object();
+      meta["w"] = static_cast<std::int64_t>(frame.depth.width);
+      meta["h"] = static_cast<std::int64_t>(frame.depth.height);
+      meta["step"] = static_cast<std::int64_t>(frame.depth.step);
+      meta["t"] = numbers({t.translation.x, t.translation.y, t.translation.z}, 5);
+      meta["q"] = numbers({t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w}, 6);
+      meta["hfov"] = frame.model.depth_hfov_deg;
+      meta["vfov"] = frame.model.depth_vfov_deg;
+      meta["gripper_z"] = frame.gripper_z;
+      std::ofstream(std::string(dump) + ".json") << meta.dump();
+    }
+    for (const auto& f : detector::locate_shapes(frame, cfg.max_height, cfg.min_pixels, gripper, {cfg.body_x_min, cfg.body_x_max, cfg.body_y_abs})) {
+      if (cfg.max_footprint > 0.0 && f.footprint[1] > cfg.max_footprint) {  // 벽 같은 긴 것
+        note(f, "긴 것 (벽?)", -1);
+        continue;
+      }
       const auto center = srf::tfmath::apply(map_from_base, srf::msgs::Point{f.center.x, f.center.y, f.center.z});
-      if (map && !detector::on_floor(*map, center.x, center.y)) continue;  // 벽 속
+      if (map && !detector::on_floor(*map, center.x, center.y)) {  // 벽 속
+        note(f, "벽 속", -1);
+        continue;
+      }
       std::vector<std::tuple<int, int, int>> keys;
       int walls = 0;
       for (const auto& p : f.points) {
         const auto q = srf::tfmath::apply(map_from_base, srf::msgs::Point{p.x, p.y, p.z});
-        walls += map && !detector::on_floor(*map, q.x, q.y);
+        walls += map && detector::near_blocked(*map, q.x, q.y, cfg.wall_margin_m);
         keys.push_back(key(q));
       }
-      if (cfg.wall_ratio > 0.0 && map && static_cast<double>(walls) > cfg.wall_ratio * static_cast<double>(f.points.size())) continue;  // 벽에 붙은 덩어리
+      if (cfg.wall_ratio > 0.0 && map && static_cast<double>(walls) > cfg.wall_ratio * static_cast<double>(f.points.size())) {  // 벽에 붙은 덩어리
+        note(f, "벽에 붙음", -1);
+        continue;
+      }
       // 같은 물체: 모은 점과 (이웃 칸 포함) 2 곳 넘게 겹친다 — 새 면이 모서리로 이어 붙어도 겹친다
       std::size_t best = shapes.size();
       int most = 1;
@@ -377,6 +411,7 @@ void ObjectDetector::shape_loop() {
       }
       Shape& m = shapes[best];
       matched[best] = 1;
+      note(f, "", m.id);
       m.cells.insert(keys.begin(), keys.end());
       m.height = std::max(m.height, f.height);
       m.last_seen = stamp;
@@ -421,6 +456,16 @@ void ObjectDetector::shape_loop() {
       logger().warn("ObjectDetector: map_marker 에 못 넣었다: %s", e.what());
     }
     for (const auto& name : gone) remove(name);
+    srf::Json report = srf::Json::object(), mask = srf::Json::array();
+    for (const auto& poly : gripper) {
+      srf::Json one = srf::Json::array();
+      for (const auto& q : poly) one.push(numbers({q[0], q[1]}, 0));
+      mask.push(std::move(one));
+    }
+    report["stamp"] = stamp;
+    report["shapes"] = std::move(boxes);
+    report["ignore_mask"] = std::move(mask);  // depth 영상 좌표 — 이 안의 깊이는 지웠다
+    publish<srf::msgs::String>("object_detector/shapes", srf::msgs::String{report.dump()});
   }
   for (const auto& m : shapes) remove(name_of(m));  // 휘발성: 끄면 같이 지운다
 }

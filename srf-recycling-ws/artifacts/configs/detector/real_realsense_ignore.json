@@ -88,11 +88,17 @@
     }
   },
   "depth": {
-    "_about": "깊이만으로 잡는 형태 감지 (미션 오브젝트 형태 감지 · 스캔): gripper_mask = 그리퍼 무시 마스크 안의 깊이 화소를 쓰지 않는다 · wall_ratio = 덩어리 점이 이 비율 넘게 지도의 벽이면 버린다 · max_footprint_m = 발자국 긴 변이 이보다 길면 버린다 (벽) · max_height_m = 바닥 위 이 높이까지만 · min_pixels = 이보다 작은 덩어리는 잡음",
+    "_about": "깊이만으로 잡는 형태 감지 (미션 오브젝트 형태 감지 · 스캔): gripper_mask = 그리퍼 무시 마스크 (depth 좌표) 안의 깊이 화소를 쓰지 않는다 · body = 로봇 몸체 (base_link m): x_min<x<x_max, |y|<y_abs 안의 점은 높이와 상관없이 쓰지 않는다 (자기 몸 · 접은 팔 · 그리퍼) · wall_ratio = 덩어리 점이 이 비율 넘게 벽 (지도의 막힌 칸에서 wall_margin_m 안) 이면 버린다 · max_footprint_m = 발자국 긴 변이 이보다 길면 버린다 · max_height_m = 바닥 위 이 높이까지만 · min_pixels = 이보다 작은 덩어리는 잡음",
     "gripper_mask": true,
-    "wall_ratio": 0.3,
+    "wall_ratio": 0.5,
     "max_footprint_m": 0.5,
     "max_height_m": 0.45,
-    "min_pixels": 40
+    "min_pixels": 40,
+    "wall_margin_m": 0.05,
+    "body": {
+      "x_min": -0.217,
+      "x_max": 0.09,
+      "y_abs": 0.16
+    }
   }
 }

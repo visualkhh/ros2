@@ -196,7 +196,7 @@ struct Cloud {
 constexpr double kMinHeight = 0.015;  // 바닥 위 1.5 cm 부터 (바닥 잡음 빼기)
 
 Cloud segment(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera, const srf::msgs::Transform& base_from_optical, int x0, int y0, int x1,
-              int y1, const std::array<int, 4>& box, double floor_z, double top_z, double max_height, FindStats& st) {
+              int y1, const std::array<int, 4>& box, double floor_z, double top_z, double max_height, FindStats& st, const std::array<double, 3>& body = {0, 0, 0}) {
   Cloud cloud;
   cloud.x0 = x0, cloud.y0 = y0, cloud.cw = x1 - x0, cloud.ch = y1 - y0;
   const int w = camera.width, cw = cloud.cw, ch = cloud.ch;
@@ -213,6 +213,7 @@ Cloud segment(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& cam
       const std::size_t i = static_cast<std::size_t>(y - y0) * static_cast<std::size_t>(cw) + static_cast<std::size_t>(x - x0);
       point[i] = p;
       solid[i] = p.z - floor_z >= kMinHeight && p.z - floor_z <= max_height && p.z < top_z;
+      if (body[1] > body[0] && p.x > body[0] && p.x < body[1] && std::abs(p.y) < body[2]) solid[i] = 0;  // 로봇 몸체 (base_link)
       ++st.valid;
       st.solid += solid[i];
       st.min_z = std::min(st.min_z, p.z);
@@ -353,11 +354,11 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
 }
 
 std::vector<FoundObject> find_shapes(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera, const srf::msgs::Transform& base_from_optical,
-                                     double floor_z, double top_z, double max_height, int min_pixels) {
+                                     double floor_z, double top_z, double max_height, int min_pixels, const std::array<double, 3>& body) {
   const int w = camera.width, h = camera.height;
   if (w <= 0 || h <= 0 || depth_mm.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) return {};
   FindStats st;
-  const Cloud cloud = segment(depth_mm, camera, base_from_optical, 0, 0, w, h, {0, 0, 0, 0}, floor_z, top_z, max_height, st);
+  const Cloud cloud = segment(depth_mm, camera, base_from_optical, 0, 0, w, h, {0, 0, 0, 0}, floor_z, top_z, max_height, st, body);
   std::vector<FoundObject> out;
   for (const auto& blob : cloud.blobs)
     if (static_cast<int>(blob.cells.size()) >= min_pixels) {
@@ -400,7 +401,7 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
   return fallback;
 }
 
-std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, int min_pixels, const std::vector<Polygon>& mask) {
+std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, int min_pixels, const std::vector<Polygon>& mask, const std::array<double, 3>& body) {
   const auto p = pinhole(frame);
   if (!p) return {};
   auto mm = depth_mm_of(frame, *p);
@@ -420,7 +421,7 @@ std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, in
         if (inside((x + 0.5) / p->dw * 1000.0, (y + 0.5) / p->dh * 1000.0)) mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(p->dw) + static_cast<std::size_t>(x)] = 0;
   }
   return find_shapes(mm, depth_camera_of(*p), frame.base_from_depth.value_or(frame.base_from_camera), kFloorZ, frame.gripper_z - 0.035,
-                     max_height, min_pixels);
+                     max_height, min_pixels, body);
 }
 
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile) {

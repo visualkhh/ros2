@@ -145,6 +145,7 @@ export function init(host) {
   // object_detector 가 내는 검출 (영상마다): 로봇이 이미 알리고 있으면 onTopic 은 구독하지 않고 표시만 하므로 명시적으로 구독한다
   host.registerTopic({ name: 'camera/fov', kind: 2, qos: 'latched', source: 'Camera' }).catch(() => {});
   host.registerTopic({ name: 'object_detector/seen', kind: 2, qos: 'default', source: 'Camera' }).catch(() => {});
+  host.registerTopic({ name: 'object_detector/shapes', kind: 2, qos: 'default', source: 'Camera' }).catch(() => {});  // 형태 감지 (깊이만): depth 위 박스
   const view = host.addView({ id: 'camera', title: 'Camera' });
   const root = element('div', 'camera-view');
   const toolbar = element('div', 'camera-toolbar');
@@ -178,7 +179,28 @@ export function init(host) {
     detectCount.rs = 0;
   }, 1000);
   const boxStat = element('div', 'stat', '');
-  toolbar.append(title, colorStat, depthStat, linkStat, particleLabel, rsBoxes.label, boxStat);
+  // 형태 감지 (깊이만으로 3D 마킹, 미션 스킬 shape_detect): depth 위에 덩어리 상자. 버튼은 스킬을 켜고 끈다 — 켜진 것은 shapes 가 오는지로 안다
+  const shapeBoxes = boxToggle('형태 박스', 'object_detector/shapes');
+  shapeBoxes.label.title = 'object_detector/shapes 의 덩어리 상자를 Depth 영상 위에 표시 (초록 = 마커 shape_N 이 된 것, 회색 = 거른 것과 까닭)';
+  const shapeStat = element('div', 'stat', '');
+  const shapeButton = document.createElement('button');
+  shapeButton.textContent = '형태 감지';
+  shapeButton.title = '오브젝트 형태 감지 (깊이만으로 3D 마킹, shape_* 마커) 를 켜고 끈다';
+  const shapes = { found: null, received: 0 };  // 마지막 object_detector/shapes
+  const shapeOn = () => performance.now() - shapes.received < 2500;
+  shapeButton.addEventListener('click', async () => {
+    shapeButton.disabled = true;
+    const r = shapeOn()
+      ? await host.rpc('skills/stop', { skill: 'shape_detect' }).catch((error) => ({ ok: false, message: error.message }))
+      : await host.rpc('recycle/start', { skill: 'shape_detect' }).catch((error) => ({ accepted: false, error: error.message }));
+    shapeStat.textContent = r.message || r.error || (r.accepted ? '형태 감지 시작' : '');
+    setTimeout(() => { shapeButton.disabled = false; }, 600);
+  });
+  setInterval(() => {
+    shapeButton.style.background = shapeOn() ? '#2f7d46' : '';
+    shapeButton.textContent = shapeOn() ? '형태 감지 끄기' : '형태 감지';
+  }, 500);
+  toolbar.append(title, colorStat, depthStat, linkStat, particleLabel, rsBoxes.label, boxStat, shapeButton, shapeBoxes.label, shapeStat);
   const grid = element('div', 'camera-grid');
   root.append(toolbar, grid);
   view.panel.append(root);
@@ -300,6 +322,47 @@ export function init(host) {
     ctx.restore();
   }
 
+
+  // 형태 감지 상자를 Depth 영상 위에 (좌표는 depth 영상 0~1000). 초록 = shape_N 마커가 된 덩어리, 회색 = 거른 덩어리 (까닭 글씨). 보라 영역 = 깊이를 지운 그리퍼 마스크
+  function drawShapeBoxes(target) {
+    const found = shapes.found;
+    if (!shapeBoxes.input.checked || !found || performance.now() - shapes.received > BOX_TTL_MS) return;
+    const ctx = target.context, width = target.canvas.width, height = target.canvas.height;
+    const line = Math.max(2, Math.round(width / 160));
+    ctx.save();
+    ctx.font = `${Math.max(11, Math.round(width / 28))}px sans-serif`;
+    ctx.textBaseline = 'bottom';
+    ctx.fillStyle = 'rgba(200, 120, 255, 0.28)';
+    ctx.strokeStyle = 'rgba(200, 120, 255, 0.8)';
+    ctx.lineWidth = 1;
+    for (const poly of found.ignore_mask || []) {
+      ctx.beginPath();
+      poly.forEach(([u, v], i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, (u / 1000) * width, (v / 1000) * height));
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    for (const shape of found.shapes || []) {
+      const b = shape.box;
+      if (!Array.isArray(b) || b.length !== 4) continue;
+      const x = (b[0] / 1000) * width, y = (b[1] / 1000) * height, w = ((b[2] - b[0]) / 1000) * width, h = ((b[3] - b[1]) / 1000) * height;
+      const rejected = typeof shape.rejected === 'string';
+      const color = rejected ? '#9aa3b2' : '#7cff7c';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = line;
+      roundRect(ctx, x, y, w, h, Math.min(10, w / 4, h / 4));
+      ctx.stroke();
+      const size = Array.isArray(shape.size) ? ` ${shape.size.map((v) => (v * 100).toFixed(0)).join('×')} cm` : '';
+      const text = (rejected ? `제외: ${shape.rejected}` : `shape_${shape.id}`) + size;
+      const tw = ctx.measureText(text).width + 8, th = Math.max(14, Math.round(width / 24));
+      const ty = y - th >= 0 ? y - th : y;
+      ctx.fillStyle = color;
+      ctx.fillRect(x, ty, tw, th);
+      ctx.fillStyle = '#0b0f15';
+      ctx.fillText(text, x + 4, ty + th - 2);
+    }
+    ctx.restore();
+  }
 
   let colorFrames = 0;
   let depthFrames = 0;
@@ -432,6 +495,7 @@ export function init(host) {
       pixels[out + 2] = DEPTH_LUT[colorIndex + 2];
     }
     depth.context.putImageData(image, 0, 0);
+    drawShapeBoxes(depth);
     depth.empty.style.display = 'none';
     depth.info.textContent =
         `${width}×${height} · ${(message.data.length / 1024).toFixed(0)} KB`;
@@ -548,6 +612,11 @@ export function init(host) {
     detections[COLOR_TOPIC] = { objects, received: performance.now(), gripper: Array.isArray(data.gripper) ? data.gripper : null,
       ignoreMask: Array.isArray(data.ignore_mask) ? data.ignore_mask : [], ignoreGripMm: data.ignore_grip_mm };
     boxStat.textContent = `검출 ${objects.length}`;
+  });
+  host.onTopic('object_detector/shapes', (message) => {
+    try { shapes.found = JSON.parse(message.data); } catch { return; }
+    shapes.received = performance.now();
+    shapeStat.textContent = `형태 ${(shapes.found.shapes || []).filter((s) => !s.rejected).length}`;
   });
   host.onTopic(DEPTH_TOPIC, (message) => {
     depthFrames += 1;

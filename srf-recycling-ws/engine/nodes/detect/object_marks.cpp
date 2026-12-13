@@ -25,6 +25,22 @@ bool on_floor(const srf::msgs::OccupancyGrid& map, double x, double y) {
   return value >= 0 && value < 50;
 }
 
+bool near_blocked(const srf::msgs::OccupancyGrid& map, double x, double y, double margin_m) {
+  const auto& info = map.info;
+  if (info.resolution <= 0.0 || info.width == 0 || info.height == 0) return false;
+  const int reach = static_cast<int>(std::ceil(margin_m / info.resolution));
+  const int u0 = static_cast<int>(std::floor((x - info.origin.position.x) / info.resolution));
+  const int v0 = static_cast<int>(std::floor((y - info.origin.position.y) / info.resolution));
+  for (int dv = -reach; dv <= reach; ++dv)
+    for (int du = -reach; du <= reach; ++du) {
+      const int u = u0 + du, v = v0 + dv;
+      if (u < 0 || v < 0 || u >= static_cast<int>(info.width) || v >= static_cast<int>(info.height)) return true;
+      const auto value = map.data[static_cast<std::size_t>(v) * info.width + static_cast<std::size_t>(u)];
+      if (value < 0 || value >= 50) return true;
+    }
+  return false;
+}
+
 srf::Json tracks_json(const std::vector<Mark>& marks) {
   srf::Json out = srf::Json::array();
   for (const auto& m : marks) {

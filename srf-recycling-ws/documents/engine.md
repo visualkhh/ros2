@@ -333,7 +333,7 @@ map ──(cartographer_node)──▶ odom ──(ekf_filter_node)──▶ bas
 | `poses/manipulator.json` | 엔진(MoveIt 자세) · mission | 엔진 켤 때 · 미션 명령마다 | 이름 붙은 팔 자세(`stow` · `cruise` · `carry` · `home` · 집기 준비)와 동작(밀치기 등) |
 | `policy/mission/*.yaml` | mission_manager · vla_pilot | 명령마다 | 미션 정책 (`default` · `vla` · `vla-local`, 형식 `schema.yaml`) |
 | `detector/real_realsense_ignore.json` (`sim_…`) | object_detector | 켤 때 | `rgb`: 클래스별 상자 넓이로 헛 검출 거르기 · `depth`: 깊이만으로 잡는 형태 감지 거르기 (그리퍼 마스크 · 벽 · 긴 것 · 높이) |
-| `detector/real_realsense_gripper_ignore_mask.json` (`sim_…`) | object_detector | 켤 때 | 손목 화면에서 그리퍼가 비치는 영역 (그리퍼 열림별 다각형 — `rgb`: 컬러 영상 좌표로 검출 상자를 거르고, `depth`: depth 영상 좌표로 깊이 화소를 지운다. 지금 depth 는 rgb 를 화각으로 환산한 근사) |
+| `detector/real_realsense_gripper_ignore_mask.json` (`sim_…`) | object_detector | 켤 때 | 손목 화면에서 그리퍼가 비치는 영역 (그리퍼 열림별 다각형 — `rgb`: 컬러 영상 좌표로 검출 상자를 거르고, `depth`: depth 영상 좌표로 깊이 화소를 지운다. 시뮬레이터 depth 는 `tools/gripper-mask/make_depth_mask.py` 로 잰 실측, 실기 depth 는 아직 rgb 를 화각으로 환산한 근사) |
 | `offset/real_vla_gripper_offset.json` (`sim_…`) | mission_manager · vla_pilot | 명령마다 | lock on 조준 offset (px), VLA 관절 offset (rad) |
 
 엔진 안의 값(Nav2 · MoveIt · 충돌 감시 · 컨트롤러 파라미터)은 파일이 아니라 `engine/engine.cpp` 에 코드로 있다.

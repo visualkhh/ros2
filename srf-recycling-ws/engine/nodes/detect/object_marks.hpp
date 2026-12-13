@@ -85,6 +85,9 @@ srf::Json tracks_json(const std::vector<Mark>& marks);
 // 지도 (map) 점이 바닥 위인가: 지도 안이고 그 칸이나 바로 옆 칸이 빈 칸 (0~49). 지도 밖 · 모르는 칸 · 벽 속은 아니다 (깊이 헛것 · 벽 너머)
 bool on_floor(const srf::msgs::OccupancyGrid& map, double x, double y);
 
+// 지도 (map) 점 둘레 margin_m 안에 막힌 (50 이상) · 모르는 (-1) 칸이 있나 — 벽의 보이는 면 (빈 칸 쪽 경계) 도 벽으로 본다. 지도 밖도 막힌 것
+bool near_blocked(const srf::msgs::OccupancyGrid& map, double x, double y, double margin_m);
+
 // 마커 이름: item_<종류>_<번호> · box_<번호> · 기억 마커는 memory_<name>
 std::string mark_name(const Mark& mark);
 // map_marker 에 올릴 모양 (자동 트랙 · 기억 마커 같은 길 — kind=dynamic, owner=object_detector, 휘발성)

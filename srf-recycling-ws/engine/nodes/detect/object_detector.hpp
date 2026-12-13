@@ -39,6 +39,7 @@
 //           마커 = 트랙: 다시 보이면 자리 평균, 후보 → 확정 → 유지, 보일 자리에서 depth 로 빈 자리이거나 오래 못 보면 지운다 (object_marks.hpp).
 //           seen 의 물체마다 "track": {"id", "state" (tentative|confirmed|coasting), "confidence"} — 마커 속성 track · state · confidence 도. 회수통 구역 안 · 몸 위 · 그리퍼 둘레는 뺀다
 //   service object_detector/set_shape_watch (SetBool): 형태 감지 켜기/끄기 — 깊이만으로 마커 shape_<번호> (속성 pose · height · seen). 검출기 서버를 쓰지 않는다 (미션 "오브젝트 형태 감지")
+//   topic   object_detector/shapes (String JSON): 형태 감지가 켜져 있으면 장마다 {"stamp", "shapes": [{"box": [x0,y0,x1,y1] (depth 영상 0~1000), "size": [긴 변, 짧은 변, 높이] m, "id" (마커 shape_<id>) | "rejected" (거른 까닭)}], "ignore_mask": depth 영상 좌표 다각형}
 //   lock on: set_lock(트랙 id) — 그 트랙 물체에 "locked" (미션 트래킹이 쥔 것 — viz LOCK)
 namespace srf_recycling_ws {
 

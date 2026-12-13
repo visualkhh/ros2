@@ -17,7 +17,10 @@ struct IgnoreRule {
 // 깊이만으로 잡는 형태 감지 (object_detector shape_loop) 의 거르기 — "depth" 항목
 struct DepthIgnore {
   bool gripper_mask = true;   // 그리퍼 무시 마스크 (*_gripper_ignore_mask.json) 안의 깊이 화소는 쓰지 않는다 — 손목 카메라에 비친 자기 그리퍼
-  double wall_ratio = 0.3;    // 덩어리 점의 이 비율 넘게 지도의 벽 · 모르는 칸이면 버린다 (0 = 안 거른다)
+  double wall_ratio = 0.5;    // 덩어리 점의 이 비율 넘게 벽 (지도의 막힌 · 모르는 칸에서 wall_margin_m 안) 이면 버린다 (0 = 안 거른다)
+  double wall_margin_m = 0.05;  // 벽으로 보는 거리 — 벽의 보이는 면은 빈 칸 쪽 경계에 있어 칸 안만 보면 놓친다
+  // 로봇 몸체 (base_link, m): x_min < x < x_max 이고 |y| < y_abs 안의 점은 높이와 상관없이 쓰지 않는다 (자기 몸 · 접은 팔 · 그리퍼). 기존 검출의 "로봇 몸 위" 와 같은 값
+  double body_x_min = -0.217, body_x_max = 0.09, body_y_abs = 0.16;
   double max_footprint = 0.5; // 발자국 긴 변이 이보다 길면 버린다 (m, 벽 · 큰 가구) — 0 = 안 거른다
   double max_height = 0.45;   // 바닥 위 이 높이까지가 덩어리 (m)
   int min_pixels = 40;        // 이보다 작은 덩어리는 잡음 (깊이 화소)
@@ -49,6 +52,12 @@ struct DetectIgnore {
     if (const auto& j = file["depth"]; j.is_object()) {
       d.depth.gripper_mask = j["gripper_mask"].as_bool(d.depth.gripper_mask);
       d.depth.wall_ratio = j["wall_ratio"].as_double(d.depth.wall_ratio);
+      d.depth.wall_margin_m = j["wall_margin_m"].as_double(d.depth.wall_margin_m);
+      if (const auto& b = j["body"]; b.is_object()) {
+        d.depth.body_x_min = b["x_min"].as_double(d.depth.body_x_min);
+        d.depth.body_x_max = b["x_max"].as_double(d.depth.body_x_max);
+        d.depth.body_y_abs = b["y_abs"].as_double(d.depth.body_y_abs);
+      }
       d.depth.max_footprint = j["max_footprint_m"].as_double(d.depth.max_footprint);
       d.depth.max_height = j["max_height_m"].as_double(d.depth.max_height);
       d.depth.min_pixels = static_cast<int>(j["min_pixels"].as_int(d.depth.min_pixels));

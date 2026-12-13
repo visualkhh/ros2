@@ -99,7 +99,8 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
 
 // 깊이만으로: 전체 영상에서 바닥 위로 솟은 덩어리를 전부 (검출기 없이). min_pixels 보다 작은 덩어리는 잡음. 자리는 보이는 면 (반지름 0)
 std::vector<FoundObject> find_shapes(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera, const srf::msgs::Transform& base_from_optical,
-                                     double floor_z, double top_z = 1e9, double max_height = 0.45, int min_pixels = 40);
+                                     double floor_z, double top_z = 1e9, double max_height = 0.45, int min_pixels = 40,
+                                     const std::array<double, 3>& body = {0, 0, 0});  // body = {x_min, x_max, |y|} base_link — 그 안의 점은 뺀다 (x_max <= x_min 이면 끔)
 
 // 카메라 화각 (컬러·깊이). RealSense D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
 struct CameraModel {
@@ -130,7 +131,8 @@ std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::a
 std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius, double max_height = 0.25, FindStats* stats = nullptr);
 // find_shapes 를 한 장 (Frame) 에: 깊이만 쓴다 (그리퍼 끝보다 높은 점은 뺀다)
 // mask: depth 영상 좌표 (0~1000) 다각형 (GripperMask::depth_at) — 그 안의 깊이 화소는 쓰지 않는다 (손목 카메라에 비친 그리퍼)
-std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height = 0.45, int min_pixels = 40, const std::vector<Polygon>& mask = {});
+std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height = 0.45, int min_pixels = 40, const std::vector<Polygon>& mask = {},
+                                       const std::array<double, 3>& body = {0, 0, 0});
 // bbox 안 한 점(0~1000)의 3D: 그 둘레 깊이의 percentile (0~1). 회수통처럼 큰 것의 앞면·윗면에 쓴다.
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile);
 // base_link 의 점 → 컬러 영상 좌표 (0~1000). 카메라 뒤면 nullopt (화면 밖이어도 값은 준다: 0~1000 밖)
