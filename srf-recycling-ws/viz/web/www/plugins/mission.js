@@ -145,6 +145,12 @@ export function init(host) {
     buttons.set(key, b);
     return b;
   };
+  // 버튼에 마우스를 올리면 보이는 한 줄 설명 (헷갈리기 쉬운 인식 스킬)
+  const HINT = {
+    detect: '검출기 서버 (YOLO) 로 물체의 종류 · 자리를 알아 item_* · box_* 마커를 올린다. 카메라를 쓴다',
+    shape_detect: '검출기 없이 깊이만으로, 카메라에 보이는 덩어리를 shape_* 마커 (3D 상자) 로 올린다. 팔은 안 움직인다 — 보이는 만큼만',
+    shape_scan: '형태 감지가 잡은 곳마다 팔을 움직여 여러 높이 · 각도에서 보고 형태를 확정한다 (형태 감지를 알아서 켠다). 시작할 때 보이는 shape_* 마커가 있어야 한다',
+  };
   const render = (s) => {
     skills = new Map((s.skills || []).map((k) => [k.name, k]));
     for (const k of s.skills || []) {
@@ -170,7 +176,7 @@ export function init(host) {
         b.style.boxShadow = busy ? 'inset 0 2px 6px rgba(0,0,0,0.6)' : '';
         b.style.filter = busy ? 'brightness(0.8)' : '';
         b.style.opacity = !busy && k.blocked ? '0.45' : '';
-        b.title = busy ? `${k.title}: 사용중 — 중지는 위 [중지]` : k.blocked ? `못 쓴다: ${k.blocked}` : `${k.title} (${(k.uses || []).join(' · ') || '자원 없음'})`;
+        b.title = busy ? `${k.title}: 사용중 — 중지는 위 [중지]` : k.blocked ? `못 쓴다: ${k.blocked}` : `${k.title} (${(k.uses || []).join(' · ') || '자원 없음'})${HINT[k.name] ? `\n${HINT[k.name]}` : ''}`;
       }
     }
     const held = Object.entries(s.resources || {});

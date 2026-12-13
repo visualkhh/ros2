@@ -184,7 +184,7 @@ export function init(host) {
   shapeBoxes.label.title = 'object_detector/shapes 의 덩어리 상자를 Depth 영상 위에 표시 (초록 = 마커 shape_N 이 된 것, 회색 = 거른 것과 까닭)';
   const shapeStat = element('div', 'stat', '');
   const shapeButton = document.createElement('button');
-  shapeButton.textContent = '형태 감지';
+  shapeButton.textContent = '형태 감지 (깊이)';
   shapeButton.title = '오브젝트 형태 감지 (깊이만으로 3D 마킹, shape_* 마커) 를 켜고 끈다';
   const shapes = { found: null, received: 0 };  // 마지막 object_detector/shapes
   const shapeOn = () => performance.now() - shapes.received < 2500;
@@ -198,7 +198,7 @@ export function init(host) {
   });
   setInterval(() => {
     shapeButton.style.background = shapeOn() ? '#2f7d46' : '';
-    shapeButton.textContent = shapeOn() ? '형태 감지 끄기' : '형태 감지';
+    shapeButton.textContent = shapeOn() ? '형태 감지 끄기' : '형태 감지 (깊이)';
   }, 500);
   toolbar.append(title, colorStat, depthStat, linkStat, particleLabel, rsBoxes.label, boxStat, shapeButton, shapeBoxes.label, shapeStat);
   const grid = element('div', 'camera-grid');
