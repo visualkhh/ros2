@@ -355,9 +355,12 @@ export function init(host) {
       ctx.fillText('그리퍼 사이', gx + r + 4, gy + 2);
       ctx.textBaseline = 'bottom';
     }
+    // 한 마커에 조각이 여럿이면 검출기가 모아 다시 잰 것 (merged) 하나만 — 미션도 그것을 쓴다 (투명 페트 조각, 사용자 2026-12-14)
+    const mergedIds = new Set((found.shapes || []).filter((s) => s.merged).map((s) => s.id));
     for (const shape of found.shapes || []) {
       const b = shape.box;
       if (!Array.isArray(b) || b.length !== 4) continue;
+      if (!shape.merged && mergedIds.has(shape.id)) continue;
       const x = (b[0] / 1000) * width, y = (b[1] / 1000) * height, w = ((b[2] - b[0]) / 1000) * width, h = ((b[3] - b[1]) / 1000) * height;
       const rejected = typeof shape.rejected === 'string';
       const color = rejected ? '#9aa3b2' : '#7cff7c';
@@ -629,7 +632,7 @@ export function init(host) {
   host.onTopic('object_detector/shapes', (message) => {
     try { shapes.found = JSON.parse(message.data); } catch { return; }
     shapes.received = performance.now();
-    shapeStat.textContent = `형태 ${(shapes.found.shapes || []).filter((s) => !s.rejected).length}`;
+    shapeStat.textContent = `형태 ${new Set((shapes.found.shapes || []).filter((s) => !s.rejected).map((s) => s.id)).size}`;
   });
   host.onTopic(DEPTH_TOPIC, (message) => {
     depthFrames += 1;
