@@ -2,6 +2,8 @@ import { element } from './util.js';
 
 const COLOR_TOPIC = 'camera/color/image_raw';
 const DEPTH_TOPIC = 'camera/depth/image_rect_raw';  // 원본 424x240 30 Hz (사용자 2026-12-09)
+// color 에 맞춘 depth: 화각 87° 원본은 69° color 와 어긋나 검출 상자 · 그리퍼 점이 틀어진다. 들어오면 이걸 그리고, 없으면 원본 (사용자 2026-12-14)
+const ALIGNED_DEPTH_TOPIC = 'camera/aligned_depth_to_color/image_raw';
 
 const STYLE = `
 .camera-view {
@@ -141,6 +143,8 @@ export function init(host) {
   host.registerTopic({ name: COLOR_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
       .catch(() => {});
   host.registerTopic({ name: DEPTH_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
+      .catch(() => {});
+  host.registerTopic({ name: ALIGNED_DEPTH_TOPIC, kind: 17, qos: 'sensor', source: 'Camera' })
       .catch(() => {});
   // object_detector 가 내는 검출 (영상마다): 로봇이 이미 알리고 있으면 onTopic 은 구독하지 않고 표시만 하므로 명시적으로 구독한다
   host.registerTopic({ name: 'camera/fov', kind: 2, qos: 'latched', source: 'Camera' }).catch(() => {});
@@ -605,7 +609,8 @@ export function init(host) {
   const visible = () => view.panel.classList.contains('active');
   view.tab.addEventListener('click', () => {
     if (host.latest(COLOR_TOPIC)) drawColor(host.latest(COLOR_TOPIC));
-    if (host.latest(DEPTH_TOPIC)) drawDepth(host.latest(DEPTH_TOPIC));
+    const depthTopic = alignedFresh() ? ALIGNED_DEPTH_TOPIC : DEPTH_TOPIC;
+    if (host.latest(depthTopic)) drawDepth(host.latest(depthTopic));
   });
   host.onTopic(COLOR_TOPIC, (message) => {
     colorFrames += 1;
@@ -634,12 +639,18 @@ export function init(host) {
     shapes.received = performance.now();
     shapeStat.textContent = `형태 ${new Set((shapes.found.shapes || []).filter((s) => !s.rejected).map((s) => s.id)).size}`;
   });
-  host.onTopic(DEPTH_TOPIC, (message) => {
+  let lastAligned = 0;
+  const alignedFresh = () => performance.now() - lastAligned < 1000;
+  const onDepth = (aligned) => (message) => {
+    if (aligned) lastAligned = performance.now();
+    else if (alignedFresh()) return;  // 정렬 depth 가 들어오는 동안 원본은 그리지도 세지도 않는다
     depthFrames += 1;
     lastDepth = performance.now();
     if (!lastColor || performance.now() - lastColor > 2500) setLink('연결', 'ok');
     if (visible()) drawDepth(message);
-  });
+  };
+  host.onTopic(DEPTH_TOPIC, onDepth(false));
+  host.onTopic(ALIGNED_DEPTH_TOPIC, onDepth(true));
 
   setInterval(() => {
     colorFps = colorFrames;
