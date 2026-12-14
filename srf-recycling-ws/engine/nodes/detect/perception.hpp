@@ -106,11 +106,12 @@ std::vector<FoundObject> find_shapes(const std::vector<std::uint16_t>& depth_mm,
                                      double floor_z, double top_z = 1e9, double max_height = 0.45, int min_pixels = 40,
                                      const std::array<double, 3>& body = {0, 0, 0});  // body = {x_min, x_max, |y|} base_link — 그 안의 점은 뺀다 (x_max <= x_min 이면 끔)
 
-// 카메라 화각 (컬러·깊이). RealSense D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
+// 카메라 화각 (컬러·깊이) — 실기 pak D435 640x360 공장 보정값 (rs2 get_intrinsics 2026-12-14, 시뮬 d435_depth.hpp 도 같은 값으로 그린다).
+// shortcut: 중심점은 화면 가운데로 본다 (실기 color 는 +5.5 px · 0.7° 어긋남) — 대상 좌우 몇 mm 가 문제가 되면 cx · cy 를 더한다
 struct CameraModel {
-  double color_hfov_deg = 69.0;
-  double depth_hfov_deg = 87.0;
-  double depth_vfov_deg = 58.0;
+  double color_hfov_deg = 70.36;
+  double depth_hfov_deg = 89.90;
+  double depth_vfov_deg = 58.63;
 };
 
 // 컬러 영상 + 같은 순간의 깊이 영상 (16UC1). base_from_camera: 카메라 광학 좌표 → base_link

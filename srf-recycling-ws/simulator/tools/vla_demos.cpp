@@ -393,7 +393,7 @@ int main(int argc, char** argv) {
     render::Camera color_cam;
     color_cam.width = static_cast<int>(width);
     color_cam.height = static_cast<int>(height);
-    color_cam.set_fov(d435::kColorHorizontalFov);
+    d435::set_intrinsics(color_cam, d435::kColor640x360);
     const auto joints = robot->joint_positions();
     const render::Pose color_pose = camera.robot_mesh().link_pose("camera_color_optical_frame", robot->pose, joints);
     const render::Camera depth_cam = d435::depth_camera(camera.robot_mesh().link_pose("camera_depth_optical_frame", robot->pose, joints));

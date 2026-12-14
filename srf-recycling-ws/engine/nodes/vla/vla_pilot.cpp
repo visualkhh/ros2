@@ -66,7 +66,7 @@ VlaRequest vla_request(const std::string& task, const std::vector<double>& state
 }
 
 srf::msgs::Image align_depth_for_vla(const srf::msgs::Image& color, const srf::msgs::Image& depth, const srf::msgs::Transform& color_from_depth) {
-  const detector::CameraModel model;  // 컬러 69° · 깊이 87° (시뮬 D435 · 검출기와 같다)
+  const detector::CameraModel model;  // 실기 D435 화각 (시뮬 · 검출기와 같다)
   const auto pinhole = [](int w, int h, double hfov_deg) {
     CameraIntrinsics k;
     k.width = w, k.height = h;

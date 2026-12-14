@@ -103,9 +103,9 @@ struct EngineOptions {
   std::string camera_color_frame = "camera_color_optical_frame";
   std::string camera_depth_frame = "camera_depth_optical_frame";
   // 픽셀 → 3D. 실기 D435 기본, 시뮬레이터는 렌더 화각을 넣는다.
-  double camera_color_hfov_deg = 69.0;
-  double camera_depth_hfov_deg = 87.0;
-  double camera_depth_vfov_deg = 58.0;
+  double camera_color_hfov_deg = 70.36;  // 실기 D435 공장 보정값 (detector::CameraModel 과 같다)
+  double camera_depth_hfov_deg = 89.90;
+  double camera_depth_vfov_deg = 58.63;
   double camera_period = 1.0 / 60.0;        // 새 프레임 확인 주기 — 스트림 (기본 30 fps) 보다 빨라야 프레임을 안 놓친다. 발행은 새 프레임마다
   double camera_depth_period = 1.0 / 30.0;  // depth 30Hz (640x360)
   double control_read_period = 0.02;

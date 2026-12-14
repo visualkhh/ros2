@@ -298,10 +298,7 @@ int main(int argc, char** argv) {
   options.slam = slam;
   options.enable_arm = true;
   options.enable_status = true;
-  // 시뮬 카메라: color 69° (RGB 센서), depth 87° (왼쪽 IR 센서, 15 mm 옆) — 실기 D435 와 같다
-  options.camera_color_hfov_deg = 69.0;
-  options.camera_depth_hfov_deg = 87.0;  // D435 depth (왼쪽 IR) — 시뮬레이터도 실기처럼 color 와 따로 그린다
-  options.camera_depth_vfov_deg = 2.0 * std::atan(std::tan(43.5 * 3.141592653589793 / 180.0) * 360.0 / 640.0) * 180.0 / 3.141592653589793;
+  // 시뮬 카메라 화각: 엔진 기본값 (실기 D435 공장 보정값 color 70.36° · depth 89.90° × 58.63°) 그대로 — 렌더도 같은 값 (d435_depth.hpp)
   // 검출기 서버 (tools/detect_server.py): 실기 엔진과 같은 환경 변수
   options.detect_url = srf::env::get("SRF_RECYCLING_WS_DETECT_URL", options.detect_url);
   // 실기 검출에 맞춘다 (2026-12-08 실기 lock on 54번 vs 시뮬 87번): 실기는 WiFi 왕복 550 ms, lock on 중 대상을 본 장 43% (시뮬 61%),

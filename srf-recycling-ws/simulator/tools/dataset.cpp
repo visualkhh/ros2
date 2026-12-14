@@ -396,7 +396,8 @@ int main(int argc, char** argv) {
     render::Camera camera;
     camera.width = picam ? 400 : 640;
     camera.height = picam ? 300 : 360;
-    camera.set_fov(picam ? kPiCameraFov : d435::kColorHorizontalFov);
+    camera.set_fov(kPiCameraFov);
+    if (!picam) d435::set_intrinsics(camera, d435::kColor640x360);
     camera.world_from_optical = robot_mesh.link_pose(picam ? "pi_camera_optical_frame" : "camera_color_optical_frame", robot, joints);
     std::vector<render::Instance> scene_instances;
     world.add_render_instances(scene_instances);

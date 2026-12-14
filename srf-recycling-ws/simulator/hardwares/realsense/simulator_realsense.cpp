@@ -101,7 +101,7 @@ void SimulatorRealSense::render(double time) {
   Job job;
   job.camera.width = static_cast<int>(width_);
   job.camera.height = static_cast<int>(height_);
-  job.camera.set_fov(d435::kColorHorizontalFov);
+  d435::set_intrinsics(job.camera, d435::kColor640x360);
   const render::Pose color_pose = robot_mesh_->link_pose("camera_color_optical_frame", robot_.pose, joints);
   job.camera.world_from_optical = color_pose * mount_;
   job.depth_camera = d435::depth_camera(job.camera.world_from_optical * color_pose.inverse() *
