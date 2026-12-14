@@ -1771,6 +1771,21 @@ bool MissionManager::arm(Handle& handle, int generation, srf::msgs::moveit::Move
     if (goal.grip < -0.5) goal.grip = pol_.pick.grip_closed;
     goal.speed = std::min(goal.speed, pol_.pick.arm_sweep * 0.5);
   }
+  {  // 접힌 주행 자세에서 펼 때는 손목 (joint4) 부터 든다 — 한꺼번에 펴면 joint4 가 끼어 털컥 · 과부하 (err 32) 로 섰다 (사용자 2026-12-14)
+    std::optional<std::array<double, 5>> q;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      q = joints_;
+    }
+    const bool to_folded = goal.joint_goal.size() >= 2 && goal.joint_goal[1] < -1.7;
+    if (q && (*q)[1] < -1.7 && !to_folded && (*q)[3] > pol_.pick.unfold_wrist_rad + 0.1) {
+      srf::msgs::moveit::MoveGroupGoal lift;
+      lift.joint_goal = {(*q)[0], (*q)[1], (*q)[2], pol_.pick.unfold_wrist_rad};
+      lift.grip = -1.0;
+      lift.speed = std::min(goal.speed, pol_.pick.arm_sweep);
+      if (!arm(handle, generation, lift, error, stop)) return false;  // 다시 부르면 joint4 가 들려 있어 여기 안 온다
+    }
+  }
   ++arm_moving_;  // 주행 트래킹이 비켜 준다 (skills/drive_track.cpp)
   struct Done {
     std::atomic<int>& n;
