@@ -590,6 +590,8 @@ void ObjectDetector::shape_loop() {
     }
     srf::msgs::MapMarkers out;
     for (const auto& m : shapes) {
+      // 작은 것은 마커로 내지 않는다 (합친 뒤의 크기 · 본 장 수 — depth 설정 min_*). shortcut: 이미 낸 마커가 작아져도 지우지 않는다 — 그런 일이 보이면 remove 로
+      if (std::max(m.scale.x, m.scale.y) < cfg.min_footprint || m.scale.z < cfg.min_height || m.seen < cfg.min_seen) continue;
       srf::msgs::MapMarker marker;
       marker.name = name_of(m);
       marker.kind = "dynamic";

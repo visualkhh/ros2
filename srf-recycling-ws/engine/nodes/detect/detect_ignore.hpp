@@ -24,6 +24,10 @@ struct DepthIgnore {
   double max_footprint = 0.5; // 발자국 긴 변이 이보다 길면 버린다 (m, 벽 · 큰 가구) — 0 = 안 거른다
   double max_height = 0.45;   // 바닥 위 이 높이까지가 덩어리 (m)
   int min_pixels = 40;        // 이보다 작은 덩어리는 잡음 (깊이 화소)
+  // 마커로 낼 것 (장마다 조각을 모아 합친 뒤): 긴 변 · 높이가 이보다 작거나 본 장 수가 이보다 적으면 내지 않는다 (속에서는 계속 모은다 — 커지면 낸다)
+  //   실기 카펫 바닥이 1~3 cm 떠 보여 (몸 기울기) 자잘한 마커가 지도에 가득했다 (사용자 2026-12-14). 0 = 안 거른다
+  double min_footprint = 0.0, min_height = 0.0;
+  int min_seen = 1;
 };
 
 struct DetectIgnore {
@@ -61,6 +65,9 @@ struct DetectIgnore {
       d.depth.max_footprint = j["max_footprint_m"].as_double(d.depth.max_footprint);
       d.depth.max_height = j["max_height_m"].as_double(d.depth.max_height);
       d.depth.min_pixels = static_cast<int>(j["min_pixels"].as_int(d.depth.min_pixels));
+      d.depth.min_footprint = j["min_footprint_m"].as_double(d.depth.min_footprint);
+      d.depth.min_height = j["min_height_m"].as_double(d.depth.min_height);
+      d.depth.min_seen = static_cast<int>(j["min_seen"].as_int(d.depth.min_seen));
     }
     return d;
   }
