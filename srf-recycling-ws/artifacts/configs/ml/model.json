@@ -1,1 +1,1 @@
-{"detector":{"model":"obb_v1"},"vla":{"model":"smolvla-v12/020000","url":"http://127.0.0.1:8766/act"},"planner":{"mode":"vla"}}
+{"detector":{"model":"obb_v1"},"vla":{"model":"smolvla-v12/020000","url":"http://127.0.0.1:8766/act"},"planner":{"mode":"script"}}
