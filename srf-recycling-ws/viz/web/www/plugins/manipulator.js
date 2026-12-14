@@ -119,6 +119,24 @@ export function init(host) {
     }, 2000);
   });
 
+  // 관절 줄마다 [R]: 그 모터만 reset (에러 난 관절만 — 사용자 2026-12-14), 2 s 뒤 그 관절 토크를 다시 켠다
+  const RESET_TARGETS = ['joint1', 'joint2', 'joint3', 'joint4', 'gripper'];
+  function jointResetButton(index) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'R';
+    b.title = `${RESET_TARGETS[index]} 만 reset (모터 에러 풀기)`;
+    b.style.cssText = 'flex:none;min-width:26px;padding:2px 4px;font-size:11px';
+    b.addEventListener('click', () => {
+      moving = false;
+      host.resetArm(RESET_TARGETS[index]);
+      setLevel(status, `reset(${RESET_TARGETS[index]}) 요청`, 'warn');
+      b.disabled = true;
+      setTimeout(() => { b.disabled = false; setJointTorque(index, true); }, 2000);
+    });
+    return b;
+  }
+
   const output = [0, 0, 0, 0, 0];
   const target = [0, 0, 0, 0, 0];
   const sliders = [];
@@ -171,7 +189,7 @@ export function init(host) {
     toggle.style.cssText = 'flex:none;min-width:34px;padding:2px 4px;font-size:11px';
     toggle.addEventListener('click', () => setJointTorque(index, !jointTorque[index]));
     torqueToggles[index] = toggle;
-    wrapper.append(label, range, value, toggle);
+    wrapper.append(label, range, value, toggle, jointResetButton(index));
     body.append(wrapper);
     sliders.push(range);
     labels.push(value);
@@ -214,7 +232,7 @@ export function init(host) {
   gripperToggle.style.cssText = 'flex:none;min-width:34px;padding:2px 4px;font-size:11px';
   gripperToggle.addEventListener('click', () => setJointTorque(4, !jointTorque[4]));
   torqueToggles[4] = gripperToggle;
-  gripperWrapper.append(gripperLabel, gripper, gripperValue, gripperToggle);
+  gripperWrapper.append(gripperLabel, gripper, gripperValue, gripperToggle, jointResetButton(4));
   renderJointTorque();
   body.append(gripperWrapper);
   gripper.addEventListener('input', () => {
