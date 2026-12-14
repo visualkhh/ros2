@@ -549,11 +549,12 @@ void ObjectDetector::shape_loop() {
     }
     // 못 본 마커: 지금 화면 안이고 1.5 s 넘게 못 봤으면 지운다 (화면 밖은 둔다)
     std::vector<std::string> gone;
-    // 몸 안 마커: 상자 네 모서리가 다 로봇 몸 (Nav2 footprint, base_link xy = base_footprint xy) 을 3 cm 줄인 안에 들면 지운다 — 몸 아래 물체는 없다.
+    // 몸 안 마커: 상자 네 모서리가 다 로봇 몸 (Nav2 footprint, base_link xy = base_footprint xy) 안에 들면 지운다 — 몸 아래 물체는 없다.
     //   카메라 40 cm 안 · 깊이 0 (손가락 그림자) 이라 위 두 규칙이 못 지운 몸 위 마커 (사용자 2026-12-14). 몸에 붙은 물체는 상자가 몸 밖으로 나와 남는다
     const auto base_from_map_now = srf::tfmath::inverse(map_from_base);
     const auto inside_body = [&](const Shape& s) {
-      constexpr double kFront = 0.069 - 0.03, kBack = -0.197 + 0.03, kSide = 0.133 - 0.03;  // engine.cpp footprint
+      // engine.cpp footprint 그대로 — 3 cm 줄였더니 몸 위 마커 (앞 끝 5.9 cm · 옆 12.6 cm) 가 안 걸렸다 (2026-12-14). 몸에 붙은 진짜 물체는 몸보다 커서 통째로 들 수 없다
+      constexpr double kFront = 0.069, kBack = -0.197, kSide = 0.133;
       const double c = std::cos(s.yaw), sn = std::sin(s.yaw);
       for (const auto& [u, v] : {std::pair{1, 1}, std::pair{1, -1}, std::pair{-1, -1}, std::pair{-1, 1}}) {
         const double dx = u * s.scale.x / 2, dy = v * s.scale.y / 2;
