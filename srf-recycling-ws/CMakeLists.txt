@@ -106,11 +106,13 @@ endforeach()
 
 # PC 전용 시뮬레이터. Pi(ARM)에서는 타깃을 만들지 않는다.
 if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|armv.*)$"))
-  add_subdirectory(../srf/simulator simulator_build)
+  # 시뮬레이터 코어는 따로 레포 (srf-simulator, 하위 모듈)
+  set(SRF_RECYCLING_WS_SIMULATOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../srf-simulator" CACHE PATH "srf-simulator checkout")
+  add_subdirectory(${SRF_RECYCLING_WS_SIMULATOR_DIR} simulator_build)
   # 시뮬레이터 버저 소리: Qt Multimedia가 있으면 실제 스피커로 낸다.
   find_package(Qt6 QUIET COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets Multimedia)
   # macOS SDK에는 AGL.framework가 없다. Qt가 WrapOpenGL에 다시 넣는 경우가 있어
-  # Multimedia find 이후 한 번 더 걷어낸다 (srf/simulator 쪽 필터와 같은 처리).
+  # Multimedia find 이후 한 번 더 걷어낸다 (srf-simulator 쪽 필터와 같은 처리).
   if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
     get_target_property(_srf_recycling_ws_wrap_libs WrapOpenGL::WrapOpenGL INTERFACE_LINK_LIBRARIES)
     if(_srf_recycling_ws_wrap_libs)

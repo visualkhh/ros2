@@ -9,7 +9,7 @@
 | `srf-default-ws/simulator/worlds/maze_world.cpp` | 노란 graspable 퍽 (r=0.02, h=0.12) |
 | `srf-default-ws/simulator/main.cpp` | `sim_graspable` Path 발행 |
 | `srf-default-ws/simulator/hardwares/realsense/simulator_realsense.cpp` | D435에 로봇 팔/그리퍼 렌더 |
-| `srf/simulator/include/srf/simulator/world.hpp` | `graspable`, `held`, `on_robot`, `z` |
+| `srf-simulator/include/srf/simulator/world.hpp` | `graspable`, `held`, `on_robot`, `z` |
 | `srf-default-ws/engine/nodes/llm_input/llm_input.cpp` | pick/place intent → `pick/command` |
 
 ## 2. 그리퍼와 물체

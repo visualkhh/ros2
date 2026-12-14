@@ -29,3 +29,7 @@
 	path = opencr-srf
 	url = git@github.com:dooboostore-develop/opencr-srf.git
 	branch = main
+[submodule "srf-simulator"]
+	path = srf-simulator
+	url = git@github.com:dooboostore-develop/srf-simulator.git
+	branch = main

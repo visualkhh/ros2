@@ -56,7 +56,7 @@ if [ "${SRF_RECYCLING_WS_PULL:-0}" = "1" ]; then
   echo "[build] git pull --ff-only"
   git -C "$root" pull --ff-only
   # srf · 드라이버 하위 모듈도 부모가 가리키는 커밋으로 (새로 붙은 하위 모듈은 받아 온다)
-  git -C "$root" submodule update --init srf opencr-srf lds03-srf realsense-srf
+  git -C "$root" submodule update --init srf srf-simulator opencr-srf lds03-srf realsense-srf
 fi
 
 # CMake 4.x는 cmake_minimum_required(<3.5)를 오류로 본다. MuJoCo가 받아오는 qhull 같은

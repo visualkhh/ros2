@@ -2,7 +2,7 @@
 
 라즈베리파이에서 **OpenCR + LDS-03를 직접 돌리는 C++ 워크스페이스**다.
 Pi는 하드웨어와 토픽만 돌리고, PC의 C++ `viz`/웹 Viz가 PeerNetwork(9000)로 붙어서 본다.
-PC에서는 같은 로봇 스택을 `srf/simulator` 월드 위에서 돌리는 `run-simulator.sh`를 쓴다.
+PC에서는 같은 로봇 스택을 `srf-simulator` 월드 위에서 돌리는 `run-simulator.sh`를 쓴다.
 
 ```
 [라즈베리파이] srf_default_ws_real
@@ -332,7 +332,7 @@ ONNX Runtime은 `ONNXRUNTIME_ROOT` 환경변수, `~/opt/onnxruntime-gpu/<version
 
 ## 시뮬레이터 (PC 전용)
 
-`run-simulator.sh`는 `srf/simulator`의 월드/로봇 위에서 **srf-default-ws의 ControlManager,
+`run-simulator.sh`는 `srf-simulator`의 월드/로봇 위에서 **srf-default-ws의 ControlManager,
 SensorManager, ControllerManager, nav2**를 그대로 돌리고 **Qt 진실 뷰 창**을 띄운다.
 Pi에서는 타깃을 만들지 않는다.
 
