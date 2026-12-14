@@ -689,10 +689,10 @@ void ObjectDetector::shape_loop() {
     }
     {  // 이 장의 상자도: 마커를 안 낸 것 · 이 장에서 긴 변이 min_footprint 보다 작은 조각 (합친 것은 빼고) — 마커에는 그대로 모은다 (사용자 2026-12-14: 4×1×3 cm 가 초록으로 보였다)
       srf::Json kept = srf::Json::array();
-      for (auto one : boxes.as_array()) {
+      for (auto one : boxes.as_array()) {  // size 는 as_array()[0] — Json["size"][0] 은 0 이 const char* (null) 로 읽혀 엔진이 죽었다 (54b7069)
         if (one["id"].is_number() && !one["rejected"].is_string()) {
           if (const auto it = hidden.find(static_cast<int>(one["id"].as_int())); it != hidden.end()) one["rejected"] = it->second;
-          else if (const double longest = one["size"][0].as_double(); !one["merged"].as_bool(false) && longest < cfg.min_footprint)
+          else if (const double longest = one["size"].as_array()[0].as_double(); !one["merged"].as_bool(false) && longest < cfg.min_footprint)
             one["rejected"] = "작음 (이 장 긴 변 " + std::to_string(static_cast<int>(std::round(longest * 100))) + " cm)";
         }
         kept.push(std::move(one));
