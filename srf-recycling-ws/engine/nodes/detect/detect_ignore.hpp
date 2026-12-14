@@ -28,7 +28,8 @@ struct DepthIgnore {
   //   실기 카펫 바닥이 1~3 cm 떠 보여 (몸 기울기) 자잘한 마커가 지도에 가득했다 (사용자 2026-12-14). 0 = 안 거른다
   double min_footprint = 0.0, min_height = 0.0;  // 낼 때는 max_footprint (긴 변) 도 다시 본다 — 합쳐 커진 것
   bool keepout = true;  // 물품만 한 마커 둘레에 keepout 구역 (길 계획이 돌아간다) — false = 안 깐다 (밀고 지나가도 된다, 실기 2026-12-14)
-  bool merge_overlap = true;  // 겹친 마커를 하나로 합친다 (상자가 겹치거나 모은 점이 3 칸 넘게 겹치고 높이가 두 배 안) — false = 따로 둔다
+  bool merge_overlap = true;
+  bool require_yolo = false;  // YOLO 검출이 한 번이라도 그 마커 바닥 상자에 겹쳐야 마커로 낸다 (바닥 잡음 · 벽 조각 거르기, 사용자 2026-12-14) — YOLO 가 놓친 진짜 물체도 안 나온다  // 겹친 마커를 하나로 합친다 (상자가 겹치거나 모은 점이 3 칸 넘게 겹치고 높이가 두 배 안) — false = 따로 둔다
   int min_seen = 1;
 };
 
@@ -72,6 +73,7 @@ struct DetectIgnore {
       d.depth.min_seen = static_cast<int>(j["min_seen"].as_int(d.depth.min_seen));
       d.depth.merge_overlap = j["merge_overlap"].as_bool(d.depth.merge_overlap);
       d.depth.keepout = j["keepout"].as_bool(d.depth.keepout);
+      d.depth.require_yolo = j["require_yolo"].as_bool(d.depth.require_yolo);
     }
     return d;
   }

@@ -192,7 +192,7 @@ SRF_TEST(detect_ignore_per_class) {
   CHECK_NEAR(0.6, DetectIgnore::parse(*srf::Json::parse("{}")).mask_cover, 1e-9);  // 빈 파일: 마스크 덮임 0.6, 거르지 않는다
   CHECK(!DetectIgnore::parse(*srf::Json::parse("{}")).drop("pet", "x", 1));
   // 파일 하나 = rgb + depth
-  const auto f = DetectIgnore::from_file(*srf::Json::parse(R"({"rgb": {"default": {"min_box_area": 7}}, "depth": {"max_footprint_m": 0.3, "min_pixels": 9, "min_footprint_m": 0.04, "min_seen": 3, "merge_overlap": false, "keepout": false}})"));
+  const auto f = DetectIgnore::from_file(*srf::Json::parse(R"({"rgb": {"default": {"min_box_area": 7}}, "depth": {"max_footprint_m": 0.3, "min_pixels": 9, "min_footprint_m": 0.04, "min_seen": 3, "merge_overlap": false, "keepout": false, "require_yolo": true}})"));
   CHECK(f.drop("pet", "x", 1));
   CHECK_NEAR(0.3, f.depth.max_footprint, 1e-9);
   CHECK_EQ(9, f.depth.min_pixels);
@@ -201,6 +201,8 @@ SRF_TEST(detect_ignore_per_class) {
   CHECK_EQ(0.0, f.depth.min_height);  // 빠지면 0 (안 거른다)
   CHECK(!f.depth.merge_overlap);
   CHECK(!f.depth.keepout);
+  CHECK(f.depth.require_yolo);
+  CHECK(!DetectIgnore::from_file(*srf::Json::parse("{}")).depth.require_yolo);  // 기본은 안 본다
   CHECK(DetectIgnore::from_file(*srf::Json::parse("{}")).depth.keepout);  // 기본은 깐다
   CHECK(DetectIgnore::from_file(*srf::Json::parse("{}")).depth.merge_overlap);  // 기본은 합친다
   CHECK(DetectIgnore::from_file(*srf::Json::parse("{}")).depth.gripper_mask);  // 빠진 값은 기본

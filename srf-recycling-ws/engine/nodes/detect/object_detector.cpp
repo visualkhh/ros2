@@ -619,6 +619,15 @@ void ObjectDetector::shape_loop() {
       else if (m.scale.z < cfg.min_height) hidden[m.id] = "낮음 (" + cm(m.scale.z) + " cm)";
       else if (m.seen < cfg.min_seen) hidden[m.id] = "덜 봄 (" + std::to_string(m.seen) + " 장)";
       if (hidden.count(m.id)) continue;
+      if (cfg.require_yolo) {  // YOLO 표는 shape_at_ (바닥 상자) 로 센다 — 안 낸 마커도 자리를 적어 둬야 표가 모인다
+        std::lock_guard<std::mutex> lock(shape_class_mutex_);
+        srf::msgs::Pose at;
+        at.position = srf::msgs::Point{m.at.x, m.at.y, m.at.z};
+        at.orientation = srf::tfmath::from_yaw(m.yaw);
+        shape_at_[name_of(m)] = {at, m.scale};
+        if (!shape_votes_.count(name_of(m)) && name_of(m) != shape_lock_) hidden[m.id] = "YOLO 안 겹침";
+      }
+      if (hidden.count(m.id)) continue;
       srf::msgs::MapMarker marker;
       marker.name = name_of(m);
       marker.kind = "dynamic";
