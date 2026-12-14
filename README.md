@@ -25,9 +25,11 @@ ssh pak 'cd ~/ros2 && ./tools/run-cli base start'         # Pi: 베이스 (바�
 
 ## SRF
 
-SRF (C++ 로봇 프레임워크) 와 그것으로 만든 앱 (`srf-recycling-ws` · `srf-default-ws`) 은 이 저장소에서 나가
-[dooboostore-robotics](https://github.com/dooboostore-robotics) 조직으로 옮겼다 (2026-12-14).
+SRF (C++ 로봇 프레임워크) 와 그것으로 만든 앱은 이 저장소에서 나가 [dooboostore-robotics](https://github.com/dooboostore-robotics) 조직으로 옮겼다 (2026-12-14).
+소개 사이트: https://dooboostore-robotics.github.io
 
-- 앱 + srf 라이브러리 (하위 모듈 `srf-libs/`): [dooboostore-robotics/srf-examples](https://github.com/dooboostore-robotics/srf-examples)
-- 프레임워크 [srf](https://github.com/dooboostore-robotics/srf) · 시뮬레이터 [srf-simulator](https://github.com/dooboostore-robotics/srf-simulator) ·
-  드라이버 [opencr-srf](https://github.com/dooboostore-robotics/opencr-srf) · [lds03-srf](https://github.com/dooboostore-robotics/lds03-srf) · [realsense-srf](https://github.com/dooboostore-robotics/realsense-srf)
+- 앱 (recycling-ws · default-ws, 옛 이름 srf-recycling-ws · srf-default-ws) + srf 라이브러리 하위 모듈 (`srf-libs/`) + SRF 빌드용 Docker: [srf-examples](https://github.com/dooboostore-robotics/srf-examples)
+- 라이브러리: [srf](https://github.com/dooboostore-robotics/srf) (srf 명령 · 녹화 · 안내) · [srf-engine](https://github.com/dooboostore-robotics/srf-engine) · [srf-viz](https://github.com/dooboostore-robotics/srf-viz) · [srf-simulator](https://github.com/dooboostore-robotics/srf-simulator) · [ros2-bridge-srf](https://github.com/dooboostore-robotics/ros2-bridge-srf)
+- 드라이버: [opencr-srf](https://github.com/dooboostore-robotics/opencr-srf) · [lds03-srf](https://github.com/dooboostore-robotics/lds03-srf) · [realsense-srf](https://github.com/dooboostore-robotics/realsense-srf)
+
+이 저장소의 하드웨어 문서 (documents/ — Pi · RealSense · 매니퓰레이터 등) 는 ROS 2 와 SRF 둘 다에 쓰인다.

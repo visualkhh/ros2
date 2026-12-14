@@ -137,9 +137,9 @@ echo 1 | sudo tee /sys/bus/usb-serial/devices/ttyUSB0/latency_timer
 
 ## 4. 소프트웨어 (`arm-rear-zero` 브랜치 — ros2 · srf 둘 다)
 
-- URDF joint1 원점 yaw π (`srf-recycling-ws/engine/description/turtlebot3_manipulation_description/urdf/` xacro · .urdf).
+- URDF joint1 원점 yaw π (`srf-examples/recycling-ws/engine/description/turtlebot3_manipulation_description/urdf/` xacro · .urdf).
   TF · MoveIt · viz 로봇 · 시뮬 (MuJoCo 는 URDF 에서 만든다) 은 이걸로 따라온다.
-- srf IK (`srf/engine/core/manipulation/arm_chain.cpp`): joint1 원점 yaw 를 빼서 q1 을 낸다 (테스트 `arm_chain_ik_rotated_joint1_origin`).
+- srf IK ([srf-engine](https://github.com/dooboostore-robotics/srf-engine) `src/manipulation/arm_chain.cpp`): joint1 원점 yaw 를 빼서 q1 을 낸다 (테스트 `arm_chain_ik_rotated_joint1_origin`).
 - srf 프리셋 (`moveit_planner.cpp`): stow joint1 **2.82** (앞을 보고 몸 위로 접기 — 앞 ±18° 는 못 가 가장 가까운 끝), home −2.64.
 - 미션 (`mission_manager.cpp` `kJoint1Zero` · `joint1_of`): 물체 방향 → joint1. 보는 자세 joint1 0 = 몸 뒤를 본다.
 - **VLA 는 이 기준에서 못 쓴다** — 앞 기준 joint1 로 학습됐다. 다시 학습하기 전까지 VLA 정책 (`vla.yaml`) 을 고르지 않는다.

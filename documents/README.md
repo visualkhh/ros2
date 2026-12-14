@@ -6,7 +6,7 @@ TurtleBot3 Waffle Pi 개조 로봇 (Raspberry Pi 4 · Ubuntu 26.04 · ROS 2 Lyri
 |---|---|---|
 | [find-ip.md](find-ip.md) | **장비 IP 찾기** — `pak.local` 안 될 때 MAC 으로 IP 찾기 · IP 로 ssh · `/etc/hosts` 고치기 | [find-ip.md](find-ip.md) |
 | [raspberry/](raspberry/) | **로봇 Pi(`pak`)** — 설치·설정 내역 요약, 처음부터 세팅 순서, SD카드·SSH·udev | [raspberry/README.md](raspberry/README.md) |
-| [realsense-D435/](realsense-D435/) | Intel RealSense D435 — Pi USB 3.2·`/dev/video*`·`video` 그룹 · ROS 2 드라이버 확인 · `srf-default-ws` Hardware/Sensor · 웹 Camera | [realsense-D435/README.md](realsense-D435/README.md) |
+| [realsense-D435/](realsense-D435/) | Intel RealSense D435 — Pi USB 3.2·`/dev/video*`·`video` 그룹 · ROS 2 드라이버 확인 · srf-examples `default-ws` Hardware/Sensor · 웹 Camera | [realsense-D435/README.md](realsense-D435/README.md) |
 | [ros/lyrical/](ros/lyrical/) | ROS 2 Lyrical 설치 (Pi 기준, PC 추가분) · 프로젝트 패키지 · `ros2_ws` 빌드 | [lyrical-setup-ubuntu26.04.md](ros/lyrical/lyrical-setup-ubuntu26.04.md) |
 | [opencr/](opencr/) | OpenCR 펌웨어 툴체인·컴파일·업로드 (arm64 Pi에서) | [opencr-setup-ubuntu26.04.md](opencr/opencr-setup-ubuntu26.04.md) |
 | [manipulator/](manipulator/) | 팔 — 기준 문서 [ROBOTIS TurtleBot3 Manipulation](https://docs.robotis.com/docs/systems/turtlebot3/manipulation/) · 연결 · 할 일 | [manipulator/README.md](manipulator/README.md) |
@@ -15,7 +15,6 @@ TurtleBot3 Waffle Pi 개조 로봇 (Raspberry Pi 4 · Ubuntu 26.04 · ROS 2 Lyri
 | [docker/](docker/) | PC 시험대 (Lyrical 컨테이너 · 테스트 스크립트) | [docker/README.md](docker/README.md) |
 | [isaac/](isaac/) | Isaac Sim/Lab RL 정책 만들기 (lab PC 학습 → Nav2 `rl_nav_controller` 추론) · **개념 정리**(gain · 지연 · τ) | [isaac/README.md](isaac/README.md) · [isaac/concepts.md](isaac/concepts.md) |
 | [ubuntu/](ubuntu/) | Ubuntu 서버/노트북 설정 — **NVIDIA GPU 전력 한도(50W) 풀기** (`nvidia-powerd` 서비스 · D-Bus 정책 · Secure Boot) | [nvidia-gpu-power-limit.md](ubuntu/nvidia-gpu-power-limit.md) |
-| [onnxruntime/](onnxruntime/) | ONNX Runtime GPU/CPU 설치 · CUDA provider · CPU fallback · 실제 `_ws` 모델/빌드 경로 | [onnxruntime/README.md](onnxruntime/README.md) |
 | [issue-tracking/](issue-tracking/) | 날짜별 작업·**시행착오** (증상 → 원인 → 해결 → 교훈) | [issue-tracking/README.md](issue-tracking/README.md) |
 | [turtle-bot/](turtle-bot/) | 로봇 실물 사진 (맨 위 판 제거 후, 위에서 — 위쪽이 앞) | [images/robot-top.jpg](turtle-bot/images/robot-top.jpg) |
 
