@@ -161,6 +161,7 @@ int main(int argc, char** argv) {
                  "         [--lying-ratio 0~1] [--obstacles N]\n"
                  "         [--bin-capacity 5]\n"
                  "         [--camera 640x360] [--no-noise] [--slam] [--screenshot PATH] [--headless]\n"
+                 "         [--camera-mount-deg 롤,피치,요]   (손목 RealSense 장착 오차 — 렌더만, 실기처럼 1~1.4°)\n"
                  "         [--speed 1.0]   (실시간 배속: 0=일시정지, 2=두 배. 창의 << | > >> 로도 바꾼다)\n"
                  "         [--map NAME | --no-map]   (기본: 마지막 지도, 없으면 recycling_facility. 지도 마커·구역·시작 위치도)\n"
                  "  재배치: recycling/reset 서비스 (String JSON {\"seed\":7,\"scene\":\"multi\",\"target\":\"can\",\"items\":5,\"obstacles\":2})\n"
@@ -168,6 +169,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   // --headless: 창 없이 돈다 (서버·CI·데이터 생성). 시뮬레이션·카메라·네트워크·토픽은 그대로라 viz web으로 본다.
+  std::array<double, 3> camera_mount_deg{0.0, 0.0, 0.0};  // --camera-mount-deg 롤,피치,요 (도)
   const bool headless = args.flag("--headless");
   if (headless) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -222,6 +224,8 @@ int main(int argc, char** argv) {
       return 2;
     }
     noisy = !args.flag("--no-noise");
+    // 손목 RealSense 장착 오차 (렌더만, 도): 실기 카메라 각 · 롤이 모델 (URDF) 과 1 ~ 1.4° 달라 바닥 한쪽이 2 ~ 3 cm 떠 보였다 — 시뮬에서도 그렇게 (사용자 2026-12-14)
+    if (const auto v = args.numbers("--camera-mount-deg"); v && v->size() == 3) camera_mount_deg = {(*v)[0], (*v)[1], (*v)[2]};
     slam = args.flag("--slam");
   } catch (const std::invalid_argument& error) {
     std::cerr << error.what() << "\n";
@@ -278,6 +282,11 @@ int main(int argc, char** argv) {
   srf_recycling_ws::sim::SimulatorLds lds(*robot_model, noisy, seed);
   srf_recycling_ws::sim::SimulatorRealSense camera(*robot_model, SRF_RECYCLING_WS_URDF_PATH, noisy, seed,
                                                    camera_width, camera_height);
+  if (camera_mount_deg != std::array<double, 3>{0.0, 0.0, 0.0}) {
+    const double k = 3.14159265358979323846 / 180.0;
+    camera.set_mount_offset(srf_recycling_ws::sim::render::Pose::rpy({0.0, 0.0, 0.0}, {camera_mount_deg[0] * k, camera_mount_deg[1] * k, camera_mount_deg[2] * k}));
+    std::cout << "[sim] 손목 RealSense 장착 오차 롤 " << camera_mount_deg[0] << "° · 피치 " << camera_mount_deg[1] << "° · 요 " << camera_mount_deg[2] << "°\n";
+  }
 
   srf_recycling_ws::EngineOptions options;
   options.urdf_path = SRF_RECYCLING_WS_URDF_PATH;

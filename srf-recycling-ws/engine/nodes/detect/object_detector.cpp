@@ -112,6 +112,12 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
   // 형태 마커 새로 재기 (미션이 팔로 밀거나 휘저어 물체가 움직였다): {"name": "shape_3"} — 모은 점을 비우고 지금 보이는 깊이로 다시 쌓는다 (이름은 그대로)
   //   안 비우면 예전 자리의 점과 섞여 가운데가 5.7 cm 어긋났고 그 자리를 쥐어 빈손이었다 (seed 42, 2026-12-13)
   // 형태 마커 lock on (미션이 다가가는 대상): {"name": "shape_3"} — 그 마커를 진한 색 · locked 로 낸다. name "" 이면 푼다
+  // 바닥 평면 맞춤 켜고 끄기 (viz RealSense 패널 — 전후 비교, 사용자 2026-12-14). 끄면 모델 카메라 자세 그대로. 설정 파일 (floor_fit) 값을 덮는다
+  create_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_floor_fit", [this](const srf::msgs::SetBoolRequest& r) {
+    floor_fit_override_ = r.data ? 1 : 0;
+    logger().info("ObjectDetector: [바닥 맞춤] %s (viz)", r.data ? "켬" : "끔");
+    return srf::msgs::SetBoolResponse{true, r.data ? "바닥 맞춤 켬" : "바닥 맞춤 끔"};
+  });
   create_service<srf::msgs::String, srf::msgs::String>("object_detector/shape_lock", [this](const srf::msgs::String& r) {
     const auto j = srf::Json::parse(r.data).value_or(srf::Json::object());
     std::lock_guard<std::mutex> lock(shape_class_mutex_);
@@ -412,7 +418,7 @@ void ObjectDetector::shape_loop() {
     // 이 장의 덩어리 상자 (depth 영상 0~1000) — object_detector/shapes 로 낸다 (viz Camera 탭이 depth 위에 그린다). 거른 것은 까닭과 함께
     srf::Json boxes = srf::Json::array();
     const double dw = std::max<double>(1.0, frame.depth.width), dh = std::max<double>(1.0, frame.depth.height);
-    const auto note = [&](const detector::FoundObject& f, const std::string& why, int id, bool merged = false) {
+    const auto note = [&](const detector::FoundObject& f, const std::string& why, int id) {
       srf::Json one = srf::Json::object();
       one["box"] = numbers({f.box[0] / dw * 1000.0, f.box[1] / dh * 1000.0, f.box[2] / dw * 1000.0, f.box[3] / dh * 1000.0}, 0);
       one["size"] = numbers({f.footprint[1], f.footprint[0], f.height}, 3);
@@ -420,7 +426,6 @@ void ObjectDetector::shape_loop() {
       one["base"] = numbers({f.center.x, f.center.y, f.center.z}, 4);
       one["axis"] = std::round(f.axis_yaw * 1e4) / 1e4;
       one["elongation"] = std::round(f.elongation * 100) / 100;
-      if (merged) one["merged"] = true;  // 이 장의 조각들을 모아 다시 잰 것
       if (!why.empty()) one["rejected"] = why;
       else one["id"] = static_cast<std::int64_t>(id);
       boxes.push(std::move(one));
@@ -429,8 +434,31 @@ void ObjectDetector::shape_loop() {
       const int n = detector::points_near(frame, gripper, *frame.tcp, 0.05);
       publish<srf::msgs::String>("object_detector/held", srf::msgs::String{"{\"stamp\":" + std::to_string(stamp) + ",\"points\":" + std::to_string(n) + "}"});
     }
-    const auto found = detector::locate_shapes(frame, cfg.max_height, cfg.min_pixels, gripper, {cfg.body_x_min, cfg.body_x_max, cfg.body_y_abs}, cfg.floor_fit);
-    std::map<int, std::vector<const detector::FoundObject*>> parts_of;  // 마커 번호 → 이 장에서 그 마커에 붙은 덩어리들
+    // 바닥 평면 맞춤 (floor_fit): 장마다 한 번 맞춰 고친 깊이 카메라 자세를 이 장의 모든 계산 (덩어리 · 빈 칸 지우기 · YOLO 상자 깊이) 에 쓴다 — 덩어리만
+    //   고친 자세로 재면 고치기 전 자세로 본 칸 지우기와 2 ~ 3 cm 어긋났다. 켜고 끄기는 object_detector/set_floor_fit (viz RealSense 패널, 사용자 2026-12-14)
+    const int fit_override = floor_fit_override_.load();
+    const bool fit_on = fit_override < 0 ? cfg.floor_fit : fit_override > 0;
+    srf::Json fit = srf::Json::object();
+    fit["on"] = fit_on;
+    fit["applied"] = false;
+    if (fit_on && frame.base_from_depth) {
+      if (const auto fixed = detector::fit_floor_frame(frame, gripper, {cfg.body_x_min, cfg.body_x_max, cfg.body_y_abs})) {
+        const auto& a0 = frame.base_from_depth->rotation;
+        const auto& a1 = fixed->rotation;
+        const double dot = std::min(1.0, std::abs(a0.x * a1.x + a0.y * a1.y + a0.z * a1.z + a0.w * a1.w));
+        fit["applied"] = true;
+        fit["angle_deg"] = std::round(2.0 * std::acos(dot) / kDeg * 100.0) / 100.0;
+        fit["dz_cm"] = std::round((fixed->translation.z - frame.base_from_depth->translation.z) * 1000.0) / 10.0;
+        frame.base_from_depth = *fixed;
+      }
+    }
+    if (stamp - fit_logged_ > 5.0) {  // 5 s 마다 — 실기에서 잘 맞고 있나
+      fit_logged_ = stamp;
+      if (!fit_on) logger().info("ObjectDetector: [바닥 맞춤] 꺼짐");
+      else if (fit["applied"].as_bool()) logger().info("ObjectDetector: [바닥 맞춤] %.2f° · %+.1f cm 고쳤다", fit["angle_deg"].as_double(), fit["dz_cm"].as_double());
+      else logger().info("ObjectDetector: [바닥 맞춤] 안 맞췄다 (바닥 점이 모자라거나 5° · 4 cm 넘는다 — 모델 자세 그대로)");
+    }
+    const auto found = detector::locate_shapes(frame, cfg.max_height, cfg.min_pixels, gripper, {cfg.body_x_min, cfg.body_x_max, cfg.body_y_abs});
     for (const auto& f : found) {
       if (cfg.max_footprint > 0.0 && f.footprint[1] > cfg.max_footprint) {  // 벽 같은 긴 것
         note(f, "긴 것 (벽?)", -1);
@@ -485,7 +513,11 @@ void ObjectDetector::shape_loop() {
         if (inside) hits += 1000;  // 상자 안이 겹침보다 앞선다
         // 높이가 두 배 넘게 다르면 다른 물체 — 상자 안이어도 (상자 21 cm 옆에 누운 투명 페트 6 cm: 조각이 상자에 붙어 상자가 커지고, 그 뒤로는 페트가 "상자 안" 이 돼
         //   페트 마커가 영영 안 생겼다). 비슷한 크기끼리만 뭉친다 (사용자 2026-12-14)
-        if (const double a = std::max(f.height, 0.01), b = std::max(shapes[k].height, 0.01); std::max(a, b) > 2.0 * std::min(a, b)) hits = 0;
+        //   예외: 낮은 덩어리 가운데가 높은 마커 바닥 상자 안쪽 (여유 없이) 이면 그 물체의 일부 (상자를 일부만 본 조각 8 ~ 10 cm — 따로 마커가 됐다, 사용자 2026-12-14)
+        if (const double a = std::max(f.height, 0.01), b = std::max(shapes[k].height, 0.01); std::max(a, b) > 2.0 * std::min(a, b)) {
+          const bool part = f.height < shapes[k].height && !shapes[k].cells.empty() && std::abs(c * dx + s * dy) <= shapes[k].scale.x / 2 && std::abs(-s * dx + c * dy) <= shapes[k].scale.y / 2;
+          if (!part) hits = 0;
+        }
         if (hits > most) most = hits, best = k;
       }
       if (best == shapes.size()) {  // 겹친 곳이 없으면 새로 재는 마커 중 가까운 것 (20 cm 안) 이 이어받는다
@@ -516,7 +548,6 @@ void ObjectDetector::shape_loop() {
       Shape& m = shapes[best];
       matched[best] = 1;
       note(f, "", m.id);
-      parts_of[m.id].push_back(&f);
       m.cells.insert(keys.begin(), keys.end());
       m.height = std::max(m.height, f.height);
       m.last_seen = stamp;
@@ -590,7 +621,13 @@ void ObjectDetector::shape_loop() {
         // 닿기만 한 이웃 (종이 옆 상자) 을 합치지 않는다 — 작은 쪽 가운데가 큰 쪽 상자 안 (2 cm 여유) 에 들거나, 모은 점이 3 칸 넘게 겹쳐야 같은 물체
         if (!center_inside(shapes[i], shapes[j]) && overlap(shapes[i], shapes[j]) < 3) continue;
         // 높이가 두 배 넘게 다르면 합치지 않는다 — 상자 안이어도 (상자 옆 누운 페트, 사용자 2026-12-14: 비슷한 크기끼리만)
-        if (const double ha = std::max(shapes[i].height, 0.01), hb = std::max(shapes[j].height, 0.01); std::max(ha, hb) > 2.0 * std::min(ha, hb)) continue;
+        if (const double ha = std::max(shapes[i].height, 0.01), hb = std::max(shapes[j].height, 0.01); std::max(ha, hb) > 2.0 * std::min(ha, hb)) {
+          // 예외: 낮은 쪽 가운데가 높은 쪽 바닥 상자 안쪽 (여유 없이) 이면 같은 물체 (상자 조각, 사용자 2026-12-14)
+          const auto& lo = ha < hb ? shapes[i] : shapes[j];
+          const auto& hi = &lo == &shapes[i] ? shapes[j] : shapes[i];
+          const double dx = lo.at.x - hi.at.x, dy = lo.at.y - hi.at.y, cc = std::cos(hi.yaw), ss = std::sin(hi.yaw);
+          if (std::abs(cc * dx + ss * dy) > hi.scale.x / 2 || std::abs(-ss * dx + cc * dy) > hi.scale.y / 2) continue;
+        }
         auto& a = shapes[i];
         const auto& b = shapes[j];
         a.cells.insert(b.cells.begin(), b.cells.end());
@@ -695,44 +732,19 @@ void ObjectDetector::shape_loop() {
     report["stamp"] = stamp;
     if (frame.tcp)  // 손끝 사이가 깊이 영상에 비치는 자리 — 정렬 (미션) 과 십자 표시 (viz) 가 쓴다
       if (const auto at = detector::project_depth(frame, *frame.tcp)) report["gripper"] = numbers({(*at)[0], (*at)[1]}, 0);
-    // 이 장에서 한 마커에 덩어리가 여럿 붙었다 (투명 페트 — 뚜껑 · 라벨 조각만 깊이가 나온다, 사용자 2026-12-14): 점을 다 모아 하나로 다시 잰 것을 merged 로 더 낸다 —
-    //   미션 (접근(depth) · pick(depth)) 은 그것을 쓴다. 조각 하나 (뚜껑 2 cm) 만 보고 움직였다
-    //   작은 조각이 뭉쳐 있을 때만 (사용자 2026-12-14 — 상자 옆 캔 같은 다른 물체는 합치지 않는다): 조각마다 긴 쪽 16 cm 이하, 가운데끼리 15 cm 안,
-    //   합친 것도 물품만 하다 (긴 쪽 25 cm · 높이 22 cm 이하). 아니면 조각 그대로
-    for (const auto& [id, parts] : parts_of) {
-      if (parts.size() < 2) continue;
-      bool small = true;
-      for (const auto* a : parts) {
-        small = small && a->footprint[1] <= 0.16;
-        for (const auto* b : parts) small = small && std::hypot(a->center.x - b->center.x, a->center.y - b->center.y) <= 0.15;
-      }
-      if (!small) continue;
-      const auto merged = detector::merge_found(parts);
-      if (merged.footprint[1] <= 0.25 && merged.height <= 0.22) note(merged, "", id, true);
-    }
-    {  // 합친 것이 있으면 그 번호의 조각은 내지 않는다 — 받는 쪽 (viz · 미션) 은 하나 (depth 상자 = 조각을 다 감싼 것 · 크기 · 가운데) 만 받는다 (사용자 2026-12-14)
-      std::set<std::int64_t> merged_ids;
-      for (const auto& one : boxes.as_array())
-        if (one["merged"].as_bool(false)) merged_ids.insert(one["id"].as_int());
-      if (!merged_ids.empty()) {
-        srf::Json kept = srf::Json::array();
-        for (const auto& one : boxes.as_array())
-          if (one["merged"].as_bool(false) || !one["id"].is_number() || !merged_ids.count(one["id"].as_int())) kept.push(one);
-        boxes = std::move(kept);
-      }
-    }
-    {  // 이 장의 상자도: 마커를 안 낸 것 · 이 장에서 긴 변이 min_footprint 보다 작은 조각 (합친 것은 빼고) — 마커에는 그대로 모은다 (사용자 2026-12-14: 4×1×3 cm 가 초록으로 보였다)
+    {  // 이 장의 상자도: 마커를 안 낸 것 · 이 장에서 긴 변이 min_footprint 보다 작은 조각 — 마커에는 그대로 모은다 (사용자 2026-12-14: 4×1×3 cm 가 초록으로 보였다)
       srf::Json kept = srf::Json::array();
       for (auto one : boxes.as_array()) {  // size 는 as_array()[0] — Json["size"][0] 은 0 이 const char* (null) 로 읽혀 엔진이 죽었다 (54b7069)
         if (one["id"].is_number() && !one["rejected"].is_string()) {
           if (const auto it = hidden.find(static_cast<int>(one["id"].as_int())); it != hidden.end()) one["rejected"] = it->second;
-          else if (const double longest = one["size"].as_array()[0].as_double(); !one["merged"].as_bool(false) && longest < cfg.min_footprint)
+          else if (const double longest = one["size"].as_array()[0].as_double(); longest < cfg.min_footprint)
             one["rejected"] = "작음 (이 장 긴 변 " + std::to_string(static_cast<int>(std::round(longest * 100))) + " cm)";
         }
         kept.push(std::move(one));
       }
       boxes = std::move(kept);
     }
+    report["floor_fit"] = std::move(fit);
     report["shapes"] = std::move(boxes);
     report["ignore_mask"] = std::move(mask);  // depth 영상 좌표 — 이 안의 깊이는 지웠다
     publish<srf::msgs::String>("object_detector/shapes", srf::msgs::String{report.dump()});

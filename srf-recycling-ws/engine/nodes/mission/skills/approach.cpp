@@ -77,7 +77,7 @@ std::optional<detector::FoundObject> MissionManager::live_shape(Handle& handle, 
   } catch (const std::exception&) {
     return std::nullopt;
   }
-  std::optional<detector::FoundObject> best, mine;
+  std::optional<detector::FoundObject> best;
   double best_d = 0.30;
   for (const auto& sh : report["shapes"].as_array()) {
     if (!sh["base"].is_array() || sh["rejected"].is_string()) continue;
@@ -99,15 +99,11 @@ std::optional<detector::FoundObject> MissionManager::live_shape(Handle& handle, 
       if (n > 1e-3) f.center.x += shift * vx / n, f.center.y += shift * vy / n;
     } catch (const std::exception&) {
     }
-    if (sh["id"].is_number() && sh["id"].as_int() == want) {  // lock on 한 것 — 여러 조각이면 검출기가 모아 다시 잰 것 (merged) 을 먼저
-      if (sh["merged"].as_bool(false)) return f;
-      if (!mine) mine = f;
-      continue;
-    }
+    if (sh["id"].is_number() && sh["id"].as_int() == want) return f;  // lock on 한 것
     const auto w = srf::tfmath::apply(map_from_base, srf::msgs::Point{f.center.x, f.center.y, f.center.z});
     if (const double d = std::hypot(w.x - near.x, w.y - near.y); d < best_d) best_d = d, best = f;
   }
-  return mine ? mine : best;
+  return best;
 }
 
 MissionManager::SkillEnd MissionManager::skill_approach(Handle& handle, int generation, const srf::Json& args, srf::Json& result) {

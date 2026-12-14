@@ -97,9 +97,6 @@ std::optional<FoundObject> find_object(const std::vector<std::uint16_t>& depth_m
                                        double top_z = 1e9,  // 이보다 높은 점은 뺀다 (그리퍼 끝 — 손목 카메라에 비친 자기 그리퍼)
                                        double max_height = 0.25);  // 바닥 위 이 높이까지가 덩어리 (물품 25 cm · 회수통 0.30 · 박스 0.45)
 
-// 한 물체가 이 장에서 여러 덩어리로 갈라졌을 때 (투명 페트 — 뚜껑 · 라벨만 깊이가 나온다) 점을 다 모아 하나로 다시 잰다 (가운데 · 윗면 · 축 · 발자국).
-//   parts 는 find_shapes 가 낸 것 (points 가 차 있어야 한다). 바닥 높이는 parts 의 가운데 − 높이/2
-FoundObject merge_found(const std::vector<const FoundObject*>& parts);
 
 // 깊이만으로: 전체 영상에서 바닥 위로 솟은 덩어리를 전부 (검출기 없이). min_pixels 보다 작은 덩어리는 잡음. 자리는 보이는 면 (반지름 0)
 std::vector<FoundObject> find_shapes(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera, const srf::msgs::Transform& base_from_optical,
@@ -136,9 +133,10 @@ std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::a
 std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius, double max_height = 0.25, FindStats* stats = nullptr);
 // find_shapes 를 한 장 (Frame) 에: 깊이만 쓴다 (그리퍼 끝보다 높은 점은 뺀다)
 // mask: depth 영상 좌표 (0~1000) 다각형 (GripperMask::depth_at) — 그 안의 깊이 화소는 쓰지 않는다 (손목 카메라에 비친 그리퍼)
-// floor_fit: 이 장의 깊이로 바닥 평면을 맞춰 카메라 자세를 고친다 (fit_floor)
 std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height = 0.45, int min_pixels = 40, const std::vector<Polygon>& mask = {},
-                                       const std::array<double, 3>& body = {0, 0, 0}, bool floor_fit = false);
+                                       const std::array<double, 3>& body = {0, 0, 0});
+// fit_floor 를 한 장 (Frame) 에: 고친 base_from_depth (맞추지 못하면 nullopt) — 부른 쪽이 frame.base_from_depth 에 넣어 그 장의 모든 계산이 같은 자세를 쓴다
+std::optional<srf::msgs::Transform> fit_floor_frame(const Frame& frame, const std::vector<Polygon>& mask = {}, const std::array<double, 3>& body = {0, 0, 0});
 // 바닥 평면 맞춤 (실기): 모델 바닥 ±6 cm 의 깊이 점으로 RANSAC 평면 → 그 평면이 z = floor_z 가 되게 고친 base_from_optical.
 //   실기 카메라 각 · 롤이 모델과 1 ~ 1.4° 달라 화면 한쪽 바닥이 2 ~ 3 cm 떠 물체로 잡혔다 (사용자 2026-12-14).
 //   바닥 점이 모자라거나 (200 점 · 절반) 고칠 각이 5° · 높이 4 cm 넘으면 nullopt (모델 그대로)

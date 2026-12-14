@@ -405,39 +405,6 @@ std::vector<FoundObject> find_shapes(const std::vector<std::uint16_t>& depth_mm,
   return out;
 }
 
-FoundObject merge_found(const std::vector<const FoundObject*>& parts) {
-  FoundObject out;
-  if (parts.empty()) return out;
-  std::vector<double> xs, ys, zs;
-  double floor_z = 0.0;
-  out.box = {1 << 30, 1 << 30, -1, -1};
-  for (const auto* p : parts) {
-    floor_z += (p->center.z - p->height / 2.0) / static_cast<double>(parts.size());
-    out.pixels += p->pixels;
-    out.box = {std::min(out.box[0], p->box[0]), std::min(out.box[1], p->box[1]), std::max(out.box[2], p->box[2]), std::max(out.box[3], p->box[3])};
-    for (const auto& q : p->points) xs.push_back(q.x), ys.push_back(q.y), zs.push_back(q.z), out.points.push_back(q);
-  }
-  if (xs.empty()) return *parts.front();
-  std::vector<double> xs_sorted = xs, ys_sorted = ys;
-  std::nth_element(xs_sorted.begin(), xs_sorted.begin() + static_cast<std::ptrdiff_t>(xs_sorted.size() / 2), xs_sorted.end());
-  std::nth_element(ys_sorted.begin(), ys_sorted.begin() + static_cast<std::ptrdiff_t>(ys_sorted.size() / 2), ys_sorted.end());
-  const double mx = xs_sorted[xs_sorted.size() / 2], my = ys_sorted[ys_sorted.size() / 2];
-  std::sort(zs.begin(), zs.end());
-  const double top = zs[zs.size() * 9 / 10];
-  out.center = {mx, my, (top + floor_z) / 2.0};  // 보이는 면의 자리 (find_shapes 와 같이 반지름 0)
-  out.height = top - floor_z;
-  double sxx = 0.0, syy = 0.0, sxy = 0.0;
-  for (std::size_t k = 0; k < xs.size(); ++k) sxx += (xs[k] - mx) * (xs[k] - mx), syy += (ys[k] - my) * (ys[k] - my), sxy += (xs[k] - mx) * (ys[k] - my);
-  const double n = static_cast<double>(xs.size());
-  sxx /= n, syy /= n, sxy /= n;
-  const double mean = (sxx + syy) / 2, spread = std::sqrt(std::max(0.0, (sxx - syy) * (sxx - syy) / 4 + sxy * sxy));
-  const double big = mean + spread, small = std::max(1e-9, mean - spread);
-  out.axis_yaw = 0.5 * std::atan2(2 * sxy, sxx - syy);
-  out.elongation = std::sqrt(big / small);
-  out.footprint = {std::sqrt(12.0 * std::max(0.0, mean - spread)), std::sqrt(12.0 * big)};
-  return out;
-}
-
 std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::array<double, 4>& bbox, double radius) {
   const auto shape = locate_shape(frame, bbox, radius);
   if (!shape) return std::nullopt;
@@ -535,15 +502,20 @@ std::optional<srf::msgs::Transform> fit_floor(const std::vector<std::uint16_t>& 
   return srf::tfmath::compose(fix, base_from_optical);
 }
 
-std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, int min_pixels, const std::vector<Polygon>& mask, const std::array<double, 3>& body, bool floor_fit) {
+std::optional<srf::msgs::Transform> fit_floor_frame(const Frame& frame, const std::vector<Polygon>& mask, const std::array<double, 3>& body) {
+  const auto p = pinhole(frame);
+  if (!p) return std::nullopt;
+  auto mm = depth_mm_of(frame, *p);
+  mask_out(mm, *p, mask);
+  return fit_floor(mm, depth_camera_of(*p), frame.base_from_depth.value_or(frame.base_from_camera), kFloorZ, body);
+}
+
+std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, int min_pixels, const std::vector<Polygon>& mask, const std::array<double, 3>& body) {
   const auto p = pinhole(frame);
   if (!p) return {};
   auto mm = depth_mm_of(frame, *p);
   mask_out(mm, *p, mask);
-  auto pose = frame.base_from_depth.value_or(frame.base_from_camera);
-  if (floor_fit)
-    if (const auto fixed = fit_floor(mm, depth_camera_of(*p), pose, kFloorZ, body)) pose = *fixed;
-  return find_shapes(mm, depth_camera_of(*p), pose, kFloorZ, frame.gripper_z - 0.035, max_height, min_pixels, body);
+  return find_shapes(mm, depth_camera_of(*p), frame.base_from_depth.value_or(frame.base_from_camera), kFloorZ, frame.gripper_z - 0.035, max_height, min_pixels, body);
 }
 
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile) {

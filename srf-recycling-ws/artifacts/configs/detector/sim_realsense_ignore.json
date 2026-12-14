@@ -71,6 +71,8 @@
     "_about": "깊이만으로 잡는 형태 감지 (미션 오브젝트 형태 감지 · 스캔): gripper_mask = 그리퍼 무시 마스크 (depth 좌표) 안의 깊이 화소를 쓰지 않는다 · body = 로봇 몸체 (base_link m): x_min<x<x_max, |y|<y_abs 안의 점은 높이와 상관없이 쓰지 않는다 (자기 몸 · 접은 팔 · 그리퍼) · wall_ratio = 덩어리 점이 이 비율 넘게 벽 (지도의 막힌 칸에서 wall_margin_m 안) 이면 버린다 · max_footprint_m = 발자국 긴 변이 이보다 길면 버린다 · max_height_m = 바닥 위 이 높이까지만 · min_pixels = 이보다 작은 덩어리는 잡음",
     "gripper_mask": true,
     "keepout": true,
+    "floor_fit": true,
+    "_floor_fit": "장마다 깊이로 바닥 평면을 맞춰 카메라 자세를 고친다 (실기와 같게 — 시뮬은 --camera-mount-deg 로 장착 오차를 넣었을 때 고칠 것이 생긴다, 사용자 2026-12-14)",
     "_keepout": "물품만 한 형태 마커 (높이 22 cm · 긴 변 25 cm 이하, 몸에서 50 cm 넘게) 둘레에 keepout 구역을 깔아 길 계획이 돌아가게 할지 — false = 안 깐다 (물건을 밀고 지나가도 된다). 실기는 false (사용자 2026-12-14: 바닥 잡음 마커의 keepout 이 길을 막았다)",
     "require_yolo": false,
     "_require_yolo": "true = YOLO 검출 (물품 · 상자) 가 한 번이라도 그 형태 마커 바닥 상자 (3 cm 여유) 에 겹쳐야 마커로 낸다 (형태 스캔도 YOLO 를 켠다) — 바닥 잡음 · 벽 조각이 안 나온다. YOLO 가 못 본 진짜 물체도 안 나온다. 실기 true (사용자 2026-12-14)",
