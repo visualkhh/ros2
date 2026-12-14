@@ -65,40 +65,6 @@ VlaRequest vla_request(const std::string& task, const std::vector<double>& state
   return request;
 }
 
-srf::msgs::Image align_depth_for_vla(const srf::msgs::Image& color, const srf::msgs::Image& depth, const srf::msgs::Transform& color_from_depth) {
-  const detector::CameraModel model;  // 실기 D435 화각 (시뮬 · 검출기와 같다)
-  const auto pinhole = [](int w, int h, double hfov_deg) {
-    CameraIntrinsics k;
-    k.width = w, k.height = h;
-    k.fx = k.fy = (w / 2.0) / std::tan(hfov_deg * 3.14159265358979323846 / 360.0);
-    k.cx = w / 2.0, k.cy = h / 2.0;
-    return k;
-  };
-  const auto ck = pinhole(static_cast<int>(color.width), static_cast<int>(color.height), model.color_hfov_deg);
-  const auto dk = pinhole(static_cast<int>(depth.width), static_cast<int>(depth.height), model.depth_hfov_deg);
-  CameraExtrinsics e;
-  const auto o = srf::tfmath::apply(color_from_depth, srf::msgs::Vector3{0, 0, 0});
-  for (int col = 0; col < 3; ++col) {  // 회전 행렬 열 = 축 단위 벡터를 옮긴 것 − 원점
-    const auto v = srf::tfmath::apply(color_from_depth, srf::msgs::Vector3{col == 0 ? 1.0 : 0.0, col == 1 ? 1.0 : 0.0, col == 2 ? 1.0 : 0.0});
-    e.r[0 * 3 + col] = v.x - o.x, e.r[1 * 3 + col] = v.y - o.y, e.r[2 * 3 + col] = v.z - o.z;
-  }
-  e.t[0] = o.x, e.t[1] = o.y, e.t[2] = o.z;
-  const std::size_t step = depth.step > 0 ? depth.step : depth.width * 2;
-  std::vector<std::uint16_t> mm(static_cast<std::size_t>(depth.width) * depth.height);
-  for (std::uint32_t y = 0; y < depth.height; ++y)
-    for (std::uint32_t x = 0; x < depth.width; ++x) {
-      const std::size_t at = y * step + x * 2;
-      mm[static_cast<std::size_t>(y) * depth.width + x] = static_cast<std::uint16_t>(depth.data[at] | (depth.data[at + 1] << 8));
-    }
-  const auto aligned = align_depth_to_color(mm, dk, ck, e);
-  srf::msgs::Image out;
-  out.header = color.header;
-  out.width = color.width, out.height = color.height, out.encoding = "16UC1", out.step = color.width * 2;
-  out.data.resize(aligned.size() * 2);
-  std::memcpy(out.data.data(), aligned.data(), out.data.size());
-  return out;
-}
-
 std::optional<std::vector<VlaAction>> parse_vla_reply(const std::string& body, std::string& error) {
   const auto json = srf::Json::parse(body);
   if (!json || !json->is_object()) return error = "답이 JSON 이 아니다", std::nullopt;
@@ -129,7 +95,6 @@ double vla_front_m(const srf::msgs::LaserScan& scan) {
 }
 
 VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(context, "vla_pilot"), offset_path_(std::move(offset_path)) {
-  tf_listener_ = std::make_unique<srf::TransformListener>(tf_buffer_, *this);
   const auto keep = [this](std::shared_ptr<const srf::msgs::Image>& slot) {
     return [this, &slot](const srf::msgs::Image& m) {
       auto copy = std::make_shared<const srf::msgs::Image>(m);
@@ -138,7 +103,7 @@ VlaPilot::VlaPilot(srf::Context& context, std::string offset_path) : Node(contex
     };
   };
   color_subscription_ = subscribe<srf::msgs::Image>("camera/color/image_raw", keep(color_), srf::QOS_SENSOR_DATA);
-  depth_subscription_ = subscribe<srf::msgs::Image>("camera/depth/image_rect_raw", keep(depth_), srf::QOS_SENSOR_DATA);
+  depth_subscription_ = subscribe<srf::msgs::Image>("camera/depth/image_rect_raw/process", keep(depth_), srf::QOS_SENSOR_DATA);  // 가공 깊이 (컬러에 정렬 — 학습 depth_aligned 와 같다)
   joint_subscription_ = subscribe<srf::msgs::JointState>("joint_states", [this](const srf::msgs::JointState& m) {
     static const std::array<const char*, 5> names{"joint1", "joint2", "joint3", "joint4", "gripper_left_joint"};
     std::array<double, 10> q{};
@@ -309,16 +274,9 @@ bool VlaPilot::ask(const std::string& url, const std::string& task, const std::a
     state.insert(state.end(), target.begin(), target.end());
   }
   if (!color || !depth) return error = std::string("카메라 영상이 없다:") + (color ? "" : " realsense") + (depth ? "" : " depth"), false;
-  // 깊이는 컬러에 맞춰 보낸다 — pick 학습 데이터 (depth_aligned) 와 같게. 원본 (깊이 카메라 87° · 다른 자리) 을 보내 모델이 첫 묶음에 바로 done 을 냈다 (사용자 2026-12-14)
-  srf::msgs::Image aligned;
-  try {
-    aligned = align_depth_for_vla(*color, *depth, tf_buffer_.lookup_transform("camera_color_optical_frame", "camera_depth_optical_frame").transform);
-  } catch (const std::exception& e) {
-    return error = std::string("깊이 → 컬러 정렬 TF 가 없다: ") + e.what(), false;
-  }
   // 모델은 주소 경로로 (tools/vla_server.py — detect_server 와 같은 꼴): <서버>/act/<run>/<step>, 모델은 model.json 의 vla
   const std::string model = configured_model("vla");
-  Pending p{model.empty() ? url : server_base(url) + "/act/" + model, vla_request(task, state, *color, aligned), now()};
+  Pending p{model.empty() ? url : server_base(url) + "/act/" + model, vla_request(task, state, *color, *depth), now()};
   {
     std::lock_guard<std::mutex> lock(mutex_);
     pending_ = std::move(p);

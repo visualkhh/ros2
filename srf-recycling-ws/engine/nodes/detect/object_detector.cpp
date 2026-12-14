@@ -112,12 +112,6 @@ ObjectDetector::ObjectDetector(srf::Context& context, Options options)
   // 형태 마커 새로 재기 (미션이 팔로 밀거나 휘저어 물체가 움직였다): {"name": "shape_3"} — 모은 점을 비우고 지금 보이는 깊이로 다시 쌓는다 (이름은 그대로)
   //   안 비우면 예전 자리의 점과 섞여 가운데가 5.7 cm 어긋났고 그 자리를 쥐어 빈손이었다 (seed 42, 2026-12-13)
   // 형태 마커 lock on (미션이 다가가는 대상): {"name": "shape_3"} — 그 마커를 진한 색 · locked 로 낸다. name "" 이면 푼다
-  // 바닥 평면 맞춤 켜고 끄기 (viz RealSense 패널 — 전후 비교, 사용자 2026-12-14). 끄면 모델 카메라 자세 그대로. 설정 파일 (floor_fit) 값을 덮는다
-  create_service<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>("object_detector/set_floor_fit", [this](const srf::msgs::SetBoolRequest& r) {
-    floor_fit_override_ = r.data ? 1 : 0;
-    logger().info("ObjectDetector: [바닥 맞춤] %s (viz)", r.data ? "켬" : "끔");
-    return srf::msgs::SetBoolResponse{true, r.data ? "바닥 맞춤 켬" : "바닥 맞춤 끔"};
-  });
   create_service<srf::msgs::String, srf::msgs::String>("object_detector/shape_lock", [this](const srf::msgs::String& r) {
     const auto j = srf::Json::parse(r.data).value_or(srf::Json::object());
     std::lock_guard<std::mutex> lock(shape_class_mutex_);
@@ -406,13 +400,9 @@ void ObjectDetector::shape_loop() {
     std::vector<char> matched(shapes.size(), 0);
     // 거르기 (*_realsense_ignore.json 의 depth 항목): 자기 그리퍼 마스크 · 벽 · 긴 것
     const auto& cfg = ignore_realsense_.depth;
-    std::vector<detector::Polygon> gripper;
-    if (cfg.gripper_mask && !gripper_mask_.empty()) {
-      try {
-        gripper = gripper_mask_.depth_at(tf_buffer_.lookup_transform("link5", "gripper_left_link", stamp).transform.translation.y - 0.021);
-      } catch (const std::exception&) {
-      }
-    }
+    // 깊이 거르기 (그리퍼 마스크 · 로봇 몸 · 범위 밖) · 바닥 맞춤 · 컬러 정렬은 depth_processor 가 했다 (camera/depth/image_rect_raw/process, 사용자 2026-12-14) —
+    //   이 장 깊이는 컬러 크기 · 컬러 화각, 자세는 그 frame_id (camera_color_optical_frame_fitted) 의 TF
+    const std::vector<detector::Polygon> gripper;
     // 이 장의 덩어리 상자 (depth 영상 0~1000) — object_detector/shapes 로 낸다 (viz Camera 탭이 depth 위에 그린다). 거른 것은 까닭과 함께
     srf::Json boxes = srf::Json::array();
     const double dw = std::max<double>(1.0, frame.depth.width), dh = std::max<double>(1.0, frame.depth.height);
@@ -431,30 +421,6 @@ void ObjectDetector::shape_loop() {
     if (frame.tcp) {  // 손끝 둘레 5 cm 의 깊이 점 수 — 미션이 쥐고 있나 계속 본다 (그리퍼 사이에 든 것은 손가락 마스크 밖에 점으로 보인다)
       const int n = detector::points_near(frame, gripper, *frame.tcp, 0.05);
       publish<srf::msgs::String>("object_detector/held", srf::msgs::String{"{\"stamp\":" + std::to_string(stamp) + ",\"points\":" + std::to_string(n) + "}"});
-    }
-    // 바닥 평면 맞춤 (floor_fit): 장마다 한 번 맞춰 고친 깊이 카메라 자세를 이 장의 모든 계산 (덩어리 · 빈 칸 지우기 · YOLO 상자 깊이) 에 쓴다 — 덩어리만
-    //   고친 자세로 재면 고치기 전 자세로 본 칸 지우기와 2 ~ 3 cm 어긋났다. 켜고 끄기는 object_detector/set_floor_fit (viz RealSense 패널, 사용자 2026-12-14)
-    const int fit_override = floor_fit_override_.load();
-    const bool fit_on = fit_override < 0 ? cfg.floor_fit : fit_override > 0;
-    srf::Json fit = srf::Json::object();
-    fit["on"] = fit_on;
-    fit["applied"] = false;
-    if (fit_on && frame.base_from_depth) {
-      if (const auto fixed = detector::fit_floor_frame(frame, gripper, {cfg.body_x_min, cfg.body_x_max, cfg.body_y_abs})) {
-        const auto& a0 = frame.base_from_depth->rotation;
-        const auto& a1 = fixed->rotation;
-        const double dot = std::min(1.0, std::abs(a0.x * a1.x + a0.y * a1.y + a0.z * a1.z + a0.w * a1.w));
-        fit["applied"] = true;
-        fit["angle_deg"] = std::round(2.0 * std::acos(dot) / kDeg * 100.0) / 100.0;
-        fit["dz_cm"] = std::round((fixed->translation.z - frame.base_from_depth->translation.z) * 1000.0) / 10.0;
-        frame.base_from_depth = *fixed;
-      }
-    }
-    if (stamp - fit_logged_ > 5.0) {  // 5 s 마다 — 실기에서 잘 맞고 있나
-      fit_logged_ = stamp;
-      if (!fit_on) logger().info("ObjectDetector: [바닥 맞춤] 꺼짐");
-      else if (fit["applied"].as_bool()) logger().info("ObjectDetector: [바닥 맞춤] %.2f° · %+.1f cm 고쳤다", fit["angle_deg"].as_double(), fit["dz_cm"].as_double());
-      else logger().info("ObjectDetector: [바닥 맞춤] 안 맞췄다 (바닥 점이 모자라거나 5° · 4 cm 넘는다 — 모델 자세 그대로)");
     }
     const auto found = detector::locate_shapes(frame, cfg.max_height, cfg.min_pixels, gripper, {cfg.body_x_min, cfg.body_x_max, cfg.body_y_abs});
     for (const auto& f : found) {
@@ -721,7 +687,6 @@ void ObjectDetector::shape_loop() {
       }
       boxes = std::move(kept);
     }
-    report["floor_fit"] = std::move(fit);
     report["shapes"] = std::move(boxes);
     report["ignore_mask"] = std::move(mask);  // depth 영상 좌표 — 이 안의 깊이는 지웠다
     publish<srf::msgs::String>("object_detector/shapes", srf::msgs::String{report.dump()});

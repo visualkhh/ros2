@@ -5,6 +5,7 @@
 #include <cmath>
 #include <random>
 
+#include "hardwares/realsense/align_depth.hpp"
 #include "srf/tf/math.hpp"
 #include "srf/util/base64.hpp"
 #include "srf/util/json.hpp"
@@ -502,12 +503,52 @@ std::optional<srf::msgs::Transform> fit_floor(const std::vector<std::uint16_t>& 
   return srf::tfmath::compose(fix, base_from_optical);
 }
 
-std::optional<srf::msgs::Transform> fit_floor_frame(const Frame& frame, const std::vector<Polygon>& mask, const std::array<double, 3>& body) {
+std::optional<ProcessedDepth> process_depth(const Frame& frame, const std::vector<Polygon>& mask, const std::array<double, 3>& body, bool floor_fit, double max_range_m) {
   const auto p = pinhole(frame);
   if (!p) return std::nullopt;
   auto mm = depth_mm_of(frame, *p);
-  mask_out(mm, *p, mask);
-  return fit_floor(mm, depth_camera_of(*p), frame.base_from_depth.value_or(frame.base_from_camera), kFloorZ, body);
+  mask_out(mm, *p, mask);  // 그리퍼 (원본 깊이 영상 좌표)
+  for (auto& v : mm)
+    if (v > max_range_m * 1000.0) v = 0;  // 범위 밖
+  const auto base_from_depth = frame.base_from_depth.value_or(frame.base_from_camera);
+  const auto dc = depth_camera_of(*p);
+  ProcessedDepth out;
+  auto fixed_depth = base_from_depth;
+  if (floor_fit)
+    if (const auto fixed = fit_floor(mm, dc, base_from_depth, kFloorZ, body)) {  // 걸러진 깊이로 맞춘다
+      fixed_depth = *fixed;
+      out.fitted = true;
+      const auto& a0 = base_from_depth.rotation;
+      const auto& a1 = fixed->rotation;
+      out.angle_deg = 2.0 * std::acos(std::min(1.0, std::abs(a0.x * a1.x + a0.y * a1.y + a0.z * a1.z + a0.w * a1.w))) * 180.0 / kPi;
+      out.dz_m = fixed->translation.z - base_from_depth.translation.z;
+    }
+  // 고친 만큼 (base 에서) 컬러 카메라도 — 두 렌즈는 함께 달려 있다
+  out.base_from_color = srf::tfmath::compose(srf::tfmath::compose(fixed_depth, srf::tfmath::inverse(base_from_depth)), frame.base_from_camera);
+  if (body[1] > body[0])  // 로봇 몸 영역 (base_link x_min < x < x_max, |y| < y_abs) — 높이와 상관없이 (자기 몸 · 접은 팔)
+    for (int y = 0; y < dc.height; ++y)
+      for (int x = 0; x < dc.width; ++x) {
+        auto& v = mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(dc.width) + static_cast<std::size_t>(x)];
+        if (v == 0) continue;
+        const double z = v / 1000.0;
+        const auto q = srf::tfmath::apply(fixed_depth, srf::msgs::Vector3{(x - dc.cx) * z / dc.fx, (y - dc.cy) * z / dc.fy, z});
+        if (q.x > body[0] && q.x < body[1] && std::abs(q.y) < body[2]) v = 0;
+      }
+  // 컬러에 맞춰 정렬 (검출기와 같은 내부값 규약 — 화각 · 가운데 원점)
+  CameraIntrinsics dk, ck;
+  dk.width = dc.width, dk.height = dc.height, dk.fx = dc.fx, dk.fy = dc.fy, dk.cx = dc.cx, dk.cy = dc.cy;
+  ck.width = static_cast<int>(p->cw), ck.height = static_cast<int>(p->ch), ck.fx = ck.fy = p->c_fx, ck.cx = p->cw * 0.5, ck.cy = p->ch * 0.5;
+  CameraExtrinsics e;
+  const auto& cfd = p->color_from_depth;
+  const auto o = srf::tfmath::apply(cfd, srf::msgs::Vector3{0, 0, 0});
+  for (int col = 0; col < 3; ++col) {
+    const auto v = srf::tfmath::apply(cfd, srf::msgs::Vector3{col == 0 ? 1.0 : 0.0, col == 1 ? 1.0 : 0.0, col == 2 ? 1.0 : 0.0});
+    e.r[0 * 3 + col] = v.x - o.x, e.r[1 * 3 + col] = v.y - o.y, e.r[2 * 3 + col] = v.z - o.z;
+  }
+  e.t[0] = o.x, e.t[1] = o.y, e.t[2] = o.z;
+  out.mm = align_depth_to_color(mm, dk, ck, e);
+  out.width = ck.width, out.height = ck.height;
+  return out;
 }
 
 std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, int min_pixels, const std::vector<Polygon>& mask, const std::array<double, 3>& body) {

@@ -68,6 +68,7 @@ SRF_RECYCLING_WS_VIZ_HOST=10.42.0.203 ./run-viz-web.sh
 | **분리수거** | `recycle.js` | 분리수거 · 중지 · 중지하고 처음 위치로, 미션 정책 고르기(`recycle/policies`), VLA 실패 시 처리, 검출 보기, 상태(`recycle/status`), 검출·VLA 줄 |
 | **미션** | `mission.js` | 스킬 목록·상태·쓰는 자원(`skills/status`), 스킬 하나 실행(`recycle/start {skill}`) · 중지(`skills/stop`) |
 | **Object Detector** | `object_detector.js` | 검출 보기 켜기/끄기, 검출 서버 · 모델 고르기(`object_detector/model`), 요청·통계·마지막 응답 |
+| **RealSense** | `realsense.js` | 손목 D435 깊이 가공 (`depth_processor`): 바닥 노이즈 필터 (바닥 평면 맞춤) 켜기 / 끄기 (`depth_processor/set_floor_fit`), 이 장 고친 각 · 높이, 고친 카메라 자세 (`camera/depth/image_rect_raw/process/pose`) |
 | **VLA** | `vla.js` | 집기 방식(스크립트 · VLA 서버 · cloude-ai) · 서버 · 모델 고르기(`vla_pilot/model`), 마지막 결과 · 요청 · 통계 |
 
 굵은 것이 이 폴더의 플러그인이다 (`main.cpp` 의 `registry.add`). 코어 플러그인은 `register_core_web_plugins` 로 위 8개를 켠다.

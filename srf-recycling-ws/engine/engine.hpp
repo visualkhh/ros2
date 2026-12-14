@@ -55,6 +55,7 @@ class Lds03Sensor;
 class RealSenseSensor;
 class RobotStatus;
 class MissionManager;
+class DepthProcessor;
 class ObjectDetector;
 class VlaPilot;
 class NavCellPlanner;
@@ -157,6 +158,7 @@ class Engine {
   std::unique_ptr<Lds03Sensor> lds_sensor_;
   std::unique_ptr<RealSenseSensor> camera_sensor_;
   std::unique_ptr<RobotStatus> status_;
+  std::unique_ptr<DepthProcessor> depth_processor_;  // 손목 RealSense 깊이 가공 (camera/depth/image_rect_raw/process)
   std::unique_ptr<ObjectDetector> object_detector_;  // 카메라 영상 → 검출기 서버 → object_detector/seen
   std::unique_ptr<NavCellPlanner> nav_cell_planner_;  // 셀·게이트 → 웨이포인트 → navigate_through_poses
   std::unique_ptr<VlaPilot> vla_pilot_;  // VLA 집기 (action vla_pick — 정책 pick.vla.enabled 일 때 미션이 부른다)

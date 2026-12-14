@@ -290,7 +290,7 @@ MissionManager::MissionManager(srf::Context& context, std::string aim_offset, de
     std::lock_guard<std::mutex> lock(mutex_);
     color_ = m;
   });
-  depth_subscription_ = subscribe<srf::msgs::Image>("camera/depth/image_rect_raw", [this](const srf::msgs::Image& m) {
+  depth_subscription_ = subscribe<srf::msgs::Image>("camera/depth/image_rect_raw/process", [this](const srf::msgs::Image& m) {  // 가공 깊이 (depth_processor)
     std::lock_guard<std::mutex> lock(mutex_);
     depth_ = m;
   });
@@ -1730,8 +1730,9 @@ bool MissionManager::grab_frame(Handle& handle, int generation, detector::Frame&
         return tf_buffer_.lookup_transform("base_link", child).transform;
       }
     };
-    frame.base_from_camera = tf_at("camera_color_optical_frame");
-    frame.base_from_depth = tf_at("camera_depth_optical_frame");
+    // 가공 깊이의 자세 (그 frame_id — 바닥 맞춤으로 고친 컬러 카메라, 깊이는 컬러에 정렬돼 있다)
+    frame.base_from_camera = tf_at(frame.depth.header.frame_id.empty() ? "camera_color_optical_frame_fitted" : frame.depth.header.frame_id);
+    frame.base_from_depth = frame.base_from_camera;
     frame.gripper_z = tf_at("end_effector_link").translation.z;
   } catch (const std::exception& e) {
     return why = std::string("카메라 TF: ") + e.what(), false;

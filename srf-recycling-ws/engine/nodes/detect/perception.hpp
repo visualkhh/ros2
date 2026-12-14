@@ -135,8 +135,18 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
 // mask: depth 영상 좌표 (0~1000) 다각형 (GripperMask::depth_at) — 그 안의 깊이 화소는 쓰지 않는다 (손목 카메라에 비친 그리퍼)
 std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height = 0.45, int min_pixels = 40, const std::vector<Polygon>& mask = {},
                                        const std::array<double, 3>& body = {0, 0, 0});
-// fit_floor 를 한 장 (Frame) 에: 고친 base_from_depth (맞추지 못하면 nullopt) — 부른 쪽이 frame.base_from_depth 에 넣어 그 장의 모든 계산이 같은 자세를 쓴다
-std::optional<srf::msgs::Transform> fit_floor_frame(const Frame& frame, const std::vector<Polygon>& mask = {}, const std::array<double, 3>& body = {0, 0, 0});
+// 깊이 한 장 가공 (depth_processor 가 쓴다 — camera/depth/image_rect_raw/process, 사용자 2026-12-14):
+//   원본 깊이 → 거르기 (그리퍼 마스크 · 로봇 몸 영역 · 범위 밖) → 걸러진 깊이로 바닥 평면 맞춤 (floor_fit) → 컬러에 맞춰 정렬 (컬러 크기 · 컬러 화각).
+//   base_from_color: 고친 컬러 카메라 자세 (맞추지 않으면 frame.base_from_camera 그대로) — 정렬된 깊이 화소는 이 자세 · 컬러 화각으로 3D 가 된다
+struct ProcessedDepth {
+  std::vector<std::uint16_t> mm;  // 컬러 크기 (cw x ch), 0 = 없음
+  int width = 0, height = 0;
+  srf::msgs::Transform base_from_color;
+  bool fitted = false;               // 바닥 맞춤을 했다
+  double angle_deg = 0.0, dz_m = 0.0;  // 고친 각 · 높이
+};
+std::optional<ProcessedDepth> process_depth(const Frame& frame, const std::vector<Polygon>& mask, const std::array<double, 3>& body, bool floor_fit,
+                                            double max_range_m = 3.0);
 // 바닥 평면 맞춤 (실기): 모델 바닥 ±6 cm 의 깊이 점으로 RANSAC 평면 → 그 평면이 z = floor_z 가 되게 고친 base_from_optical.
 //   실기 카메라 각 · 롤이 모델과 1 ~ 1.4° 달라 화면 한쪽 바닥이 2 ~ 3 cm 떠 물체로 잡혔다 (사용자 2026-12-14).
 //   바닥 점이 모자라거나 (200 점 · 절반) 고칠 각이 5° · 높이 4 cm 넘으면 nullopt (모델 그대로)

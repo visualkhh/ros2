@@ -37,6 +37,7 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/mission/mission_policy.cpp
   engine/nodes/vla/vla_pilot.cpp
   engine/nodes/detect/object_detector.cpp
+  engine/nodes/detect/depth_processor.cpp
     engine/nodes/detect/object_marks.cpp
   engine/nodes/detect/perception.cpp
   engine/nodes/detect/gripper_mask.cpp
@@ -284,6 +285,7 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/mission/mission_policy.cpp
     engine/nodes/vla/vla_pilot.cpp
     engine/nodes/detect/object_detector.cpp
+    engine/nodes/detect/depth_processor.cpp
     engine/nodes/detect/object_marks.cpp
     engine/nodes/detect/perception.cpp
   engine/nodes/detect/gripper_mask.cpp

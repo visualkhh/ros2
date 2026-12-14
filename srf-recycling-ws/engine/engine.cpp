@@ -53,6 +53,7 @@
 #include "hardwares/opencr/opencr_device.hpp"
 #include "nodes/status/robot_status.hpp"
 #include "nodes/mission/mission_manager.hpp"
+#include "nodes/detect/depth_processor.hpp"
 #include "nodes/detect/object_detector.hpp"
 #include "nodes/nav/nav_cell_planner.hpp"
 #include "nodes/vla/vla_pilot.hpp"
@@ -123,7 +124,22 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
   if (options_.enable_resource_monitor) {
     resource_monitor_ = std::make_unique<srf::nodes::ResourceMonitor>(context_, "diagnostics", options_.resource_period);
   }
+  // 가공 깊이 (depth_processor) 는 컬러 크기 · 컬러 화각 — 받는 쪽 카메라 모델의 깊이 화각 = 컬러 화각 (세로는 16:9 에서), 깊이 · 컬러 자세 = 고친 프레임
+  const double vfov_color = 2.0 * std::atan(std::tan(options_.camera_color_hfov_deg * M_PI / 360.0) * 9.0 / 16.0) * 360.0 / (2.0 * M_PI);
+  const detector::CameraModel processed{options_.camera_color_hfov_deg, options_.camera_color_hfov_deg, vfov_color};
   if (options_.enable_camera) {
+    {  // 손목 RealSense 깊이 가공 — 거르기 · 바닥 맞춤 · 컬러 정렬을 한곳에서 (사용자 2026-12-14)
+      const std::filesystem::path calibration = srf::env::get("SRF_RECYCLING_WS_CALIBRATION_DIR", SRF_RECYCLING_WS_CALIBRATION_DIR);
+      DepthProcessor::Options dp;
+      dp.color_topic = options_.camera_color_topic;
+      dp.depth_topic = options_.camera_depth_topic;
+      dp.color_frame = options_.camera_color_frame;
+      dp.depth_frame = options_.camera_depth_frame;
+      dp.ignore_path = (calibration / options_.detect_ignore_realsense).string();
+      dp.gripper_mask_path = (calibration / options_.gripper_mask).string();
+      dp.camera = {options_.camera_color_hfov_deg, options_.camera_depth_hfov_deg, options_.camera_depth_vfov_deg};
+      depth_processor_ = std::make_unique<DepthProcessor>(context_, std::move(dp));
+    }
     ObjectDetector::Options detector;
     detector.detect_url = options_.detect_url;
     detector.detect_timeout = options_.detect_timeout;
@@ -131,20 +147,19 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     detector.item_drop_rate = options_.detect_item_drop_rate;
     detector.item_flip_rate = options_.detect_item_flip_rate;
     detector.color_topic = options_.camera_color_topic;
-    detector.depth_topic = options_.camera_depth_topic;
-    detector.camera_frame = options_.camera_color_frame;
-    detector.depth_frame = options_.camera_depth_frame;
+    detector.depth_topic = DepthProcessor::kTopic;
+    detector.camera_frame = DepthProcessor::kFrame;
+    detector.depth_frame = DepthProcessor::kFrame;
     detector.camera.color_hfov_deg = options_.camera_color_hfov_deg;
     const std::filesystem::path calibration = srf::env::get("SRF_RECYCLING_WS_CALIBRATION_DIR", SRF_RECYCLING_WS_CALIBRATION_DIR);
     detector.gripper_mask_path = (calibration / options_.gripper_mask).string();
     detector.ignore_path_realsense = (calibration / options_.detect_ignore_realsense).string();
-    detector.camera.depth_hfov_deg = options_.camera_depth_hfov_deg;
-    detector.camera.depth_vfov_deg = options_.camera_depth_vfov_deg;
+    detector.camera = processed;
     object_detector_ = std::make_unique<ObjectDetector>(context_, std::move(detector));
     vla_pilot_ = std::make_unique<VlaPilot>(context_, (std::filesystem::path(srf::env::get("SRF_RECYCLING_WS_CALIBRATION_DIR", SRF_RECYCLING_WS_CALIBRATION_DIR)) / options_.aim_offset).string());  // 영상만 들고 있다가 미션이 vla_pick 을 부를 때만 서버에 묻는다
   }
   mission_manager_ = std::make_unique<MissionManager>(context_, options_.aim_offset,
-                                                     detector::CameraModel{options_.camera_color_hfov_deg, options_.camera_depth_hfov_deg, options_.camera_depth_vfov_deg});  // 분리수거 미션 (documents/strategy-2v.md)
+                                                     processed);  // 분리수거 미션 (documents/strategy-2v.md)
 
   std::vector<std::string> controller_plugins{"joint_state_broadcaster", "diff_drive_controller"};
   if (options_.enable_arm) {

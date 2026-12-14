@@ -215,12 +215,12 @@ void register_recycle_rpc(srf::viz_web::WebRpc& rpc, srf::Context& context) {
       }
     });
   }
-  // 바닥 노이즈 필터 (바닥 평면 맞춤) 켜기/끄기 {on: true|false} — RealSense 패널 (사용자 2026-12-14)
-  rpc.add("object_detector/set_floor_fit", [&context](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
+  // 바닥 노이즈 필터 (바닥 평면 맞춤) 켜기/끄기 {on: true|false} — RealSense 패널 → depth_processor (사용자 2026-12-14)
+  rpc.add("depth_processor/set_floor_fit", [&context](const srf::Json& params, const srf::viz_web::WebRpc::Notify&) {
     srf::Json result = srf::Json::object();
     try {
       const auto response = context.services().call<srf::msgs::SetBoolRequest, srf::msgs::SetBoolResponse>(
-          "object_detector/set_floor_fit", srf::msgs::SetBoolRequest{params["on"].as_bool()});
+          "depth_processor/set_floor_fit", srf::msgs::SetBoolRequest{params["on"].as_bool()});
       result["success"] = response.success;
       result["message"] = response.message;
     } catch (const std::exception& error) {
@@ -291,7 +291,9 @@ int main(int argc, char** argv) {
       {"vla_pilot/status", srf::net::Kind::String, srf::QOS_LATCHED},        // VLA 집는 중 · 마지막 결과 · 서버 /health · 요청 통계
       {"recycling/truth", srf::net::Kind::String, srf::QOS_DEFAULT},  // 시뮬레이터 진실 판정
       {"camera/color/image_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
-      {"camera/depth/image_rect_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},  // 원본 424x240 30 Hz (사용자 2026-12-09) — 선 위에서는 zlib
+      {"camera/depth/image_rect_raw", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},
+      {"camera/depth/image_rect_raw/process", srf::net::Kind::Image, srf::QOS_SENSOR_DATA},  // 가공 깊이 (depth_processor — 컬러에 정렬 · 거름 · 바닥 맞춤)
+      {"camera/depth/image_rect_raw/process/pose", srf::net::Kind::String, srf::QOS_DEFAULT},  // 그 장의 고친 카메라 자세 · 바닥 맞춤 결과  // 원본 424x240 30 Hz (사용자 2026-12-09) — 선 위에서는 zlib
   };
 
   srf::net::PeerNetworkOptions network;

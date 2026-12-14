@@ -3,7 +3,7 @@ import { element } from './util.js';
 const COLOR_TOPIC = 'camera/color/image_raw';
 const DEPTH_TOPIC = 'camera/depth/image_rect_raw';  // 원본 424x240 30 Hz (사용자 2026-12-09)
 // color 에 맞춘 depth: 화각 87° 원본은 69° color 와 어긋나 검출 상자 · 그리퍼 점이 틀어진다. 들어오면 이걸 그리고, 없으면 원본 (사용자 2026-12-14)
-const ALIGNED_DEPTH_TOPIC = 'camera/aligned_depth_to_color/image_raw';
+const ALIGNED_DEPTH_TOPIC = 'camera/depth/image_rect_raw/process';  // 가공 깊이 (depth_processor — 컬러에 정렬 · 거름 · 바닥 맞춤, 사용자 2026-12-14)
 
 const STYLE = `
 .camera-view {
