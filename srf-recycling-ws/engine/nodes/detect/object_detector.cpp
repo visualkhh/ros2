@@ -564,7 +564,7 @@ void ObjectDetector::shape_loop() {
       }
     }
     // 겹친 마커는 하나로 — 처음 한 면만 보고 만든 마커와 나중에 여러 면이 모인 마커가 같은 물체일 때. 번호가 작은 쪽에 합친다
-    for (std::size_t i = 0; i < shapes.size(); ++i) {
+    for (std::size_t i = 0; cfg.merge_overlap && i < shapes.size(); ++i) {  // depth 설정 merge_overlap
       for (std::size_t j = shapes.size(); j-- > i + 1;) {
         // 바닥에서 본 상자 (긴 축 방향 사각형) 가 겹치거나, 모은 점이 3 칸 넘게 겹치면 같은 물체 — 다른 면을 따로 본 마커는 칸은 안 겹쳐도 상자는 겹친다
         // 닿기만 한 이웃 (종이 옆 상자) 을 합치지 않는다 — 작은 쪽 가운데가 큰 쪽 상자 안 (2 cm 여유) 에 들거나, 모은 점이 3 칸 넘게 겹쳐야 같은 물체
@@ -591,7 +591,8 @@ void ObjectDetector::shape_loop() {
     srf::msgs::MapMarkers out;
     for (const auto& m : shapes) {
       // 작은 것은 마커로 내지 않는다 (합친 뒤의 크기 · 본 장 수 — depth 설정 min_*). shortcut: 이미 낸 마커가 작아져도 지우지 않는다 — 그런 일이 보이면 remove 로
-      if (std::max(m.scale.x, m.scale.y) < cfg.min_footprint || m.scale.z < cfg.min_height || m.seen < cfg.min_seen) continue;
+      const double longest = std::max(m.scale.x, m.scale.y);
+      if (longest < cfg.min_footprint || (cfg.max_footprint > 0.0 && longest > cfg.max_footprint) || m.scale.z < cfg.min_height || m.seen < cfg.min_seen) continue;
       srf::msgs::MapMarker marker;
       marker.name = name_of(m);
       marker.kind = "dynamic";

@@ -26,7 +26,8 @@ struct DepthIgnore {
   int min_pixels = 40;        // 이보다 작은 덩어리는 잡음 (깊이 화소)
   // 마커로 낼 것 (장마다 조각을 모아 합친 뒤): 긴 변 · 높이가 이보다 작거나 본 장 수가 이보다 적으면 내지 않는다 (속에서는 계속 모은다 — 커지면 낸다)
   //   실기 카펫 바닥이 1~3 cm 떠 보여 (몸 기울기) 자잘한 마커가 지도에 가득했다 (사용자 2026-12-14). 0 = 안 거른다
-  double min_footprint = 0.0, min_height = 0.0;
+  double min_footprint = 0.0, min_height = 0.0;  // 낼 때는 max_footprint (긴 변) 도 다시 본다 — 합쳐 커진 것
+  bool merge_overlap = true;  // 겹친 마커를 하나로 합친다 (상자가 겹치거나 모은 점이 3 칸 넘게 겹치고 높이가 두 배 안) — false = 따로 둔다
   int min_seen = 1;
 };
 
@@ -68,6 +69,7 @@ struct DetectIgnore {
       d.depth.min_footprint = j["min_footprint_m"].as_double(d.depth.min_footprint);
       d.depth.min_height = j["min_height_m"].as_double(d.depth.min_height);
       d.depth.min_seen = static_cast<int>(j["min_seen"].as_int(d.depth.min_seen));
+      d.depth.merge_overlap = j["merge_overlap"].as_bool(d.depth.merge_overlap);
     }
     return d;
   }
