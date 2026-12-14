@@ -26,8 +26,8 @@ inline void set_intrinsics(render::Camera& camera, const Intrinsics& k) {
   const double sx = camera.width / 640.0, sy = camera.height / 360.0;
   camera.fx = k.fx * sx, camera.fy = k.fy * sy, camera.cx = k.cx * sx, camera.cy = k.cy * sy;
 }
-// 깊이 최소 거리 (Min-Z): 848x480 에서 약 16.8 cm, 가로 해상도에 비례 (Intel D4xx 튜닝 가이드) → 640x360 약 12.7 cm. 그보다 가까우면 0 (값 없음)
-constexpr double kDepthMinZ = 0.168 * 640.0 / 848.0;
+// 깊이 최소 거리 (Min-Z): 실기 pak D435 640x360 에서 나온 가장 가까운 값 14.2 cm (2026-12-14, 0.1 백분위). 그보다 가까우면 0 (값 없음)
+constexpr double kDepthMinZ = 0.142;
 constexpr double kDepthMaxZ = 10.0;
 constexpr int kDepthWidth = 640, kDepthHeight = 360;  // 실기 D435 depth 스트림과 같은 크기 (color 와 같은 16:9, 2026-12-10)
 constexpr double kDepthSigma = 0.005;                 // 깊이 잡음 표준편차 (m)

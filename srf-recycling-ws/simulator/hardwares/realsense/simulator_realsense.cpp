@@ -113,6 +113,7 @@ void SimulatorRealSense::render(double time) {
   job.options.threads = 4;
   job.options.noise = noisy_ ? 0.008F : 0.0F;
   job.options.saturation = 0.6F;  // 실기 RealSense 컬러는 물빠진 색 (녹화 2026-12-09: 캔 빨강 R 135 · G 55 · B 45)
+  job.options.blur = 0.7F;        // 실기 손목 영상 (2026-12-14) 같은 거리 바닥 무늬 선명도에 맞춘 값
   job.options.seed = submit_seq_.fetch_add(1, std::memory_order_relaxed) + 1;
 
   {

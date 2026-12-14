@@ -161,6 +161,7 @@ struct RenderOptions {
   float noise = 0.0F;    // 센서 잡음 (0..1 표준편차)
   float vignette = 0.12F;
   float saturation = 1.0F;  // 1 = 그대로, 0 = 흑백 (실기 RealSense 컬러는 물빠진 색 — 0.6)
+  float blur = 0.0F;        // 렌즈 흐림 가우스 σ (출력 화소). 실기 D435 640x360 ≈ 0.7
   std::uint32_t seed = 1;
   bool ids = false;      // 물체 번호 버퍼 (학습 데이터: 보이는 상자·가림 비율)
   bool opaque = false;   // true면 알파 텍스처도 불투명(truth 디버그 뷰: 뒤가 비치지 않게)

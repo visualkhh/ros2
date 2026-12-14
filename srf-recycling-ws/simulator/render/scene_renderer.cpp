@@ -520,6 +520,30 @@ void raster_band(const std::vector<ScreenTriangle>& tris, int y_begin, int y_end
 
 // 슈퍼샘플 버퍼 (ss 배 해상도: 색 float RGB · 광학 z · 물체 번호) → Frame. 깊이는 블록 안 최솟값, 비네팅 · 채도 · 센서 잡음.
 //   CPU 래스터와 GPU 렌더 (gpu_renderer.cpp) 가 같이 쓴다 — 마무리가 같아야 두 영상이 같다
+// 가우스 흐림 (가로 · 세로 따로, 가장자리는 끝 화소를 늘린다) — 실기 D435 컬러의 렌즈 흐림
+static void gaussian_blur_rgb(std::vector<float>& rgb, int width, int height, float sigma) {
+  const int radius = std::max(1, static_cast<int>(std::ceil(sigma * 3.0F)));
+  std::vector<float> kernel(static_cast<std::size_t>(2 * radius + 1));
+  float total = 0.0F;
+  for (int i = -radius; i <= radius; ++i) total += kernel[static_cast<std::size_t>(i + radius)] = std::exp(-0.5F * static_cast<float>(i * i) / (sigma * sigma));
+  for (auto& k : kernel) k /= total;
+  std::vector<float> tmp(rgb.size());
+  const auto pass = [&](const std::vector<float>& in, std::vector<float>& out, bool horizontal) {
+    for (int y = 0; y < height; ++y)
+      for (int x = 0; x < width; ++x)
+        for (int c = 0; c < 3; ++c) {
+          float acc = 0.0F;
+          for (int i = -radius; i <= radius; ++i) {
+            const int sx = horizontal ? std::clamp(x + i, 0, width - 1) : x, sy = horizontal ? y : std::clamp(y + i, 0, height - 1);
+            acc += kernel[static_cast<std::size_t>(i + radius)] * in[(static_cast<std::size_t>(sy) * static_cast<std::size_t>(width) + static_cast<std::size_t>(sx)) * 3 + static_cast<std::size_t>(c)];
+          }
+          out[(static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x)) * 3 + static_cast<std::size_t>(c)] = acc;
+        }
+  };
+  pass(rgb, tmp, true);
+  pass(tmp, rgb, false);
+}
+
 void resolve_supersampled(const Camera& base_camera, int ss, const std::vector<float>& color, const std::vector<float>& zbuf,
                           const std::vector<std::int32_t>* ids, const RenderOptions& options, Frame& frame) {
   const int width = base_camera.width * ss;
@@ -532,6 +556,7 @@ void resolve_supersampled(const Camera& base_camera, int ss, const std::vector<f
   std::mt19937 rng(options.seed);
   std::normal_distribution<float> noise(0.0F, options.noise);
   const float inv = 1.0F / static_cast<float>(ss * ss);
+  std::vector<float> lin(out_pixels * 3);  // 내린 색 (렌즈 흐림 → 채도 · 주변 감광 · 잡음 순서로 마무리)
   for (int y = 0; y < frame.height; ++y) {
     for (int x = 0; x < frame.width; ++x) {
       float sum[3] = {0, 0, 0};
@@ -552,20 +577,28 @@ void resolve_supersampled(const Camera& base_camera, int ss, const std::vector<f
           if (ids != nullptr && id_any < 0) id_any = (*ids)[i];
         }
       }
+      const std::size_t o = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width) + static_cast<std::size_t>(x);
+      for (int k = 0; k < 3; ++k) lin[o * 3 + static_cast<std::size_t>(k)] = sum[k] * inv;
+      if (std::isfinite(zmin) && zmin < base_camera.far) {
+        frame.depth_mm[o] = static_cast<std::uint16_t>(std::min(65535.0F, zmin * 1000.0F));
+      }
+      if (ids != nullptr) frame.ids[o] = id_near >= 0 ? id_near : id_any;
+    }
+  }
+  if (options.blur > 0.0F) gaussian_blur_rgb(lin, frame.width, frame.height, options.blur);
+  for (int y = 0; y < frame.height; ++y) {
+    for (int x = 0; x < frame.width; ++x) {
       const float nx = (static_cast<float>(x) + 0.5F) / static_cast<float>(frame.width) - 0.5F;
       const float ny = (static_cast<float>(y) + 0.5F) / static_cast<float>(frame.height) - 0.5F;
       const float vignette = 1.0F - options.vignette * (nx * nx + ny * ny) * 2.0F;
       const float grain = options.noise > 0 ? noise(rng) : 0.0F;
       const std::size_t o = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width) + static_cast<std::size_t>(x);
-      const float gray = (sum[0] * 0.299F + sum[1] * 0.587F + sum[2] * 0.114F) * inv;
+      const float* c = &lin[o * 3];
+      const float gray = c[0] * 0.299F + c[1] * 0.587F + c[2] * 0.114F;
       for (int k = 0; k < 3; ++k) {
-        const float value = (gray + (sum[k] * inv - gray) * options.saturation) * vignette + grain;
+        const float value = (gray + (c[k] - gray) * options.saturation) * vignette + grain;
         frame.rgb[o * 3 + static_cast<std::size_t>(k)] = static_cast<std::uint8_t>(std::clamp(value, 0.0F, 1.0F) * 255.0F + 0.5F);
       }
-      if (std::isfinite(zmin) && zmin < base_camera.far) {
-        frame.depth_mm[o] = static_cast<std::uint16_t>(std::min(65535.0F, zmin * 1000.0F));
-      }
-      if (ids != nullptr) frame.ids[o] = id_near >= 0 ? id_near : id_any;
     }
   }
 }

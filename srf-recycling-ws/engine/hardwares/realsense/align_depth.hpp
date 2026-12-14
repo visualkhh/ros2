@@ -67,14 +67,14 @@ inline void stereo_shadow(std::vector<double>& mm, int width, int height, double
     double* row = mm.data() + static_cast<std::size_t>(v) * static_cast<std::size_t>(width);
     std::fill(right.begin(), right.end(), 1e18);
     for (int u = 0; u < width; ++u) ur[u] = row[u] > 0.0 ? u - fx * kStereoBaseline / (row[u] / 1000.0) : 0.0;
+    const auto splat = [&](double a, double b, double z) {
+      for (int r = std::max(0, static_cast<int>(std::ceil(a))); r <= std::min(width - 1, static_cast<int>(std::floor(b))); ++r) right[r] = std::min(right[r], z);
+    };
     for (int u = 0; u < width; ++u) {
       if (row[u] <= 0.0) continue;
-      double a = ur[u] - 0.5, b = ur[u] + 0.5;
-      // 이웃과 깊이가 가까우면 같은 면 — 사이를 채운다 (비스듬한 면은 u_r 이 몇 px 씩 건너뛰어 그림자에 줄무늬가 났다)
-      if (u + 1 < width && row[u + 1] > 0.0 && std::abs(row[u + 1] - row[u]) < std::max(10.0, 0.03 * row[u]))
-        a = std::min(a, ur[u + 1]), b = std::max(b, ur[u + 1]);
-      for (int r = std::max(0, static_cast<int>(std::ceil(a))); r <= std::min(width - 1, static_cast<int>(std::floor(b))); ++r)
-        right[r] = std::min(right[r], row[u]);
+      splat(ur[u] - 0.5, ur[u] + 0.5, row[u]);
+      // 이웃 사이 (비스듬한 면 · 오른쪽 IR 에만 보이는 틈) 는 먼 쪽 깊이로 채운다 — 먼 쪽보다 뒤의 점만 가리므로 거짓 그림자가 없다
+      if (u + 1 < width && row[u + 1] > 0.0) splat(std::min(ur[u], ur[u + 1]), std::max(ur[u], ur[u + 1]), std::max(row[u], row[u + 1]));
     }
     for (int u = 0; u < width; ++u) {
       if (row[u] <= 0.0) continue;

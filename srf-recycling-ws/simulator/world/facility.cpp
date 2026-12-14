@@ -23,6 +23,24 @@ Material tex(const std::string& name, float su = 1, float sv = 1, Color tint = {
   return m;
 }
 
+// 텍스처 대비를 평균 둘레로 k 배 (새 텍스처 — 원본 공유 텍스처는 그대로)
+std::shared_ptr<const render::Texture> with_contrast(const std::shared_ptr<const render::Texture>& source, float k) {
+  if (!source) return source;
+  auto out = std::make_shared<render::Texture>(*source);
+  const std::size_t n = out->rgba.size() / 4;
+  if (n == 0) return out;
+  double mean[3] = {0, 0, 0};
+  for (std::size_t i = 0; i < n; ++i)
+    for (int c = 0; c < 3; ++c) mean[c] += out->rgba[i * 4 + static_cast<std::size_t>(c)];
+  for (auto& m : mean) m /= static_cast<double>(n);
+  for (std::size_t i = 0; i < n; ++i)
+    for (int c = 0; c < 3; ++c) {
+      auto& v = out->rgba[i * 4 + static_cast<std::size_t>(c)];
+      v = static_cast<std::uint8_t>(std::clamp(mean[c] + (v - mean[c]) * k, 0.0, 255.0));
+    }
+  return out;
+}
+
 // 벽에 붙이는 판: 법선이 yaw 방향 (글씨가 바로 읽히게).
 Pose facing(double x, double y, double z, double yaw) {
   return Pose::translation(x, y, z) * Pose::yaw(yaw + kPi / 2) * Pose::axis_angle({1, 0, 0}, kPi / 2);
@@ -39,7 +57,10 @@ void RecyclingWorld::build_facility() {
   // 바닥은 실제 카펫 사진 (타일 한 장 ≈ 0.6 m). 출발 구역은 따로 칠하지 않는다 (도면의 연두색은 구역 표시용).
   const float repeat = static_cast<float>((hx + 2 * margin) / 0.6);
   // 실물 카펫은 사진보다 어둡다 (주변광을 올려 옆면을 밝힌 만큼 바닥 텍스처를 낮춘다 — 실기 녹화의 바닥 평균 120~144)
-  Material carpet = tex("photo/carpet-floor/floor", repeat, static_cast<float>((hy + 2 * margin) / 0.6), {0.52F, 0.52F, 0.52F}, 0.02F, 8.0F);
+  // 색: 실기 손목 영상 (2026-12-14) 바닥 평균 (104, 108, 108) — 시뮬 채도 0.6 을 거쳐 그렇게 나오게 R 을 조금 낮춘다 (예전 0.52 회색은 23 % 밝았다)
+  Material carpet = tex("photo/carpet-floor/floor", repeat, static_cast<float>((hy + 2 * margin) / 0.6), {0.39F, 0.42F, 0.42F}, 0.02F, 8.0F);
+  // 실기 손목 D435 (2026-12-14) 같은 거리 바닥과 맞춘다: 사진 텍스처 무늬가 실기 영상보다 거칠어 대비 0.7 배 (렌즈 흐림 0.7 px 과 같이)
+  carpet.texture = with_contrast(carpet.texture, 0.7F);
   add_box(hx / 2, hy / 2, -0.005, hx + 2 * margin, hy + 2 * margin, 0.01, carpet);
   // 외곽 테이프 (점선 느낌의 올리브색 띠)
   const Material tape = render::solid({0.46F, 0.45F, 0.38F});

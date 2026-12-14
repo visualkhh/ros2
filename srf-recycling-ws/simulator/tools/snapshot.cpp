@@ -125,6 +125,8 @@ int main(int argc, char** argv) {
   render::RenderOptions options;
   options.threads = 8;
   options.saturation = 0.6F;  // 시뮬레이터 RealSense 와 같게 (simulator_realsense.cpp)
+  options.blur = 0.7F;
+  options.noise = 0.008F;
   // 시뮬레이터 카메라와 같은 백엔드 (cuda → gpu → mps → cpu, SRF_RECYCLING_WS_CAMERA_RENDER=cpu 로 CPU 비교)
   std::fprintf(stderr, "camera render: %s\n", render::render_camera(camera, instances, lighting, frame, options).c_str());
   save_rgb(frame, out_dir + "/color.png");
