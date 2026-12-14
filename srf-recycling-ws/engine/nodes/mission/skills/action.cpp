@@ -32,7 +32,7 @@ MissionManager::SkillEnd MissionManager::skill_action(Handle& handle, int genera
     goal.joint_goal = {s.joint1_deg ? *s.joint1_deg * M_PI / 180.0 : q[0], q[1], q[2], q[3]};
     if (grip == "open") goal.grip = pol_.pick.grip_open;
     else if (grip == "close") goal.grip = pol_.pick.grip_closed;
-    goal.speed = s.speed == "sweep" ? pol_.pick.arm_sweep : pol_.pick.arm_fast;
+    goal.speed = s.speed == "scan" ? pol_.pick.scan_speed : s.speed == "sweep" ? pol_.pick.arm_sweep : pol_.pick.arm_fast;  // scan: 형태 스캔 — YOLO (pa200) 가 같은 자리를 여러 장 보게 천천히
     goal.cartesian = false;
     std::string error;
     if (!arm(handle, generation, goal, error, stop)) {

@@ -631,6 +631,12 @@ properties:
         default: 2.0
         minimum: 0
         maximum: 5
+      scan_speed:
+        type: number
+        default: 0.7
+        minimum: 0.1
+        maximum: 5
+        description: "형태 스캔 한 바퀴 속도 (행동 걸음 speed \"scan\") — 느릴수록 YOLO 가 형태 마커와 많이 겹친다"
       unfold_wrist_rad:
         type: number
         default: 0.0
