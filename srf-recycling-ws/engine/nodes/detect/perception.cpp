@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 
 #include "srf/tf/math.hpp"
 #include "srf/util/base64.hpp"
@@ -471,13 +472,78 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
   return fallback;
 }
 
-std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, int min_pixels, const std::vector<Polygon>& mask, const std::array<double, 3>& body) {
+std::optional<srf::msgs::Transform> fit_floor(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera, const srf::msgs::Transform& base_from_optical,
+                                              double floor_z, const std::array<double, 3>& body) {
+  std::vector<srf::msgs::Vector3> pts;
+  for (int y = 0; y < camera.height; y += 4)
+    for (int x = 0; x < camera.width; x += 4) {
+      const double z = depth_mm[static_cast<std::size_t>(y) * static_cast<std::size_t>(camera.width) + static_cast<std::size_t>(x)] / 1000.0;
+      if (z < 0.15 || z > 2.0) continue;
+      const auto p = srf::tfmath::apply(base_from_optical, srf::msgs::Vector3{(x - camera.cx) * z / camera.fx, (y - camera.cy) * z / camera.fy, z});
+      if (std::abs(p.z - floor_z) > 0.06) continue;
+      if (body[1] > body[0] && p.x > body[0] && p.x < body[1] && std::abs(p.y) < body[2]) continue;
+      pts.push_back(p);
+    }
+  if (pts.size() < 200) return std::nullopt;
+  const auto sub = [](const srf::msgs::Vector3& a, const srf::msgs::Vector3& b) { return srf::msgs::Vector3{a.x - b.x, a.y - b.y, a.z - b.z}; };
+  const auto cross = [](const srf::msgs::Vector3& a, const srf::msgs::Vector3& b) { return srf::msgs::Vector3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; };
+  std::mt19937 rng(7);
+  std::uniform_int_distribution<std::size_t> pick(0, pts.size() - 1);
+  std::size_t best = 0;
+  srf::msgs::Vector3 bn{0, 0, 1}, bp{0, 0, floor_z};
+  for (int it = 0; it < 150; ++it) {
+    const auto& a = pts[pick(rng)];
+    auto n = cross(sub(pts[pick(rng)], a), sub(pts[pick(rng)], a));
+    const double len = std::hypot(n.x, n.y, n.z);
+    if (len < 1e-6) continue;
+    if (n.z < 0) n = {-n.x, -n.y, -n.z};
+    n = {n.x / len, n.y / len, n.z / len};
+    if (n.z < std::cos(5.0 * M_PI / 180.0)) continue;
+    std::size_t count = 0;
+    for (const auto& p : pts) count += std::abs(n.x * (p.x - a.x) + n.y * (p.y - a.y) + n.z * (p.z - a.z)) < 0.008;
+    if (count > best) best = count, bn = n, bp = a;
+  }
+  if (best * 2 < pts.size()) return std::nullopt;
+  // 다듬기: 안쪽 점으로 z = ax + by + c 최소제곱
+  double sxx = 0, sxy = 0, syy = 0, sx = 0, sy = 0, sn = 0, sxz = 0, syz = 0, sz = 0;
+  for (const auto& p : pts) {
+    if (std::abs(bn.x * (p.x - bp.x) + bn.y * (p.y - bp.y) + bn.z * (p.z - bp.z)) >= 0.008) continue;
+    sxx += p.x * p.x, sxy += p.x * p.y, syy += p.y * p.y, sx += p.x, sy += p.y, sn += 1, sxz += p.x * p.z, syz += p.y * p.z, sz += p.z;
+  }
+  const double m[3][3] = {{sxx, sxy, sx}, {sxy, syy, sy}, {sx, sy, sn}}, r[3] = {sxz, syz, sz};
+  const auto det3 = [](const double k[3][3]) {
+    return k[0][0] * (k[1][1] * k[2][2] - k[1][2] * k[2][1]) - k[0][1] * (k[1][0] * k[2][2] - k[1][2] * k[2][0]) + k[0][2] * (k[1][0] * k[2][1] - k[1][1] * k[2][0]);
+  };
+  const double d = det3(m);
+  if (std::abs(d) < 1e-12) return std::nullopt;
+  double sol[3];
+  for (int c = 0; c < 3; ++c) {  // 크라메르
+    double k[3][3];
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) k[i][j] = j == c ? r[i] : m[i][j];
+    sol[c] = det3(k) / d;
+  }
+  const double nl = std::hypot(sol[0], sol[1], 1.0);
+  const srf::msgs::Vector3 n{-sol[0] / nl, -sol[1] / nl, 1.0 / nl};
+  const auto axis = cross(n, {0, 0, 1});
+  const double s = std::hypot(axis.x, axis.y, axis.z), angle = std::asin(std::min(1.0, s));
+  if (angle > 5.0 * M_PI / 180.0) return std::nullopt;
+  srf::msgs::Transform fix;
+  fix.rotation = s < 1e-9 ? srf::msgs::Quaternion{0, 0, 0, 1} : srf::tfmath::from_axis_angle({axis.x / s, axis.y / s, axis.z / s}, angle);
+  fix.translation = {0, 0, floor_z - srf::tfmath::rotate(fix.rotation, srf::msgs::Vector3{0, 0, sol[2]}).z};  // 평면 위 (0, 0, c) 가 floor_z 로
+  if (std::abs(fix.translation.z) > 0.04) return std::nullopt;
+  return srf::tfmath::compose(fix, base_from_optical);
+}
+
+std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height, int min_pixels, const std::vector<Polygon>& mask, const std::array<double, 3>& body, bool floor_fit) {
   const auto p = pinhole(frame);
   if (!p) return {};
   auto mm = depth_mm_of(frame, *p);
   mask_out(mm, *p, mask);
-  return find_shapes(mm, depth_camera_of(*p), frame.base_from_depth.value_or(frame.base_from_camera), kFloorZ, frame.gripper_z - 0.035,
-                     max_height, min_pixels, body);
+  auto pose = frame.base_from_depth.value_or(frame.base_from_camera);
+  if (floor_fit)
+    if (const auto fixed = fit_floor(mm, depth_camera_of(*p), pose, kFloorZ, body)) pose = *fixed;
+  return find_shapes(mm, depth_camera_of(*p), pose, kFloorZ, frame.gripper_z - 0.035, max_height, min_pixels, body);
 }
 
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile) {

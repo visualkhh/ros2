@@ -3,6 +3,7 @@
 #include "nodes/detect/gripper_mask.hpp"
 #include "nodes/detect/object_marks.hpp"
 #include "nodes/detect/perception.hpp"
+#include "srf/tf/math.hpp"
 #include "test_framework.hpp"
 
 SRF_TEST(object_marks_average_and_forget) {
@@ -192,7 +193,7 @@ SRF_TEST(detect_ignore_per_class) {
   CHECK_NEAR(0.6, DetectIgnore::parse(*srf::Json::parse("{}")).mask_cover, 1e-9);  // 빈 파일: 마스크 덮임 0.6, 거르지 않는다
   CHECK(!DetectIgnore::parse(*srf::Json::parse("{}")).drop("pet", "x", 1));
   // 파일 하나 = rgb + depth
-  const auto f = DetectIgnore::from_file(*srf::Json::parse(R"({"rgb": {"default": {"min_box_area": 7}}, "depth": {"max_footprint_m": 0.3, "min_pixels": 9, "min_footprint_m": 0.04, "min_seen": 3, "merge_overlap": false, "keepout": false, "require_yolo": true, "max_marker_height_m": 0.26}})"));
+  const auto f = DetectIgnore::from_file(*srf::Json::parse(R"({"rgb": {"default": {"min_box_area": 7}}, "depth": {"max_footprint_m": 0.3, "min_pixels": 9, "min_footprint_m": 0.04, "min_seen": 3, "merge_overlap": false, "keepout": false, "require_yolo": true, "max_marker_height_m": 0.26, "floor_fit": true}})"));
   CHECK(f.drop("pet", "x", 1));
   CHECK_NEAR(0.3, f.depth.max_footprint, 1e-9);
   CHECK_EQ(9, f.depth.min_pixels);
@@ -203,6 +204,7 @@ SRF_TEST(detect_ignore_per_class) {
   CHECK(!f.depth.keepout);
   CHECK(f.depth.require_yolo);
   CHECK(std::abs(f.depth.max_marker_height - 0.26) < 1e-9);
+  CHECK(f.depth.floor_fit);
   CHECK(!DetectIgnore::from_file(*srf::Json::parse("{}")).depth.require_yolo);  // 기본은 안 본다
   CHECK(DetectIgnore::from_file(*srf::Json::parse("{}")).depth.keepout);  // 기본은 깐다
   CHECK(DetectIgnore::from_file(*srf::Json::parse("{}")).depth.merge_overlap);  // 기본은 합친다
@@ -240,6 +242,38 @@ SRF_TEST(find_shapes_from_depth_only) {
   CHECK(std::abs(shapes[0].height - 0.10) < 0.02);
   CHECK(shapes[0].footprint[1] > shapes[0].footprint[0]);  // 긴 변이 짧은 변보다 길다
   CHECK(find_shapes(std::vector<std::uint16_t>(100 * 80, 500), cam, base_from_optical, -0.01).empty());  // 바닥만: 없다
+}
+
+SRF_TEST(fit_floor_removes_tilted_floor) {
+  // 실제 카메라가 모델보다 4° 롤 — 모델 자세로 보면 바닥 한쪽이 2 cm 가까이 떠 덩어리로 잡힌다. 바닥 평면 맞춤 뒤에는 없고, 10 cm 상자는 그대로
+  using namespace srf_recycling_ws::detector;
+  DepthCamera cam;
+  cam.fx = cam.fy = 60.0  /* 넓은 화각 — 4° 롤이면 화면 끝 바닥이 ±2.9 cm */, cam.cx = 50.0, cam.cy = 40.0, cam.width = 100, cam.height = 80;
+  srf::msgs::Transform model;
+  model.translation = {0.0, 0.0, 0.49};
+  model.rotation = {1.0, 0.0, 0.0, 0.0};
+  srf::msgs::Transform truth = model;
+  truth.rotation = srf::tfmath::multiply(srf::tfmath::from_axis_angle({1, 0, 0}, 4.0 * M_PI / 180.0), model.rotation);
+  std::vector<std::uint16_t> mm(100 * 80);
+  for (int y = 0; y < 80; ++y)
+    for (int x = 0; x < 100; ++x) {
+      const auto dir = srf::tfmath::rotate(truth.rotation, srf::msgs::Vector3{(x - 50.0) / 60.0, (y - 40.0) / 60.0, 1.0});
+      const double top = (x >= 30 && x < 50 && y >= 30 && y < 40) ? 0.09 : -0.01;  // 상자 윗면 10 cm
+      mm[static_cast<std::size_t>(y * 100 + x)] = static_cast<std::uint16_t>(std::lround((top - 0.49) / dir.z * 1000.0));
+    }
+  std::vector<std::uint16_t> floor_only(mm);
+  for (int y = 30; y < 40; ++y)
+    for (int x = 30; x < 50; ++x) {
+      const auto dir = srf::tfmath::rotate(truth.rotation, srf::msgs::Vector3{(x - 50.0) / 60.0, (y - 40.0) / 60.0, 1.0});
+      floor_only[static_cast<std::size_t>(y * 100 + x)] = static_cast<std::uint16_t>(std::lround((-0.01 - 0.49) / dir.z * 1000.0));
+    }
+  CHECK(!find_shapes(floor_only, cam, model, -0.01, 1e9, 0.45, 20).empty());  // 고치기 전: 뜬 바닥이 덩어리
+  const auto fixed = fit_floor(mm, cam, model, -0.01);
+  CHECK(fixed.has_value());
+  CHECK(find_shapes(floor_only, cam, *fixed, -0.01, 1e9, 0.45, 20).empty());
+  const auto shapes = find_shapes(mm, cam, *fixed, -0.01, 1e9, 0.45, 20);
+  CHECK_EQ(1u, shapes.size());
+  CHECK(!shapes.empty() && std::abs(shapes[0].height - 0.10) < 0.02);
 }
 
 SRF_TEST(locate_point_uses_lens_parallax) {

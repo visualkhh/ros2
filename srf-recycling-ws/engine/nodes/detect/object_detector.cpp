@@ -429,7 +429,7 @@ void ObjectDetector::shape_loop() {
       const int n = detector::points_near(frame, gripper, *frame.tcp, 0.05);
       publish<srf::msgs::String>("object_detector/held", srf::msgs::String{"{\"stamp\":" + std::to_string(stamp) + ",\"points\":" + std::to_string(n) + "}"});
     }
-    const auto found = detector::locate_shapes(frame, cfg.max_height, cfg.min_pixels, gripper, {cfg.body_x_min, cfg.body_x_max, cfg.body_y_abs});
+    const auto found = detector::locate_shapes(frame, cfg.max_height, cfg.min_pixels, gripper, {cfg.body_x_min, cfg.body_x_max, cfg.body_y_abs}, cfg.floor_fit);
     std::map<int, std::vector<const detector::FoundObject*>> parts_of;  // 마커 번호 → 이 장에서 그 마커에 붙은 덩어리들
     for (const auto& f : found) {
       if (cfg.max_footprint > 0.0 && f.footprint[1] > cfg.max_footprint) {  // 벽 같은 긴 것

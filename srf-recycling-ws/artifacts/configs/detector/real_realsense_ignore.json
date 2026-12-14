@@ -92,6 +92,8 @@
     "gripper_mask": true,
     "keepout": false,
     "_keepout": "물품만 한 형태 마커 (높이 22 cm · 긴 변 25 cm 이하, 몸에서 50 cm 넘게) 둘레에 keepout 구역을 깔아 길 계획이 돌아가게 할지 — false = 안 깐다 (물건을 밀고 지나가도 된다). 실기는 false (사용자 2026-12-14: 바닥 잡음 마커의 keepout 이 길을 막았다)",
+    "floor_fit": true,
+    "_floor_fit": "true = 장마다 깊이로 바닥 평면 (RANSAC) 을 맞춰 카메라 자세 (기울기 · 롤 5° · 높이 4 cm 까지) 를 고친다 — 실기 카메라가 모델과 1 ~ 1.4° 달라 바닥 한쪽이 2 ~ 3 cm 떠 물체로 잡혔다 (사용자 2026-12-14)",
     "require_yolo": true,
     "_require_yolo": "true = YOLO 검출 (물품 · 상자) 가 한 번이라도 그 형태 마커 바닥 상자 (3 cm 여유) 에 겹쳐야 마커로 낸다 (형태 스캔도 YOLO 를 켠다) — 바닥 잡음 · 벽 조각이 안 나온다. YOLO 가 못 본 진짜 물체도 안 나온다. 실기 true (사용자 2026-12-14)",
     "merge_overlap": true,

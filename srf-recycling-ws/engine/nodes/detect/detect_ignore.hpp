@@ -30,6 +30,7 @@ struct DepthIgnore {
   double max_marker_height = 0.0;  // 0 = 안 본다. 모은 마커 높이가 이보다 크면 안 낸다 (벽 · 회수통 · 의자 다리 — max_height 는 장마다 점을 자르는 높이라 벽도 그 높이로 나왔다)  // 낼 때는 max_footprint (긴 변) 도 다시 본다 — 합쳐 커진 것
   bool keepout = true;  // 물품만 한 마커 둘레에 keepout 구역 (길 계획이 돌아간다) — false = 안 깐다 (밀고 지나가도 된다, 실기 2026-12-14)
   bool merge_overlap = true;
+  bool floor_fit = false;    // 장마다 깊이로 바닥 평면을 맞춰 카메라 자세를 고친다 (detector::fit_floor) — 실기 바닥 잡음 (사용자 2026-12-14)
   bool require_yolo = false;  // YOLO 검출이 한 번이라도 그 마커 바닥 상자에 겹쳐야 마커로 낸다 (바닥 잡음 · 벽 조각 거르기, 사용자 2026-12-14) — YOLO 가 놓친 진짜 물체도 안 나온다  // 겹친 마커를 하나로 합친다 (상자가 겹치거나 모은 점이 3 칸 넘게 겹치고 높이가 두 배 안) — false = 따로 둔다
   int min_seen = 1;
 };
@@ -75,6 +76,7 @@ struct DetectIgnore {
       d.depth.merge_overlap = j["merge_overlap"].as_bool(d.depth.merge_overlap);
       d.depth.keepout = j["keepout"].as_bool(d.depth.keepout);
       d.depth.require_yolo = j["require_yolo"].as_bool(d.depth.require_yolo);
+      d.depth.floor_fit = j["floor_fit"].as_bool(d.depth.floor_fit);
       d.depth.max_marker_height = j["max_marker_height_m"].as_double(d.depth.max_marker_height);
     }
     return d;

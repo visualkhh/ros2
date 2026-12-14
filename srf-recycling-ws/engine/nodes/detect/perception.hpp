@@ -136,8 +136,14 @@ std::optional<srf::msgs::Vector3> locate_object(const Frame& frame, const std::a
 std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<double, 4>& bbox, double radius, double max_height = 0.25, FindStats* stats = nullptr);
 // find_shapes 를 한 장 (Frame) 에: 깊이만 쓴다 (그리퍼 끝보다 높은 점은 뺀다)
 // mask: depth 영상 좌표 (0~1000) 다각형 (GripperMask::depth_at) — 그 안의 깊이 화소는 쓰지 않는다 (손목 카메라에 비친 그리퍼)
+// floor_fit: 이 장의 깊이로 바닥 평면을 맞춰 카메라 자세를 고친다 (fit_floor)
 std::vector<FoundObject> locate_shapes(const Frame& frame, double max_height = 0.45, int min_pixels = 40, const std::vector<Polygon>& mask = {},
-                                       const std::array<double, 3>& body = {0, 0, 0});
+                                       const std::array<double, 3>& body = {0, 0, 0}, bool floor_fit = false);
+// 바닥 평면 맞춤 (실기): 모델 바닥 ±6 cm 의 깊이 점으로 RANSAC 평면 → 그 평면이 z = floor_z 가 되게 고친 base_from_optical.
+//   실기 카메라 각 · 롤이 모델과 1 ~ 1.4° 달라 화면 한쪽 바닥이 2 ~ 3 cm 떠 물체로 잡혔다 (사용자 2026-12-14).
+//   바닥 점이 모자라거나 (200 점 · 절반) 고칠 각이 5° · 높이 4 cm 넘으면 nullopt (모델 그대로)
+std::optional<srf::msgs::Transform> fit_floor(const std::vector<std::uint16_t>& depth_mm, const DepthCamera& camera, const srf::msgs::Transform& base_from_optical,
+                                              double floor_z, const std::array<double, 3>& body = {0, 0, 0});
 // bbox 안 한 점(0~1000)의 3D: 그 둘레 깊이의 percentile (0~1). 회수통처럼 큰 것의 앞면·윗면에 쓴다.
 std::optional<srf::msgs::Vector3> locate_point(const Frame& frame, const std::array<double, 4>& bbox, double percentile);
 // base_link 의 점 → 컬러 영상 좌표 (0~1000). 카메라 뒤면 nullopt (화면 밖이어도 값은 준다: 0~1000 밖)
