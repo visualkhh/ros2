@@ -621,6 +621,7 @@ void ObjectDetector::shape_loop() {
       if (longest < cfg.min_footprint) hidden[m.id] = "작음 (긴 변 " + cm(longest) + " cm)";
       else if (cfg.max_footprint > 0.0 && longest > cfg.max_footprint) hidden[m.id] = "큼 (긴 변 " + cm(longest) + " cm)";
       else if (m.scale.z < cfg.min_height) hidden[m.id] = "낮음 (" + cm(m.scale.z) + " cm)";
+      else if (cfg.max_marker_height > 0.0 && m.scale.z > cfg.max_marker_height) hidden[m.id] = "높음 (" + cm(m.scale.z) + " cm)";
       else if (m.seen < cfg.min_seen) hidden[m.id] = "덜 봄 (" + std::to_string(m.seen) + " 장)";
       if (hidden.count(m.id)) continue;
       if (cfg.require_yolo) {  // YOLO 표는 shape_at_ (바닥 상자) 로 센다 — 안 낸 마커도 자리를 적어 둬야 표가 모인다
