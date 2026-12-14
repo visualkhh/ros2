@@ -1,119 +1,119 @@
-# 미션 명세 — 재활용품 분리수거 (지금 코드 기준)
+# Mission spec — sorting recyclables (as of the current code)
 
-> 이 문서는 **소스 코드에서 확인한 것만** 적는다. 코드가 바뀌면 이 문서도 같이 고친다.
-> 구조·노드 설명: [software-architecture/README.md](software-architecture/README.md)
+> This document records **only what has been confirmed in the source code**. When the code changes, update this document with it.
+> Structure and node descriptions: [software-architecture/README.md](software-architecture/README.md)
 
-## 1. 목표 (한 문장)
+## 1. Goal (one sentence)
 
-로봇이 폐쇄형 미로 경기장을 돌며 **캔 · 페트 · 종이를 종류마다 하나씩** 찾아 집고, 그 종류의 회수통에 넣은 뒤 처음 자리로 돌아온다.
+The robot drives around a closed maze arena, finds and picks **one can, one PET bottle and one paper item** (one of each type), puts each in the bin for its type, and returns to its starting spot.
 
-- "종류마다 하나": 한 종류를 넣으면 그 종류는 더 찾지 않는다. 세 종류를 다 넣으면 끝 (`engine/nodes/mission/mission_manager.cpp:829`, `:897-911`).
-- 로봇: TurtleBot3 Waffle Pi + OpenMANIPULATOR-X (팔 4축 + 그리퍼) + 손목 RealSense D435 (색 · 깊이). 미션 판단에 쓰는 카메라는 **손목 RealSense 뿐**이다 (`mission_manager.cpp:330` — `camera == "realsense"` 만 받는다).
+- "One of each type": once a type has been delivered, the robot stops looking for it. The mission ends when all three types are in (`engine/nodes/mission/mission_manager.cpp:829`, `:897-911`).
+- Robot: TurtleBot3 Waffle Pi + OpenMANIPULATOR-X (4-axis arm + gripper) + wrist RealSense D435 (color and depth). The **wrist RealSense is the only camera** used for mission decisions (`mission_manager.cpp:330` — only `camera == "realsense"` is accepted).
 
-## 2. 경기장과 지도 마커
+## 2. Arena and map markers
 
-경기장은 지도 하나 (`artifacts/maps/recycling_facility/markers.yaml`, 지금 고른 지도는 `artifacts/maps/map.json`) 와 그 위의 마커로 정해진다. 로봇은 **회수통을 카메라로 찾지 않는다** — 회수통 자리는 지도 마커로 안다.
+The arena is defined by one map (`artifacts/maps/recycling_facility/markers.yaml`; the currently selected map is `artifacts/maps/map.json`) and the markers on it. The robot **does not look for bins with the camera** — it knows where the bins are from map markers.
 
-| 마커 | 뜻 | 미션이 쓰는 곳 |
+| Marker | Meaning | Where the mission uses it |
 |---|---|---|
-| 구역 `kind: cell` (9개) | 미로의 칸 | 칸 사이 길 계획 (`engine/nodes/nav/nav_cell_planner.cpp`) |
-| 구역 `kind: gate` (10개) | 칸과 칸을 잇는 통로 | 길 계획 경유점 |
-| `search_1` … `search_13` (`kind: search`) | 탐색 경로 (번호 순) | `search_route()` (`mission_manager.cpp:60-73`) |
-| 구역 `kind: bin` + `category` (can · pet · paper) | 회수통 상자 (자리 · 크기 · 높이) | 넣을 자리 · "통 안에 놓았나" 판정 (`mission_manager.cpp:2052-2057`, `:2140-2151`) |
-| `bin_30/31/32_approach` (`role: bin_approach`, `category`) | 회수통 앞 설 자리 | 넣으러 갈 목표 (`mission_manager.cpp:2048-2051`) |
-| `robot_home` (`role: start`) | 출발 · 귀환 자리 | 끝나면 돌아온다 (`mission_manager.cpp:905`, `:774-778`) |
+| zone `kind: cell` (9) | maze cells | route planning between cells (`engine/nodes/nav/nav_cell_planner.cpp`) |
+| zone `kind: gate` (10) | passages connecting cells | route planning waypoints |
+| `search_1` … `search_13` (`kind: search`) | search route (in number order) | `search_route()` (`mission_manager.cpp:60-73`) |
+| zone `kind: bin` + `category` (can · pet · paper) | bin box (position, size, height) | where to place · "placed inside the bin?" check (`mission_manager.cpp:2052-2057`, `:2140-2151`) |
+| `bin_30/31/32_approach` (`role: bin_approach`, `category`) | standing spot in front of a bin | goal when going to place (`mission_manager.cpp:2048-2051`) |
+| `robot_home` (`role: start`) | start and return spot | where it returns at the end (`mission_manager.cpp:905`, `:774-778`) |
 
-검출한 물품 · 박스는 `object_detector` 가 **휘발성 마커** (`item_<종류>_<번호>`, `box_<번호>`, `owner=object_detector`, `kind=dynamic`) 로 지도에 바로 올린다 (`engine/nodes/detect/object_detector.hpp:30-32`). 미션은 이 마커를 보고 대상을 고른다.
+Detected items and boxes are put straight onto the map by `object_detector` as **volatile markers** (`item_<type>_<number>`, `box_<number>`, `owner=object_detector`, `kind=dynamic`) (`engine/nodes/detect/object_detector.hpp:30-32`). The mission picks its targets from these markers.
 
-## 3. 명령
+## 3. Commands
 
-명령은 action `recycle` 의 goal 글 하나다. 문장 또는 JSON 스킬 (`mission_manager.cpp:34-57`).
+A command is a single goal string for action `recycle`: a sentence or a JSON skill (`mission_manager.cpp:34-57`).
 
-| 명령 | 하는 일 |
+| Command | What it does |
 |---|---|
-| `분리수거해` (또는 `recycle`) | 이 문서의 미션 전체 |
-| `중지하고 처음위치로` (`처음`+`위치/자리`, `원위치`, `복귀`, `home`) | 하던 것을 멈추고 `robot_home` 으로 간 뒤 팔을 접는다 |
-| `{"skill": 이름, …}` | 스킬 하나만 (줍기 · 넣기 · 이동 · 자세 …) — [04 문서](software-architecture/04-sorting-mission.md#스킬-목록) |
-| service `recycle/stop` | 모든 스킬 중지 (그 자리에 선다) |
+| `분리수거해` ("sort the recycling", or `recycle`) | the full mission in this document |
+| `중지하고 처음위치로` ("stop and go home"; also matches `처음`+`위치/자리`, `원위치`, `복귀`, `home`) | stops what it is doing, goes to `robot_home` and folds the arm |
+| `{"skill": name, …}` | a single skill (pick · place · move · pose …) — [doc 04](software-architecture/04-sorting-mission.md#skill-list) |
+| service `recycle/stop` | stops all skills (the robot stays where it is) |
 
-명령 문장에 붙일 수 있는 인자 (`mission_manager.cpp:697-751`):
+Arguments that can be appended to a command sentence (`mission_manager.cpp:697-751`):
 
-- `policy=이름` — 정책 파일 `artifacts/configs/policy/mission/<이름>.yaml` (없으면 환경 변수 `SRF_MISSION_POLICY`, 기본 `default`)
-- `vla=on|off` — 쥐는 것을 VLA 서버에 맡길지
-- `planner=claude|script` — 쥐기 전에 AI 서버에 쥘 곳을 물을지
-- `fallback=on|off` — VLA 로 못 쥐면 스크립트 집기로 넘어갈지
+- `policy=name` — policy file `artifacts/configs/policy/mission/<name>.yaml` (if absent, the `SRF_MISSION_POLICY` environment variable; default `default`)
+- `vla=on|off` — whether to hand grasping to the VLA server
+- `planner=claude|script` — whether to ask the AI server where to grasp before grasping
+- `fallback=on|off` — whether to fall back to a scripted pick when VLA fails to grasp
 
-## 4. 미션 흐름
+## 4. Mission flow
 
 ```mermaid
 flowchart TD
-  S[분리수거해] --> W[검출 켜기 · 2 s 기다림 · 팔 주행 자세 cruise]
-  W --> K{지도에 찾는 종류 마커가 있나}
-  K -->|있다| C[대상 이동: 그 마커 앞으로 칸 경로]
-  K -->|없다| R[탐색: 다음 search_N 으로 가며 고개를 위아래로 훑는다]
-  R -->|가는 길에 찾는 종류가 보임| C
-  R -->|도착| N{탐색 점을 다 돌았나}
-  N -->|아니오| K
-  N -->|예, 남은 종류 있음, 첫 바퀴| R
-  N -->|예, 두 바퀴| D1[done: 넣은 개수 보고]
-  C --> L[lock on: 손목 카메라로 붙들고 바퀴로 다가가 몸 앞에 선다]
-  L --> P[집기: VLA / AI 계획 / 스크립트]
-  P -->|못 쥠| F[넘김 · 실패 횟수 +1] --> K
-  P -->|쥠| B[회수통 approach 로 칸 경로 → 라이다로 통 앞 17 cm 까지 → 통 위에서 놓기]
-  B -->|통 밖 · 못 넣음| F
-  B -->|통 안| X{세 종류 다 넣었나}
-  X -->|아니오| K
-  X -->|예| H[robot_home 으로 → 팔 접기 → done]
+  S[분리수거해] --> W[detection on · wait 2 s · arm to driving pose cruise]
+  W --> K{is there a wanted-type marker on the map?}
+  K -->|yes| C[to target: cell route to the front of that marker]
+  K -->|no| R[search: head to the next search_N while sweeping the head up and down]
+  R -->|wanted type seen on the way| C
+  R -->|arrived| N{all search points visited?}
+  N -->|no| K
+  N -->|yes, types remain, first lap| R
+  N -->|yes, two laps| D1[done: report count delivered]
+  C --> L[lock on: hold it with the wrist camera, drive up and stop in front of it]
+  L --> P[pick: VLA / AI plan / script]
+  P -->|no grasp| F[skip · failure count +1] --> K
+  P -->|grasped| B[cell route to bin approach → lidar to 17 cm in front of the bin → release above the bin]
+  B -->|outside bin · not placed| F
+  B -->|inside bin| X{all three types delivered?}
+  X -->|no| K
+  X -->|yes| H[to robot_home → fold arm → done]
 ```
 
-단계 이름은 `recycle/status` 의 `phase` 로 나간다 (`mission_manager.cpp:2835-2845`): `탐색` → `대상 이동` → `lockon 접근` → `pick` → `picked` → `bin 이동` → `bin 접근` → `place` → `귀환`. 단계가 바뀔 때 부저 소리도 낸다 (`buzzer/play`).
+Phase names are published as `phase` on `recycle/status` (`mission_manager.cpp:2835-2845`): `탐색` (search) → `대상 이동` (to target) → `lockon 접근` (lock-on approach) → `pick` → `picked` → `bin 이동` (to bin) → `bin 접근` (bin approach) → `place` → `귀환` (return). The buzzer also sounds on each phase change (`buzzer/play`).
 
-### 왜 이렇게 했나
+### Why it works this way
 
-- **마커가 있으면 탐색보다 먼저 간다** (`search.known_first_m` 기본 100 m = 지도 전체): 이미 본 물체로 바로 가는 것이 가장 짧다. 탐색 경로는 아직 아무것도 못 봤을 때만 돈다 (`mission_manager.cpp:848-870`).
-- **가는 길에 계속 본다**: 탐색 점에 서서 둘러보지 않는다. 주행 중 고개 (joint4) 를 수평 ~ 발밑으로 8 s 에 한 번 훑고, 물체가 있던 칸은 천천히 본다 (공간 관심 지도, `mission_manager.cpp:1092-1106`, `:2776-2813`).
-- **멀리서는 지도 마커, 가까이서는 눈**: 마커는 검출이 쌓인 평균 자리라 멀리서 길을 내기에 좋고, 쥐기 직전에는 지금 영상으로 다시 재야 정확하다 (lock on).
-- **회수통은 지도로**: 회수통 자리는 바뀌지 않는다. 카메라로 다시 찾을 필요가 없다.
+- **Known markers come before searching** (`search.known_first_m` default 100 m = the whole map): going straight to an object already seen is the shortest path. The search route only runs when nothing has been seen yet (`mission_manager.cpp:848-870`).
+- **It keeps looking on the way**: it does not stop at search points to look around. While driving, the head (joint4) sweeps from horizontal down to its feet once every 8 s, and cells where objects were seen get a slower look (spatial attention map, `mission_manager.cpp:1092-1106`, `:2776-2813`).
+- **Map markers from afar, eyes up close**: a marker is the averaged position of accumulated detections, which is good for routing from a distance; right before grasping, measuring again from the current image is more accurate (lock-on).
+- **Bins come from the map**: bin positions do not change, so there is no need to find them again with the camera.
 
-## 5. 성공 · 실패 · 넘김
+## 5. Success, failure and skipping
 
-| 판정 | 기준 (코드) |
+| Judgement | Criterion (code) |
 |---|---|
-| 쥠 | 그리퍼 전류 ≥ `pick.hold_current_a` (0.30 A). 전류 값이 없으면 그리퍼가 끝까지 안 닫혔으면 쥔 것, 끝까지 닫혔으면 집은 자리를 다시 봐서 물체가 아직 있으면 빈손 (`mission_manager.cpp:1414-1456`, `:1963-1993`) |
-| 넣음 (성공 1개) | 놓을 때 손끝 (map) 이 회수통 구역 상자 + 1 cm 안 (`deliver.inside_margin_m`) (`mission_manager.cpp:2140-2151`) |
-| 들고 가다 떨어뜨림 | 주행 중 매 걸음 쥠 검사 → 빈손이면 차체 위를 팔로 쳐내고 실패로 돌린다 (`mission_manager.cpp:1211-1221`) |
-| 미션 `done` | 세 종류를 다 넣고 귀환, 또는 탐색 경로를 두 바퀴 돌고 끝 (넣은 개수 보고) |
-| 미션 `failed` | 탐색 경로 마커가 없다, 탐색 점 전부를 잇달아 못 갔다, 팔 자세가 없다 등 |
-| 미션 `stopped` | `recycle/stop` · 새 명령 · action 취소 |
+| Grasped | gripper current ≥ `pick.hold_current_a` (0.30 A). Without a current reading, a gripper that did not fully close means grasped; if it fully closed, it looks at the pick spot again and counts as empty if the object is still there (`mission_manager.cpp:1414-1456`, `:1963-1993`) |
+| Placed (one success) | at release, the fingertip (map) is within the bin zone box + 1 cm (`deliver.inside_margin_m`) (`mission_manager.cpp:2140-2151`) |
+| Dropped while carrying | grasp check at every step while driving → if the hand is empty, it sweeps the arm over the chassis and returns a failure (`mission_manager.cpp:1211-1221`) |
+| Mission `done` | all three types delivered and returned home, or two laps of the search route finished (reports the count delivered) |
+| Mission `failed` | no search route markers, failed to reach every search point in a row, missing arm pose, etc. |
+| Mission `stopped` | `recycle/stop` · new command · action cancel |
 
-**보류 판단은 따로 없다.** 미션은 모르는 것을 "보류" 상태로 멈추지 않고, 그 대상만 넘기고 다른 대상을 찾는다:
+**There is no separate "hold" decision.** The mission does not stop in a "hold" state when unsure; it skips that one target and looks for another:
 
-- 눈으로 한 번도 못 본 채 놓친 자리가 같은 종류로 3번 (`search.ghost_min_count`) 이면 그 둘레 마커는 헛것으로 보고 넘긴다 (`mission_manager.cpp:933-937`, `:1458-1474`).
-- 넘긴 마커는 그 뒤 5번 더 검출되면 다시 고른다 (`mission_manager.cpp:252`).
-- 마커 종류와 가까이서 본 종류가 다르면 (집는 자리 20 cm 안에서 2장 넘게) 본 종류의 통에 넣는다 (`skills/approach.cpp:154-161`, `mission_manager.cpp:1500-1505`).
+- If spots lost without ever being seen by the camera add up to 3 for the same type (`search.ghost_min_count`), markers around them are treated as ghosts and skipped (`mission_manager.cpp:933-937`, `:1458-1474`).
+- A skipped marker becomes eligible again after it is detected 5 more times (`mission_manager.cpp:252`).
+- If the marker's type differs from the type seen up close (in more than 2 frames within 20 cm of the pick spot), the object goes into the bin for the type seen (`skills/approach.cpp:154-161`, `mission_manager.cpp:1500-1505`).
 
-## 6. 재시도
+## 6. Retries
 
-| 무엇 | 어떻게 | 근거 |
+| What | How | Source |
 |---|---|---|
-| 같은 종류를 못 집음 | 다가가는 방향을 바꾼다 (`approach.turns_rad` 0 · +20° · -20° · 0, ±`jitter_rad`), 누운 것은 쥐는 높이를 8 mm 엇갈림. 6번 (`search.max_tries`) 못 집으면 그 종류는 이 탐색 점에서 쉬고 다음 탐색 점에서 다시 | `mission_manager.cpp:1563-1591`, `:939-942`, `:959-962` |
-| VLA 집기 | 3번 (`pick.vla.attempts`), 그래도 못 쥐면 `pick.vla.fallback` 이면 스크립트 집기 | `mission_manager.cpp:1786-1806` |
-| 회수통에 못 넣음 | 30 cm 물러나 한 번 더. 그래도 못 넣으면 바닥에 내려놓고 넘긴다 | `mission_manager.cpp:1514-1532` |
-| 길에 갇힘 | Nav2 가 "움직이지 못했다" 로 끝내면 12 cm 물러나 길을 다시 (2번, `drive.stuck_retries`). 20 s 동안 5 cm 도 못 가거나 30 cm 안에서 한 바퀴 넘게 돌면 그 목표 포기 | `mission_manager.cpp:973-997`, `:1121-1191` |
-| 탐색 점에 못 감 | 다음 탐색 점으로. 전부 잇달아 못 가면 실패 | `mission_manager.cpp:948-955` |
-| lock on 이 멀다 | 그 물체 앞까지 칸 경로로 다시 (3번까지) | `mission_manager.cpp:1656-1662` |
+| Failed to pick the same type | change the approach direction (`approach.turns_rad` 0 · +20° · -20° · 0, ±`jitter_rad`); for lying objects, stagger the grasp height by 8 mm. After 6 failures (`search.max_tries`) that type rests at this search point and is tried again at the next one | `mission_manager.cpp:1563-1591`, `:939-942`, `:959-962` |
+| VLA pick | 3 times (`pick.vla.attempts`); if it still cannot grasp and `pick.vla.fallback` is set, scripted pick | `mission_manager.cpp:1786-1806` |
+| Failed to place in the bin | back off 30 cm and try once more. If that also fails, set it on the floor and skip | `mission_manager.cpp:1514-1532` |
+| Stuck on the route | when Nav2 ends with "failed to make progress", back off 12 cm and re-route (2 times, `drive.stuck_retries`). If it moves less than 5 cm in 20 s or spins more than one full turn within 30 cm, give up that goal | `mission_manager.cpp:973-997`, `:1121-1191` |
+| Cannot reach a search point | go to the next search point. Fail if all of them fail in a row | `mission_manager.cpp:948-955` |
+| Lock-on target too far | cell route to the front of that object again (up to 3 times) | `mission_manager.cpp:1656-1662` |
 
-## 7. 정책 (숫자는 코드 밖)
+## 7. Policy (numbers live outside the code)
 
-판단 문턱 · 시간 · 속도 · 거리 · 기능 켜고 끄기는 YAML 정책에 있다. **분리수거 명령마다 다시 읽으므로** 빌드 없이 파일만 고치면 된다 (`engine/nodes/mission/mission_policy.hpp:3-9`).
+Decision thresholds, timings, speeds, distances and feature toggles are in a YAML policy. **It is reloaded on every recycling command**, so editing the file is enough — no rebuild (`engine/nodes/mission/mission_policy.hpp:3-9`).
 
-- `artifacts/configs/policy/mission/schema.yaml` — 항목 · 형 · 기본값 · 범위
-- `default.yaml` — 모든 값 · `vla.yaml` (extends default, VLA 집기 켬) · `vla-local.yaml` (extends vla, 서버 127.0.0.1)
-- 집기 방식은 viz VLA 패널에서 고른 `artifacts/configs/ml/model.json` 의 `planner.mode` (script · vla · claude) 가 정책 위에, 명령 인자가 그 위에 온다 (`mission_manager.cpp:734-751`)
+- `artifacts/configs/policy/mission/schema.yaml` — fields, types, defaults, ranges
+- `default.yaml` — all values · `vla.yaml` (extends default, VLA picking on) · `vla-local.yaml` (extends vla, server 127.0.0.1)
+- For the pick method, `planner.mode` (script · vla · claude) in `artifacts/configs/ml/model.json`, chosen in the viz VLA panel, overrides the policy, and command arguments override that (`mission_manager.cpp:734-751`)
 
-주요 값은 [04 문서](software-architecture/04-sorting-mission.md#주요-파라미터) 에 있다.
+Key values are in [doc 04](software-architecture/04-sorting-mission.md#key-parameters).
 
-## 8. 시뮬레이터와 시험
+## 8. Simulator and tests
 
-- 시뮬레이터는 같은 엔진 · 같은 미션 노드를 쓴다. 검출기는 시뮬레이터에서 실기처럼 늦게 · 덜 · 헷갈리게 만들 수 있다 (`object_detector.cpp:429-444`, `min_latency` · `item_drop_rate` · `item_flip_rate`).
-- 단위 시험: `./run-tests.sh` — 목록은 [06 문서](software-architecture/06-safety-and-testing.md#시험).
+- The simulator uses the same engine and the same mission node. In the simulator, the detector can be made slow, lossy and confused like the real one (`object_detector.cpp:429-444`, `min_latency` · `item_drop_rate` · `item_flip_rate`).
+- Unit tests: `./run-tests.sh` — list in [doc 06](software-architecture/06-safety-and-testing.md#tests).

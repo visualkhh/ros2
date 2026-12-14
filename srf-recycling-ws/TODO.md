@@ -1,40 +1,40 @@
 # TODO
 
-2026-12-11 문서 전면 갱신 때 소스코드를 직접 읽고 정리했다. 위에서부터 중요한 순.
+Compiled from a direct reading of the source code during the full docs refresh on 2026-12-11. Most important first.
 
-## 1. 발제 필수 범위 중 아직 없는 것 ([documents/brief.md](documents/brief.md))
-- [ ] **VLM 대상 선택 · 보류**: 발제는 "VLM 으로 대상 선택, 정상·모호·부재 시험, 모호·부재면 보류하고 후속 동작 차단"을 필수로 한다.
-  지금 엔진은 VLM 을 부르지 않는다 (명령은 단어 규칙, 대상은 검출기 + 거리). 시뮬레이터 `ambiguous` 장면도 불확실 물품을 없앤 뒤로는 대상 없는 장면과 비슷하다.
-- [ ] **VLA 원출력 기록**: 원출력 → 변환 → 범위 검사 → 실행 여부를 회차마다 남겨야 한다 (`vla_pilot` 로그·bag 확인).
-- [ ] **회차 bag**: 영상·지시·모델 원출력·TF·실행 상태를 같은 회차로 (`srf_recycling_ws_real --record` MCAP 이 있다 — 발제 ⑪ 재계산이 되는지 확인).
+## 1. Required brief scope still missing ([documents/brief.md](documents/brief.md))
+- [ ] **VLM target selection · hold**: the brief requires "select the target with a VLM, test normal · ambiguous · absent cases, and hold and block follow-up actions when ambiguous or absent".
+  The engine does not call a VLM today (commands use word rules; targets come from the detector + distance). Since uncertain items were removed, the simulator `ambiguous` scene is also much like a scene with no target.
+- [ ] **Log raw VLA output**: each episode must record raw output → conversion → range check → whether it was executed (check `vla_pilot` logs and bags).
+- [ ] **Per-episode bag**: images · instruction · raw model output · TF · execution state in the same episode (`srf_recycling_ws_real --record` MCAP exists — check whether brief item ⑪ can be recomputed from it).
 
-## 2. 실기 집기 (진행 중)
-- [ ] VLA 집기 실기 성공 — 최근: joint1 offset ±0.05 둘 다 실패 → 원인은 닫는 때가 늦은 것, `execute_steps` 5 → 2, 그리퍼 열림 17.5 mm.
-- [ ] `artifacts/configs/ml/model.json` 의 `vla=smolvla-v10/020000` 은 state 13 꼴인데 `vla_pilot` 은 state 9 를 보낸다 → 이대로 켜면 서버가 400. 실기에서 쓰는 런과 맞춘다.
-- [ ] 쥠 판정 전류 `hold_current_a` 0.30 A 를 실기 Dynamixel 로 다시 잰다.
+## 2. Real-robot picking (in progress)
+- [ ] Real-robot VLA pick success — latest: joint1 offset ±0.05 both failed → cause is closing too late; `execute_steps` 5 → 2, gripper opening 17.5 mm.
+- [ ] `vla=smolvla-v10/020000` in `artifacts/configs/ml/model.json` is the 13-state format, but `vla_pilot` sends 9 state values → enabling it as-is makes the server return 400. Match it to the run used on the real robot.
+- [ ] Re-measure the grasp-detection current `hold_current_a` 0.30 A on the real Dynamixel.
 
-## 3. 실제 데이터 (시뮬레이터 → 실물 차이)
-시뮬레이터 합성 데이터로 학습한 검출기·VLA 를 실제 카메라 이미지로 평가한 적이 아직 없다.
-- [ ] `data-maker` 로 실기 RealSense color·depth 모으기 ([data-maker/README.md](data-maker/README.md)). Pi 카메라 토픽은 엔진에 없으므로 `PI_CAMERA=0` (`--no-pi`) 로 돌린다.
-- [ ] 라벨러 (`data-maker/run-labeler.sh`) 로 상자 그리기 — 클래스 이름은 `ml/detector/train.py` `CLASSES` 와 같게. 날짜·위치가 다른 장면은 test 로 따로.
-- [ ] 실사진 세션 (`artifacts/data-maker/session_*`) 이 라벨러 목록에 바로 안 뜬다 (라벨러는 `labeling/` 만, 가져오기는 `engines/` 만) → 가져오는 길을 만든다.
-- [ ] 실기 VLA 시범: teleop 이나 스크립트 집기를 상태·행동·영상을 같은 시각표로 기록 → `ml/vla/to_lerobot.py` 꼴 (state 9 / action 6).
+## 3. Real data (simulator → real gap)
+The detector and VLA, trained on synthetic simulator data, have never been evaluated on real camera images.
+- [ ] Collect real RealSense color · depth with `data-maker` ([data-maker/README.md](data-maker/README.md)). The engine has no Pi camera topic, so run with `PI_CAMERA=0` (`--no-pi`).
+- [ ] Draw boxes with the labeler (`data-maker/run-labeler.sh`) — class names must match `CLASSES` in `ml/detector/train.py`. Keep scenes from different dates or locations separate as test.
+- [ ] Real-photo sessions (`artifacts/data-maker/session_*`) do not appear in the labeler list directly (the labeler lists only `labeling/`, import only `engines/`) → add an import path.
+- [ ] Real-robot VLA demos: record teleop or scripted picks with state · action · images on one timeline → `ml/vla/to_lerobot.py` format (state 9 / action 6).
 
-## 4. 코드와 어긋난 것 (분석 중 발견, 고치지 않음)
-- [ ] VLA (`tools/vla_server.py`) 와 VLM 서버가 둘 다 8766 — 한 PC 에서 같이 못 켠다. `stop-vla-server.sh` 주석은 8765.
-- [ ] `ml/vla/setting-venv.sh` · `train-smolvla.sh` · `artifacts/configs/policy/mission/vla-local.yaml` 주석이 없는 `serve_smolvla.py` 를 가리킨다.
-- [ ] `data-maker/make-vlm-data.sh` 가 없는 빌드 대상 `srf_recycling_ws_real_steps` 를 부른다. `./build.sh data-engine` 은 `srf_recycling_ws_real` 을 빌드한다.
-- [ ] `data-maker/run-maker.sh` · `stop-maker.sh` 가 `build/` 만 봐서 맥 (`build-mac/`) 에서 안 뜬다. maker `--help` 기본값 (0.05 · 1.0) 이 코드 (0.12 · 0.6) 와 다르다.
-- [ ] data-maker 팔 명령이 `arm_joint_command` 에 직접 간다 — 엔진에서는 `joint_state_mux` 출력 토픽이라 겹칠 수 있다 (실기 확인).
-- [ ] 낡은 주석: `vla_pilot.hpp` "state 13", `run.cpp` 사용법의 카메라 5/2 Hz (실제 60/30), `run.hpp` `--disable llm/vlm/vla`, `opencr_serial.hpp` 팔 감시 500 ms (펌웨어 1500 ms)·"M 줄 안 씀",
-  `engine.cpp` "네 관절 ±180°" (joint4 −1.79~2.04), `viz/web` depth "424x240", `mission_manager.hpp` · `goto.cpp` "막은 것은 팔로 치운다", `data_maker.hpp` "14단계" (실제 18).
-- [ ] URDF 관절 한계는 펼친 파일에서 손으로 고쳤다 — xacro 를 다시 펼치면 옛 한계로 돌아간다 ([description README](engine/description/turtlebot3_manipulation_description/README.md)).
-- [ ] 마커 `bin_3x` 높이 0.25 m 와 시뮬레이터 회수통 0.16 m 가 다르다.
-- [ ] `sim/edit add category:"unknown"` 이면 부품 없는 물품을 만들고 `parts[0]` 에 접근한다 (크래시 위험).
-- [ ] `deliver.square_back_m` 은 정의만 있고 쓰이지 않는다.
+## 4. Mismatches with the code (found during analysis, not fixed)
+- [ ] The VLA (`tools/vla_server.py`) and VLM servers both use 8766 — they cannot run together on one PC. The `stop-vla-server.sh` comment says 8765.
+- [ ] Comments in `ml/vla/setting-venv.sh` · `train-smolvla.sh` · `artifacts/configs/policy/mission/vla-local.yaml` point to a nonexistent `serve_smolvla.py`.
+- [ ] `data-maker/make-vlm-data.sh` calls a nonexistent build target `srf_recycling_ws_real_steps`. `./build.sh data-engine` builds `srf_recycling_ws_real`.
+- [ ] `data-maker/run-maker.sh` · `stop-maker.sh` look only in `build/`, so they fail on Mac (`build-mac/`). The maker `--help` defaults (0.05 · 1.0) differ from the code (0.12 · 0.6).
+- [ ] data-maker arm commands go straight to `arm_joint_command` — in the engine that is the `joint_state_mux` output topic, so they may collide (check on the real robot).
+- [ ] Stale comments: `vla_pilot.hpp` "state 13", camera 5/2 Hz in `run.cpp` usage (actually 60/30), `run.hpp` `--disable llm/vlm/vla`, `opencr_serial.hpp` arm watchdog 500 ms (firmware 1500 ms) · "M lines unused",
+  `engine.cpp` "four joints ±180°" (joint4 −1.79~2.04), `viz/web` depth "424x240", `mission_manager.hpp` · `goto.cpp` "blockers are pushed aside with the arm", `data_maker.hpp` "14 steps" (actually 18).
+- [ ] URDF joint limits were hand-edited in the expanded file — re-expanding the xacro reverts to the old limits ([description README](engine/description/turtlebot3_manipulation_description/README.md)).
+- [ ] Marker `bin_3x` height 0.25 m differs from the simulator bin's 0.16 m.
+- [ ] `sim/edit add category:"unknown"` creates an item with no parts and accesses `parts[0]` (crash risk).
+- [ ] `deliver.square_back_m` is defined but never used.
 
-## 5. 지울 것 — 남은 것 (옛 선별장 흔적 코드는 2026-12-11 에 지웠다)
-- [ ] 받는 곳 없는 `sim_graspable` 토픽 · `sim/deck_free` 서비스, 쓰지 않는 `EngineOptions.schedule_dir`.
-- [ ] 옛 지도 `artifacts/maps/map_2026112*` (지금 미로와 맞지 않음).
-- [ ] `ml/*.sh` (`make-vla-data.sh` 등) — `ml/vla`·`ml/vlm` 스크립트의 옛 사본. 옛 VLA 헤드 코드 (`ml/vla/data.py` 등) 는 지금 시범 꼴을 못 읽는다.
-- [ ] Pi 카메라를 쓰지 않는다면 `data-maker` 기본 `pi_required=true` 와 `run-engine.sh` 의 `--pi-camera-*` 도.
+## 5. To delete — what remains (old sorting-facility leftover code was removed on 2026-12-11)
+- [ ] The `sim_graspable` topic and `sim/deck_free` service with no consumers, and the unused `EngineOptions.schedule_dir`.
+- [ ] Old maps `artifacts/maps/map_2026112*` (do not match the current maze).
+- [ ] `ml/*.sh` (`make-vla-data.sh` etc.) — old copies of the `ml/vla` · `ml/vlm` scripts. The old VLA head code (`ml/vla/data.py` etc.) cannot read the current demo format.
+- [ ] If the Pi camera is not used, also `data-maker`'s default `pi_required=true` and `--pi-camera-*` in `run-engine.sh`.

@@ -1,59 +1,58 @@
-# 구조 — srf-recycling-ws
+# Architecture — srf-recycling-ws
 
-이 문서는 **무엇이 어디 있고, 어떤 프로세스로 돌며, 데이터·모델이 어떻게 흐르나** 를 한 장으로 보여 준다.
-노드·토픽 상세는 [engine.md](engine.md), 미션 흐름은 [mission.md](mission.md) 와 [software-architecture/](software-architecture/README.md).
+This document shows on one page **what lives where, which processes run it, and how data and models flow**.
+Node and topic details: [engine.md](engine.md); mission flow: [mission.md](mission.md) and [software-architecture/](software-architecture/README.md).
 
-## 1. 저장소
+## 1. Repository
 
-| 폴더 | 내용 |
+| Folder | Content |
 |---|---|
-| `engine/` | 로봇 프로그램. `engine.cpp` 가 노드를 조립하고, `run.cpp` 가 실기 장치를 꽂는다. `nodes/` = mission · detect · nav · vla · status, `hardwares/` · `sensors/` · `controls/` = OpenCR · LDS-03 · RealSense, `description/` = URDF·SRDF·메시 |
-| `simulator/` | `main.cpp` 가 같은 `Engine` 에 시뮬레이터 장치를 꽂는다. `world/` 미로·물품·상자, `robot/` 로봇 물리, `render/` · `view/` 그리기, `hardwares/` 가짜 센서, `tools/` 스냅샷·데이터셋·VLA 시범·시험 스크립트 |
-| `viz/web/` | 웹 Viz 게이트웨이 (C++) + 브라우저 플러그인 (`www/plugins/`) |
-| `tools/` | AI 서버 (`detector.py` 검출, `vla_server.py` VLA, `cloude/` AI API 게이트웨이), 크로스 빌드 (`cross/`) |
-| `ml/` | 학습 — `yolo-obb` · `yolo-seg` · `detector` (검출), `vla` (SmolVLA), `vlm` · `llm` (지금 엔진이 쓰지 않음) |
-| `data-maker/` | 실기 사진 모으기 앱 (`maker/`), 라벨러 (`labeler/`), 시뮬레이터 데이터 엔진 (`engines/`) |
-| `firmware/opencr/` | OpenCR 펌웨어 |
-| `artifacts/` | `maps/` 지도 + 마커, `configs/` 정책·자세·모델 선택·검출 거르기, `models/` · `ml/` 모델 (git 밖), `logs/` |
-| `tests/` | 단위 시험 (`srf_recycling_ws_tests`) |
+| `engine/` | The robot program. `engine.cpp` assembles the nodes; `run.cpp` plugs in the real devices. `nodes/` = mission · detect · nav · vla · status, `description/` = URDF · SRDF · meshes. Device drivers (OpenCR · LDS-03 · RealSense, with their sensor / control nodes) come from the `../opencr-srf`, `../lds03-srf`, `../realsense-srf` submodules |
+| `simulator/` | `main.cpp` plugs simulator devices into the same `Engine`. `world/` maze · items · bins, `robot/` robot physics, `render/` · `view/` drawing, `hardwares/` fake sensors, `tools/` snapshot · dataset · VLA demos · test scripts |
+| `viz/web/` | Web viz gateway (C++) + browser plugins (`www/plugins/`) |
+| `tools/` | AI servers (`detector.py` detection, `vla_server.py` VLA, `cloude/` AI API gateway), cross-build (`cross/`) |
+| `ml/` | Training — `yolo-obb` · `yolo-seg` · `detector` (detection), `vla` (SmolVLA), `vlm` · `llm` (not currently used by the engine) |
+| `data-maker/` | Real-robot photo collection app (`maker/`), labeler (`labeler/`), simulator data engines (`engines/`) |
+| `artifacts/` | `maps/` maps + markers, `configs/` policies · poses · model selection · detection filters, `models/` · `ml/` models (outside git), `logs/` |
+| `tests/` | Unit tests (`srf_recycling_ws_tests`) |
 
-## 2. 프로세스
+## 2. Processes
 
 ```mermaid
 flowchart LR
-  subgraph PI["로봇 pak (Raspberry Pi)"]
-    REAL["srf_recycling_ws_real<br/>(engine + 실기 장치)"]
-    OPENCR["OpenCR 펌웨어<br/>바퀴·팔·그리퍼·IMU"]
+  subgraph PI["Robot pak (Raspberry Pi)"]
+    REAL["srf_recycling_ws_real<br/>(engine + real devices)"]
+    OPENCR["OpenCR firmware<br/>wheels · arm · gripper · IMU"]
     REAL -- "/dev/opencr 115200" --> OPENCR
   end
   subgraph PC["PC (pa200)"]
-    SIM["srf_recycling_ws_simulator<br/>(engine + MuJoCo 미로)"]
-    VIZ["웹 Viz 게이트웨이 :8080"]
-    DET["검출 서버 :8768"]
-    VLA["VLA 서버 :8766"]
-    CLD["AI API 게이트웨이 :8769"]
+    SIM["srf_recycling_ws_simulator<br/>(engine + MuJoCo maze)"]
+    VIZ["Web viz gateway :8080"]
+    DET["Detection server :8768"]
+    VLA["VLA server :8766"]
+    CLD["AI API gateway :8769"]
   end
-  BROWSER["브라우저"] --> VIZ
+  BROWSER["Browser"] --> VIZ
   VIZ -- "srf peer :9000" --> REAL
-  VIZ -. "또는" .-> SIM
+  VIZ -. "or" .-> SIM
   REAL -- "HTTP /detect" --> DET
-  REAL -- "HTTP /act (켰을 때)" --> VLA
+  REAL -- "HTTP /act (when enabled)" --> VLA
   REAL -- "HTTP /#lt;provider#gt;/vla (planner=claude)" --> CLD
   SIM -- HTTP --> DET
 ```
 
-- **실기와 시뮬레이터가 같은 `Engine` 을 쓴다** — 미션·검출·Nav2·MoveIt 코드가 하나라서, 시뮬레이터에서 고친 동작이 그대로 실기로 간다. 다른 것은 장치(진짜 / 가짜)와 시계(실제 / 시뮬레이션)뿐이다.
-- 로봇은 모델을 돌리지 않는다 — Pi 로는 느리다. 모델은 PC 서버에 두고 HTTP 로 부른다. 서버가 없거나 늦으면 스크립트 동작으로 돌아간다.
+- **The real robot and the simulator use the same `Engine`** — there is one copy of the mission · detection · Nav2 · MoveIt code, so behavior fixed in the simulator carries over to the real robot unchanged. Only the devices (real / fake) and the clock (real / simulated) differ.
+- The robot doesn't run models — too slow on a Pi. Models live on PC servers and are called over HTTP. If a server is missing or slow, the robot falls back to scripted behavior.
 
-## 3. 엔진 안 (요약)
+## 3. Inside the engine (summary)
 
 ```mermaid
 flowchart TB
   CAM["RealSense color/depth"] --> DETN["object_detector"]
-  DETN -- "item_* / box_* 마커 · seen · tracks" --> MM["mission_manager<br/>(판단·순서·재시도)"]
+  DETN -- "item_* / box_* markers · seen · tracks" --> MM["mission_manager<br/>(decisions · sequencing · retries)"]
   MM -- "navigate_through_poses" --> NAV["Nav2 (bt_navigator…)"]
   MM -- "plan_route()" --> CELL["nav_cell_planner"]
-  MM -- "vla_pick (선택)" --> VP["vla_pilot"]
+  MM -- "vla_pick (optional)" --> VP["vla_pilot"]
   MM -- "cmd_vel_recycle (50)" --> TM["twist_mux"]
   NAV -- "cmd_vel_nav (10)" --> TM
   VP --> TM
@@ -63,19 +62,19 @@ flowchart TB
   JM --> ARM["arm_command_controller → OpenCR"]
 ```
 
-- 바퀴·팔 명령은 우선순위 mux 로 하나만 나간다 (텔레옵 100 > 미션 50 > 서보 40 / Nav2·MoveIt 10). 이유와 상세: [software-architecture/05](software-architecture/05-communication-and-cancel.md).
-- 위치: EKF (odom) + Cartographer (map), 켤 때 `artifacts/maps/map.json` 의 마지막 지도·위치를 이어 받는다.
+- Only one wheel command and one arm command go out, chosen by priority muxes (teleop 100 > mission 50 > servo 40 / Nav2 · MoveIt 10). Rationale and details: [software-architecture/05](software-architecture/05-communication-and-cancel.md).
+- Localization: EKF (odom) + Cartographer (map); at startup the robot resumes the last map and pose from `artifacts/maps/map.json`.
 
-## 4. 데이터 · 모델 흐름
+## 4. Data · model flow
 
 ```mermaid
 flowchart LR
-  SIMD["simulator/tools/dataset.cpp<br/>(자동 정답)"] --> LJ["labels.jsonl"]
-  MAKER["data-maker (실기 사진)"] --> LAB["labeler (초안 + 손질)"] --> LJ
-  LJ --> YOLO["ml/yolo-obb convert → train"] --> MDL["artifacts/models/detector/#lt;이름#gt;"] --> DS["검출 서버 :8768"]
-  DEMO["simulator/tools/vla_demos.cpp<br/>(진실값 선생, --pick-only)"] --> LR["ml/vla/to_lerobot.py"] --> TR["lerobot-train (smolvla_base)"] --> RUN["artifacts/ml/vla/runs/#lt;run#gt;/checkpoints"] --> VS["VLA 서버 :8766"]
+  SIMD["simulator/tools/dataset.cpp<br/>(automatic ground truth)"] --> LJ["labels.jsonl"]
+  MAKER["data-maker (real-robot photos)"] --> LAB["labeler (draft + touch-up)"] --> LJ
+  LJ --> YOLO["ml/yolo-obb convert → train"] --> MDL["artifacts/models/detector/#lt;name#gt;"] --> DS["Detection server :8768"]
+  DEMO["simulator/tools/vla_demos.cpp<br/>(ground-truth teacher, --pick-only)"] --> LR["ml/vla/to_lerobot.py"] --> TR["lerobot-train (smolvla_base)"] --> RUN["artifacts/ml/vla/runs/#lt;run#gt;/checkpoints"] --> VS["VLA server :8766"]
 ```
 
-- 쓸 모델은 `artifacts/configs/ml/model.json` 이 정한다. 상세: [ml/README.md](../ml/README.md), [data-maker/README.md](../data-maker/README.md).
-- VLA 입력: RealSense color + depth, state 9 (관절 4 · 그리퍼 위치 · 그리퍼 전류 · 대상 xyz). 출력: 50칸 행동 묶음 (속도 2 · 관절 4 · 그리퍼 · 끝).
-  모델의 state 칸 수가 엔진과 다르면 서버가 거절한다 — `model.json` 의 VLA 런을 바꿀 때 확인한다.
+- `artifacts/configs/ml/model.json` decides which models are used. Details: [ml/README.md](../ml/README.md), [data-maker/README.md](../data-maker/README.md).
+- VLA input: RealSense color + depth, state 9 (4 joints · gripper position · gripper current · target xyz). Output: a 50-step action chunk (2 velocities · 4 joints · gripper · done).
+  If the model's state size differs from the engine's, the server rejects it — check this when changing the VLA run in `model.json`.

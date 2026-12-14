@@ -1,91 +1,91 @@
-# 웹 Viz — 브라우저로 로봇 보고 다루기
+# Web Viz — view and control the robot from a browser
 
-목표: 로봇(실기 pak 또는 시뮬레이터)을 **브라우저 하나로** 보고 명령한다. Pi 에는 화면 프로그램을 올리지 않는다.
-PC 에서 게이트웨이(`srf_recycling_ws_viz_web`)가 로봇 SRF 서버(TCP 9000)에 붙고, 브라우저는 이 게이트웨이에 HTTP + WebSocket 으로 붙는다.
+Goal: view and command the robot (real pak or simulator) **from a single browser**. No GUI programs are installed on the Pi.
+On the PC, a gateway (`srf_recycling_ws_viz_web`) connects to the robot's SRF server (TCP 9000), and the browser connects to this gateway over HTTP + WebSocket.
 
 ```text
-브라우저 ──HTTP/WebSocket (:8080, /ws)── srf_recycling_ws_viz_web (PC) ──SRF (TCP :9000)── 로봇 엔진 (pak) / 시뮬레이터
+browser ──HTTP/WebSocket (:8080, /ws)── srf_recycling_ws_viz_web (PC) ──SRF (TCP :9000)── robot engine (pak) / simulator
 ```
 
-왜 이렇게: 로봇 토픽은 SRF 이진 프레임이라 브라우저가 바로 못 읽는다. 게이트웨이가 토픽을 넘겨 주고(프레임 그대로 WebSocket 으로),
-브라우저가 못 하는 srf 서비스·액션 호출은 게이트웨이의 RPC 가 대신 한다. 게이트웨이 코어는 srf 의 `srf::viz_web`(`../srf/viz/web/`)이고,
-이 폴더는 분리수거 로봇 전용 **플러그인과 RPC** 만 더한다.
+Why: robot topics are SRF binary frames that a browser cannot read directly. The gateway relays topics (frames passed through unchanged over WebSocket),
+and its RPCs handle the srf service and action calls the browser cannot make. The gateway core is srf's `srf::viz_web` (`../srf/viz/web/`);
+this folder only adds the **plugins and RPCs** specific to the recycling robot.
 
-## 실행
+## Running
 
 ```bash
-./run-viz-web.sh                      # 빌드(./build.sh viz-web) 후 pak.local:9000 에 붙고 http://localhost:8080/
+./run-viz-web.sh                      # builds (./build.sh viz-web), attaches to pak.local:9000, serves http://localhost:8080/
 SRF_RECYCLING_WS_VIZ_HOST=10.42.0.203 ./run-viz-web.sh
-./stop-viz-web.sh                     # srf_recycling_ws_viz_web 프로세스를 INT → 3 s 뒤 KILL
+./stop-viz-web.sh                     # sends INT to the srf_recycling_ws_viz_web process → KILL after 3 s
 ```
 
-| 환경변수 (`run-viz-web.sh`) | 기본 | 뜻 |
+| Environment variable (`run-viz-web.sh`) | Default | Meaning |
 |---|---|---|
-| `SRF_RECYCLING_WS_VIZ_HOST` | `pak.local` | 로봇 주소 |
-| `SRF_RECYCLING_WS_VIZ_PORT` | `9000` | 로봇 SRF 포트 |
-| `SRF_RECYCLING_WS_VIZ_WEB_PORT` | `8080` | 브라우저가 붙는 포트 |
-| `SRF_RECYCLING_WS_VIZ_WEB_BIND` | `0.0.0.0` | 받을 주소 (같은 망 다른 기기에서도 열린다) |
+| `SRF_RECYCLING_WS_VIZ_HOST` | `pak.local` | Robot address |
+| `SRF_RECYCLING_WS_VIZ_PORT` | `9000` | Robot SRF port |
+| `SRF_RECYCLING_WS_VIZ_WEB_PORT` | `8080` | Port the browser connects to |
+| `SRF_RECYCLING_WS_VIZ_WEB_BIND` | `0.0.0.0` | Bind address (reachable from other devices on the same network) |
 
-남는 인자는 바이너리로 넘어간다. 바이너리 인자: `--robot HOST:PORT` · `--port` · `--bind` · `--token`(로봇과 같은 토큰) · `--www DIR`.
-바이너리 자리: `$SRF_BUILD_DIR/viz/web/srf_recycling_ws_viz_web` (Linux `../srf/build/…`, macOS `../srf/build-mac/…` — `paths.sh`).
+Remaining arguments are passed to the binary. Binary arguments: `--robot HOST:PORT` · `--port` · `--bind` · `--token` (same token as the robot) · `--www DIR`.
+Binary location: `$SRF_BUILD_DIR/viz/web/srf_recycling_ws_viz_web` (Linux `../srf/build/…`, macOS `../srf/build-mac/…` — `paths.sh`).
 
-시뮬레이터와 함께: `./run-simulator-vizweb.sh` (시뮬레이터 :9000 + 웹 :8080, 로그 `/tmp/srf_recycling_ws_simulator_vizweb.log`),
-검출기 서버까지: `./run-simulator-vizweb-ai.sh` (정지 `./stop-simulator-vizweb-ai.sh`). `./stop-simulator.sh` 도 웹 Viz 를 같이 끈다.
+With the simulator: `./run-simulator-vizweb.sh` (simulator :9000 + web :8080, log `/tmp/srf_recycling_ws_simulator_vizweb.log`);
+with the detection server as well: `./run-simulator-vizweb-ai.sh` (stop with `./stop-simulator-vizweb-ai.sh`). `./stop-simulator.sh` also stops the web Viz.
 
-## 파일
+## Files
 
-| 파일 | 하는 일 |
+| File | What it does |
 |---|---|
-| `viz/web/main.cpp` | 플러그인 등록 · 넘길 토픽 · RPC (아래) |
-| `viz/web/CMakeLists.txt` | srf 빌드에 `-DSRF_VIZ_WEB_PROJECT_DIR=<이 폴더>` 로 붙는다 (`build.sh` 의 `build_viz_web`) |
-| `viz/web/www/plugins/*.js` | 프로젝트 플러그인. srf 코어 `www` 보다 먼저 찾는다 |
-| `viz/web/www/meshes` | `engine/description/turtlebot3_manipulation_description/meshes` 로 가는 링크 (3D 로봇 모양) |
+| `viz/web/main.cpp` | Plugin registration · relayed topics · RPCs (below) |
+| `viz/web/CMakeLists.txt` | Hooks into the srf build via `-DSRF_VIZ_WEB_PROJECT_DIR=<this folder>` (`build_viz_web` in `build.sh`) |
+| `viz/web/www/plugins/*.js` | Project plugins. Looked up before the srf core `www` |
+| `viz/web/www/meshes` | Link to `engine/description/turtlebot3_manipulation_description/meshes` (3D robot model) |
 
-## 화면 — 가운데 탭 (view)
+## Screen — center tabs (views)
 
-| 탭 | 어디서 | 하는 일 |
+| Tab | Source | What it does |
 |---|---|---|
-| Map · 3D | srf 코어 (`app.js`) | 2D 지도 · 3D 장면 (로봇 · 레이저 · 경로 …) |
-| Map Editor | srf 코어 `mapeditor` | 지도 셀 칠하기 · 저장 |
-| **Camera** | `camera.js` | 손목 D435 color · depth 영상, 검출 상자(`object_detector/seen`) 겹쳐 보기, 시야(`camera/fov`) |
-| **MoveIt** | `moveit.js` | 팔 목표 자세를 끌어 정하는 화면 |
-| **미션-마커** | `mission.js` | 지도 위에 회수통 영역·앞 자리·출발점(`robot_home`)·셀·게이트·탐색 점을 찍어 지도 `markers` 에 저장, 셀 경로 계획·미리보기·이동 |
+| Map · 3D | srf core (`app.js`) | 2D map · 3D scene (robot · laser · path …) |
+| Map Editor | srf core `mapeditor` | Paint map cells · save |
+| **Camera** | `camera.js` | Wrist D435 color · depth images, detection boxes overlaid (`object_detector/seen`), field of view (`camera/fov`) |
+| **MoveIt** | `moveit.js` | Set the arm target pose by dragging |
+| **미션-마커** (Mission markers) | `mission.js` | Place bin areas, approach spots, start point (`robot_home`), cells, gates and search points on the map and save them to the map's `markers`; cell path planning, preview and move |
 
-## 화면 — 오른쪽 패널
+## Screen — right-hand panels
 
-| 패널 | 어디서 | 하는 일 |
+| Panel | Source | What it does |
 |---|---|---|
-| SLAM / Map | 코어 `slam` | 지도 만들기 · 불러오기 |
-| Navigation | 코어 `navigation` | 목표 보내기 · 취소 |
-| Teleop | 코어 `teleop` | 손으로 몰기 |
-| Diagnostics | 코어 `diagnostics` | 진단 항목 |
-| 지도 마커 · 구역 | 코어 `markers` | 마커·구역 편집 |
-| 스케줄 | 코어 `scheduler` | 정해진 시각에 action goal |
-| Resources | 코어 `resources` | CPU · RAM · 온도 등 |
-| **OpenCR** | `opencr.js` | 배터리(3S 9.6–12.6 V 대략 %) · 바퀴 전류·온도 · 가동 시간 · 링크 오류 · LDS-03 상태 (`diagnostics`), 부저 Beep |
-| **MoveIt** | `moveit.js` | HOME · STOW 프리셋, Plan · Execute · Cancel, 플래너·컨트롤러 고르기, 궤적 훑기 (`moveit/*` RPC) |
-| **Manipulator** | `manipulator.js` | 관절 슬라이더(joint1–4 · 그리퍼), 전체·관절별 토크, E-STOP, 자세 프리셋, 지금 값 복사, 손으로 움직인 팔 녹화(0.1 s 마다 한 줄) |
-| **분리수거** | `recycle.js` | 분리수거 · 중지 · 중지하고 처음 위치로, 미션 정책 고르기(`recycle/policies`), VLA 실패 시 처리, 검출 보기, 상태(`recycle/status`), 검출·VLA 줄 |
-| **미션** | `mission.js` | 스킬 목록·상태·쓰는 자원(`skills/status`), 스킬 하나 실행(`recycle/start {skill}`) · 중지(`skills/stop`) |
-| **Object Detector** | `object_detector.js` | 검출 보기 켜기/끄기, 검출 서버 · 모델 고르기(`object_detector/model`), 요청·통계·마지막 응답 |
-| **RealSense** | `realsense.js` | 손목 D435 깊이 가공 (`depth_processor`): 바닥 노이즈 필터 (바닥 평면 맞춤) 켜기 / 끄기 (`depth_processor/set_floor_fit`), 이 장 고친 각 · 높이, 고친 카메라 자세 (`camera/depth/image_rect_raw/process/pose`) |
-| **VLA** | `vla.js` | 집기 방식(스크립트 · VLA 서버 · cloude-ai) · 서버 · 모델 고르기(`vla_pilot/model`), 마지막 결과 · 요청 · 통계 |
+| SLAM / Map | core `slam` | Build · load maps |
+| Navigation | core `navigation` | Send goals · cancel |
+| Teleop | core `teleop` | Manual driving |
+| Diagnostics | core `diagnostics` | Diagnostic items |
+| 지도 마커 · 구역 (Map markers · zones) | core `markers` | Edit markers and zones |
+| 스케줄 (Schedule) | core `scheduler` | Action goals at set times |
+| Resources | core `resources` | CPU · RAM · temperature, etc. |
+| **OpenCR** | `opencr.js` | Battery (3S 9.6–12.6 V, rough %) · wheel current and temperature · uptime · link errors · LDS-03 status (`diagnostics`), buzzer Beep |
+| **MoveIt** | `moveit.js` | HOME · STOW presets, Plan · Execute · Cancel, planner and controller selection, trajectory scrubbing (`moveit/*` RPCs) |
+| **Manipulator** | `manipulator.js` | Joint sliders (joint1–4 · gripper), torque for all or per joint, E-STOP, pose presets, copy current values, record an arm moved by hand (one line every 0.1 s) |
+| **분리수거** (Recycling) | `recycle.js` | Recycle · stop · stop and return to start, mission policy selection (`recycle/policies`), handling of VLA failures, detection view, status (`recycle/status`), detection and VLA lines |
+| **미션** (Mission) | `mission.js` | Skill list, status and resources in use (`skills/status`), run a single skill (`recycle/start {skill}`) · stop (`skills/stop`) |
+| **Object Detector** | `object_detector.js` | Detection view on/off, detection server and model selection (`object_detector/model`), requests · stats · last response |
+| **RealSense** | `realsense.js` | Wrist D435 depth processing (`depth_processor`): floor noise filter (floor plane fit) on / off (`depth_processor/set_floor_fit`), corrected angle and height for this frame, corrected camera pose (`camera/depth/image_rect_raw/process/pose`) |
+| **VLA** | `vla.js` | Grasp method (script · VLA server · cloude-ai) · server and model selection (`vla_pilot/model`), last result · requests · stats |
 
-굵은 것이 이 폴더의 플러그인이다 (`main.cpp` 의 `registry.add`). 코어 플러그인은 `register_core_web_plugins` 로 위 8개를 켠다.
+Bold entries are this folder's plugins (`registry.add` in `main.cpp`). `register_core_web_plugins` enables the 8 core plugins above.
 
-## 게이트웨이가 하는 일 (`main.cpp`)
+## What the gateway does (`main.cpp`)
 
-넘기는 토픽 (코어 기본 토픽에 더해): `arm_status` · `map_name` · `moveit_status` · `moveit_state` · `moveit_target_pose` · `moveit_arm` · `moveit_path` ·
-`recycle/status` · `object_detector/seen` · `object_detector/status` · `vla_pilot/status` · `recycling/truth`(시뮬 진실) · `camera/color/image_raw` · `camera/depth/image_rect_raw`.
+Relayed topics (in addition to the core default topics): `arm_status` · `map_name` · `moveit_status` · `moveit_state` · `moveit_target_pose` · `moveit_arm` · `moveit_path` ·
+`recycle/status` · `object_detector/seen` · `object_detector/status` · `vla_pilot/status` · `recycling/truth` (simulator ground truth) · `camera/color/image_raw` · `camera/depth/image_rect_raw`.
 
-RPC (브라우저 → 게이트웨이 → 로봇 서비스·액션):
+RPCs (browser → gateway → robot service or action):
 
-| RPC | 로봇 쪽 |
+| RPC | Robot side |
 |---|---|
-| `moveit/send_goal` · `moveit/cancel` · `moveit/scrub` | MoveIt 액션 · `move_group/scrub` 서비스 |
-| `arm/set_torque` · `arm/set_torque_joints` · `arm/stop` · `arm/reset` · `buzzer` | 같은 이름 서비스 |
-| `recycle/start` | `recycle` 액션에 goal (명령 문장 또는 `{skill, …}`) |
-| `recycle/stop` · `object_detector/watch` | Trigger 서비스 |
-| `nav_cell/plan` · `nav_cell/goto` · `nav_cell/preview` · `nav_cell/cancel` · `recycle/policies` · `skills/stop` · `object_detector/model` · `vla_pilot/model` | JSON 글을 주고받는 서비스 |
+| `moveit/send_goal` · `moveit/cancel` · `moveit/scrub` | MoveIt action · `move_group/scrub` service |
+| `arm/set_torque` · `arm/set_torque_joints` · `arm/stop` · `arm/reset` · `buzzer` | Services of the same name |
+| `recycle/start` | Goal to the `recycle` action (command sentence or `{skill, …}`) |
+| `recycle/stop` · `object_detector/watch` | Trigger services |
+| `nav_cell/plan` · `nav_cell/goto` · `nav_cell/preview` · `nav_cell/cancel` · `recycle/policies` · `skills/stop` · `object_detector/model` · `vla_pilot/model` | Services exchanging JSON text |
 
-웹 Viz 는 AI 서버(검출기 · VLA)에 직접 붙지 않는다. 서버 상태·통계는 로봇 노드가 재서 `*/status` 토픽으로 알린다.
+The web Viz never connects to the AI servers (detector · VLA) directly. Robot nodes measure server status and stats and publish them on `*/status` topics.

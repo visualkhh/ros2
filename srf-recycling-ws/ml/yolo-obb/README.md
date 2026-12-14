@@ -1,41 +1,41 @@
-# ml/yolo-obb — 회전 상자 검출기 (지금 기본 검출기)
+# ml/yolo-obb — oriented-box detector (current default detector)
 
-**목표**: 손목 카메라 영상 한 장에서 캔·페트·종이·상자·수거함·AprilTag 를 찾고, **누운 물품은 어느 방향으로 누웠는지**(긴 축 각)까지 안다.
-누운 병을 옆에서 쥐려면 방향이 필요하다 → 똑바른 상자 대신 회전 상자(OBB)를 내는 YOLO 를 쓴다.
-처음부터 배우지 않고, 항공사진(DOTA)으로 사전학습된 `yolo11s-obb` 에서 우리 클래스로 이어 학습한다.
+**Goal**: from one wrist camera image, find cans · PET bottles · paper · boxes · bins · AprilTags, and for **items lying down, which way they lie** (long-axis angle).
+Grasping a lying bottle from the side requires its direction → we use a YOLO that outputs oriented boxes (OBB) instead of upright boxes.
+Rather than training from scratch, we fine-tune `yolo11s-obb`, pretrained on aerial imagery (DOTA), on our classes.
 
-## 클래스 (17개, `ml/detector/train.py` 의 `CLASSES` 가 정본)
+## Classes (17; `CLASSES` in `ml/detector/train.py` is canonical)
 
 `can/coca_cola_250ml` · `can/crushed_coca_cola_250ml` · `pet/monster_ball_soda_220ml` · `pet/monster_ball_soda_220ml_bare` ·
 `paper/choco_emong_190ml` · `paper/matcha_emong_190ml` · `obstacle/cardboard_box` · `bin/can` · `bin/pet` · `bin/paper` ·
 `tag/30` · `tag/31` · `tag/32` · `obstacle/gripper` · `paper/crushed_choco_emong_190ml` · `paper/crushed_matcha_emong_190ml` · `pet/crushed_monster_ball_soda_220ml`
 
-순서를 바꾸지 않는다 — 새 클래스는 맨 뒤에 붙인다 (예전 모델의 번호가 그대로 맞게).
+Do not reorder — append new classes at the end (so older models' indices still match).
 
-## 하는 법
+## How to
 
 ```bash
-./ml/yolo-obb/setup.sh     # ml/.venv 에 ultralytics · onnx · onnxslim (torch · numpy 버전은 그대로 묶는다)
+./ml/yolo-obb/setup.sh     # ultralytics · onnx · onnxslim into ml/.venv (torch · numpy versions stay pinned)
 ml/.venv/bin/python ml/yolo-obb/convert.py --data artifacts/datasets/data-maker/sim_v3 --out artifacts/datasets/yolo-obb/sim_v3
 ml/.venv/bin/python ml/yolo-obb/train.py --data artifacts/datasets/yolo-obb/sim_v3/data.yaml --name sim_v3
 ```
 
-| 단계 | 하는 일 |
+| Step | What it does |
 |---|---|
-| `convert.py` | `{train,val,test}/labels.jsonl` → Ultralytics OBB 라벨 (클래스 + 네 꼭짓점 0~1). 거르기(보이는 비율 0.3 이상)·각도는 `ml/detector/train.py` 의 것을 그대로 쓴다. 서 있는 것·수거함·태그는 똑바른 상자, 누운 것은 긴 축 θ 로 돈 직사각형. 이미지는 심볼릭 링크 |
-| `train.py` | `--model yolo11s-obb.pt` · `--epochs 40` · `--imgsz 640` · `--batch -1`(GPU 메모리에 맞춤) · `patience=10`. **좌우 뒤집기 끔** (`fliplr=0`: 뒤집으면 AprilTag 가 거울상이 되어 번호를 못 읽는다). 끝나면 test 의 mAP50 을 찍고 `best.onnx` 로 내보낸다 |
+| `convert.py` | `{train,val,test}/labels.jsonl` → Ultralytics OBB labels (class + four corners 0~1). Filtering (visible ratio ≥ 0.3) and angles reuse `ml/detector/train.py`. Standing items, bins and tags get upright boxes; lying items get a rectangle rotated by the long axis θ. Images are symlinked |
+| `train.py` | `--model yolo11s-obb.pt` · `--epochs 40` · `--imgsz 640` · `--batch -1` (fit to GPU memory) · `patience=10`. **Horizontal flip off** (`fliplr=0`: flipping mirrors AprilTags so their IDs cannot be read). At the end it prints test mAP50 and exports `best.onnx` |
 
-결과: `artifacts/ml/yolo-obb/runs/<name>/weights/{best.pt,best.onnx}`.
+Output: `artifacts/ml/yolo-obb/runs/<name>/weights/{best.pt,best.onnx}`.
 
-## 검출 서버에 넣기
+## Installing into the detection server
 
-`train.py` 는 서버 폴더를 만들지 않는다 (YOLO-seg 의 `train.py` 는 만든다). 손으로 이렇게 둔다:
+`train.py` does not create the server folder (the YOLO-seg `train.py` does). Lay it out by hand:
 
 ```
-artifacts/models/detector/<이름>/        (지금 쓰는 것: yolo_obb_sim_v3 — artifacts/configs/ml/model.json)
+artifacts/models/detector/<name>/        (currently used: yolo_obb_sim_v3 — artifacts/configs/ml/model.json)
   detector.onnx    ← runs/<name>/weights/best.onnx
-  classes.json     {"classes": [위 17개], "width": 640, "height": 640, "format": "yolo-obb", "description": "…"}
-  test.txt         (선택) key=value 줄 — /models 의 metrics 로 보인다
+  classes.json     {"classes": [the 17 above], "width": 640, "height": 640, "format": "yolo-obb", "description": "…"}
+  test.txt         (optional) key=value lines — shown as metrics in /models
 ```
 
-서버(`tools/detector.py` `_answer_obb`)는 letterbox(비율 유지 + 회색 띠)로 넣고, 점수 0.4 이상을 고르고, 같은 클래스끼리 바깥 상자 IoU 0.5 로 겹친 것을 지운다 (회전 IoU 아님). 답의 물체마다 `bbox` (회전 상자의 바깥 상자, 0~1000) · `angle` (긴 축, 화면 x 축에서 아래로 +, −90~90°) · `angle_confidence` (길쭉할수록 1 에 가깝다).
+The server (`tools/detector.py` `_answer_obb`) letterboxes the input (keeps aspect ratio + gray bars), keeps scores ≥ 0.4, and removes same-class overlaps at outer-box IoU 0.5 (not rotated IoU). Each object in the answer has `bbox` (outer box of the oriented box, 0~1000) · `angle` (long axis, from the image x axis, + downward, −90~90°) · `angle_confidence` (closer to 1 the more elongated).

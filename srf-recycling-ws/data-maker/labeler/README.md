@@ -1,116 +1,116 @@
-# labeler — 세션 사진에 bbox 라벨 달기
+# labeler — bbox labels for session images
 
-목표: data-maker 세션(실기 maker · 시뮬 engine-simulator-detector)의 사진에 **검출기 정답 상자**를 빠르게 달고,
-`ml/detector/train.py` 가 읽는 학습 데이터셋으로 내보낸다.
+Goal: quickly put **detector ground-truth boxes** on images from data-maker sessions (real-robot maker · simulator engine-simulator-detector)
+and export them as a training dataset that `ml/detector/train.py` reads.
 
-왜 이렇게: 사람이 상자를 처음부터 그리면 느리다. 모델(Grounding DINO · YOLO · 우리 검출기)이 초안을 잡고,
-사람은 고치고 **검수 완료**만 누른다. 한 스텝 안 사진은 거의 같아서 바로 앞 사진 라벨을 복사하면 대부분 맞는다.
+Why: drawing boxes from scratch is slow. A model (Grounding DINO · YOLO · our detector) drafts them,
+and a person corrects them and just marks them **reviewed**. Images within one step are nearly identical, so copying the previous image's labels is mostly right.
 
-- 서버: `data-maker/labeler/labeler.py` (표준 라이브러리 `http.server`) · 화면: `data-maker/labeler/labeler.html`
-- 주소: `http://127.0.0.1:7860/` (기본 `--host 127.0.0.1` — 다른 컴퓨터에서 열려면 `--host 0.0.0.0`)
-- 저장: `<세션>/labels.jsonl`
+- Server: `data-maker/labeler/labeler.py` (standard library `http.server`) · UI: `data-maker/labeler/labeler.html`
+- Address: `http://127.0.0.1:7860/` (default `--host 127.0.0.1` — use `--host 0.0.0.0` to open it from another computer)
+- Storage: `<session>/labels.jsonl`
 
-## 설치 (처음 한 번)
+## Install (once)
 
 ```bash
-./data-maker/labeler/setting-venv.sh              # auto: NVIDIA 있으면 CUDA, 없으면 CPU (--cpu · --cuda)
-./data-maker/labeler/setting-venv.sh --with-sam   # SAM1 (segment-anything) 추가
-./data-maker/labeler/setting-venv.sh --with-sam2  # SAM2 (facebookresearch/sam2, git clone) 추가
+./data-maker/labeler/setting-venv.sh              # auto: CUDA if NVIDIA is present, otherwise CPU (--cpu · --cuda)
+./data-maker/labeler/setting-venv.sh --with-sam   # adds SAM1 (segment-anything)
+./data-maker/labeler/setting-venv.sh --with-sam2  # adds SAM2 (facebookresearch/sam2, git clone)
 ```
 
-- venv: `data-maker/labeler/.venv` (`SRF_LABELER_VENV` 로 바꿈). 파이썬 기본 `python3.12` (`PYTHON=`).
-- torch · transformers 는 `ml/.venv` 가 있으면 `.pth` 로 그것을 쓴다 (디스크 절약). 없으면 이 venv 에 설치한다.
-- 이 venv 에 넣는 것: `ultralytics` (+ 선택 SAM). `requirements.txt` 참고.
-- SAM 체크포인트는 아래 자리에 두면 환경변수 없이 쓴다 (git 에 없다):
+- venv: `data-maker/labeler/.venv` (change with `SRF_LABELER_VENV`). Python defaults to `python3.12` (`PYTHON=`).
+- If `ml/.venv` exists, torch · transformers are used from it via a `.pth` file (saves disk). Otherwise they are installed into this venv.
+- Installed into this venv: `ultralytics` (+ optional SAM). See `requirements.txt`.
+- SAM checkpoints placed at these paths work without environment variables (they are not in git):
   - `artifacts/models/sam2/sam2.1_hiera_tiny.pt` (<https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt>)
   - `artifacts/models/sam/sam_vit_b_01ec64.pth` (<https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth>)
 
-## 실행 · 정지
+## Run · stop
 
 ```bash
 ./data-maker/run-labeler.sh                                 # = data-maker/labeler/run-labeler.sh
 ./data-maker/labeler/run-labeler.sh --port 7861 --root artifacts/data-maker
-./data-maker/stop-labeler.sh                                # --port N 도 받는다
+./data-maker/stop-labeler.sh                                # also accepts --port N
 ```
 
-| 인자 / 환경변수 | 기본 | 뜻 |
+| Argument / environment variable | Default | Meaning |
 |---|---|---|
-| `--host` · `--port` | `127.0.0.1` · `7860` | 서버 주소 |
-| `--root` | `artifacts/data-maker` | 세션 상위 폴더 (화면의 "루트" 칸에서도 바꾼다) |
-| `--yolo-model` / `SRF_LABELER_YOLO` | `yolo11n.pt` | YOLO 기본 모델 (이름 또는 `.pt`/`.onnx` 경로) |
-| `--sam2-checkpoint` · `--sam2-config` / `SAM2_CHECKPOINT` · `SAM2_CONFIG` | 위 기본 자리 · `configs/sam2.1/sam2.1_hiera_t.yaml` | SAM2 |
-| `--sam-checkpoint` / `SAM_CHECKPOINT` | 위 기본 자리 | SAM1 |
-| `SRF_LABELER_PYTHON` | `data-maker/labeler/.venv/bin/python` | run-labeler.sh 가 쓸 파이썬 |
-| `SRF_LABELER_INCLUDE` | `can, pet, paper, bin, tag, cardboard` | 자동 라벨에서 남길 것 |
-| `SRF_LABELER_EXCLUDE` | `round box` | 자동 라벨에서 버릴 것 |
-| `SRF_LABELER_GRIPPER_DETECT` | `1` | D435 사진에 `obstacle/gripper` 고정 상자 넣기 |
-| `SRF_LABELER_MATCHA_GREEN_RATIO` | `0.5` | 종이팩 초코 → 말차로 바꾸는 초록 비율 |
+| `--host` · `--port` | `127.0.0.1` · `7860` | Server address |
+| `--root` | `artifacts/data-maker` | Parent folder of sessions (also changeable in the UI's "루트" (Root) field) |
+| `--yolo-model` / `SRF_LABELER_YOLO` | `yolo11n.pt` | Default YOLO model (name or `.pt`/`.onnx` path) |
+| `--sam2-checkpoint` · `--sam2-config` / `SAM2_CHECKPOINT` · `SAM2_CONFIG` | default path above · `configs/sam2.1/sam2.1_hiera_t.yaml` | SAM2 |
+| `--sam-checkpoint` / `SAM_CHECKPOINT` | default path above | SAM1 |
+| `SRF_LABELER_PYTHON` | `data-maker/labeler/.venv/bin/python` | Python used by run-labeler.sh |
+| `SRF_LABELER_INCLUDE` | `can, pet, paper, bin, tag, cardboard` | What to keep from auto-labeling |
+| `SRF_LABELER_EXCLUDE` | `round box` | What to drop from auto-labeling |
+| `SRF_LABELER_GRIPPER_DETECT` | `1` | Add a fixed `obstacle/gripper` box to D435 images |
+| `SRF_LABELER_MATCHA_GREEN_RATIO` | `0.5` | Green ratio at which a choco paper carton is switched to matcha |
 
-## 어떤 세션이 보이나 — `labeling/` 작업 복사본만
+## Which sessions show up — only working copies in `labeling/`
 
 ```text
 artifacts/data-maker/
-├── engines/<엔진>/<세션>/     엔진 원본 — 라벨러가 열지도 쓰지도 않는다
-└── labeling/<세션>/           라벨러가 여는 작업 복사본
+├── engines/<engine>/<session>/     engine originals — the labeler neither opens nor writes them
+└── labeling/<session>/             working copies the labeler opens
 ```
 
-목표: 엔진을 다시 돌려 원본을 덮어써도 사람이 검수한 라벨은 남아야 한다. 그래서 원본과 작업본을 나눴다.
+Goal: human-reviewed labels must survive even if an engine is rerun and overwrites its originals. That's why originals and working copies are separate.
 
-- 세션 목록 = `<루트>/labeling/` 아래 (세 단계까지) `session.json` 이나 `frames.jsonl` 이 있는 폴더.
-- **가져오기**: `<루트>/engines/` 아래 세션을 골라 `labeling/<이름>` 으로 통째 복사한다. 같은 이름이 있으면 거부한다 (덮어쓰지 않는다). 복사본에 `imported_from.txt` 로 원본 자리를 남긴다.
-- **원본 복구 · 전체 원본 복구**: 가져온 세션의 라벨을 원본 `labels.jsonl` 로 되돌린다 (사진 몇 장 또는 전체).
-- maker 실사진 세션은 가져오기 대상이 아니다 (`engines/` 아래만 받는다) → maker 를 `--out artifacts/data-maker/labeling` 으로 돌리거나 세션 폴더를 `labeling/` 로 옮긴다.
+- Session list = folders under `<root>/labeling/` (up to three levels deep) that contain `session.json` or `frames.jsonl`.
+- **가져오기** (Import): pick a session under `<root>/engines/` and copy it whole to `labeling/<name>`. Refused if the name already exists (never overwrites). The copy records the original's location in `imported_from.txt`.
+- **원본 복구 · 전체 원본 복구** (Restore original · Restore all originals): revert an imported session's labels to the original `labels.jsonl` (some images or all).
+- Real-photo maker sessions can't be imported (only sessions under `engines/` are accepted) → run maker with `--out artifacts/data-maker/labeling` or move the session folder into `labeling/`.
 
-## 자동 라벨 모델
+## Auto-label models
 
-| 고르기 | 쓰임 | 비고 |
+| Choice | Use | Notes |
 |---|---|---|
-| **Grounding DINO** | 글 프롬프트로 상자 초안 | `IDEA-Research/grounding-dino-tiny`, 처음 쓸 때 내려받는다 |
-| **YOLO** | 상자 초안 | Ultralytics. 이름이 우리 클래스(`can/coca_cola_250ml` 꼴)면 그대로, COCO 이름은 몇 개만 바꾸고 나머지는 버린다 |
-| **우리 검출기** | 우리 variant 를 바로 낸다 | `artifacts/models/detector/<버전>/detector.onnx` (`tools/detector.py` 를 그대로 쓴다) |
-| **SAM2 / SAM1** | 고른 상자를 마스크로 다듬기 (자동 검출기가 아니다) | `SAM로 다듬기` · `R`. 설치 + 체크포인트가 있으면 자동 라벨 상자마다 윤곽(polygon)도 채운다 |
+| **Grounding DINO** | Box drafts from a text prompt | `IDEA-Research/grounding-dino-tiny`, downloaded on first use |
+| **YOLO** | Box drafts | Ultralytics. If names are our classes (`can/coca_cola_250ml` form) they are used as is; COCO names are mapped for a few and the rest dropped |
+| **Our detector** | Emits our variants directly | `artifacts/models/detector/<version>/detector.onnx` (reuses `tools/detector.py`) |
+| **SAM2 / SAM1** | Refines a selected box into a mask (not an auto-detector) | `SAM로 다듬기` (Refine with SAM) · `R`. With the install + checkpoint, it also fills an outline (polygon) for every auto-labeled box |
 
-장치는 CUDA → MPS → CPU 순서. 클래스 목록은 `ml/detector/train.py` 의 `CLASSES` 를 그대로 읽는다 (못 읽으면 코드 안 기본 목록).
-모델 상태는 `GET /api/health` 의 `backends`.
+Device order is CUDA → MPS → CPU. The class list is read as-is from `CLASSES` in `ml/detector/train.py` (falls back to a built-in list if it can't be read).
+Model status: `backends` in `GET /api/health`.
 
-### 자동 라벨 뒤 정리 (서버)
+### Cleanup after auto-labeling (server)
 
-- **포함 / 제외 목록**: 포함이 있으면 거기 걸리는 것만, 제외에 걸리면 버린다 (`variant` · `category` · 원래 단어에 부분 일치).
-- **박스 안 박스**: 큰 상자가 작은 상자를 감싸면 큰 것을 버린다 (체크박스로 끔).
-- **같은 자리 중복**: 거의 같은 상자는 점수 높은 하나만.
-- **그립퍼 손가락 오탐 제거** (D435 `rs_color` 만): 화면 아래 그립퍼 자리에 붙은 상자를 버린다.
-- **그립퍼 상자 넣기** (D435 `rs_color` 만): `obstacle/gripper` 고정 상자 (정규화 0.28,0.46 ~ 1.0,1.0) 를 하나 더한다.
-- **초코/말차**: 종이팩 상자 안 초록 비율로 정한다.
-- 걸러진 것은 회색 점선으로 보여 준다 (저장 안 함). 오른쪽 클릭 → `이 박스 쓰기` · `포함 목록에 추가`.
+- **Include / exclude lists**: if an include list is set, only matches are kept; anything matching the exclude list is dropped (substring match on `variant` · `category` · original word).
+- **Box inside box**: when a large box encloses a smaller one, the large one is dropped (turn off with a checkbox).
+- **Duplicates in the same spot**: of nearly identical boxes, only the highest-scoring one is kept.
+- **Remove gripper-finger false positives** (D435 `rs_color` only): drops boxes stuck to the gripper area at the bottom of the image.
+- **Add gripper box** (D435 `rs_color` only): adds one fixed `obstacle/gripper` box (normalized 0.28,0.46 ~ 1.0,1.0).
+- **Choco/matcha**: decided by the green ratio inside the paper-carton box.
+- Filtered-out boxes are shown as gray dashed lines (not saved). Right-click → `이 박스 쓰기` (Use this box) · `포함 목록에 추가` (Add to include list).
 
-## 쓰는 순서
+## Workflow
 
-1. 세션 · 카메라(RealSense color / Pi color) · 스텝 · 보기(전체 / 미라벨 / 미검수 / 검수 완료)를 고른다.
-2. `새 사진` = `이전 라벨 복사 (없으면 자동)` 으로 둔다.
-3. 첫 사진: **자동 라벨 (A)** → 상자·클래스 고침 → **Enter** (검수 완료 저장 + 다음 미검수 사진).
-4. 다음 사진: 앞 라벨이 복사돼 있다. 밀린 상자만 끌거나 `Shift+화살표`(1px) → **Enter**.
-5. 다 본 목록은 **전체 검수완료** (지금 필터의 미검수 사진을 상자 그대로 검수 완료로).
-6. 많은 사진은 **미라벨·미검수 전체 자동 (Shift+A)** — 검수 완료 · 손으로 고친 사진(`edited`)은 건너뛴다.
+1. Choose the session · camera (RealSense color / Pi color) · step · view (all / unlabeled / unreviewed / reviewed).
+2. Set `새 사진` (New image) to `이전 라벨 복사 (없으면 자동)` (Copy previous labels, else auto).
+3. First image: **자동 라벨 (A)** (Auto-label) → fix boxes and classes → **Enter** (save as reviewed + next unreviewed image).
+4. Next image: the previous labels are already copied. Drag only the boxes that shifted, or nudge with `Shift+arrow` (1px) → **Enter**.
+5. When a list is done, **전체 검수완료** (Mark all reviewed) marks the current filter's unreviewed images as reviewed with their boxes as is.
+6. For many images, **미라벨·미검수 전체 자동 (Shift+A)** (Auto-label all unlabeled/unreviewed) — skips reviewed and hand-edited (`edited`) images.
 
-저장: 자동 · 복사 결과와 손으로 고친 것은 바로 저장된다(검수 상태는 그대로). `S` · 저장 · `Enter` · `✓ 검수·다음` 은 **검수 완료**로 저장한다.
-목록 점: 초록 = 검수 완료, 주황 = 자동·복사 그대로, 회색 = 라벨 없음.
+Saving: auto and copy results and manual edits are saved immediately (review state unchanged). `S` · save · `Enter` · `✓ 검수·다음` (Review · next) save as **reviewed**.
+List dots: green = reviewed, orange = auto/copy untouched, gray = no labels.
 
-키: `Enter` 검수·다음 미검수 · `Shift+Enter` 검수·바로 다음 · `←/p` `→/n` 이전·다음 · `a` 자동 · `Shift+A` 전체 자동 · `c` 이전 복사 · `s` 저장 ·
-`r` SAM · `Delete` 상자 삭제 · `Tab` 다음 상자 · `1~9,0` 클래스 · `Ctrl+Z` 되돌리기 · `L` 누움/서 있음 · `[` `]` 긴 축 ∓5° · `Shift+L` 각도 지움 ·
-휠 확대 · 가운데 버튼/Space+끌기 이동 · `f` 원래 크기 · `Esc` 선택 해제 · 상자 오른쪽 클릭 = 클래스 메뉴.
+Keys: `Enter` review · next unreviewed · `Shift+Enter` review · immediately next · `←/p` `→/n` previous · next · `a` auto · `Shift+A` auto all · `c` copy previous · `s` save ·
+`r` SAM · `Delete` delete box · `Tab` next box · `1~9,0` class · `Ctrl+Z` undo · `L` lying/upright · `[` `]` long axis ∓5° · `Shift+L` clear angle ·
+wheel zoom · middle button/Space+drag pan · `f` original size · `Esc` deselect · right-click a box = class menu.
 
-### 방향 (누움 · 긴 축)
+### Orientation (lying · long axis)
 
-누운 물건은 집는 방향이 있어서 상자마다 `lying` · `axis_deg` 를 단다 (분홍 선).
-SAM 으로 다듬을 때 마스크 모양(PCA)으로 정하고, 손으로도 바꾼다 (`L` · `[` `]` · 선 끝 끌기). 자동 라벨은 마스크가 없으면 방향을 채우지 않는다.
-**방향 자동** 버튼은 긴 축 기준 기본 방향(front/top)을 채운다.
+Lying objects have a grasp direction, so each box carries `lying` · `axis_deg` (pink line).
+When refining with SAM it is set from the mask shape (PCA); it can also be changed by hand (`L` · `[` `]` · drag the line end). Auto-labeling leaves orientation empty when there is no mask.
+The **방향 자동** (Auto orientation) button fills the default facing (front/top) based on the long axis.
 
-### 면 표시 (시뮬 세션)
+### Face display (simulator sessions)
 
-라벨에 3D 자세(`world` · `yaw` · `roll` · `camera`)가 있으면 물체 면(front/back/left/right/top/bottom)을 색으로 그린다.
-실사진 라벨에는 이 값이 없어 면 표시만 빠진다. 사람이 저장해도 같은 상자(IoU ≥ 0.5)의 `direction` · `world` · `yaw` · `roll` · `camera_xyz` 는 남긴다.
+If a label has a 3D pose (`world` · `yaw` · `roll` · `camera`), the object's faces (front/back/left/right/top/bottom) are drawn in color.
+Real-photo labels don't have these values, so only the face display is missing. When a person saves, `direction` · `world` · `yaw` · `roll` · `camera_xyz` of the same box (IoU ≥ 0.5) are kept.
 
-## 저장 형식 — `<세션>/labels.jsonl`
+## Storage format — `<session>/labels.jsonl`
 
 ```json
 {"image":"01_forward/rs_color/0001.jpg","width":640,"height":360,
@@ -120,36 +120,36 @@ SAM 으로 다듬을 때 마스크 모양(PCA)으로 정하고, 손으로도 바
  "source":"labeler"}
 ```
 
-- `bbox`: 원본 픽셀 `[x0,y0,x1,y1]`. `polygon`: 보이는 윤곽 (원본 픽셀, 선택).
-- `source`: `labeler` = 사람이 검수, `auto` = 자동·복사 그대로. `edited: true` = 손으로 고침.
-- `axis_deg`: 화면 +x 에서 +y(아래)로 잰 긴 축, `(-90, 90]`. 서 있거나 모르면 `null`.
-- 저장 전 기존 파일을 `labels.jsonl.bak` 으로 남긴다. 깨진 파일은 `labels.jsonl.broken` 으로 옮기고 새로 시작한다.
+- `bbox`: original pixels `[x0,y0,x1,y1]`. `polygon`: visible outline (original pixels, optional).
+- `source`: `labeler` = reviewed by a person, `auto` = auto/copy untouched. `edited: true` = edited by hand.
+- `axis_deg`: long axis measured from screen +x toward +y (down), `(-90, 90]`. `null` if upright or unknown.
+- Before saving, the existing file is kept as `labels.jsonl.bak`. A corrupt file is moved to `labels.jsonl.broken` and a fresh one is started.
 
-## 학습 데이터로 내보내기
+## Exporting training data
 
-화면 위 **학습 데이터 만들기**: 세션을 고르고 이름(기본 다음 빈 `vN`)을 정해 **내보내기** →
-`artifacts/datasets/data-maker/<이름>/{train,val,test}/labels.jsonl` 과 클래스별 상자 수, 학습 명령(**학습 명령 복사**)이 나온다.
-기본은 검수 완료 사진만, `미검수 포함` 을 켜면 전부. 같은 이름이 있으면 덮어쓰지 않는다.
+**학습 데이터 만들기** (Build training data) at the top of the screen: pick sessions, set a name (default: next free `vN`) and **내보내기** (Export) →
+produces `artifacts/datasets/data-maker/<name>/{train,val,test}/labels.jsonl`, box counts per class, and the training command (**학습 명령 복사**, Copy training command).
+By default only reviewed images are included; turn on the include-unreviewed option to include all. An existing name is never overwritten.
 
-터미널에서 같은 일:
+Same thing from a terminal:
 
 ```bash
 data-maker/labeler/.venv/bin/python data-maker/labeler/export.py \
   --session artifacts/data-maker/labeling/session_A artifacts/data-maker/labeling/sim_v13 \
-  --out artifacts/datasets/data-maker/v1          # --all: 미검수(source=auto)도 넣는다
+  --out artifacts/datasets/data-maker/v1          # --all: also include unreviewed (source=auto)
 
 ml/.venv/bin/python ml/detector/train.py --data artifacts/datasets/data-maker/v1 \
   --out artifacts/ml/detector/runs/dm-v1 --epochs 40
 ```
 
-- 나누기는 **스텝(폴더) 단위**: 세션 안 스텝을 이름순으로 세어 `순번 % 10 == 8` → val, `== 9` → test, 나머지 train.
-  한 스텝 안 사진은 거의 같아서, 사진 단위로 나누면 val/test 가 train 을 베끼기 때문이다.
-- 사진 파일이 지워진 라벨은 뺀다. `image` 는 절대 경로로 쓴다.
-- 그립퍼(`obstacle/gripper`)는 학습 클래스다. D435 사진마다 그립퍼 상자가 있어야 "그립퍼 아님"으로 잘못 배우지 않는다.
+- The split is **by step (folder)**: steps in a session are counted in name order; `index % 10 == 8` → val, `== 9` → test, the rest train.
+  Images within one step are nearly identical, so splitting per image would let val/test copy train.
+- Labels whose image file was deleted are dropped. `image` is written as an absolute path.
+- The gripper (`obstacle/gripper`) is a training class. Every D435 image needs a gripper box, or the model wrongly learns it as "not a gripper".
 
-학습한 모델을 검출기 서버·라벨러가 쓰게 하려면 `artifacts/models/detector/<버전>/` 에 `detector.onnx` 등을 둔다 (`tools/detector.py` 는 `detector.onnx` 가 있는 폴더를 모델로 본다).
+To make a trained model available to the detection server and labeler, put `detector.onnx` etc. in `artifacts/models/detector/<version>/` (`tools/detector.py` treats any folder with a `detector.onnx` as a model).
 
-## 한계
+## Limitations
 
-- 자동 라벨은 초안이다. 작은 AprilTag · 가려진 물체는 놓친다.
-- 사진은 세션의 `*/rs_color` · `*/pi_color` 만 읽는다. 깊이는 `rs_depth_vis` 를 옆에 보여 주기만 한다.
+- Auto-labels are drafts. Small AprilTags and occluded objects get missed.
+- Only the session's `*/rs_color` · `*/pi_color` images are read. Depth is only shown alongside, from `rs_depth_vis`.

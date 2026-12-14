@@ -1,120 +1,120 @@
-# 프로젝트 3 발제 정리 — 물류/공정 자동화 시나리오 구현
+# Project 3 brief summary — implementing a logistics/process automation scenario
 
-> 출처: 팀스파르타 노션 「프로젝트(3) 발제」 (팀 권한 페이지). 2026-11-28에 읽고 정리했다.
-> 원문이 바뀌면 원문이 우선이다. 이 문서는 팀이 빨리 찾아보려는 요약이며, 일부 표현은 원문 그대로 옮겼다.
+> Source: TeamSparta Notion page "Project (3) Brief" (team-access page). Read and summarized on 2026-11-28.
+> If the original changes, the original wins. This document is a summary for quick team reference; some wording is carried over from the original.
 
-## 한눈에
+## At a glance
 
-- **만드는 것**: 카메라 영상과 지시로 물품을 고르고, 위치 확인 → 이동 → 집기·놓기 → 배치 확인까지 **이어지는** 실물 로봇 시스템. 기능을 따로 보여주는 게 아니라 앞 단계 결과가 다음 동작으로 이어져야 한다.
-- **모든 팀 공통**: 단일 로봇으로 수행 가능한 물류 미션에서 **VLM으로 작업 대상을 판단**하고, **VLA가 생성한 행동을 공정 한 단계 이상**에 적용해 검증한다.
-- **일정**: 12/2 ~ 12/14, 9일(하루 8시간). 9일차 최종 시연.
-- **제출**: GitHub main 브랜치에 최종 코드 병합 (기존 저장소면 `project3/`), 프로젝트명 + GitHub 링크 + 팀 노션 링크. 평가자가 영상·로그·bag을 열 수 있어야 한다.
-- **보안**: 비밀번호·API 키·접속 토큰·불필요한 개인정보를 코드·영상·로그·스크린샷에 넣지 않는다.
+- **What to build**: a physical robot system that picks an item from camera images and instructions, then **chains** location → travel → pick and place → placement check. Features shouldn't be shown in isolation; each step's result must feed the next action.
+- **Common to all teams**: in a logistics mission a single robot can perform, **use a VLM to decide the work target** and apply **VLA-generated actions to at least one process step**, then verify.
+- **Schedule**: 12/2 – 12/14, 9 days (8 hours a day). Final demo on day 9.
+- **Submission**: merge the final code into the GitHub main branch (`project3/` for an existing repo), with project name + GitHub link + team Notion link. Evaluators must be able to open the videos, logs and bags.
+- **Security**: keep passwords, API keys, access tokens and unnecessary personal data out of code, videos, logs and screenshots.
 
-## 1. 작업 흐름 (한 회차)
+## 1. Workflow (one run)
 
-작업 지시와 영상 → ① 물품 선택 → ② 위치 확인 → ③ 이동 → ④ 접근·집기·놓기 → ⑤ 결과 확인 → 결과 기록
+Work instruction and video → ① item selection → ② localization → ③ travel → ④ approach · pick · place → ⑤ result check → record results
 
-| 단계 | 로봇이 하는 일 | 다음 단계로 넘길 것 |
+| Step | What the robot does | Hands off to the next step |
 |---|---|---|
-| ① 물품 선택 | 영상+지시를 함께 보는 **VLM**으로 작업할 물품을 고른다 | 선택한 물품 또는 **보류 이유** |
-| ② 위치 확인 | 카메라로 방향·거리를 구해 **로봇 기준 좌표**로 바꾼다 | 물품 위치와 **길이 단위** |
-| ③ 이동 | 센서로 만든 **지도**로 작업 장소까지 이동. 장애물이면 안전 정지, 우회 가능하면 다른 길로 재개 | 도착 여부 |
-| ④ 접근·집기·놓기 | 셋 중 **하나 이상은 VLA**에 맡긴다. 나머지는 기존 제어 가능 | 실행한 동작, 실제 물품 상태 |
-| ⑤ 결과 확인 | **새 관측**으로 목표 위치에 놓였는지 확인, 목표와 실제 위치 차이 기록 | 성공·실패·미확인 + 영상·실행 기록 |
+| ① Item selection | Picks the item to work on with a **VLM** that sees the video and instruction together | The selected item or a **reason for holding** |
+| ② Localization | Gets direction and distance from the camera and converts them to **robot-frame coordinates** | Item position and **length unit** |
+| ③ Travel | Travels to the work site on a **map** built from sensors. Safe stop at obstacles; resume on another route if a detour is possible | Whether it arrived |
+| ④ Approach · pick · place | **At least one of the three goes to a VLA**. The rest may use existing control | Actions executed, actual item state |
+| ⑤ Result check | Confirms placement at the target with a **new observation**, records the target-vs-actual position difference | Success · failure · unconfirmed + video · execution record |
 
-## 2. 필수 범위와 선택 확장
+## 2. Required scope and optional extensions
 
-| 구분 | 내용 | 비고 |
+| Category | Content | Notes |
 |---|---|---|
-| 공통 · 맵 추첨 | 6개 팀 + 튜터 후보 배치안 7개 중 1개 추첨, 모든 팀이 같은 실물 공간 사용 | 추첨 뒤 자기 팀 맵으로 시연·통로 넓히기 불인정 |
-| 필수 · 팀별 문제 설계 | 대상·수량·출발 위치·작업대·도착 구역·성공 조건 | |
-| 필수 · 물품 판단 | VLM으로 대상 선택, **정상·모호·부재** 시험 | 모호·부재면 **보류하고 후속 동작 차단** |
-| 필수 · 위치·주행 | 3D 위치 + 로봇 기준 좌표, SLAM 지도에서 목표 주행 + 장애물 회피 | 물품 위치 오차와 지도 실측 차이를 각각 확인. **정지와 우회·재개를 구분** |
-| 필수 · 행동·조작 | 접근·집기·놓기 중 하나 이상에 VLA, 안전 검사 후 실물 실행 | 전체 배치 오차도 측정 |
-| 필수 · 연결·검증 | 물품 하나부터 전체 연결, 지표 계산·실패 분석·기록 재현 | 실패·미확인·수동 개입도 원본에 남김 |
-| 선택 확장 | 조명·가림·장애물 배치·집기 접근법 중 한 조건을 바꿔 비교 | 기본 공정 재현 뒤에, 필수 대체 불가 |
-| 평가 제외 | 여러 로봇의 군집·편대 | |
+| Common · map draw | One of 7 layout candidates (6 teams + tutor) is drawn; all teams use the same physical space | After the draw, demos on your own team's map or widening aisles don't count |
+| Required · team problem design | Target · quantity · start position · workbench · destination zone · success condition | |
+| Required · item judgment | Target selection with a VLM, tested on **normal · ambiguous · absent** | Ambiguous · absent → **hold and block follow-up actions** |
+| Required · localization · navigation | 3D position + robot-frame coordinates, goal navigation on a SLAM map + obstacle avoidance | Check item position error and map-vs-measured difference separately. **Distinguish stopping from detour · resume** |
+| Required · action · manipulation | VLA for at least one of approach · pick · place, real execution after safety checks | Also measure overall placement error |
+| Required · integration · verification | Full chain starting from one item, metric calculation · failure analysis · reproducible records | Failures, unconfirmed results and manual interventions also stay in the raw records |
+| Optional extension | Change one condition — lighting · occlusion · obstacle layout · pick approach — and compare | Only after reproducing the base process; cannot replace required items |
+| Not evaluated | Swarms · formations of multiple robots | |
 
-## 3. 미션 설계 규칙
+## 3. Mission design rules
 
-**명세서 필수 항목**: 미션 한 문장, 문제/출처, 시작 상태, 작업 지시, 공정 순서 · VLA 담당 동작과 허용 범위, 정상/모호/부재 판정 · 성공/실패/미확인 조건, 측정 방법/허용 오차, 재시도/개입 기준, 버전/변경.
+**Required spec items**: one-sentence mission, problem/source, initial state, work instruction, process order · the VLA's action and its allowed range, normal/ambiguous/absent judgment · success/failure/unconfirmed conditions, measurement method/tolerance, retry/intervention criteria, version/changes.
 
-**올바른 미션 점검** (하나라도 아니면 범위를 줄이고 튜터 검토):
-1. 한 문장에 물품·출발 위치·도착 구역이 모두 있는가
-2. VLM 선택 → 3D 위치 → Nav 이동 → 조작 → 배치 확인이 **한 회차 안에서** 이어지는가
-3. 정상·모호·부재 장면을 실제 물품으로 만들 수 있는가
-4. 성공을 mm 같은 **측정값**으로 판정할 수 있는가
-5. 물품 크기·무게, 팔 도달 범위, 카메라 측정 거리가 배정 장비 안인가
-6. 물품 1개 전체 공정을 일정 안에 먼저 끝낼 수 있는가
+**Valid mission checklist** (if any answer is no, shrink the scope and get a tutor review):
+1. Does one sentence contain the item, start position and destination zone?
+2. Do VLM selection → 3D position → Nav travel → manipulation → placement check chain **within one run**?
+3. Can normal · ambiguous · absent scenes be built with real items?
+4. Can success be judged by a **measured value** such as mm?
+5. Are item size and weight, arm reach and camera measuring distance within the assigned equipment?
+6. Can the full process for 1 item be finished first, within the schedule?
 
-**피할 미션**: 성공을 잴 수 없는 목표("깔끔하게 정리하기"), 팔이 안 닿거나 그리퍼보다 큰 물품, 여러 로봇이 필요한 작업, 기능 하나만 보여주는 시연.
+**Missions to avoid**: goals whose success can't be measured ("tidy up neatly"), items the arm can't reach or larger than the gripper, tasks needing multiple robots, demos that show only one feature.
 
-**변경 이력**: 평가 결과를 본 뒤 과거 회차를 유리하게 바꾸지 않는다. 기준을 바꾸면 새 버전과 적용 회차를 기록하고 영향받는 시험을 다시 한다. 팀이 채울 값(위치·단위·허용 오차·모델 행동 범위·재시도 조건)이 남은 채로 평가용 시험을 시작하지 않는다.
+**Change history**: don't alter past runs in your favor after seeing evaluation results. When criteria change, record the new version and the runs it applies to, and redo affected tests. Don't start evaluation tests while team-defined values (positions · units · tolerances · model action range · retry conditions) are still unfilled.
 
-## 4. 시험·기록 규칙
+## 4. Testing and record rules
 
-| 시험 | 목적 | 집계 |
+| Test | Purpose | Counting |
 |---|---|---|
-| 연습 | 개발 중 조정 | 평가 지표에 안 넣음, 끝난 뒤 평가용으로 바꾸지 않음 |
-| 평가용 단위 시험 | 물품 선택·행동 거부·장애물 회피·집기·지도 측정 등 한 기능 | 기능별 따로, 전체 공정 성공률에 안 넣음 |
-| 평가용 전체 공정 | 선택부터 최종 확인까지 | **시작한 회차 전부** 분모 (중단·실패·미확인·개입 포함) |
+| Practice | Tuning during development | Not in evaluation metrics; not converted to evaluation afterwards |
+| Evaluation unit test | One feature: item selection · action refusal · obstacle avoidance · picking · map measurement, etc. | Per feature; not counted in full-process success rate |
+| Evaluation full process | From selection to final check | **Every run started** is in the denominator (including aborts · failures · unconfirmed · interventions) |
 
-- **실행 전**: 연습/평가, 단위/전체, 회차 ID·미션 버전·시작 상태·기대 결과. VLM 단위 시험은 정상·모호·부재 유형을 먼저 지정.
-- **판단·행동**: VLM은 정상에서 선택, 모호·부재에서 보류·차단 확인. VLA는 **원출력·변환값·위치 기준·단위·허용 범위·명령 전송 여부**를 남김.
-- **실행 중**: 실물/시뮬레이션/오프라인, 입력 출처(실시간 모델/기록 출력/시험용 입력) 구분. 자동 재관측·재시도와 사람 개입을 구분하고 시각·사유.
-- **종료 후**: 판정, 측정값·단위, 영상·로그 위치.
-- **위험 시**: 즉시 정지, 중단 단계·원인 기록. 수동 복구 후 초기 상태에서 다시 시작하면 **새 회차**.
+- **Before a run**: practice/evaluation, unit/full, run ID · mission version · initial state · expected result. For VLM unit tests, assign the normal · ambiguous · absent type beforehand.
+- **Judgment · action**: confirm the VLM selects in normal cases and holds · blocks in ambiguous · absent cases. For the VLA, record the **raw output · converted values · position reference · units · allowed range · whether the command was sent**.
+- **During a run**: distinguish physical/simulation/offline and input source (live model/recorded output/test input). Distinguish automatic re-observation · retries from human intervention, with time and reason.
+- **After a run**: verdict, measured values · units, video · log locations.
+- **When dangerous**: stop immediately, record the step and cause. Restarting from the initial state after manual recovery is a **new run**.
 
-### 지표 계산
+### Metrics
 
-- **VLM 유형별 정확도** = (평가용 VLM 단위 시험 중 최초 판단이 정답인 회차) ÷ (그 유형의 평가용 VLM 단위 시험 회차). 모호·부재에서 올바르게 보류+차단이면 정답. 재관측해도 같은 회차는 한 번.
-- **전체 공정 자율 성공률** = (개입 없이 완료가 확인된 회차) ÷ (사전에 지정한 전체 공정 평가 회차). 보류·미확인·실패·수동 개입은 분모에 남고 분자에는 없음.
-- 허용한 자동 재시도 안에서 성공하면 성공 1회 (파지 시도는 같은 회차 ID에 2건 기록). 허용 초과·개입은 자율 성공 아님.
-- **사이클 타임**: 사전 정의한 시작~종료. **처리량**: 관측 시간당 완료 수.
-- 예: 전체 공정 4회 중 자율 완료 2, 미확인 1, 수동 개입 완료 1 → 자율 성공률 2/4.
+- **VLM accuracy per type** = (evaluation VLM unit-test runs whose first judgment was correct) ÷ (evaluation VLM unit-test runs of that type). Correctly holding + blocking in ambiguous · absent cases counts as correct. Re-observations within the same run count once.
+- **Full-process autonomous success rate** = (runs confirmed complete without intervention) ÷ (full-process evaluation runs designated in advance). Holds · unconfirmed · failures · manual interventions stay in the denominator and never in the numerator.
+- Success within the allowed automatic retries counts as one success (grasp attempts are recorded as 2 entries under the same run ID). Exceeding the allowance or intervention is not an autonomous success.
+- **Cycle time**: predefined start to end. **Throughput**: completions per hour of observation.
+- Example: of 4 full-process runs, 2 autonomous completions, 1 unconfirmed, 1 completed with manual intervention → autonomous success rate 2/4.
 
-## 5. 항목별 수행 기준과 불인정 사례
+## 5. Criteria per item and what doesn't count
 
-| # | 항목 | 수행 기준 | 불인정 |
+| # | Item | Criteria | Doesn't count |
 |---|---|---|---|
-| ① | 맵 | 7개 후보 중 추첨한 같은 맵 | 추첨 뒤 자기 맵 사용, 통로 넓히기 |
-| ② | 미션 설계 | 입고·검사·분류·이송·적재 중 상황, 대상·수량·출발·작업대·도착 | 팔/주행 영상 하나로 전체 완료 판정 |
-| ③ | 3D 비전 | RGB-D·스테레오·표식 크기 자세 추정 등 | 2D 박스/ID만, **미리 적은 좌표를 검출 3D 위치라고 기록** |
-| ④ | VLM·VLA | VLM: 정상 하나 선택, 모호(후보 2개 이상)·부재 보류+차단, 실시간/녹화 영상 모두 가능(그 회차에 추론). VLA: 현재 영상·지시의 **원출력 → 어댑터 변환 → 좌표계·단위·허용 범위 검사 → 유효 후보 실물 실행** | 저장 출력 재생만으로 VLM 시험(재현 근거로만) |
-| ⑤ | Pick-and-Place | VLA 담당은 어댑터로 변환, 나머지는 기하 계산·기존 제어기 가능 | 사람이 그리퍼에 끼워 주기, 놓인 위치 손으로 고치기 |
-| ⑥ | SLAM 지도 | 실물 주행으로 생성·저장, Nav 재사용, 실측과 지도값 비교(같은 단위) | 도면 이미지를 불러오기만 |
-| ⑦ | Nav·장애물 | 우회 가능 통로에서 **정지 → 재계획 → 충돌 없는 우회 → 재개**. 우회 불가 안전 대기는 별도 기록 | 원격조종, 속도 명령 시간순 재생, 정지만 하고 우회 성공 기록 |
-| ⑧ | 통합 | 관측값이 다음 단계 목표, 도착·파지·배치 확인 결과로 상태 전이 | 기능별 성공 영상 이어 붙이기 |
-| ⑨ | 개입·안전 | 시작 후 사람의 재지시·대상 지정·위치 조정 = 개입(시각·사유, 자율 성공 제외). 로봇의 자동 재관측은 자율 | 수동 복구 숨김, **시뮬레이션 성공을 실물 성공으로 합산** |
-| ⑩ | 지표·재시도 | 위 계산식 | 실패 회차를 분모에서 빼기, 결과 본 뒤 허용 오차 넓히기 |
-| ⑪ | bag 재현 | 영상·지시·VLM/VLA 원출력·TF·실행 상태를 같은 회차로. 다른 팀원이 재생해 선택·보류, 변환·거부, 완료 판정을 **재계산**·대조 | 최종 성공 메시지만 재생. 기록된 3D 좌표 사용은 "3D 결과 재생", 검출기 재실행만 "3D 검출 재실행" |
-| ⑫ | 공통 환경 변경 | 튜터에게 알리고, 팀 내부 변경은 버전·적용 회차 | 구두 답변을 공통 규칙으로 간주 |
+| ① | Map | The same map drawn from the 7 candidates | Using your own map after the draw, widening aisles |
+| ② | Mission design | A situation among receiving · inspection · sorting · transfer · loading, with target · quantity · start · workbench · destination | Judging the whole as complete from a single arm/driving video |
+| ③ | 3D vision | RGB-D · stereo · pose estimation from marker size, etc. | 2D boxes/IDs only, **recording pre-written coordinates as detected 3D positions** |
+| ④ | VLM · VLA | VLM: select the one item in normal cases, hold + block for ambiguous (2+ candidates) · absent, live or recorded video both fine (inference in that run). VLA: **raw output from the current video and instruction → adapter conversion → frame · unit · range checks → real execution of valid candidates** | VLM tests by replaying saved output only (allowed only as reproduction evidence) |
+| ⑤ | Pick-and-Place | The VLA's part goes through an adapter; the rest may use geometry · existing controllers | A person inserting the item into the gripper, fixing the placed position by hand |
+| ⑥ | SLAM map | Built and saved by real driving, reused for Nav, measured vs. map values compared (same units) | Just loading a floor-plan image |
+| ⑦ | Nav · obstacles | In a passable aisle: **stop → replan → collision-free detour → resume**. Safe waiting where no detour exists is recorded separately | Teleoperation, replaying velocity commands in time order, recording only a stop as detour success |
+| ⑧ | Integration | Observations become the next step's goal; state transitions on arrival · grasp · placement check results | Splicing per-feature success videos together |
+| ⑨ | Intervention · safety | After start, any human re-instruction · target designation · position adjustment = intervention (time · reason, excluded from autonomous success). The robot's automatic re-observation is autonomous | Hiding manual recovery, **counting simulation success as physical success** |
+| ⑩ | Metrics · retries | Formulas above | Dropping failed runs from the denominator, widening tolerances after seeing results |
+| ⑪ | Bag reproduction | Video · instruction · VLM/VLA raw output · TF · execution state in the same run. Another team member replays it and **recomputes** and compares selection · hold, conversion · refusal and completion verdicts | Replaying only the final success message. Using recorded 3D coordinates is "3D result replay"; only re-running the detector is "3D detection re-run" |
+| ⑫ | Shared environment changes | Notify the tutor; internal team changes get a version and the runs they apply to | Treating verbal answers as shared rules |
 
-## 6. 일정 (STEP)
+## 6. Schedule (STEP)
 
-| STEP | 일차 | 할 일 | 확인할 결과 |
+| STEP | Day | Tasks | Results to check |
 |---|---|---|---|
-| 1 | 1~2 | 공통 맵 추첨, 미션·최소 공정 설계, 성공·실패·미확인과 오차 측정법 | 후보 도면, 맵 버전, 미션 한 문장, 명세서 v1 |
-| 2 | 3~4 | VLM 정상·모호·부재, 3D 위치·변환, 이동·장애물, 팔 집기·놓기 **따로** 시험 | 기능별 기대값·실제값, 원본 영상 |
-| 3 | 5 | VLA 원출력·변환값 기록, 범위 밖 후보 거부, 유효 후보 실물 실행 | 변환 전후 값, 채택·거부 이유, 전송 여부 |
-| 4 | 6 | 물품 하나로 전체 연결 | 같은 회차 ID 연속 영상, 단계 전환 기록 |
-| 5 | 7~8 | 전체 공정 평가·지표·개선·재시험 | 회차별 측정값 원본, 계산식, 실패 원인 |
-| 6 | 8~9 | 다른 팀원 bag 재현, 제출, 최종 시연 | bag·재생 명령·재현 결과, contributions.md |
+| 1 | 1–2 | Shared map draw, mission and minimal process design, success · failure · unconfirmed and error measurement method | Candidate floor plans, map version, one-sentence mission, spec v1 |
+| 2 | 3–4 | Test VLM normal · ambiguous · absent, 3D position · conversion, travel · obstacles, arm pick · place **separately** | Expected vs. actual per feature, raw videos |
+| 3 | 5 | Record VLA raw output · converted values, reject out-of-range candidates, execute valid candidates physically | Values before/after conversion, accept · reject reasons, whether sent |
+| 4 | 6 | Full chain with one item | Continuous video under one run ID, step transition records |
+| 5 | 7–8 | Full-process evaluation · metrics · improvements · retests | Raw measurements per run, formulas, failure causes |
+| 6 | 8–9 | Bag reproduction by another team member, submission, final demo | Bags · replay commands · reproduction results, contributions.md |
 
-## 7. 협업
+## 7. Collaboration
 
-- 같은 Issue의 구현자와 검토자는 다르게. 역할 교대, 전원이 구현과 리뷰에 참여.
-- 문제는 재현 조건 → 기대 결과 → 실제 결과 → 영상·로그 → 수정할 일 순서로 Issue에.
-- 튜터 질문: 실패 단계·재현 입력·오류·시도한 방법·추정 원인·다음 확인 방법을 함께.
-- 개인 기여: 본인 구현·직접 시험·코드 리뷰·시스템 설명 근거를 팀 노션과 `contributions.md`에.
+- The implementer and reviewer of an Issue must be different people. Rotate roles; everyone both implements and reviews.
+- File problems as Issues in this order: reproduction conditions → expected result → actual result → videos · logs → what to fix.
+- Tutor questions: include the failing step, reproduction input, error, what you tried, suspected cause and how you'll check next.
+- Individual contributions: record evidence of your own implementation, hands-on tests, code reviews and system explanations in the team Notion and `contributions.md`.
 
-## 8. 결과물 묶음
+## 8. Deliverables
 
-| 묶음 | 포함 |
+| Bundle | Contents |
 |---|---|
-| 미션·맵 | 후보 도면, 공통 맵 버전·실물 배치, 명세서와 변경 이력 |
-| 설계·실행 | 코드·설정, 위치 기준, 지도·주행 설정, 공정 순서, 실행·정지·초기화 방법 |
-| 시험·측정 | 입력 영상·지시, 모델 버전·원출력·명령 변환, 거부·실행 결과, 측정값·영상·로그 |
-| 기록 재현 | bag, 기록 정보·토픽·시간 설정·재생 명령, 다른 팀원의 재계산 결과 |
-| 개인 기여 | contributions.md (Issue·PR·리뷰·직접 시험 링크) |
+| Mission · map | Candidate floor plans, shared map version · physical layout, spec and change history |
+| Design · execution | Code · config, position reference, map · navigation config, process order, how to run · stop · reset |
+| Tests · measurements | Input videos · instructions, model version · raw output · command conversion, refusal · execution results, measurements · videos · logs |
+| Record reproduction | Bags, record info · topics · time settings · replay commands, another team member's recomputed results |
+| Individual contributions | contributions.md (links to Issues · PRs · reviews · hands-on tests) |
