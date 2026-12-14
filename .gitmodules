@@ -13,23 +13,3 @@
 	path = ros2_ws/src/m-explore-ros2
 	url = https://github.com/visualkhh/m-explore-ros2.git
 	branch = lyrical-compat
-[submodule "srf"]
-	path = srf
-	url = git@github.com:dooboostore-robotics/srf.git
-	branch = main
-[submodule "realsense-srf"]
-	path = realsense-srf
-	url = git@github.com:dooboostore-robotics/realsense-srf.git
-	branch = main
-[submodule "lds03-srf"]
-	path = lds03-srf
-	url = git@github.com:dooboostore-robotics/lds03-srf.git
-	branch = main
-[submodule "opencr-srf"]
-	path = opencr-srf
-	url = git@github.com:dooboostore-robotics/opencr-srf.git
-	branch = main
-[submodule "srf-simulator"]
-	path = srf-simulator
-	url = git@github.com:dooboostore-robotics/srf-simulator.git
-	branch = main

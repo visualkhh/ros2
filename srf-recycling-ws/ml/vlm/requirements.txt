@@ -1,2 +1,0 @@
-# ml/requirements.txt 로 통합됐다 (예전 명령 호환용).
--r ../requirements.txt
