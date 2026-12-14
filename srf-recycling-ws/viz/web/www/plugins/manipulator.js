@@ -303,6 +303,10 @@ export function init(host) {
   button(recordRow, '지우기', () => { if (!recording) { recordBox.value = ''; recordBox.style.display = 'none'; recordState.textContent = ''; } });
   recordRow.append(recordState);
 
+  // 모터 상태 (arm_status err= · temp=, joint1~4 · gripper 순서): Dynamixel 하드웨어 에러 비트 → 이름. 관절 줄에 빨갛게 (사용자 2026-12-14)
+  const faults = ['', '', '', '', ''];
+  const FAULT_BITS = [[1, '전압'], [4, '과열'], [8, '엔코더'], [16, '전기 충격'], [32, '과부하']];
+  const faultText = (index) => faults[index] ? ` · ⚠ ${faults[index]}` : '';
   function applyJointStates(message) {
     if (!message || !Array.isArray(message.names) || !Array.isArray(message.positions)) return;
     const values = new Map();
@@ -311,8 +315,8 @@ export function init(host) {
       values.set(message.names[index], message.positions[index]);
       if (Array.isArray(message.efforts) && Number.isFinite(message.efforts[index])) loads.set(message.names[index], message.efforts[index]);
     }
-    const loadText = (name) => (loads.has(name) ? ` · ${Math.abs(loads.get(name)).toFixed(2)} A` : '');
-    const loadColor = (name) => (Math.abs(loads.get(name) || 0) >= 1.0 ? '#ff6b6b' : Math.abs(loads.get(name) || 0) >= 0.5 ? '#ffb84d' : '');
+    const loadText = (name) => (loads.has(name) ? ` · ${Math.abs(loads.get(name)).toFixed(2)} A` : '') + faultText(NAMES.indexOf(name));
+    const loadColor = (name) => (faults[NAMES.indexOf(name)] || Math.abs(loads.get(name) || 0) >= 1.0 ? '#ff6b6b' : Math.abs(loads.get(name) || 0) >= 0.5 ? '#ffb84d' : '');
     for (let index = 0; index < 4; ++index) if (Number.isFinite(values.get(NAMES[index]))) measured[index] = values.get(NAMES[index]);
     if (recording && Date.now() - recording.last >= 100) {
       recording.last = Date.now();
@@ -359,7 +363,15 @@ export function init(host) {
   host.onTopic('arm_status', (message) => {
     const text = String(message?.data || '');
     const error = /err=([^;]+)/.exec(text);
-    if (error && !/^0(,0)*$/.test(error[1])) {
+    const temp = /temp=([^;]+)/.exec(text);
+    const errs = error ? error[1].split(',') : [], temps = temp ? temp[1].split(',').map(Number) : [];
+    for (let index = 0; index < 5; ++index) {
+      const bits = Number(errs[index]);  // x = 모른다 (막 켰다)
+      const names = Number.isFinite(bits) ? FAULT_BITS.filter(([bit]) => bits & bit).map(([, name]) => name) : [];
+      if (temps[index] >= 70) names.push(`${temps[index]}°C`);  // XM430 한계 80°C
+      faults[index] = names.join(' · ');
+    }
+    if (error && !/^[0x](,[0x])*$/.test(error[1])) {
       setLevel(status, `ARM ERR ${error[1]}  |  ${text}`, 'bad');
     }
   });
