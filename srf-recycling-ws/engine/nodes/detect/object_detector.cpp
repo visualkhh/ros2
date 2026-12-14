@@ -549,7 +549,26 @@ void ObjectDetector::shape_loop() {
     }
     // 못 본 마커: 지금 화면 안이고 1.5 s 넘게 못 봤으면 지운다 (화면 밖은 둔다)
     std::vector<std::string> gone;
+    // 몸 안 마커: 상자 네 모서리가 다 로봇 몸 (Nav2 footprint, base_link xy = base_footprint xy) 을 3 cm 줄인 안에 들면 지운다 — 몸 아래 물체는 없다.
+    //   카메라 40 cm 안 · 깊이 0 (손가락 그림자) 이라 위 두 규칙이 못 지운 몸 위 마커 (사용자 2026-12-14). 몸에 붙은 물체는 상자가 몸 밖으로 나와 남는다
+    const auto base_from_map_now = srf::tfmath::inverse(map_from_base);
+    const auto inside_body = [&](const Shape& s) {
+      constexpr double kFront = 0.069 - 0.03, kBack = -0.197 + 0.03, kSide = 0.133 - 0.03;  // engine.cpp footprint
+      const double c = std::cos(s.yaw), sn = std::sin(s.yaw);
+      for (const auto& [u, v] : {std::pair{1, 1}, std::pair{1, -1}, std::pair{-1, -1}, std::pair{-1, 1}}) {
+        const double dx = u * s.scale.x / 2, dy = v * s.scale.y / 2;
+        const auto q = srf::tfmath::apply(base_from_map_now, srf::msgs::Point{s.at.x + dx * c - dy * sn, s.at.y + dx * sn + dy * c, s.at.z});
+        if (q.x > kFront || q.x < kBack || std::abs(q.y) > kSide) return false;
+      }
+      return true;
+    };
     for (std::size_t k = shapes.size(); k-- > 0;) {
+      if (inside_body(shapes[k])) {  // 이번 장에 보였어도 (몸 · 손가락을 본 것) — 다시 생겨도 min_seen 전에는 안 낸다
+        logger().info("ObjectDetector: [형태] %s 가 통째로 로봇 몸 안이다 → 지운다", name_of(shapes[k]).c_str());
+        gone.push_back(name_of(shapes[k]));
+        shapes.erase(shapes.begin() + static_cast<std::ptrdiff_t>(k));
+        continue;
+      }
       if (k < matched.size() && matched[k] && !shapes[k].cells.empty()) continue;
       const auto base = srf::tfmath::apply(srf::tfmath::inverse(map_from_base), srf::msgs::Point{shapes[k].at.x, shapes[k].at.y, shapes[k].at.z});
       const auto uv = detector::project(frame, srf::msgs::Vector3{base.x, base.y, base.z});
