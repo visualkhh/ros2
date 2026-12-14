@@ -22,7 +22,7 @@
 #include <string>
 #include <vector>
 
-#include "hardwares/realsense/align_depth.hpp"
+#include "realsense_srf/align_depth.hpp"
 #include "hardwares/realsense/d435_depth.hpp"
 #include "render/scene_renderer.hpp"
 #include "srf/nodes/map/map_marker.hpp"
@@ -469,14 +469,14 @@ int main(int argc, char** argv) {
         std::mt19937 depth_rng(options.seed);
         const auto depth_mm = d435::render_depth(depth_cam, scene_instances, lighting, options, &depth_rng);
         const render::Pose color_from_depth = camera.world_from_optical.inverse() * depth_cam.world_from_optical;
-        srf_recycling_ws::CameraExtrinsics extrinsics;
+        realsense_srf::CameraExtrinsics extrinsics;
         for (int a = 0; a < 3; ++a)
           for (int b = 0; b < 3; ++b) extrinsics.r[a * 3 + b] = color_from_depth.r[a][b];
         extrinsics.t[0] = color_from_depth.t.x, extrinsics.t[1] = color_from_depth.t.y, extrinsics.t[2] = color_from_depth.t.z;
-        const srf_recycling_ws::CameraIntrinsics depth_k{depth_cam.width, depth_cam.height, depth_cam.fx, depth_cam.fy, depth_cam.cx, depth_cam.cy};
-        const srf_recycling_ws::CameraIntrinsics color_k{camera.width, camera.height, camera.fx, camera.fy, camera.cx, camera.cy};
+        const realsense_srf::CameraIntrinsics depth_k{depth_cam.width, depth_cam.height, depth_cam.fx, depth_cam.fy, depth_cam.cx, depth_cam.cy};
+        const realsense_srf::CameraIntrinsics color_k{camera.width, camera.height, camera.fx, camera.fy, camera.cx, camera.cy};
         save16(depth_mm, depth_cam.width, depth_cam.height, "depth");
-        save16(srf_recycling_ws::align_depth_to_color(depth_mm, depth_k, color_k, extrinsics), camera.width, camera.height, "depth_aligned");
+        save16(realsense_srf::align_depth_to_color(depth_mm, depth_k, color_k, extrinsics), camera.width, camera.height, "depth_aligned");
         depth_json = ",\"depth\":\"depth/" + stem + ".png\",\"depth_aligned\":\"depth_aligned/" + stem + ".png\",\"depth_camera\":{\"width\":" +
                      std::to_string(depth_cam.width) + ",\"height\":" + std::to_string(depth_cam.height) + ",\"fx\":" + num(depth_cam.fx, 3) +
                      ",\"fy\":" + num(depth_cam.fy, 3) + ",\"cx\":" + num(depth_cam.cx, 3) + ",\"cy\":" + num(depth_cam.cy, 3) +

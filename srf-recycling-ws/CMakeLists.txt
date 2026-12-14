@@ -13,6 +13,14 @@ set(SRF_BUILD_VIZ OFF)
 set(SRF_BUILD_EXAMPLES OFF)
 add_subdirectory(../srf/engine engine_build)
 
+# 하드웨어 드라이버 (각자 레포 · 하위 모듈): 장치 + 그 장치의 센서/제어 노드
+set(SRF_RECYCLING_WS_OPENCR_SRF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../opencr-srf" CACHE PATH "opencr-srf checkout")
+set(SRF_RECYCLING_WS_LDS03_SRF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../lds03-srf" CACHE PATH "lds03-srf checkout")
+set(SRF_RECYCLING_WS_REALSENSE_SRF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../realsense-srf" CACHE PATH "realsense-srf checkout")
+add_subdirectory(${SRF_RECYCLING_WS_OPENCR_SRF_DIR} opencr_srf_build)
+add_subdirectory(${SRF_RECYCLING_WS_LDS03_SRF_DIR} lds03_srf_build)
+add_subdirectory(${SRF_RECYCLING_WS_REALSENSE_SRF_DIR} realsense_srf_build)  # librealsense2 가 있으면 realsense_srf::device 도
+
 
 set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/main.cpp
@@ -42,59 +50,19 @@ set(SRF_RECYCLING_WS_REAL_SOURCES
   engine/nodes/detect/perception.cpp
   engine/nodes/detect/gripper_mask.cpp
   engine/nodes/nav/nav_cell_planner.cpp
-  engine/controls/opencr/opencr_control.cpp
-  engine/hardwares/lds03/lds03_device.cpp
-  engine/sensors/lds03/lds03_sensor.cpp
-  engine/sensors/opencr/opencr_imu.cpp
-  engine/sensors/realsense/realsense_sensor.cpp
-  engine/hardwares/opencr/opencr_protocol.cpp
-  engine/hardwares/opencr/opencr_serial.cpp
-  engine/hardwares/serial.cpp
 )
-
-# RealSense D435: librealsense2 + libjpeg가 있을 때만 Hardware/Sensor를 포함한다.
-# 없으면 srf_recycling_ws_real은 카메라 없이 빌드되고 --no-camera와 같은 상태가 된다.
-# ROS 경로를 하드코딩하지 않는다. standalone prefix는 SRF_RECYCLING_WS_REALSENSE_ROOT,
-# CMAKE_PREFIX_PATH, PKG_CONFIG_PATH 중 하나로 지정한다.
-option(SRF_RECYCLING_WS_BUILD_REALSENSE "Build RealSense D435 hardware/sensor" ON)
-set(SRF_RECYCLING_WS_REALSENSE_ROOT "" CACHE PATH
-    "librealsense2 install prefix (optional; CMake/pkg-config가 찾지 못할 때)")
-set(SRF_RECYCLING_WS_REALSENSE_FOUND OFF)
-if(SRF_RECYCLING_WS_BUILD_REALSENSE)
-  if(SRF_RECYCLING_WS_REALSENSE_ROOT)
-    list(PREPEND CMAKE_PREFIX_PATH "${SRF_RECYCLING_WS_REALSENSE_ROOT}")
-    set(ENV{PKG_CONFIG_PATH}
-        "${SRF_RECYCLING_WS_REALSENSE_ROOT}/lib/pkgconfig:${SRF_RECYCLING_WS_REALSENSE_ROOT}/lib/aarch64-linux-gnu/pkgconfig:$ENV{PKG_CONFIG_PATH}")
-  endif()
-  find_package(realsense2 QUIET)
-  if(NOT realsense2_FOUND)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-      pkg_check_modules(SRF_RECYCLING_WS_RS2 QUIET IMPORTED_TARGET realsense2)
-    endif()
-  endif()
-  if(realsense2_FOUND OR SRF_RECYCLING_WS_RS2_FOUND)
-    find_package(JPEG QUIET)
-    if(JPEG_FOUND)
-      list(APPEND SRF_RECYCLING_WS_REAL_SOURCES
-        engine/hardwares/realsense/realsense_device.cpp
-        engine/hardwares/realsense/frame_encode.cpp)
-      set(SRF_RECYCLING_WS_REALSENSE_FOUND ON)
-      message(STATUS "srf_recycling_ws: RealSense D435 활성 (librealsense2 + libjpeg)")
-    else()
-      message(STATUS "srf_recycling_ws: libjpeg 없음 — RealSense 비활성")
-    endif()
-  else()
-    message(STATUS "srf_recycling_ws: librealsense2 없음 — RealSense 비활성")
-  endif()
-endif()
 
 add_executable(srf_recycling_ws_real ${SRF_RECYCLING_WS_REAL_SOURCES})
 
 target_include_directories(srf_recycling_ws_real PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/engine
   ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(srf_recycling_ws_real PRIVATE srf::core)
+target_link_libraries(srf_recycling_ws_real PRIVATE srf::core opencr_srf::opencr_srf lds03_srf::lds03_srf realsense_srf::realsense_srf)
+# RealSense 장치는 librealsense2 가 있을 때만 (없으면 카메라 없이 빌드 — --no-camera 와 같다)
+if(TARGET realsense_srf::device)
+  target_link_libraries(srf_recycling_ws_real PRIVATE realsense_srf::device)
+  target_compile_definitions(srf_recycling_ws_real PRIVATE SRF_RECYCLING_WS_HAS_REALSENSE=1)
+endif()
 
 # bag 녹화 (--record PATH). srf::bag(srf/tools/srf/bag)은 엔진에만 의존한다.
 add_subdirectory(../srf/tools/srf/bag bag_build)
@@ -107,34 +75,6 @@ if(SRF_RECYCLING_WS_WITH_ROS2)
   target_link_libraries(srf_recycling_ws_real PRIVATE srf::ros2_bridge)
   target_compile_definitions(srf_recycling_ws_real PRIVATE SRF_RECYCLING_WS_WITH_ROS2=1)
   message(STATUS "srf_recycling_ws: ROS 2 브리지 포함 (--ros2로 켠다)")
-endif()
-if(SRF_RECYCLING_WS_REALSENSE_FOUND)
-  set(_srf_rs2_target "")
-  if(TARGET realsense2::realsense2)
-    set(_srf_rs2_target realsense2::realsense2)
-  elseif(TARGET PkgConfig::SRF_RECYCLING_WS_RS2)
-    set(_srf_rs2_target PkgConfig::SRF_RECYCLING_WS_RS2)
-  endif()
-  target_link_libraries(srf_recycling_ws_real PRIVATE ${_srf_rs2_target} JPEG::JPEG)
-  target_compile_definitions(srf_recycling_ws_real PRIVATE SRF_RECYCLING_WS_HAS_REALSENSE=1)
-
-  set(_srf_rs2_rpath_dirs "")
-  if(TARGET realsense2::realsense2)
-    get_target_property(_srf_rs2_library realsense2::realsense2 IMPORTED_LOCATION)
-    if(NOT _srf_rs2_library)
-      get_target_property(_srf_rs2_library realsense2::realsense2 IMPORTED_LOCATION_NONE)
-    endif()
-    if(_srf_rs2_library)
-      get_filename_component(_srf_rs2_library_dir "${_srf_rs2_library}" DIRECTORY)
-      list(APPEND _srf_rs2_rpath_dirs "${_srf_rs2_library_dir}")
-    endif()
-  elseif(SRF_RECYCLING_WS_RS2_LIBRARY_DIRS)
-    list(APPEND _srf_rs2_rpath_dirs ${SRF_RECYCLING_WS_RS2_LIBRARY_DIRS})
-  endif()
-  foreach(_srf_rs2_dir IN LISTS _srf_rs2_rpath_dirs)
-    set_property(TARGET srf_recycling_ws_real APPEND PROPERTY BUILD_RPATH "${_srf_rs2_dir}")
-    set_property(TARGET srf_recycling_ws_real APPEND PROPERTY INSTALL_RPATH "${_srf_rs2_dir}")
-  endforeach()
 endif()
 target_compile_definitions(srf_recycling_ws_real PRIVATE
   SRF_RECYCLING_WS_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf"
@@ -163,19 +103,12 @@ foreach(_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRA
     set_target_properties(srf_recycling_ws_data_engine PROPERTIES ${_prop} "${_value}")
   endif()
 endforeach()
-foreach(_prop BUILD_RPATH INSTALL_RPATH)
-  get_target_property(_value srf_recycling_ws_real ${_prop})
-  if(_value)
-    set_target_properties(srf_recycling_ws_data_engine PROPERTIES ${_prop} "${_value}")
-  endif()
-endforeach()
 
 # PC 전용 시뮬레이터. Pi(ARM)에서는 타깃을 만들지 않는다.
 if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|armv.*)$"))
   add_subdirectory(../srf/simulator simulator_build)
   # 시뮬레이터 버저 소리: Qt Multimedia가 있으면 실제 스피커로 낸다.
   find_package(Qt6 QUIET COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets Multimedia)
-  find_package(JPEG REQUIRED)  # 시뮬레이터 RealSense color 를 실기처럼 JPEG 로 인코딩한다
   # macOS SDK에는 AGL.framework가 없다. Qt가 WrapOpenGL에 다시 넣는 경우가 있어
   # Multimedia find 이후 한 번 더 걷어낸다 (srf/simulator 쪽 필터와 같은 처리).
   if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
@@ -220,14 +153,14 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
   if(TARGET Qt6::Gui)
     add_executable(srf_recycling_ws_snapshot simulator/tools/snapshot.cpp)
     target_include_directories(srf_recycling_ws_snapshot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engine)
-    target_link_libraries(srf_recycling_ws_snapshot PRIVATE srf_recycling_ws_sim_world Qt6::Gui)
+    target_link_libraries(srf_recycling_ws_snapshot PRIVATE srf_recycling_ws_sim_world Qt6::Gui realsense_srf::realsense_srf)
     target_compile_definitions(srf_recycling_ws_snapshot PRIVATE
       SRF_RECYCLING_WS_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf"
     SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf")
     # 헤드리스 학습 데이터 생성기 (VLM): 이미지 + 물품·지도 마커·구역 정답
     add_executable(srf_recycling_ws_dataset simulator/tools/dataset.cpp)
     target_include_directories(srf_recycling_ws_dataset PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engine)
-    target_link_libraries(srf_recycling_ws_dataset PRIVATE srf_recycling_ws_sim_world Qt6::Gui)
+    target_link_libraries(srf_recycling_ws_dataset PRIVATE srf_recycling_ws_sim_world Qt6::Gui realsense_srf::realsense_srf)
     target_compile_definitions(srf_recycling_ws_dataset PRIVATE
       SRF_RECYCLING_WS_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/urdf/turtlebot3_manipulation.urdf"
     SRF_RECYCLING_WS_SRDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/turtlebot3_manipulation_description/srdf/turtlebot3_manipulation.srdf")
@@ -241,10 +174,9 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     simulator/hardwares/opencr/simulator_opencr.cpp
     simulator/hardwares/opencr/simulator_buzzer.cpp
     simulator/hardwares/realsense/simulator_realsense.cpp
-    engine/hardwares/realsense/frame_encode.cpp
     engine/nodes/vla/vla_pilot.cpp  # --vla: 엔진과 같은 요청 (vla_request · parse_vla_reply)
     engine/nodes/mission/mission_policy.cpp)
-  target_link_libraries(srf_recycling_ws_vla_demos PRIVATE JPEG::JPEG)
+  target_link_libraries(srf_recycling_ws_vla_demos PRIVATE opencr_srf::opencr_srf realsense_srf::realsense_srf)
   target_include_directories(srf_recycling_ws_vla_demos PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/simulator)
   target_link_libraries(srf_recycling_ws_vla_demos PRIVATE srf::core srf::simulator srf::simulator_assets
@@ -290,14 +222,10 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/detect/perception.cpp
   engine/nodes/detect/gripper_mask.cpp
     engine/nodes/nav/nav_cell_planner.cpp
-    engine/controls/opencr/opencr_control.cpp
-    engine/sensors/lds03/lds03_sensor.cpp
-    engine/sensors/opencr/opencr_imu.cpp
-    engine/sensors/realsense/realsense_sensor.cpp
     simulator/hardwares/realsense/simulator_realsense.cpp
-    engine/hardwares/realsense/frame_encode.cpp
   )
-  target_link_libraries(srf_recycling_ws_simulator PRIVATE JPEG::JPEG)
+  # 실기와 같은 드라이버의 센서·제어 노드에 시뮬 대역 장치 (simulator/hardwares) 를 끼운다
+  target_link_libraries(srf_recycling_ws_simulator PRIVATE opencr_srf::opencr_srf lds03_srf::lds03_srf realsense_srf::realsense_srf)
   target_include_directories(srf_recycling_ws_simulator PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -348,8 +276,6 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     tests/test_mission_policy.cpp
     tests/test_skills.cpp
     tests/test_vla_pilot.cpp
-    tests/test_opencr.cpp
-    tests/test_align_depth.cpp
     engine/nodes/detect/perception.cpp
     engine/nodes/detect/object_marks.cpp
     engine/nodes/detect/gripper_mask.cpp
@@ -377,7 +303,7 @@ if(SRF_RECYCLING_WS_BUILD_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests
   )
-  target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core)
+  target_link_libraries(srf_recycling_ws_tests PRIVATE srf::core realsense_srf::realsense_srf)
   target_compile_definitions(srf_recycling_ws_tests PRIVATE SRF_RECYCLING_WS_POLICY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/policy/mission"
     SRF_RECYCLING_WS_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs"
     SRF_RECYCLING_WS_GRIPPER_MASK="${CMAKE_CURRENT_SOURCE_DIR}/artifacts/configs/detector/real_realsense_gripper_ignore_mask.json")

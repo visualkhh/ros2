@@ -11,7 +11,7 @@
 #include <sstream>
 #include <set>
 
-#include "hardwares/realsense/align_depth.hpp"
+#include "realsense_srf/align_depth.hpp"
 #include "nodes/detect/perception.hpp"
 #include "nodes/mission/mission_policy.hpp"
 #include "srf/tf/math.hpp"

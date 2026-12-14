@@ -48,9 +48,9 @@
 #include "srf/sensor/sensor_manager.hpp"
 #include "srf/urdf.hpp"
 
-#include "controls/opencr/opencr_control.hpp"
-#include "hardwares/lds03/lds_device.hpp"
-#include "hardwares/opencr/opencr_device.hpp"
+#include "opencr_srf/opencr_control.hpp"
+#include "lds03_srf/lds_device.hpp"
+#include "opencr_srf/opencr_device.hpp"
 #include "nodes/status/robot_status.hpp"
 #include "nodes/mission/mission_manager.hpp"
 #include "nodes/detect/depth_processor.hpp"
@@ -58,11 +58,11 @@
 #include "nodes/nav/nav_cell_planner.hpp"
 #include "nodes/vla/vla_pilot.hpp"
 #include "srf/nodes/resource_monitor.hpp"
-#include "sensors/lds03/lds03_sensor.hpp"
-#include "sensors/opencr/opencr_imu.hpp"
-#include "sensors/realsense/realsense_sensor.hpp"
+#include "lds03_srf/lds03_sensor.hpp"
+#include "opencr_srf/opencr_imu.hpp"
+#include "realsense_srf/realsense_sensor.hpp"
 
-#include "hardwares/realsense/realsense_camera.hpp"
+#include "realsense_srf/realsense_camera.hpp"
 
 namespace srf_recycling_ws {
 
@@ -90,8 +90,8 @@ std::vector<bool> ekf_config(std::initializer_list<int> enabled) {
 
 }  // namespace
 
-Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
-               EngineOptions options, RealSenseCamera* camera)
+Engine::Engine(srf::Context& context, opencr_srf::OpenCrDevice& opencr, lds03_srf::LdsDevice* lidar,
+               EngineOptions options, realsense_srf::RealSenseCamera* camera)
     : context_(context), opencr_(opencr), lidar_(lidar), camera_(camera),
       options_(std::move(options)), urdf_(read_text(options_.urdf_path)) {
   if (urdf_.empty()) {
@@ -106,14 +106,14 @@ Engine::Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
     camera_->start();
   }
 
-  control_ = std::make_unique<OpenCrControl>(opencr_, options_.wheel_radius, options_.wheel_separation);
-  imu_ = std::make_unique<OpenCrImu>(context_, opencr_, options_.imu_topic, options_.imu_frame);
+  control_ = std::make_unique<opencr_srf::OpenCrControl>(opencr_, options_.wheel_radius, options_.wheel_separation);
+  imu_ = std::make_unique<opencr_srf::OpenCrImu>(context_, opencr_, options_.imu_topic, options_.imu_frame);
   if (lidar_ != nullptr) {
-    lds_sensor_ = std::make_unique<Lds03Sensor>(context_, *lidar_, options_.scan_topic,
+    lds_sensor_ = std::make_unique<lds03_srf::Lds03Sensor>(context_, *lidar_, options_.scan_topic,
                                                 options_.scan_frame);
   }
   if (camera_ != nullptr && options_.enable_camera) {
-    camera_sensor_ = std::make_unique<RealSenseSensor>(
+    camera_sensor_ = std::make_unique<realsense_srf::RealSenseSensor>(
         context_, *camera_, options_.camera_color_topic, options_.camera_depth_topic,
         options_.camera_color_frame, options_.camera_depth_frame, "diagnostics",
         options_.camera_depth_period);

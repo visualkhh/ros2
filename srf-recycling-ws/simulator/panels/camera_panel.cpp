@@ -162,7 +162,7 @@ void CameraPanel::refresh() {
     }
   }
 
-  const RealSenseStats stats = camera_.stats();
+  const realsense_srf::RealSenseStats stats = camera_.stats();
   char text[160];
   std::snprintf(text, sizeof(text), "color %llu · depth %llu · age %.2fs / %.2fs",
                 static_cast<unsigned long long>(stats.color_frames),

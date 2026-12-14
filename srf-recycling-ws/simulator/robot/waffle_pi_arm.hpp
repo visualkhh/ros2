@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-#include "hardwares/opencr/opencr_device.hpp"
+#include "opencr_srf/opencr_device.hpp"
 #include "srf/msgs.hpp"
 #include "srf/simulator/robot.hpp"
 #include "srf/simulator/world.hpp"
@@ -57,7 +57,7 @@ class WafflePiArm final : public srf::simulator::SimulatorRobot {
   [[nodiscard]] bool manual_arm() const;
   void set_arm_target(const std::array<double, 5>& target);            // 수동
   void set_controller_arm_target(const std::array<double, 5>& target); // SimulatorOpenCr write_arm
-  [[nodiscard]] ArmStatus arm_status() const;
+  [[nodiscard]] opencr_srf::ArmStatus arm_status() const;
   // 그리퍼가 물체를 쥐고 있나 (진실값: 시범 조교·채점용).
   [[nodiscard]] bool holding() const { return held_ != nullptr; }
   // 그리퍼 끝(end_effector, 손가락 사이)의 월드 위치 x, y, z — 호출 버튼 누르기 판정용

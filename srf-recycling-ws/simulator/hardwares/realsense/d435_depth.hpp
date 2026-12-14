@@ -6,7 +6,7 @@
 #include <random>
 #include <vector>
 
-#include "hardwares/realsense/align_depth.hpp"
+#include "realsense_srf/align_depth.hpp"
 #include "render/gpu_renderer.hpp"
 #include "render/scene_renderer.hpp"
 
@@ -54,7 +54,7 @@ inline std::vector<std::uint16_t> render_depth(const render::Camera& camera, con
   render::render_camera(camera, instances, lighting, frame, options);
   std::normal_distribution<double> normal(0.0, 1.0);
   std::vector<double> raw(frame.depth_mm.begin(), frame.depth_mm.end());
-  srf_recycling_ws::stereo_shadow(raw, camera.width, camera.height, camera.fx);
+  realsense_srf::stereo_shadow(raw, camera.width, camera.height, camera.fx);
   std::vector<std::uint16_t> out(raw.size());
   for (std::size_t i = 0; i < raw.size(); ++i) {
     double millimeters = raw[i];

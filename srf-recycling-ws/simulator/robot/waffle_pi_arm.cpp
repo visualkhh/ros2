@@ -623,9 +623,9 @@ void WafflePiArm::set_controller_arm_target(const std::array<double, 5>& target)
   }
 }
 
-ArmStatus WafflePiArm::arm_status() const {
+opencr_srf::ArmStatus WafflePiArm::arm_status() const {
   std::lock_guard<std::mutex> lock(arm_mutex_);
-  ArmStatus status;
+  opencr_srf::ArmStatus status;
   status.position = measured_;
   status.velocity = arm_velocity_;
   // 전류(A): 모터가 내는 힘 / 토크 상수 + 대기 전류 (XM430: 약 1.8 Nm/A)

@@ -44,15 +44,22 @@ class Costmap2DROS;
 class PlannerServer;
 }
 
-namespace srf_recycling_ws {
-
+namespace opencr_srf {
 class OpenCrDevice;
-class LdsDevice;
-class RealSenseCamera;
 class OpenCrControl;
 class OpenCrImu;
+}  // namespace opencr_srf
+namespace lds03_srf {
+class LdsDevice;
 class Lds03Sensor;
+}  // namespace lds03_srf
+namespace realsense_srf {
+class RealSenseCamera;
 class RealSenseSensor;
+}  // namespace realsense_srf
+
+namespace srf_recycling_ws {
+
 class RobotStatus;
 class MissionManager;
 class DepthProcessor;
@@ -119,8 +126,8 @@ struct EngineOptions {
 // Control/Sensor/nav2/MoveIt/로봇 상태를 조립한다.
 class Engine {
  public:
-  Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
-         EngineOptions options, RealSenseCamera* camera = nullptr);
+  Engine(srf::Context& context, opencr_srf::OpenCrDevice& opencr, lds03_srf::LdsDevice* lidar,
+         EngineOptions options, realsense_srf::RealSenseCamera* camera = nullptr);
   ~Engine();
 
   Engine(const Engine&) = delete;
@@ -136,8 +143,8 @@ class Engine {
   void connect_hardware();
   void disconnect_hardware();
 
-  [[nodiscard]] OpenCrDevice& opencr() { return opencr_; }
-  [[nodiscard]] LdsDevice* lidar() { return lidar_; }
+  [[nodiscard]] opencr_srf::OpenCrDevice& opencr() { return opencr_; }
+  [[nodiscard]] lds03_srf::LdsDevice* lidar() { return lidar_; }
 
   // 시뮬레이터 속도 governor용: 센서/제어가 주기를 놓친 횟수와 SLAM 스캔 지연(시뮬레이션 초).
   [[nodiscard]] std::uint64_t sensor_missed() const;
@@ -147,16 +154,16 @@ class Engine {
  private:
 
   srf::Context& context_;
-  OpenCrDevice& opencr_;
-  LdsDevice* lidar_;
-  RealSenseCamera* camera_;
+  opencr_srf::OpenCrDevice& opencr_;
+  lds03_srf::LdsDevice* lidar_;
+  realsense_srf::RealSenseCamera* camera_;
   EngineOptions options_;
   std::string urdf_;
 
-  std::unique_ptr<OpenCrControl> control_;
-  std::unique_ptr<OpenCrImu> imu_;
-  std::unique_ptr<Lds03Sensor> lds_sensor_;
-  std::unique_ptr<RealSenseSensor> camera_sensor_;
+  std::unique_ptr<opencr_srf::OpenCrControl> control_;
+  std::unique_ptr<opencr_srf::OpenCrImu> imu_;
+  std::unique_ptr<lds03_srf::Lds03Sensor> lds_sensor_;
+  std::unique_ptr<realsense_srf::RealSenseSensor> camera_sensor_;
   std::unique_ptr<RobotStatus> status_;
   std::unique_ptr<DepthProcessor> depth_processor_;  // 손목 RealSense 깊이 가공 (camera/depth/image_rect_raw/process)
   std::unique_ptr<ObjectDetector> object_detector_;  // 카메라 영상 → 검출기 서버 → object_detector/seen

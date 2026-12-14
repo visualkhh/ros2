@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "hardwares/realsense/d435_depth.hpp"
-#include "hardwares/realsense/frame_encode.hpp"
+#include "realsense_srf/frame_encode.hpp"
 #include "world/recycling_world.hpp"
 
 namespace srf_recycling_ws::sim {
@@ -143,7 +143,7 @@ void SimulatorRealSense::worker_loop() {
     const auto t0 = Clock::now();
     const std::string backend = render::render_camera(job.camera, job.instances, job.lighting, frame, job.options);
 
-    RealSenseImage color;
+    realsense_srf::RealSenseImage color;
     color.width = width_;
     color.height = height_;
     color.encoding = "rgb8";  // 패널 · vla_demos 는 rgb8 (snapshot_color). 엔진으로는 take_color 가 JPEG 로 바꿔 낸다
@@ -152,7 +152,7 @@ void SimulatorRealSense::worker_loop() {
     color.stamp = job.stamp;
     // depth: 왼쪽 IR 자리·화각으로 따로 그린다 (640x360, d435_depth.hpp — dataset 도구와 같다)
     const auto depth_mm = d435::render_depth(job.depth_camera, job.instances, job.lighting, job.options, noisy_ ? &rng_ : nullptr, depth_sigma_);
-    RealSenseImage depth;
+    realsense_srf::RealSenseImage depth;
     depth.width = d435::kDepthWidth;
     depth.height = d435::kDepthHeight;
     depth.encoding = "16UC1";
@@ -186,8 +186,8 @@ void SimulatorRealSense::worker_loop() {
   }
 }
 
-std::optional<RealSenseImage> SimulatorRealSense::take_color() {
-  RealSenseImage color;
+std::optional<realsense_srf::RealSenseImage> SimulatorRealSense::take_color() {
+  realsense_srf::RealSenseImage color;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (color_seq_ == color_taken_ || color_.data.empty()) {
@@ -197,13 +197,13 @@ std::optional<RealSenseImage> SimulatorRealSense::take_color() {
     color = color_;
   }
   // 실기 (RealSenseDevice) 처럼 JPEG 로 낸다 — raw rgb8 (675 KB) 로 내면 검출기 왕복이 3 배 (819 vs 257 ms) 라 rs 검출이 6 fps 였다
-  color.data = encode_jpeg_rgb(color.data.data(), color.width, color.height, color.step, 70);
+  color.data = realsense_srf::encode_jpeg_rgb(color.data.data(), color.width, color.height, color.step, 70);
   color.encoding = "jpeg";
   color.step = 0;
   return color;
 }
 
-std::optional<RealSenseImage> SimulatorRealSense::take_depth() {
+std::optional<realsense_srf::RealSenseImage> SimulatorRealSense::take_depth() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (depth_seq_ == depth_taken_ || depth_.data.empty()) {
     return std::nullopt;
@@ -212,7 +212,7 @@ std::optional<RealSenseImage> SimulatorRealSense::take_depth() {
   return depth_;
 }
 
-std::optional<RealSenseImage> SimulatorRealSense::snapshot_color() const {
+std::optional<realsense_srf::RealSenseImage> SimulatorRealSense::snapshot_color() const {
   std::lock_guard<std::mutex> lock(mutex_);
   if (color_.data.empty()) {
     return std::nullopt;
@@ -220,7 +220,7 @@ std::optional<RealSenseImage> SimulatorRealSense::snapshot_color() const {
   return color_;
 }
 
-std::optional<RealSenseImage> SimulatorRealSense::snapshot_depth() const {
+std::optional<realsense_srf::RealSenseImage> SimulatorRealSense::snapshot_depth() const {
   std::lock_guard<std::mutex> lock(mutex_);
   if (depth_.data.empty()) {
     return std::nullopt;
@@ -228,8 +228,8 @@ std::optional<RealSenseImage> SimulatorRealSense::snapshot_depth() const {
   return depth_;
 }
 
-RealSenseStats SimulatorRealSense::stats() const {
-  RealSenseStats result;
+realsense_srf::RealSenseStats SimulatorRealSense::stats() const {
+  realsense_srf::RealSenseStats result;
   std::lock_guard<std::mutex> lock(mutex_);
   result.running = running_.load();
   result.frames = frames_;

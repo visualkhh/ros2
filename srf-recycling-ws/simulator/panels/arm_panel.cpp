@@ -158,7 +158,7 @@ void ArmPanel::refresh() {
       return;
     }
   }
-  const ArmStatus arm = robot_.arm_status();
+  const opencr_srf::ArmStatus arm = robot_.arm_status();
   updating_ = true;
   for (std::size_t index = 0; index < kJoints.size(); ++index) {
     const QSignalBlocker blocker(sliders_[index]);

@@ -5,7 +5,7 @@
 #include <cmath>
 #include <random>
 
-#include "hardwares/realsense/align_depth.hpp"
+#include "realsense_srf/align_depth.hpp"
 #include "srf/tf/math.hpp"
 #include "srf/util/base64.hpp"
 #include "srf/util/json.hpp"
@@ -535,10 +535,10 @@ std::optional<ProcessedDepth> process_depth(const Frame& frame, const std::vecto
         if (q.x > body[0] && q.x < body[1] && std::abs(q.y) < body[2]) v = 0;
       }
   // 컬러에 맞춰 정렬 (검출기와 같은 내부값 규약 — 화각 · 가운데 원점)
-  CameraIntrinsics dk, ck;
+  realsense_srf::CameraIntrinsics dk, ck;
   dk.width = dc.width, dk.height = dc.height, dk.fx = dc.fx, dk.fy = dc.fy, dk.cx = dc.cx, dk.cy = dc.cy;
   ck.width = static_cast<int>(p->cw), ck.height = static_cast<int>(p->ch), ck.fx = ck.fy = p->c_fx, ck.cx = p->cw * 0.5, ck.cy = p->ch * 0.5;
-  CameraExtrinsics e;
+  realsense_srf::CameraExtrinsics e;
   const auto& cfd = p->color_from_depth;
   const auto o = srf::tfmath::apply(cfd, srf::msgs::Vector3{0, 0, 0});
   for (int col = 0; col < 3; ++col) {
@@ -546,7 +546,7 @@ std::optional<ProcessedDepth> process_depth(const Frame& frame, const std::vecto
     e.r[0 * 3 + col] = v.x - o.x, e.r[1 * 3 + col] = v.y - o.y, e.r[2 * 3 + col] = v.z - o.z;
   }
   e.t[0] = o.x, e.t[1] = o.y, e.t[2] = o.z;
-  out.mm = align_depth_to_color(mm, dk, ck, e);
+  out.mm = realsense_srf::align_depth_to_color(mm, dk, ck, e);
   out.width = ck.width, out.height = ck.height;
   return out;
 }

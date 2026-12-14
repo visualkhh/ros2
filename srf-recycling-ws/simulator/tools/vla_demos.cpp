@@ -38,7 +38,7 @@
 #include <vector>
 
 #include "hardwares/opencr/simulator_opencr.hpp"
-#include "hardwares/realsense/align_depth.hpp"
+#include "realsense_srf/align_depth.hpp"
 #include "hardwares/realsense/simulator_realsense.hpp"
 #include "nodes/mission/grasp.hpp"  // --pick-only: 미션 MoveIt 집기와 같은 계산 (쥘 높이 · 손목 각 차례)
 #include "nodes/vla/vla_pilot.hpp"  // --vla: 엔진 vla_pilot 과 같은 요청 (vla_request · parse_vla_reply)
@@ -429,8 +429,8 @@ int main(int argc, char** argv) {
   // depth → color 정렬 (--pick-only): 두 광학 프레임은 한 카메라 몸에 붙어 사이 자세가 늘 같다 → 한 번만 잰다
   namespace render = srf_recycling_ws::sim::render;
   namespace d435 = srf_recycling_ws::sim::d435;
-  srf_recycling_ws::CameraIntrinsics color_k, depth_k;
-  srf_recycling_ws::CameraExtrinsics color_from_depth;
+  realsense_srf::CameraIntrinsics color_k, depth_k;
+  realsense_srf::CameraExtrinsics color_from_depth;
   {
     render::Camera color_cam;
     color_cam.width = static_cast<int>(width);
@@ -642,7 +642,7 @@ int main(int argc, char** argv) {
           for (int y = 0; y < depth_k.height; ++y)
             std::memcpy(mm.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(depth_k.width), depth->data.data() + static_cast<std::size_t>(y) * depth->step,
                         static_cast<std::size_t>(depth_k.width) * 2);
-          const auto aligned = srf_recycling_ws::align_depth_to_color(mm, depth_k, color_k, color_from_depth);
+          const auto aligned = realsense_srf::align_depth_to_color(mm, depth_k, color_k, color_from_depth);
           QImage(reinterpret_cast<const uchar*>(aligned.data()), color_k.width, color_k.height, color_k.width * 2, QImage::Format_Grayscale16)
               .save(QString::fromStdString((dir / depth_name).string()), "PNG");
         }
@@ -669,7 +669,7 @@ int main(int argc, char** argv) {
           for (int y = 0; y < depth_k.height; ++y)
             std::memcpy(mm.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(depth_k.width), depth->data.data() + static_cast<std::size_t>(y) * depth->step,
                         static_cast<std::size_t>(depth_k.width) * 2);
-          const auto aligned = srf_recycling_ws::align_depth_to_color(mm, depth_k, color_k, color_from_depth);
+          const auto aligned = realsense_srf::align_depth_to_color(mm, depth_k, color_k, color_from_depth);
           srf::msgs::Image d;
           d.width = static_cast<std::uint32_t>(color_k.width), d.height = static_cast<std::uint32_t>(color_k.height), d.encoding = "16UC1", d.step = d.width * 2;
           d.data.resize(aligned.size() * 2);

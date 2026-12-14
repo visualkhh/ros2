@@ -10,14 +10,14 @@
 #include <random>
 #include <string>
 
-#include "hardwares/opencr/opencr_device.hpp"
+#include "opencr_srf/opencr_device.hpp"
 #include "hardwares/opencr/simulator_buzzer.hpp"
 #include "robot/waffle_pi_arm.hpp"
 
 namespace srf_recycling_ws::sim {
 
 // 시뮬레이터 로봇을 OpenCR 실기 장치처럼 보이게 하는 어댑터.
-class SimulatorOpenCr final : public OpenCrDevice {
+class SimulatorOpenCr final : public opencr_srf::OpenCrDevice {
  public:
   explicit SimulatorOpenCr(WafflePiArm& robot, bool noisy = true, std::uint32_t seed = 42);
 
@@ -35,12 +35,12 @@ class SimulatorOpenCr final : public OpenCrDevice {
   void tick() override {}
 
   [[nodiscard]] std::optional<srf::msgs::Imu> consume_imu() override;
-  [[nodiscard]] ArmStatus arm_status() const override;
+  [[nodiscard]] opencr_srf::ArmStatus arm_status() const override;
   [[nodiscard]] double left_position() const override;
   [[nodiscard]] double right_position() const override;
   [[nodiscard]] double left_velocity() const override;
   [[nodiscard]] double right_velocity() const override;
-  [[nodiscard]] std::optional<BoardStatus> status() const override;
+  [[nodiscard]] std::optional<opencr_srf::BoardStatus> status() const override;
   [[nodiscard]] double status_age() const override;
   [[nodiscard]] std::uint64_t error_count() const override { return 0; }
   [[nodiscard]] std::uint64_t bad_lines() const override { return 0; }
