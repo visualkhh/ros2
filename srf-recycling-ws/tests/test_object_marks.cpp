@@ -231,3 +231,27 @@ SRF_TEST(find_shapes_from_depth_only) {
   CHECK(shapes[0].footprint[1] > shapes[0].footprint[0]);  // 긴 변이 짧은 변보다 길다
   CHECK(find_shapes(std::vector<std::uint16_t>(100 * 80, 500), cam, base_from_optical, -0.01).empty());  // 바닥만: 없다
 }
+
+SRF_TEST(locate_point_uses_lens_parallax) {
+  // 깊이 렌즈가 컬러보다 +15 mm 옆: 컬러 화면 가운데 30 cm 점은 깊이 영상에서 fx·0.015/0.3 ≈ 16 px 왼쪽에 비친다
+  using namespace srf_recycling_ws::detector;
+  Frame f;
+  f.color.width = 640, f.color.height = 360;
+  f.depth.width = 640, f.depth.height = 360, f.depth.encoding = "16UC1", f.depth.step = 1280;
+  f.depth.data.assign(1280 * 360, 0);
+  const double d_fx = 320.0 / std::tan(f.model.depth_hfov_deg * 3.14159265358979323846 / 360.0);
+  const int u0 = static_cast<int>(320.0 - d_fx * 0.015 / 0.3);
+  for (int v = 0; v < 360; ++v)
+    for (int u = 0; u < 640; ++u) {
+      const int mm = (std::abs(u - u0) <= 4 && std::abs(v - 180) <= 4) ? 300 : 1000;
+      f.depth.data[static_cast<std::size_t>(v) * 1280 + static_cast<std::size_t>(u) * 2] = static_cast<std::uint8_t>(mm & 0xff);
+      f.depth.data[static_cast<std::size_t>(v) * 1280 + static_cast<std::size_t>(u) * 2 + 1] = static_cast<std::uint8_t>(mm >> 8);
+    }
+  srf::msgs::Transform depth_pose;
+  depth_pose.translation.x = 0.015;
+  f.base_from_depth = depth_pose;
+  const auto p = locate_point(f, {490, 480, 510, 520}, 0.0);  // 컬러 가운데 작은 상자, 가장 가까운 면
+  CHECK(p.has_value());
+  CHECK(std::abs(p->z - 0.30) < 0.01);  // 시차를 빼먹으면 상자 뒤 바닥 (1 m) 을 잰다
+  CHECK(std::abs(p->x) < 0.01);
+}

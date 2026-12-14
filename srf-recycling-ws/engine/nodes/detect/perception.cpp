@@ -26,6 +26,7 @@ struct Pinhole {
   double c_fx = 0.0, d_fx = 0.0, d_fy = 0.0;
   double cw = 0.0, ch = 0.0;
   int dw = 0, dh = 0, step = 0;
+  srf::msgs::Transform color_from_depth = srf::tfmath::kIdentity;  // 두 렌즈 사이 (D435 15 mm) — base_from_depth 가 없으면 같은 자리
 };
 
 std::optional<Pinhole> pinhole(const Frame& frame) {
@@ -41,26 +42,42 @@ std::optional<Pinhole> pinhole(const Frame& frame) {
   p.c_fx = (p.cw * 0.5) / std::tan(frame.model.color_hfov_deg * kPi / 360.0);
   p.d_fx = (p.dw * 0.5) / std::tan(frame.model.depth_hfov_deg * kPi / 360.0);
   p.d_fy = (p.dh * 0.5) / std::tan(frame.model.depth_vfov_deg * kPi / 360.0);
+  if (frame.base_from_depth) p.color_from_depth = srf::tfmath::compose(srf::tfmath::inverse(frame.base_from_camera), *frame.base_from_depth);
   return p;
 }
 
-double depth_at(const Frame& frame, const Pinhole& p, double u, double v) {  // u,v 컬러 화소 → m (0 = 없음)
-  const double tx = (u - p.cw * 0.5) / p.c_fx, ty = (v - p.ch * 0.5) / p.c_fx;
-  const int du = static_cast<int>(p.dw * 0.5 + p.d_fx * tx), dv = static_cast<int>(p.dh * 0.5 + p.d_fy * ty);
-  if (du < 0 || du >= p.dw || dv < 0 || dv >= p.dh) return 0.0;
-  const std::size_t at = static_cast<std::size_t>(dv) * static_cast<std::size_t>(p.step) + static_cast<std::size_t>(du) * 2;
-  return (frame.depth.data[at] | (frame.depth.data[at + 1] << 8)) / 1000.0;
+// 컬러 화소 (u, v) 를 컬러 광학 z 깊이에 둔 점 → 깊이 영상 화소 (렌즈 사이 15 mm 시차 포함)
+std::array<double, 2> depth_pixel_of(const Pinhole& p, double u, double v, double z) {
+  const auto d = srf::tfmath::apply(srf::tfmath::inverse(p.color_from_depth),
+                                    srf::msgs::Vector3{(u - p.cw * 0.5) * z / p.c_fx, (v - p.ch * 0.5) * z / p.c_fx, z});
+  return {p.dw * 0.5 + p.d_fx * d.x / d.z, p.dh * 0.5 + p.d_fy * d.y / d.z};
 }
 
-// bbox 가운데 (margin 만큼 안쪽) 깊이들 (0.10~2.5 m), 오름차순
+// bbox 가운데 (margin 만큼 안쪽) 에 비치는 깊이들 (컬러 광학 z, 0.10~2.5 m), 오름차순.
+// 깊이 화소를 3D → 컬러 카메라로 옮겨 상자 안에 들어오는 것만 — 두 렌즈가 15 mm 떨어져 30 cm 에서 깊이 영상 16 px 어긋난다
 std::vector<double> depths_in(const Frame& frame, const Pinhole& p, const std::array<double, 4>& bbox, double margin) {
   const double x0 = bbox[0] / 1000.0 * p.cw, y0 = bbox[1] / 1000.0 * p.ch, x1 = bbox[2] / 1000.0 * p.cw, y1 = bbox[3] / 1000.0 * p.ch;
   const double mx = (x1 - x0) * margin, my = (y1 - y0) * margin;
+  // 찾을 깊이 영상 범위: 시차가 가장 큰 가까운 끝 (0.10 m) 과 먼 끝 (2.5 m) 의 상자를 합친다
+  double lo_x = 1e9, hi_x = -1e9, lo_y = 1e9, hi_y = -1e9;
+  for (const double z : {0.10, 2.5})
+    for (const double u : {x0, x1})
+      for (const double v : {y0, y1}) {
+        const auto d = depth_pixel_of(p, u, v, z);
+        lo_x = std::min(lo_x, d[0]), hi_x = std::max(hi_x, d[0]), lo_y = std::min(lo_y, d[1]), hi_y = std::max(hi_y, d[1]);
+      }
+  const int dx0 = std::max(0, static_cast<int>(lo_x) - 1), dx1 = std::min(p.dw - 1, static_cast<int>(hi_x) + 1);
+  const int dy0 = std::max(0, static_cast<int>(lo_y) - 1), dy1 = std::min(p.dh - 1, static_cast<int>(hi_y) + 1);
   std::vector<double> out;
-  for (double y = y0 + my; y <= y1 - my; y += 1.0) {
-    for (double x = x0 + mx; x <= x1 - mx; x += 1.0) {
-      const double m = depth_at(frame, p, x, y);
-      if (m > 0.10 && m < 2.5) out.push_back(m);
+  for (int y = dy0; y <= dy1; ++y) {
+    for (int x = dx0; x <= dx1; ++x) {
+      const std::size_t at = static_cast<std::size_t>(y) * static_cast<std::size_t>(p.step) + static_cast<std::size_t>(x) * 2;
+      const double z = (frame.depth.data[at] | (frame.depth.data[at + 1] << 8)) / 1000.0;
+      if (z <= 0.0) continue;
+      const auto c = srf::tfmath::apply(p.color_from_depth, srf::msgs::Vector3{(x - p.dw * 0.5) * z / p.d_fx, (y - p.dh * 0.5) * z / p.d_fy, z});
+      if (c.z < 0.10 || c.z > 2.5) continue;
+      const double u = p.cw * 0.5 + p.c_fx * c.x / c.z, v = p.ch * 0.5 + p.c_fx * c.y / c.z;
+      if (u >= x0 + mx && u <= x1 - mx && v >= y0 + my && v <= y1 - my) out.push_back(c.z);
     }
   }
   std::sort(out.begin(), out.end());
@@ -430,11 +447,15 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
   const auto p = pinhole(frame);
   if (!p) return std::nullopt;
   // 1) 깊이에서 bbox 가 가리키는 덩어리 (bbox 는 어느 덩어리인지 고르는 데만)
+  //    깊이 영상의 상자는 bbox 속 깊이 (가까운 면) 로 옮긴다 — 렌즈 시차 (깊이가 없으면 1 m 로 본다)
   std::array<int, 4> box{};
   const double bx[2] = {bbox[0] / 1000.0 * p->cw, bbox[2] / 1000.0 * p->cw}, by[2] = {bbox[1] / 1000.0 * p->ch, bbox[3] / 1000.0 * p->ch};
+  const auto depths = depths_in(frame, *p, bbox, 0.2);
+  const double z_box = depths.size() >= 5 ? depths[depths.size() / 5] : 1.0;
   for (int k = 0; k < 2; ++k) {
-    box[static_cast<std::size_t>(2 * k)] = static_cast<int>(p->dw * 0.5 + p->d_fx * (bx[k] - p->cw * 0.5) / p->c_fx);
-    box[static_cast<std::size_t>(2 * k + 1)] = static_cast<int>(p->dh * 0.5 + p->d_fy * (by[k] - p->ch * 0.5) / p->c_fx);
+    const auto d = depth_pixel_of(*p, bx[k], by[k], z_box);
+    box[static_cast<std::size_t>(2 * k)] = static_cast<int>(d[0]);
+    box[static_cast<std::size_t>(2 * k + 1)] = static_cast<int>(d[1]);
   }
   box = {std::clamp(box[0], 0, p->dw - 1), std::clamp(box[1], 0, p->dh - 1), std::clamp(box[2], 1, p->dw), std::clamp(box[3], 1, p->dh)};
   const auto mm = depth_mm_of(frame, *p);
@@ -443,7 +464,6 @@ std::optional<FoundObject> locate_shape(const Frame& frame, const std::array<dou
                                      frame.gripper_z - 0.035, max_height))  // 손가락 끝은 그리퍼 끝(TCP) 보다 3 cm 쯤 아래까지
     return found;
   // 2) bbox 가운데 60 % 의 가까운 면(20 백분위) → 시선 방향으로 반지름만큼 안쪽
-  const auto depths = depths_in(frame, *p, bbox, 0.2);
   if (depths.size() < 5) return std::nullopt;
   const double u = (bx[0] + bx[1]) * 0.5, v = (by[0] + by[1]) * 0.5;
   FoundObject fallback;
