@@ -35,7 +35,7 @@ episodes.jsonl 한 줄 (success · reason · fail_phase · pick 분포) + episod
 | 키 | 지금 값 | 단위 | 뜻 |
 |---|---|---|---|
 | `ready_pose` | [0, −1, 0.3, 0.7] | rad ×4 | 접은 (주행) 자세 — 회차 시작 |
-| `grip_open` / `grip_close` | 0.019 / −0.005 | m | 그리퍼 열림 / 닫힘 목표 |
+| `grip_open` / `grip_close` | 0.0175 / −0.010 | m | 그리퍼 열림 / 닫힘 목표 — 실기 값 (최대 17.5 mm, 넘으면 과부하 · 미션 grip_closed) |
 | `shoulder_offset` | 0.08 | m | base_link → 팔 어깨(joint1) x 거리 |
 | `joint_step_min` / `_max` | 0.05 / 0.25 | rad / 0.25 s | 한 칸 관절 변화 상한 — 회차마다 이 사이에서 뽑는다 (빠르고 느린 팔 둘 다 배우게) |
 | `ready_tol` | 0.05 | rad | 자세 도달 판정 |
@@ -50,7 +50,7 @@ episodes.jsonl 한 줄 (success · reason · fail_phase · pick 분포) + episod
 | `reach_x` / `reach_z` / `reach_pitch` | 0.22 / 0.16 / 30 | m / m / deg | 옛 회차: 처음 뻗는 손끝 자리 |
 | `shake_amp` / `shake_count` | 0.15 / 1 | rad / 회 | 흔들기 폭 · 횟수 |
 | `pick_r_min` / `pick_r_max` | (기본 0.10 / 0.50) | m | 대상 자리: 어깨 → 물체 가운데 거리 |
-| `pick_bearing_max` · `pick_lying_axis_max` | (기본 90 · 90) | deg | 대상 좌우 각 · 누운 것 긴 축 각 범위 |
+| `pick_bearing_max` · `pick_lying_axis_max` | (기본 90) · 30 | deg | 대상 좌우 각 · 누운 것 긴 축 각 범위 — 실기 미션은 20° (realign_off_rad 0.35) 넘게 어긋나면 몸을 옮겨 맞춘 뒤 VLA 에 넘긴다. 60° 넘는 것은 손목을 못 돌려 조교도 1~2 % 였다 |
 | `pick_wall_ratio` | (기본 0.3) | - | 대상을 벽·상자·수거함 옆에 두는 회차 비율 |
 | `cam_jitter_m` / `cam_jitter_deg` | (기본 0.003 / 1.5) | m / deg | 손목 카메라 장착 흩뜨림 |
 | `standoff_pick` · `base_*` · `approach_tol_*` · `align_tol_*` | 0.24 · … | | 옛 회차(바퀴로 다가가기)에서만 |

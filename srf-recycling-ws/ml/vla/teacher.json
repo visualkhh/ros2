@@ -5,8 +5,8 @@
     0.3,
     0.7
   ],
-  "grip_open": 0.019,
-  "grip_close": -0.005,
+  "grip_open": 0.0175,
+  "grip_close": -0.01,
   "standoff_pick": 0.24,
   "base_max_v": 0.08,
   "base_min_v": -0.06,
@@ -34,5 +34,6 @@
   "grasp_min_z": 0.03,
   "grasp_min_z_lying": 0,
   "descend_dz_lying": 0,
-  "grasp_below_top": 0.045
+  "grasp_below_top": 0.045,
+  "pick_lying_axis_max": 30
 }

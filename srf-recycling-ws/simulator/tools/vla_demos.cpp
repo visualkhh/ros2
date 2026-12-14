@@ -62,8 +62,8 @@ constexpr int kTicksPerAction = 10;   // 10 Hz (VLA 행동 주기)
 constexpr double kActionPeriod = kDt * kTicksPerAction;
 const int kStuckSteps = static_cast<int>(4.0 / kActionPeriod);  // 4 초 동안 진행이 없으면 실패
 constexpr double kStuckProgress = 0.02 * kActionPeriod;           // 진행으로 치는 최소 변화 (스텝당)
-constexpr double kGripOpen = 0.019;
-constexpr double kGripClose = -0.005;
+constexpr double kGripOpen = 0.0175;  // 실기 그리퍼 최대 (넘으면 과부하 err 32, 2026-12-14)
+constexpr double kGripClose = -0.010;  // 실기 미션 pick.grip_closed 와 같다
 constexpr double kBaseLinkZ = 0.010;  // base_footprint → base_link
 const std::array<double, 4> kReady{0.0, -1.0, 0.3, 0.7};  // 들고 다니는 자세 (카메라 시야를 가리지 않는다)
 
