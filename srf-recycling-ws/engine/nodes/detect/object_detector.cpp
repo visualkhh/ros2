@@ -622,7 +622,7 @@ void ObjectDetector::shape_loop() {
       // 물품만 한 형태 마커는 keepout 구역도 (nav costmap 의 keepout_filter) — 길 계획이 물체를 돌아간다. 누운 캔은 라이다보다 낮아 탐색 지점으로 가는 길이
       //   그 위를 지나 몸으로 밀고 다녔다 (사용자 2026-12-14). 상자는 넣지 않는다 (길을 막으면 팔로 쳐낸다)
       //   몸 가까이 (몸 중심 50 cm 안 — 뒤 모서리 24 cm + 팽창 7 cm + 구역) 는 넣지 않는다 — 로봇 자리가 keepout (+ 팽창) 에 걸려 "시작이 벽 안이다" 로 길 계획이 다 실패했다 (2026-12-14)
-      if (marker.scale.z <= 0.22 && std::max(marker.scale.x, marker.scale.y) <= 0.25 &&
+      if (cfg.keepout && marker.scale.z <= 0.22 && std::max(marker.scale.x, marker.scale.y) <= 0.25 &&  // depth 설정 keepout
           std::hypot(marker.pose.position.x - map_from_base.translation.x, marker.pose.position.y - map_from_base.translation.y) > 0.50) {
         srf::msgs::MapZone zone;
         zone.name = marker.name + "_keepout";
