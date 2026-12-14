@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 
+#include "hardwares/realsense/d435_depth.hpp"
 #include "render/gpu_renderer.hpp"
 #include "render/scene_renderer.hpp"
 #include "srf/nodes/map/map_io.hpp"
@@ -23,7 +24,6 @@ using namespace srf_recycling_ws::sim;
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kHorizontalFov = 69.0 * kPi / 180.0;  // D435 color
 
 void save_rgb(const render::Frame& frame, const std::string& path) {
   QImage image(frame.rgb.data(), frame.width, frame.height, frame.width * 3, QImage::Format_RGB888);
@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
   std::string export_map;     // 진실 지도를 이 폴더에 (map.yaml, map.pgm, 빈 markers.yaml)
   std::string out_dir = "snapshot";
   std::string urdf = SRF_RECYCLING_WS_URDF_PATH;
-  int width = 640, height = 480;
+  int width = 640, height = 360;  // 실기 D435 color 와 같다
   srf::msgs::Pose2D robot{-1.0, 0.0, 0.0};  // 기본: 작업 영역 앞
   std::map<std::string, double> joints{{"joint1", 0.0}, {"joint2", -1.0}, {"joint3", 0.3}, {"joint4", 0.7},
                                        {"gripper_left_joint", 0.015}, {"gripper_right_joint", 0.015}};
@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
   render::Camera camera;
   camera.width = width;
   camera.height = height;
-  camera.set_fov(kHorizontalFov);
+  d435::set_intrinsics(camera, d435::kColor640x360);  // 실기 D435 공장 보정값
   camera.world_from_optical = robot_mesh.link_pose("camera_color_optical_frame", robot, joints);
   render::Frame frame;
   render::RenderOptions options;
@@ -128,7 +128,12 @@ int main(int argc, char** argv) {
   // 시뮬레이터 카메라와 같은 백엔드 (cuda → gpu → mps → cpu, SRF_RECYCLING_WS_CAMERA_RENDER=cpu 로 CPU 비교)
   std::fprintf(stderr, "camera render: %s\n", render::render_camera(camera, instances, lighting, frame, options).c_str());
   save_rgb(frame, out_dir + "/color.png");
-  save_depth(frame, out_dir + "/depth.png");
+  // 깊이: 실기처럼 왼쪽 IR 자리 · 화각 · 640x360 · Min-Z · 스테레오 그림자 (잡음 없이)
+  render::Frame depth;
+  const render::Camera depth_cam = d435::depth_camera(robot_mesh.link_pose("camera_depth_optical_frame", robot, joints));
+  depth.width = depth_cam.width, depth.height = depth_cam.height;
+  depth.depth_mm = d435::render_depth(depth_cam, instances, lighting, options, nullptr);
+  save_depth(depth, out_dir + "/depth.png");
 
   // 2) 미로 전경, 3) 사람 눈높이에서 본 수거함 쪽 (디버그·보고용)
   const auto& layout = world.layout();

@@ -55,4 +55,33 @@ inline std::vector<std::uint16_t> align_depth_to_color(const std::vector<std::ui
   return out;
 }
 
+// 시뮬 깊이를 실기 D435 처럼 (시뮬 d435_depth.hpp render_depth 가 쓴다)
+constexpr double kStereoBaseline = 0.050;  // 왼쪽 IR ↔ 오른쪽 IR (D435 50 mm, 오른쪽 IR 은 광학 +x)
+
+// 오른쪽 IR 에 안 보이는 점은 스테레오로 못 재 0 이 된다 (실기 2026-12-14 깊이: 그리퍼 · 가까운 물체 왼쪽에 넓은 그림자, 화면 왼쪽 띠).
+// 한 줄씩 오른쪽 IR 화소 u_r = u − fx·B/z 로 옮겨 오른쪽 IR 의 z 버퍼를 만들고 (이어진 면은 사이를 채운다), 그보다 먼 점 · u_r < 0 은 0.
+// Min-Z 보다 가까워 값이 안 나오는 것 (그리퍼) 도 가리므로 Min-Z 거르기 전에 부른다
+inline void stereo_shadow(std::vector<double>& mm, int width, int height, double fx) {
+  std::vector<double> ur(static_cast<std::size_t>(width)), right(static_cast<std::size_t>(width));
+  for (int v = 0; v < height; ++v) {
+    double* row = mm.data() + static_cast<std::size_t>(v) * static_cast<std::size_t>(width);
+    std::fill(right.begin(), right.end(), 1e18);
+    for (int u = 0; u < width; ++u) ur[u] = row[u] > 0.0 ? u - fx * kStereoBaseline / (row[u] / 1000.0) : 0.0;
+    for (int u = 0; u < width; ++u) {
+      if (row[u] <= 0.0) continue;
+      double a = ur[u] - 0.5, b = ur[u] + 0.5;
+      // 이웃과 깊이가 가까우면 같은 면 — 사이를 채운다 (비스듬한 면은 u_r 이 몇 px 씩 건너뛰어 그림자에 줄무늬가 났다)
+      if (u + 1 < width && row[u + 1] > 0.0 && std::abs(row[u + 1] - row[u]) < std::max(10.0, 0.03 * row[u]))
+        a = std::min(a, ur[u + 1]), b = std::max(b, ur[u + 1]);
+      for (int r = std::max(0, static_cast<int>(std::ceil(a))); r <= std::min(width - 1, static_cast<int>(std::floor(b))); ++r)
+        right[r] = std::min(right[r], row[u]);
+    }
+    for (int u = 0; u < width; ++u) {
+      if (row[u] <= 0.0) continue;
+      const long r = std::lround(ur[u]);
+      if (r < 0 || (r < width && row[u] > right[r] * 1.02 + 5.0)) row[u] = 0.0;
+    }
+  }
+}
+
 }  // namespace srf_recycling_ws

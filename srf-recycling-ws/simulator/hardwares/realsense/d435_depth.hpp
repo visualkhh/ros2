@@ -6,6 +6,7 @@
 #include <random>
 #include <vector>
 
+#include "hardwares/realsense/align_depth.hpp"
 #include "render/gpu_renderer.hpp"
 #include "render/scene_renderer.hpp"
 
@@ -30,7 +31,6 @@ constexpr double kDepthMinZ = 0.168 * 640.0 / 848.0;
 constexpr double kDepthMaxZ = 10.0;
 constexpr int kDepthWidth = 640, kDepthHeight = 360;  // 실기 D435 depth 스트림과 같은 크기 (color 와 같은 16:9, 2026-12-10)
 constexpr double kDepthSigma = 0.005;                 // 깊이 잡음 표준편차 (m)
-
 // world_from_optical: 로봇 메시의 camera_depth_optical_frame 자세
 inline render::Camera depth_camera(const render::Pose& world_from_optical) {
   render::Camera camera;
@@ -51,9 +51,11 @@ inline std::vector<std::uint16_t> render_depth(const render::Camera& camera, con
   render::Frame frame;
   render::render_camera(camera, instances, lighting, frame, options);
   std::normal_distribution<double> normal(0.0, 1.0);
-  std::vector<std::uint16_t> out(frame.depth_mm.size());
-  for (std::size_t i = 0; i < frame.depth_mm.size(); ++i) {
-    double millimeters = frame.depth_mm[i];
+  std::vector<double> raw(frame.depth_mm.begin(), frame.depth_mm.end());
+  srf_recycling_ws::stereo_shadow(raw, camera.width, camera.height, camera.fx);
+  std::vector<std::uint16_t> out(raw.size());
+  for (std::size_t i = 0; i < raw.size(); ++i) {
+    double millimeters = raw[i];
     if (millimeters < kDepthMinZ * 1000.0 || millimeters > kDepthMaxZ * 1000.0) millimeters = 0.0;
     if (millimeters > 0.0 && rng != nullptr) millimeters = std::clamp(millimeters + normal(*rng) * sigma * 1000.0, 1.0, 65535.0);
     out[i] = static_cast<std::uint16_t>(millimeters);
