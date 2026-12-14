@@ -64,7 +64,7 @@ const ArmPose* find_pose(const std::vector<ArmPose>& poses, const std::string& n
 std::string pose_missing(const std::vector<ArmPose>& poses, const std::string& name);  // "자세 없음: <이름> (있는 것: …)"
 
 // 팔 행동 = 단순 동작 (위 자세) 을 차례로 부르는 것 (사용자 2026-12-10: 간단한 동작을 만들어 두고 불러 쓴다) — manipulator.json 의 "actions"
-//   한 걸음: 자세 이름 또는 joints (rad 4개 — 녹화에서 뽑은 경유 자세) + joint1_deg (있으면 joint1 만 그 각으로) + speed (fast · sweep) + grip (open · close)
+//   한 걸음: 자세 이름 또는 joints (rad 4개 — 녹화에서 뽑은 경유 자세) + joint1_deg (있으면 joint1 만 그 각으로) + speed (fast · sweep · scan — 형태 스캔, pick.scan_speed) + grip (open · close)
 struct ArmStep {
   std::string pose;
   std::optional<double> joint1_deg;

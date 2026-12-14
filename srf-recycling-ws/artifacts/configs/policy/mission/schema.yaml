@@ -138,7 +138,7 @@ properties:
         maximum: 2.1
       tilt_max:
         type: number
-        default: 1.7
+        default: 1.2
         minimum: 0
         maximum: 2.1
       aim_marker_while_driving:
@@ -190,7 +190,7 @@ properties:
         maximum: 2.1
       search_tilt_high:
         type: number
-        default: 1.7
+        default: 1.2
         minimum: 0
         maximum: 2.1
   drive:

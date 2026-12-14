@@ -324,7 +324,8 @@ export function init(host) {
   // 모터 상태 (arm_status err= · temp=, joint1~4 · gripper 순서): Dynamixel 하드웨어 에러 비트 → 이름. 관절 줄에 빨갛게 (사용자 2026-12-14)
   const faults = ['', '', '', '', ''];
   const FAULT_BITS = [[1, '전압'], [4, '과열'], [8, '엔코더'], [16, '전기 충격'], [32, '과부하']];
-  const faultText = (index) => faults[index] ? ` · ⚠ ${faults[index]}` : '';
+  const temps = [NaN, NaN, NaN, NaN, NaN];  // 모터 온도 (°C, arm_status temp=) — 관절 줄에 늘 보인다 (사용자 2026-12-14)
+  const faultText = (index) => (Number.isFinite(temps[index]) ? ` · ${temps[index]}°C` : '') + (faults[index] ? ` · ⚠ ${faults[index]}` : '');
   function applyJointStates(message) {
     if (!message || !Array.isArray(message.names) || !Array.isArray(message.positions)) return;
     const values = new Map();
@@ -382,8 +383,9 @@ export function init(host) {
     const text = String(message?.data || '');
     const error = /err=([^;]+)/.exec(text);
     const temp = /temp=([^;]+)/.exec(text);
-    const errs = error ? error[1].split(',') : [], temps = temp ? temp[1].split(',').map(Number) : [];
+    const errs = error ? error[1].split(',') : [], now = temp ? temp[1].split(',').map(Number) : [];
     for (let index = 0; index < 5; ++index) {
+      temps[index] = now[index];
       const bits = Number(errs[index]);  // x = 모른다 (막 켰다)
       const names = Number.isFinite(bits) ? FAULT_BITS.filter(([bit]) => bits & bit).map(([, name]) => name) : [];
       if (temps[index] >= 70) names.push(`${temps[index]}°C`);  // XM430 한계 80°C

@@ -47,7 +47,7 @@ head:  # 고개 (손목 카메라 joint1 · joint4)
   pan_limit_rad: 1.4
   tilt_table: [[0.22, 1.18], [0.27, 1.06], [0.32, 0.97], [0.37, 0.91], [0.42, 0.84], [0.52, 0.75], [0.62, 0.67], [0.82, 0.58]]  # [거리 m, joint4]
   tilt_min: 0.5
-  tilt_max: 1.7
+  tilt_max: 1.2  # 1.7 이면 접힌 주행 자세에서 손목이 몸통에 걸려 joint4 과부하 (err 32) (사용자 2026-12-14)
   aim_marker_while_driving: true  # 대상에 가는 동안 고개를 마커 쪽으로
   aim_range_m: 1.5
   search_tilt_sweep: true  # 탐색 중 수평 ~ 발밑을 천천히 훑는다
@@ -57,7 +57,7 @@ head:  # 고개 (손목 카메라 joint1 · joint4)
   dwell_empty: 0.2  # 봤는데 빈 칸 -
   dwell_max: 5.0  # 칸 점수 범위 ±
   search_tilt_low: 0.7
-  search_tilt_high: 1.7
+  search_tilt_high: 1.2  # 1.7 (발밑) 은 접힌 주행 자세에서 joint4 가 걸렸다 (사용자 2026-12-14)
 
 drive:  # 주행 (Nav2) 감시 · 갇힘 · 막힘
   stall_s: 20.0  # 이만큼 stall_move_m 도 못 움직이면 그만

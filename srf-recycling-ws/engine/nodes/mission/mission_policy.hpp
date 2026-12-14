@@ -69,12 +69,12 @@ struct MissionPolicy {
   struct Head {
     double pan_limit_rad = 1.4;
     Table tilt_table{{0.22, 1.18}, {0.27, 1.06}, {0.32, 0.97}, {0.37, 0.91}, {0.42, 0.84}, {0.52, 0.75}, {0.62, 0.67}, {0.82, 0.58}};  // [거리 m, joint4]
-    double tilt_min = 0.5, tilt_max = 1.7;
+    double tilt_min = 0.5, tilt_max = 1.2;  // 1.7 은 접힌 주행 자세에서 joint4 가 몸통에 걸려 과부하 (2026-12-14)
     bool aim_marker_while_driving = true;  // 대상에 가는 동안 고개를 마커 쪽으로
     double aim_range_m = 1.5;
     bool search_tilt_sweep = true;         // 탐색 중 수평 ~ 발밑을 천천히 훑는다
     double search_sweep_period_s = 8.0;
-    double search_tilt_low = 0.7, search_tilt_high = 1.7;
+    double search_tilt_low = 0.7, search_tilt_high = 1.2;
     double dwell_gain = 1.0;               // 훑기 머무름: 속도 = 1 / (1 + gain · 점수)
     double dwell_hit = 1.0;                // 찾는 물체가 잡힌 칸: 검출 영상마다 +
     double dwell_empty = 0.2;              // 봤는데 빈 칸: 검출 영상마다 -

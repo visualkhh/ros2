@@ -225,8 +225,8 @@ std::vector<ArmAction> parse_arm_actions(const std::string& text, std::string& e
         for (std::size_t i = 0; i < 4; ++i) q[i] = s["joints"].as_array()[i].as_double();
         step.joints = q;
       }
-      if ((step.pose.empty() && !step.joints) || (step.speed != "fast" && step.speed != "sweep")) {
-        error = name + ": 걸음마다 pose (자세 이름) 또는 joints (rad 4개), speed (fast · sweep)";
+      if ((step.pose.empty() && !step.joints) || (step.speed != "fast" && step.speed != "sweep" && step.speed != "scan")) {
+        error = name + ": 걸음마다 pose (자세 이름) 또는 joints (rad 4개), speed (fast · sweep · scan)";
         action.steps.clear();
         break;
       }
