@@ -9,8 +9,8 @@
 |---|---|
 | `srf-default-ws/engine/nodes/robot_status/robot_status.cpp` | `buzzer`, `buzzer/melody`, 멜로디 시퀀서 |
 | `srf-default-ws/engine/nodes/llm_input/command_rules.cpp` | 20개 비프 문장 → melody |
-| `srf-default-ws/engine/hardwares/opencr/opencr_serial.cpp` | `B,<Hz>,<ms>` 전송 |
-| `firmware/opencr/tb3_wheels/tb3_wheels.ino` | `tone(BDPIN_BUZZER, hz, ms)` |
+| `opencr-srf/src/opencr_serial.cpp` | `B,<Hz>,<ms>` 전송 |
+| `opencr-srf/firmware/turtlebot_opencr/turtlebot_opencr.ino` | `tone(BDPIN_BUZZER, hz, ms)` |
 | `srf-default-ws/simulator/hardwares/opencr/simulator_buzzer.cpp` | Qt `QAudioSink`로 시뮬 소리 |
 | `srf-default-ws/viz/web/www/plugins/ai.js` | AI 패널 Mario/성공음 버튼 |
 

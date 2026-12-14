@@ -75,7 +75,7 @@ std::optional<srf::msgs::Imu> SimulatorOpenCr::consume_imu() {
   return imu;
 }
 
-ArmStatus SimulatorOpenCr::arm_status() const { return robot_.arm_status(); }
+opencr_srf::ArmStatus SimulatorOpenCr::arm_status() const { return robot_.arm_status(); }
 
 namespace {
 constexpr int kEncoderTicks = 4096;
@@ -94,8 +94,8 @@ double SimulatorOpenCr::right_position() const {
 }
 double SimulatorOpenCr::left_velocity() const { return robot_.left_velocity(); }
 double SimulatorOpenCr::right_velocity() const { return robot_.right_velocity(); }
-std::optional<BoardStatus> SimulatorOpenCr::status() const {
-  BoardStatus board;
+std::optional<opencr_srf::BoardStatus> SimulatorOpenCr::status() const {
+  opencr_srf::BoardStatus board;
   const double left = robot_.left_velocity();
   const double right = robot_.right_velocity();
   const double load = std::abs(left) + std::abs(right);

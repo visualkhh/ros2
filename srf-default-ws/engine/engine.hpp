@@ -38,15 +38,22 @@ class Costmap2DROS;
 class PlannerServer;
 }
 
-namespace srf_default_ws {
-
+namespace opencr_srf {
 class OpenCrDevice;
-class LdsDevice;
-class RealSenseCamera;
 class OpenCrControl;
 class OpenCrImu;
+}  // namespace opencr_srf
+namespace lds03_srf {
+class LdsDevice;
 class Lds03Sensor;
+}  // namespace lds03_srf
+namespace realsense_srf {
+class RealSenseCamera;
 class RealSenseSensor;
+}  // namespace realsense_srf
+
+namespace srf_default_ws {
+
 class RobotStatus;
 class LlmInput;
 class VlaNode;
@@ -125,8 +132,8 @@ struct EngineOptions {
 // Control/Sensor/nav2/MoveIt/로봇 상태를 조립한다.
 class Engine {
  public:
-  Engine(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar,
-         EngineOptions options, RealSenseCamera* camera = nullptr);
+  Engine(srf::Context& context, opencr_srf::OpenCrDevice& opencr, lds03_srf::LdsDevice* lidar,
+         EngineOptions options, realsense_srf::RealSenseCamera* camera = nullptr);
   ~Engine();
 
   Engine(const Engine&) = delete;
@@ -142,23 +149,23 @@ class Engine {
   void connect_hardware();
   void disconnect_hardware();
 
-  [[nodiscard]] OpenCrDevice& opencr() { return opencr_; }
-  [[nodiscard]] LdsDevice* lidar() { return lidar_; }
+  [[nodiscard]] opencr_srf::OpenCrDevice& opencr() { return opencr_; }
+  [[nodiscard]] lds03_srf::LdsDevice* lidar() { return lidar_; }
 
  private:
   void publish_ai_info();
 
   srf::Context& context_;
-  OpenCrDevice& opencr_;
-  LdsDevice* lidar_;
-  RealSenseCamera* camera_;
+  opencr_srf::OpenCrDevice& opencr_;
+  lds03_srf::LdsDevice* lidar_;
+  realsense_srf::RealSenseCamera* camera_;
   EngineOptions options_;
   std::string urdf_;
 
-  std::unique_ptr<OpenCrControl> control_;
-  std::unique_ptr<OpenCrImu> imu_;
-  std::unique_ptr<Lds03Sensor> lds_sensor_;
-  std::unique_ptr<RealSenseSensor> camera_sensor_;
+  std::unique_ptr<opencr_srf::OpenCrControl> control_;
+  std::unique_ptr<opencr_srf::OpenCrImu> imu_;
+  std::unique_ptr<lds03_srf::Lds03Sensor> lds_sensor_;
+  std::unique_ptr<realsense_srf::RealSenseSensor> camera_sensor_;
   std::unique_ptr<RobotStatus> status_;
   std::unique_ptr<LlmInput> llm_;
   std::unique_ptr<VlaNode> vla_;

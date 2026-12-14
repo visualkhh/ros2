@@ -111,14 +111,14 @@ void SimulatorRealSense::render(double time) {
   const double tan_half_h = std::tan(kHorizontalFov * 0.5);
   const double tan_half_v = tan_half_h * static_cast<double>(height) / static_cast<double>(width);
 
-  RealSenseImage color;
+  realsense_srf::RealSenseImage color;
   color.width = width_;
   color.height = height_;
   color.encoding = "rgb8";
   color.step = width_ * 3;
   color.data.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3);
 
-  RealSenseImage depth;
+  realsense_srf::RealSenseImage depth;
   depth.width = width_;
   depth.height = height_;
   depth.encoding = "16UC1";
@@ -331,7 +331,7 @@ void SimulatorRealSense::render(double time) {
   depth_time_ = now;
 }
 
-std::optional<RealSenseImage> SimulatorRealSense::take_color() {
+std::optional<realsense_srf::RealSenseImage> SimulatorRealSense::take_color() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (color_seq_ == color_taken_ || color_.data.empty()) {
     return std::nullopt;
@@ -340,7 +340,7 @@ std::optional<RealSenseImage> SimulatorRealSense::take_color() {
   return color_;
 }
 
-std::optional<RealSenseImage> SimulatorRealSense::take_depth() {
+std::optional<realsense_srf::RealSenseImage> SimulatorRealSense::take_depth() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (depth_seq_ == depth_taken_ || depth_.data.empty()) {
     return std::nullopt;
@@ -349,7 +349,7 @@ std::optional<RealSenseImage> SimulatorRealSense::take_depth() {
   return depth_;
 }
 
-std::optional<RealSenseImage> SimulatorRealSense::snapshot_color() const {
+std::optional<realsense_srf::RealSenseImage> SimulatorRealSense::snapshot_color() const {
   std::lock_guard<std::mutex> lock(mutex_);
   if (color_.data.empty()) {
     return std::nullopt;
@@ -357,7 +357,7 @@ std::optional<RealSenseImage> SimulatorRealSense::snapshot_color() const {
   return color_;
 }
 
-std::optional<RealSenseImage> SimulatorRealSense::snapshot_depth() const {
+std::optional<realsense_srf::RealSenseImage> SimulatorRealSense::snapshot_depth() const {
   std::lock_guard<std::mutex> lock(mutex_);
   if (depth_.data.empty()) {
     return std::nullopt;
@@ -365,8 +365,8 @@ std::optional<RealSenseImage> SimulatorRealSense::snapshot_depth() const {
   return depth_;
 }
 
-RealSenseStats SimulatorRealSense::stats() const {
-  RealSenseStats result;
+realsense_srf::RealSenseStats SimulatorRealSense::stats() const {
+  realsense_srf::RealSenseStats result;
   std::lock_guard<std::mutex> lock(mutex_);
   result.running = running_.load();
   result.frames = frames_;

@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "hardwares/opencr/opencr_device.hpp"
+#include "opencr_srf/opencr_device.hpp"
 #include "srf/msgs.hpp"
 #include "srf/simulator/robot.hpp"
 #include "srf/simulator/world.hpp"
@@ -53,7 +53,7 @@ class WafflePiArm final : public srf::simulator::SimulatorRobot {
   [[nodiscard]] bool manual_arm() const;
   void set_arm_target(const std::array<double, 5>& target);            // 수동
   void set_controller_arm_target(const std::array<double, 5>& target); // SimulatorOpenCr write_arm
-  [[nodiscard]] ArmStatus arm_status() const;
+  [[nodiscard]] opencr_srf::ArmStatus arm_status() const;
   [[nodiscard]] std::string noise_summary() const;
 
   static constexpr std::array<double, 5> kHome{0.5, -1.75, 1.35, 0.8, 0.0};

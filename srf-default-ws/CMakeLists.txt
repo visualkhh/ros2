@@ -13,6 +13,14 @@ set(SRF_BUILD_VIZ OFF)
 set(SRF_BUILD_EXAMPLES OFF)
 add_subdirectory(../srf/engine engine_build)
 
+# 하드웨어 드라이버 (각자 레포 · 하위 모듈): 장치 + 그 장치의 센서/제어 노드
+set(SRF_DEFAULT_WS_OPENCR_SRF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../opencr-srf" CACHE PATH "opencr-srf checkout")
+set(SRF_DEFAULT_WS_LDS03_SRF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../lds03-srf" CACHE PATH "lds03-srf checkout")
+set(SRF_DEFAULT_WS_REALSENSE_SRF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../realsense-srf" CACHE PATH "realsense-srf checkout")
+add_subdirectory(${SRF_DEFAULT_WS_OPENCR_SRF_DIR} opencr_srf_build)
+add_subdirectory(${SRF_DEFAULT_WS_LDS03_SRF_DIR} lds03_srf_build)
+add_subdirectory(${SRF_DEFAULT_WS_REALSENSE_SRF_DIR} realsense_srf_build)  # librealsense2 가 있으면 realsense_srf::device 도
+
 # 실기 D435 물체 검출. OpenCV가 없으면 GraspDetectorNode는 no-op으로 빌드된다.
 find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs)
 
@@ -30,51 +38,8 @@ set(SRF_DEFAULT_WS_REAL_SOURCES
   engine/nodes/nav_behavior/nav_behavior_node.cpp
   engine/nodes/grasp_detector/grasp_detector_node.cpp
   engine/nodes/ai_context/ai_context_node.cpp
-  engine/controls/opencr/opencr_control.cpp
-  engine/hardwares/lds03/lds03_device.cpp
-  engine/sensors/lds03/lds03_sensor.cpp
-  engine/sensors/opencr/opencr_imu.cpp
-  engine/sensors/realsense/realsense_sensor.cpp
-  engine/hardwares/opencr/opencr_protocol.cpp
-  engine/hardwares/opencr/opencr_serial.cpp
-  engine/hardwares/serial.cpp
 )
 
-# RealSense D435: librealsense2 + libjpeg가 있을 때만 Hardware/Sensor를 포함한다.
-# 없으면 srf_default_ws_real은 카메라 없이 빌드되고 --no-camera와 같은 상태가 된다.
-# ROS 경로를 하드코딩하지 않는다. standalone prefix는 SRF_DEFAULT_WS_REALSENSE_ROOT,
-# CMAKE_PREFIX_PATH, PKG_CONFIG_PATH 중 하나로 지정한다.
-option(SRF_DEFAULT_WS_BUILD_REALSENSE "Build RealSense D435 hardware/sensor" ON)
-set(SRF_DEFAULT_WS_REALSENSE_ROOT "" CACHE PATH
-    "librealsense2 install prefix (optional; CMake/pkg-config가 찾지 못할 때)")
-set(SRF_DEFAULT_WS_REALSENSE_FOUND OFF)
-if(SRF_DEFAULT_WS_BUILD_REALSENSE)
-  if(SRF_DEFAULT_WS_REALSENSE_ROOT)
-    list(PREPEND CMAKE_PREFIX_PATH "${SRF_DEFAULT_WS_REALSENSE_ROOT}")
-    set(ENV{PKG_CONFIG_PATH}
-        "${SRF_DEFAULT_WS_REALSENSE_ROOT}/lib/pkgconfig:${SRF_DEFAULT_WS_REALSENSE_ROOT}/lib/aarch64-linux-gnu/pkgconfig:$ENV{PKG_CONFIG_PATH}")
-  endif()
-  find_package(realsense2 QUIET)
-  if(NOT realsense2_FOUND)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-      pkg_check_modules(SRF_DEFAULT_WS_RS2 QUIET IMPORTED_TARGET realsense2)
-    endif()
-  endif()
-  if(realsense2_FOUND OR SRF_DEFAULT_WS_RS2_FOUND)
-    find_package(JPEG QUIET)
-    if(JPEG_FOUND)
-      list(APPEND SRF_DEFAULT_WS_REAL_SOURCES
-        engine/hardwares/realsense/realsense_device.cpp)
-      set(SRF_DEFAULT_WS_REALSENSE_FOUND ON)
-      message(STATUS "srf_default_ws: RealSense D435 활성 (librealsense2 + libjpeg)")
-    else()
-      message(STATUS "srf_default_ws: libjpeg 없음 — RealSense 비활성")
-    endif()
-  else()
-    message(STATUS "srf_default_ws: librealsense2 없음 — RealSense 비활성")
-  endif()
-endif()
 
 # RL nav: ONNX Runtime을 찾으면 GPU(CUDA/CoreML) → CPU 순으로 쓴다.
 # 못 찾아도 RL 컨트롤러 플러그인은 빌드한다. 정책 없이 fallback 컨트롤러로 주행하고
@@ -112,7 +77,12 @@ add_executable(srf_default_ws_real ${SRF_DEFAULT_WS_REAL_SOURCES})
 target_include_directories(srf_default_ws_real PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/engine
   ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(srf_default_ws_real PRIVATE srf::core)
+target_link_libraries(srf_default_ws_real PRIVATE srf::core opencr_srf::opencr_srf lds03_srf::lds03_srf realsense_srf::realsense_srf)
+# RealSense 장치는 librealsense2 가 있을 때만 (없으면 카메라 없이 빌드 — --no-camera 와 같다)
+if(TARGET realsense_srf::device)
+  target_link_libraries(srf_default_ws_real PRIVATE realsense_srf::device)
+  target_compile_definitions(srf_default_ws_real PRIVATE SRF_DEFAULT_WS_HAS_REALSENSE=1)
+endif()
 
 # bag 녹화 (--record PATH). srf::bag(srf/tools/srf/bag)은 엔진에만 의존한다.
 add_subdirectory(../srf/tools/srf/bag bag_build)
@@ -133,34 +103,6 @@ if(OpenCV_FOUND)
   message(STATUS "srf_default_ws: OpenCV ${OpenCV_VERSION} — 실기 D435 grasp detector 활성")
 else()
   message(STATUS "srf_default_ws: OpenCV 없음 — 실기 grasp detector 비활성")
-endif()
-if(SRF_DEFAULT_WS_REALSENSE_FOUND)
-  set(_srf_rs2_target "")
-  if(TARGET realsense2::realsense2)
-    set(_srf_rs2_target realsense2::realsense2)
-  elseif(TARGET PkgConfig::SRF_DEFAULT_WS_RS2)
-    set(_srf_rs2_target PkgConfig::SRF_DEFAULT_WS_RS2)
-  endif()
-  target_link_libraries(srf_default_ws_real PRIVATE ${_srf_rs2_target} JPEG::JPEG)
-  target_compile_definitions(srf_default_ws_real PRIVATE SRF_DEFAULT_WS_HAS_REALSENSE=1)
-
-  set(_srf_rs2_rpath_dirs "")
-  if(TARGET realsense2::realsense2)
-    get_target_property(_srf_rs2_library realsense2::realsense2 IMPORTED_LOCATION)
-    if(NOT _srf_rs2_library)
-      get_target_property(_srf_rs2_library realsense2::realsense2 IMPORTED_LOCATION_NONE)
-    endif()
-    if(_srf_rs2_library)
-      get_filename_component(_srf_rs2_library_dir "${_srf_rs2_library}" DIRECTORY)
-      list(APPEND _srf_rs2_rpath_dirs "${_srf_rs2_library_dir}")
-    endif()
-  elseif(SRF_DEFAULT_WS_RS2_LIBRARY_DIRS)
-    list(APPEND _srf_rs2_rpath_dirs ${SRF_DEFAULT_WS_RS2_LIBRARY_DIRS})
-  endif()
-  foreach(_srf_rs2_dir IN LISTS _srf_rs2_rpath_dirs)
-    set_property(TARGET srf_default_ws_real APPEND PROPERTY BUILD_RPATH "${_srf_rs2_dir}")
-    set_property(TARGET srf_default_ws_real APPEND PROPERTY INSTALL_RPATH "${_srf_rs2_dir}")
-  endforeach()
 endif()
 target_compile_definitions(srf_default_ws_real PRIVATE
   SRF_DEFAULT_WS_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/engine/description/urdf/turtlebot3_real.urdf"
@@ -224,12 +166,10 @@ if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^
     engine/nodes/nav_behavior/nav_behavior_node.cpp
     engine/nodes/grasp_detector/grasp_detector_node.cpp
     engine/nodes/ai_context/ai_context_node.cpp
-    engine/controls/opencr/opencr_control.cpp
-    engine/sensors/lds03/lds03_sensor.cpp
-    engine/sensors/opencr/opencr_imu.cpp
-    engine/sensors/realsense/realsense_sensor.cpp
     simulator/hardwares/realsense/simulator_realsense.cpp
   )
+  # 실기와 같은 드라이버의 센서·제어 노드에 시뮬 대역 장치 (simulator/hardwares) 를 끼운다
+  target_link_libraries(srf_default_ws_simulator PRIVATE opencr_srf::opencr_srf lds03_srf::lds03_srf realsense_srf::realsense_srf)
   target_include_directories(srf_default_ws_simulator PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -281,7 +221,6 @@ if(SRF_DEFAULT_WS_BUILD_TESTS)
   enable_testing()
   add_executable(srf_default_ws_tests
     tests/test_protocol.cpp
-    tests/test_serial.cpp
     tests/test_moveit_stack.cpp
     tests/test_models.cpp
     tests/test_rl_nav_plugin.cpp
@@ -291,10 +230,6 @@ if(SRF_DEFAULT_WS_BUILD_TESTS)
     engine/nodes/llm_input/command_rules.cpp
     engine/ml/onnx_policy.cpp
     engine/nodes/rl_nav/rl_nav_controller.cpp
-    engine/hardwares/lds03/lds03_device.cpp
-    engine/hardwares/opencr/opencr_protocol.cpp
-    engine/hardwares/opencr/opencr_serial.cpp
-    engine/hardwares/serial.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests/test_main.cpp
   )
   target_include_directories(srf_default_ws_tests PRIVATE
@@ -302,7 +237,7 @@ if(SRF_DEFAULT_WS_BUILD_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../srf/engine/tests
   )
-  target_link_libraries(srf_default_ws_tests PRIVATE srf::core)
+  target_link_libraries(srf_default_ws_tests PRIVATE srf::core opencr_srf::opencr_srf lds03_srf::lds03_srf realsense_srf::realsense_srf)
   if(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|armv.*)$"))
     target_sources(srf_default_ws_tests PRIVATE
       tests/test_sim_robot.cpp

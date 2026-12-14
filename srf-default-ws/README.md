@@ -141,7 +141,7 @@ cmake --build build -j
 - 실기 URDF: `engine/description/urdf/turtlebot3_real.urdf`
 - 시뮬레이터 URDF: `simulator/robot/urdf/turtlebot3_real.urdf` (의도된 복제본, 공식 visual STL + collision 근사)
 - 장착: 3층 판 맨 앞 중앙, `base_link` 기준 `x=+0.047985, y=-0.000230, z=+0.130175`
-- OpenCR: joint1~4 = ID 11~14, gripper = ID 15 (`firmware/opencr/turtlebot_opencr/arm_config.h`)
+- OpenCR: joint1~4 = ID 11~14, gripper = ID 15 (`../opencr-srf/firmware/turtlebot_opencr/arm_config.h`)
 - `joint_states`는 control `joint_state_broadcaster`가 바퀴+팔 관절을 모두 발행한다
 - 팔 명령은 MoveIt → `joint_trajectory_controller/follow_joint_trajectory` 액션으로 내려간다.
   수동 `arm_joint_command`(`sensor_msgs/JointState`)는 `arm_command_controller`(forward controller)가
@@ -392,13 +392,12 @@ Pi에 D435를 붙이면 `srf_default_ws_real`이 `librealsense2`를 찾았을 �
 ./run.sh --camera-rate 5 --camera-depth-rate 2
 ```
 
-- `hardwares/realsense/` — 물리 장치(pipeline, JPEG 인코딩, 최신 프레임)
-- `sensors/realsense/` — `Image` 토픽 발행 + diagnostics
+- `../realsense-srf` (하위 모듈) — 물리 장치 `RealSenseDevice` (pipeline, JPEG 인코딩, 최신 프레임) + `RealSenseSensor` (`Image` 토픽 발행 + diagnostics)
 - 토픽: `camera/color/image_raw` (JPEG), `camera/depth/image_rect_raw` (16UC1 mm)
 - 웹 Viz **Camera** 탭에서 color/depth를 본다.
 
 `srf-default-ws`는 ROS를 쓰지 않는다. `librealsense2`는 standalone으로 설치하거나
-`SRF_DEFAULT_WS_REALSENSE_ROOT`, `CMAKE_PREFIX_PATH`, `PKG_CONFIG_PATH`로 위치를 지정한다.
+`REALSENSE_SRF_LIBREALSENSE_ROOT` (realsense-srf 의 CMake 변수), `CMAKE_PREFIX_PATH`, `PKG_CONFIG_PATH`로 위치를 지정한다.
 ROS 패키지 경로를 CMake가 자동으로 뒤지지 않는다.
 
 자세한 확인/권한/트러블슈팅: [documents/realsense-D435](../documents/realsense-D435/README.md)
@@ -522,9 +521,9 @@ cmake --build srf-default-ws/build --target srf_default_ws_real -j
 핵심 계산은 `srf/engine/core/manipulation/arm_chain.cpp`, MoveIt 플러그인/노드는
 `srf/engine/include/srf/nodes/moveit/`와 `srf/engine/core/nodes/moveit/move_group.cpp`에 있다.
 control 레이어는 `srf/engine/include/srf/control/`, 실기 하드웨어 플러그인은
-`srf-default-ws/engine/controls/opencr/opencr_control.cpp`이고 `srf-default-ws/engine/main.cpp`에서 조립한다.
-LDS-03은 물리 장치 `hardwares/lds03/lds03_device.cpp`와
-scan을 발행하는 sensor 논리 레이어 `sensors/lds03/lds03_sensor.cpp`로 나뉜다.
+`../opencr-srf` 의 `OpenCrControl`이고 `srf-default-ws/engine/main.cpp`에서 조립한다.
+LDS-03은 `../lds03-srf` 의 물리 장치 `Lds03Device`와
+scan을 발행하는 sensor 논리 레이어 `Lds03Sensor`로 나뉜다.
 OpenCR은 물리 `hardwares/opencr/opencr_serial.cpp`, 제어 `controls/opencr/opencr_control.cpp`,
 IMU `sensors/opencr/opencr_imu.cpp`로 나뉘고 SensorManager/ControlManager가 주기 실행한다.
 Viz 쪽은 `srf-default-ws/viz/qt/plugins/moveit_plugin.cpp`가 도크 + MoveIt 탭을 만든다.
@@ -540,25 +539,6 @@ srf-default-ws/
 │   ├── nodes/rl_nav_controller.cpp/.hpp # NavControllerPlugin (RL + fallback)
 │   ├── ml/onnx_policy.cpp/.hpp  # ONNX Runtime (CUDA/CoreML → CPU)
 │   ├── ml/model_catalog.hpp     # artifacts/models/rl_nav_controller 스캔
-│   ├── hardwares/               # 물리 장치만
-│   │   ├── serial.cpp/.hpp          # POSIX termios (공용)
-│   │   ├── opencr/
-│   │   │   ├── opencr_serial.cpp/.hpp   # hardware::Hardware + 시리얼 읽기/캐시
-│   │   │   └── opencr_protocol.cpp/.hpp # C/S/I/E/M/F 파서
-│   │   ├── lds03/
-│   │   │   └── lds03_device.cpp/.hpp    # hardware::Hardware + 패킷 파서
-│   │   └── realsense/
-│   │       └── realsense_device.cpp/.hpp # D435 pipeline, color JPEG/depth raw
-│   ├── controls/                # 논리 제어
-│   │   └── opencr/
-│   │       └── opencr_control.cpp/.hpp  # Control (바퀴+팔)
-│   ├── sensors/                 # 논리 센서
-│   │   ├── opencr/
-│   │   │   └── opencr_imu.cpp/.hpp      # IMU -> imu 토픽
-│   │   ├── lds03/
-│   │   │   └── lds03_sensor.cpp/.hpp    # scan -> scan 토픽
-│   │   └── realsense/
-│   │       └── realsense_sensor.cpp/.hpp # color/depth Image + diagnostics
 │   └── description/urdf/turtlebot3_real.urdf
 ├── simulator/                   # PC 전용 srf-default-ws 시뮬레이터 (Pi 미빌드)
 │   ├── hardwares/opencr/        # SimulatorOpenCr 스텁
@@ -569,13 +549,8 @@ srf-default-ws/
 │   ├── qt/                      # PC Qt Viz 앱 + 프로젝트 플러그인 (main.cpp, plugins/)
 │   └── web/                     # PC 웹 Viz 앱 + 프로젝트 JS 플러그인 (main.cpp, www/plugins/)
 ├── artifacts/models/rl_nav_controller/<name>/  # policy.onnx + policy.onnx.data
-├── firmware/opencr/             # 이 프로젝트 전용 OpenCR 펌웨어 사본
-│   ├── turtlebot_opencr/turtlebot_opencr.ino
-│   ├── turtlebot_opencr/arm_config.h
-│   ├── compile.sh · upload.sh · test-firmware
-│   └── README.md
 ├── artifacts/maps/
-└── tests/                       # 프로토콜/파서 + PTY 시리얼 왕복
+└── tests/                       # 앱 시험 (드라이버 시험은 각 드라이버 레포에)
 ```
 
 실기 값:
@@ -586,12 +561,12 @@ srf-default-ws/
 - 라이다 몸통 필터: base_link 기준 x -0.21~0.075, y ±0.17 안의 점 제거
 - EKF: odom pose(yaw)/vx/vyaw, 50Hz, `odom -> base_footprint` TF (IMU yaw는 bias 때문에 제외)
 
-## 펌웨어 (이 프로젝트 전용 사본)
+## 펌웨어
 
-원본 공용 `firmware/`와 별개로, `srf-default-ws`는 자기 펌웨어를 `firmware/opencr`에 둔다.
+OpenCR 펌웨어는 드라이버와 짝이라 `../opencr-srf/firmware` 에 있다 (드라이버 `OpenCrSerial` 과 같은 프로토콜).
 
 ```bash
-cd ~/ros2/srf-default-ws/firmware/opencr
+cd ~/ros2/opencr-srf/firmware
 ./compile.sh
 ./upload.sh
 ./test-firmware

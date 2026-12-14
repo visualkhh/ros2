@@ -50,10 +50,10 @@
 #include "srf/time/time.hpp"
 
 #include "engine.hpp"
-#include "hardwares/lds03/lds03_device.hpp"
-#include "hardwares/opencr/opencr_serial.hpp"
+#include "lds03_srf/lds03_device.hpp"
+#include "opencr_srf/opencr_serial.hpp"
 #ifdef SRF_DEFAULT_WS_HAS_REALSENSE
-#include "hardwares/realsense/realsense_device.hpp"
+#include "realsense_srf/realsense_device.hpp"
 #endif
 
 #ifdef SRF_DEFAULT_WS_ENABLE_RL_NAV
@@ -285,18 +285,18 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
   }
 
-  srf_default_ws::OpenCrSerial opencr(kWheelRadius, kWheelSeparation, std::move(opencr_port), 115200,
+  opencr_srf::OpenCrSerial opencr(kWheelRadius, kWheelSeparation, std::move(opencr_port), 115200,
                                 0.02, 0.5, -1.0, -1.0, kMaxWheel);
-  std::unique_ptr<srf_default_ws::Lds03Device> lidar;
+  std::unique_ptr<lds03_srf::Lds03Device> lidar;
   if (enable_lidar) {
-    lidar = std::make_unique<srf_default_ws::Lds03Device>(std::move(lidar_port), kLidarMountX, true,
+    lidar = std::make_unique<lds03_srf::Lds03Device>(std::move(lidar_port), kLidarMountX, true,
                                                     true);
   }
-  srf_default_ws::RealSenseCamera* camera = nullptr;
+  realsense_srf::RealSenseCamera* camera = nullptr;
 #ifdef SRF_DEFAULT_WS_HAS_REALSENSE
-  std::unique_ptr<srf_default_ws::RealSenseDevice> camera_owner;
+  std::unique_ptr<realsense_srf::RealSenseDevice> camera_owner;
   if (enable_camera) {
-    srf_default_ws::RealSenseDevice::Options camera_options;
+    realsense_srf::RealSenseDevice::Options camera_options;
     camera_options.serial = camera_serial;
     camera_options.width = camera_width;
     camera_options.height = camera_height;
@@ -304,7 +304,7 @@ int main(int argc, char** argv) {
     camera_options.jpeg_quality = camera_quality;
     camera_options.color_decimation = camera_color_decimation;
     camera_options.depth_decimation = camera_depth_decimation;
-    camera_owner = std::make_unique<srf_default_ws::RealSenseDevice>(std::move(camera_options));
+    camera_owner = std::make_unique<realsense_srf::RealSenseDevice>(std::move(camera_options));
     camera = camera_owner.get();
   }
 #else

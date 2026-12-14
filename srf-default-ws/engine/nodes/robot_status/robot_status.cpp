@@ -7,8 +7,8 @@
 #include <utility>
 #include <vector>
 
-#include "hardwares/lds03/lds_device.hpp"
-#include "hardwares/opencr/opencr_device.hpp"
+#include "lds03_srf/lds_device.hpp"
+#include "opencr_srf/opencr_device.hpp"
 #include "srf/util/strings.hpp"
 #include "srf/msgs.hpp"
 #include "srf/qos.hpp"
@@ -24,7 +24,7 @@ void add_value(srf::msgs::DiagnosticStatus& status, const std::string& key, cons
 
 }  // namespace
 
-RobotStatus::RobotStatus(srf::Context& context, OpenCrDevice& opencr, LdsDevice* lidar)
+RobotStatus::RobotStatus(srf::Context& context, opencr_srf::OpenCrDevice& opencr, lds03_srf::LdsDevice* lidar)
     : Node(context, "robot_status"), opencr_(opencr), lidar_(lidar),
       diagnostics_period_(declare_parameter<double>("diagnostics_period", 1.0,
                                                     [](double value) { return value > 0.0; })),
@@ -44,7 +44,7 @@ RobotStatus::RobotStatus(srf::Context& context, OpenCrDevice& opencr, LdsDevice*
       });
   create_service<srf::msgs::TriggerRequest, srf::msgs::TriggerResponse>(
       "arm/stop", [this](const srf::msgs::TriggerRequest&) {
-        const ArmStatus arm = opencr_.arm_status();
+        const opencr_srf::ArmStatus arm = opencr_.arm_status();
         if (!arm.present) {
           return srf::msgs::TriggerResponse{false, "arm status 없음"};
         }
@@ -182,7 +182,7 @@ void RobotStatus::poll() {
 }
 
 void RobotStatus::publish_arm_status() {
-  const ArmStatus arm = opencr_.arm_status();
+  const opencr_srf::ArmStatus arm = opencr_.arm_status();
   std::string text = "present=";
   text += arm.present ? "1" : "0";
   text += ";err=";

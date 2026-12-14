@@ -466,9 +466,9 @@ void WafflePiArm::set_controller_arm_target(const std::array<double, 5>& target)
   }
 }
 
-ArmStatus WafflePiArm::arm_status() const {
+opencr_srf::ArmStatus WafflePiArm::arm_status() const {
   std::lock_guard<std::mutex> lock(arm_mutex_);
-  ArmStatus status;
+  opencr_srf::ArmStatus status;
   status.position = manual_ ? manual_position_ : controller_position_;
   status.present = true;
   return status;
