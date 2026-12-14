@@ -603,6 +603,10 @@ void ObjectDetector::shape_loop() {
         {  // lock on 한 마커가 합쳐지면 합친 쪽이 넘겨받는다 — 크기가 조금씩 바뀌어 겹쳐도 같은 물체로 계속 lock on
           std::lock_guard<std::mutex> lock(shape_class_mutex_);
           if (shape_lock_ == name_of(b)) shape_lock_ = name_of(a);
+          // YOLO 표 · 종류도 넘겨받는다 — 안 넘기면 표 받은 조각이 합쳐질 때 표가 지워져 require_yolo 가 진짜 물체를 숨겼다 (pet 표 받은 shape_229, 2026-12-14)
+          if (const auto it = shape_votes_.find(name_of(b)); it != shape_votes_.end())
+            for (const auto& [k, n] : it->second) shape_votes_[name_of(a)][k] += n;
+          if (const auto it = shape_class_.find(name_of(b)); it != shape_class_.end()) shape_class_.emplace(name_of(a), it->second);
         }
         gone.push_back(name_of(b));
         shapes.erase(shapes.begin() + static_cast<std::ptrdiff_t>(j));
