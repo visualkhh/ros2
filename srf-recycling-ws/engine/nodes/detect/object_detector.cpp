@@ -589,10 +589,16 @@ void ObjectDetector::shape_loop() {
       }
     }
     srf::msgs::MapMarkers out;
+    std::map<int, std::string> hidden;  // 작아서 마커로 안 낸 것 — 이 장의 상자도 "제외" 로 (viz 가 회색으로, 미션은 안 쓴다)
     for (const auto& m : shapes) {
       // 작은 것은 마커로 내지 않는다 (합친 뒤의 크기 · 본 장 수 — depth 설정 min_*). shortcut: 이미 낸 마커가 작아져도 지우지 않는다 — 그런 일이 보이면 remove 로
       const double longest = std::max(m.scale.x, m.scale.y);
-      if (longest < cfg.min_footprint || (cfg.max_footprint > 0.0 && longest > cfg.max_footprint) || m.scale.z < cfg.min_height || m.seen < cfg.min_seen) continue;
+      const auto cm = [](double v) { return std::to_string(static_cast<int>(std::round(v * 100))); };
+      if (longest < cfg.min_footprint) hidden[m.id] = "작음 (긴 변 " + cm(longest) + " cm)";
+      else if (cfg.max_footprint > 0.0 && longest > cfg.max_footprint) hidden[m.id] = "큼 (긴 변 " + cm(longest) + " cm)";
+      else if (m.scale.z < cfg.min_height) hidden[m.id] = "낮음 (" + cm(m.scale.z) + " cm)";
+      else if (m.seen < cfg.min_seen) hidden[m.id] = "덜 봄 (" + std::to_string(m.seen) + " 장)";
+      if (hidden.count(m.id)) continue;
       srf::msgs::MapMarker marker;
       marker.name = name_of(m);
       marker.kind = "dynamic";
@@ -680,6 +686,15 @@ void ObjectDetector::shape_loop() {
           if (one["merged"].as_bool(false) || !one["id"].is_number() || !merged_ids.count(one["id"].as_int())) kept.push(one);
         boxes = std::move(kept);
       }
+    }
+    if (!hidden.empty()) {
+      srf::Json kept = srf::Json::array();
+      for (auto one : boxes.as_array()) {
+        if (one["id"].is_number())
+          if (const auto it = hidden.find(static_cast<int>(one["id"].as_int())); it != hidden.end()) one["rejected"] = it->second;
+        kept.push(std::move(one));
+      }
+      boxes = std::move(kept);
     }
     report["shapes"] = std::move(boxes);
     report["ignore_mask"] = std::move(mask);  // depth 영상 좌표 — 이 안의 깊이는 지웠다
