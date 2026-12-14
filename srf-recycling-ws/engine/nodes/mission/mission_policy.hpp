@@ -155,7 +155,7 @@ struct MissionPolicy {
     double grip_open = 0.0175, grip_closed = -0.010;  // 열림 17.5 mm 가 끝 (사용자 2026-12-11) — 19 mm 는 끝에 걸려 전류 0.3~0.4 A 로 버티다 과부하 (err 32) · 46 °C
     double arm_fast = 3.0, arm_sweep = 2.0;
     double scan_speed = 0.7;        // 행동 걸음 speed "scan" (형태 스캔 한 바퀴) — 느릴수록 YOLO 가 형태 마커와 많이 겹친다 (require_yolo)
-    double unfold_wrist_rad = 0.0;  // 접힌 주행 자세 (joint2 < -1.7) 에서 다른 자세로 갈 때 먼저 joint4 만 이 각까지 든다 (작을수록 위)
+    double unfold_wrist_rad = 0.6;  // 접힌 주행 자세 (joint2 < -1.7) 에서 다른 자세로 갈 때 먼저 joint4 만 이 각까지 든다 (작을수록 위). 0.0 이면 접힌 채 손목을 들다 걸려 과부하 — 주행 자세 (0.64) 면 안 든다
     double lying_height_m = 0.08, lying_elongation = 1.6;
     double max_top_m = 0.13, max_top_pet_m = 0.19;  // 이보다 높으면 벽이 섞였다
     bool wall_scrape = true;

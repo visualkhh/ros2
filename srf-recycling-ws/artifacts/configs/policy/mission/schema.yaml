@@ -639,7 +639,7 @@ properties:
         description: "형태 스캔 한 바퀴 속도 (행동 걸음 speed \"scan\") — 느릴수록 YOLO 가 형태 마커와 많이 겹친다"
       unfold_wrist_rad:
         type: number
-        default: 0.0
+        default: 0.6
         minimum: -1.7
         maximum: 2.0
         description: "접힌 주행 자세 (joint2 < -1.7 rad) 에서 다른 자세로 갈 때 먼저 joint4 만 이 각까지 든다 (작을수록 위) — 지금 joint4 가 이보다 0.1 rad 넘게 아래일 때만"
