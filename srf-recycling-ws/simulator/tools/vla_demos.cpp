@@ -7,7 +7,8 @@
 // - 명령은 실기와 같은 OpenCrDevice(SimulatorOpenCr)로 내리고, 영상은 SimulatorRealSense 로 받는다.
 // - 회차 = lock on ~ 집기: 대상에서 0.45~0.85 m 떨어진 자리 (탐색이 넘겨준 자리 흉내) → 다가가 집어 들고 흔들어 본다.
 //   넣으러 가기·탐색은 미션 코드 몫이라 여기 없다.
-// - --pick-only: 몸 (바퀴) 은 서 있고 팔로만 집는다 (다가가기는 미션 몫). 대상은 팔이 닿는 자리 (IK) 안에서 어깨 기준 거리 · 좌우 각 ·
+// - --pick-only: 몸 (바퀴) 은 서 있고 팔로만 집는다 (다가가기는 미션 몫). 집기는 실기 미션 MoveIt 집기 (skill_pick_depth 의 스크립트 집기) 와
+//   같은 방법 · 같은 값 (미션 정책 파일 pick.*): 위 → 내리기 → 닫기 → 들기, 손목 각 차례 · 엔진 MoveIt 궤적 (관절 공간). 대상은 팔이 닿는 자리 (IK) 안에서 어깨 기준 거리 · 좌우 각 ·
 //   (누운 것) 긴 축과 방사 방향 사이 각을 고르게, 일부는 벽 · 상자 · 수거함 옆 0~5 cm. 바퀴 행동은 늘 0. depth 는 color 에 맞춘 것 (depth_aligned/).
 //   손목 카메라 장착 자세를 회차마다 조금 흩뜨린다 (렌더만). 회차 분포는 episodes.jsonl 의 "pick".
 // - --eval: 영상 · steps 를 남기지 않고 (카메라도 안 그린다) episodes.jsonl 만 — 조교 시험장 (ml/vla/teacher-eval.sh)
@@ -39,6 +40,7 @@
 #include "hardwares/opencr/simulator_opencr.hpp"
 #include "hardwares/realsense/align_depth.hpp"
 #include "hardwares/realsense/simulator_realsense.hpp"
+#include "nodes/mission/grasp.hpp"  // --pick-only: 미션 MoveIt 집기와 같은 계산 (쥘 높이 · 손목 각 차례)
 #include "nodes/vla/vla_pilot.hpp"  // --vla: 엔진 vla_pilot 과 같은 요청 (vla_request · parse_vla_reply)
 #include "srf/util/http.hpp"
 #include "robot/arm_collision.hpp"
@@ -46,6 +48,7 @@
 #include "srf/manipulation/arm_chain.hpp"
 #include "srf/urdf.hpp"
 #include "srf/util/args.hpp"
+#include "srf/util/env.hpp"
 #include "srf/util/json.hpp"
 #include "world/recycling_world.hpp"
 
@@ -62,8 +65,6 @@ constexpr int kTicksPerAction = 10;   // 10 Hz (VLA 행동 주기)
 constexpr double kActionPeriod = kDt * kTicksPerAction;
 const int kStuckSteps = static_cast<int>(4.0 / kActionPeriod);  // 4 초 동안 진행이 없으면 실패
 constexpr double kStuckProgress = 0.02 * kActionPeriod;           // 진행으로 치는 최소 변화 (스텝당)
-constexpr double kGripOpen = 0.0175;  // 실기 그리퍼 최대 (넘으면 과부하 err 32, 2026-12-14)
-constexpr double kGripClose = -0.010;  // 실기 미션 pick.grip_closed 와 같다
 constexpr double kBaseLinkZ = 0.010;  // base_footprint → base_link
 const std::array<double, 4> kReady{0.0, -1.0, 0.3, 0.7};  // 들고 다니는 자세 (카메라 시야를 가리지 않는다)
 
@@ -139,8 +140,6 @@ const char* category_word(Category c, std::mt19937& rng) {
 // 티쳐(조교) 파라미터. ml/vla/teacher.json 에서 읽는다. 없으면 아래 기본값.
 struct TeacherConfig {
   std::array<double, 4> ready = kReady;
-  double grip_open = kGripOpen;
-  double grip_close = kGripClose;
   double standoff_pick = 0.20;
   double base_max_v = 0.08;
   double base_min_v = -0.06;
@@ -152,8 +151,6 @@ struct TeacherConfig {
   double grasp_min_z_lying = 0.0;  // 누운 물품 (지름이 작아 더 낮게 내려간다)
   double grasp_below_top = 0.045;  // 선 물품: 윗면에서 이만큼 아래를 쥔다 (m)
   double pet_lying_shift = 0.023;  // 누운 PET: 병 가운데에서 바닥 쪽으로 이만큼 (몸통 가운데, m)
-  double standing_pitch = 75.0;    // pick-only 선 물품: 위 · 내리기 · 들기 손목 하향각 (deg)
-  double lift_pull = 0.05;         // pick-only: 들 때 몸 쪽으로 당기는 만큼 (m)
   double grasp_min_z = 0.0;      // 집는 높이 하한 (base_link, m): 이보다 낮은 곳은 팔이 닿지 않는다
   double align_tol_pos = 0.03;   // 누운 물품: 축 방향 standoff 지점 도착 허용 (m)
   double align_tol_yaw = 0.04;   // 누운 물품: 축 방향 정렬 허용 (rad)
@@ -200,8 +197,6 @@ TeacherConfig load_teacher(const std::string& path) {
   }
   const auto& j = *doc;
   const auto num = [&](const char* key, double fallback) { return j[key].as_double(fallback); };
-  t.grip_open = num("grip_open", t.grip_open);
-  t.grip_close = num("grip_close", t.grip_close);
   t.standoff_pick = num("standoff_pick", t.standoff_pick);
   t.base_max_v = num("base_max_v", t.base_max_v);
   t.base_min_v = num("base_min_v", t.base_min_v);
@@ -214,8 +209,6 @@ TeacherConfig load_teacher(const std::string& path) {
   t.grasp_min_z = num("grasp_min_z", t.grasp_min_z);
   t.grasp_below_top = num("grasp_below_top", t.grasp_below_top);
   t.pet_lying_shift = num("pet_lying_shift", t.pet_lying_shift);
-  t.standing_pitch = num("standing_pitch", t.standing_pitch);
-  t.lift_pull = num("lift_pull", t.lift_pull);
   t.align_tol_pos = num("align_tol_pos", t.align_tol_pos);
   t.align_tol_yaw = num("align_tol_yaw", t.align_tol_yaw);
   t.approach_tol_x = num("approach_tol_x", t.approach_tol_x);
@@ -307,6 +300,10 @@ int main(int argc, char** argv) {
   }
 
   const TeacherConfig teacher = load_teacher(teacher_path);
+  // 집기 값 (그리퍼 · 쥘 높이 · 손목 · 위 높이 · 속도) 은 실기 미션과 같은 정책 파일 (artifacts/configs/policy/mission/<SRF_MISSION_POLICY>.yaml 의 pick)
+  const auto policy = srf_recycling_ws::load_mission_policy(srf::env::get("SRF_RECYCLING_WS_POLICY_DIR", SRF_RECYCLING_WS_POLICY_DIR), srf::env::get("SRF_MISSION_POLICY", "default"));
+  for (const auto& w : policy.warnings) std::cerr << "[vla_demos] 정책 " << policy.policy.name << ": " << w << "\n";
+  const auto& pick = policy.policy.pick;
 
   QWidget view_window;
   QLabel* view_image = nullptr;
@@ -341,20 +338,9 @@ int main(int argc, char** argv) {
   const srf_recycling_ws::sim::ArmCollision arm_collision(SRF_RECYCLING_WS_URDF_PATH, SRF_RECYCLING_WS_SRDF_PATH);
   const Expert expert{*chain, &arm_collision};
   // 쥐는 자세: 원하는 높이부터 1 cm 씩 올려 가며 팔이 닿는 가장 낮은 높이 (손가락이 바닥에 닿는 자세는 IK 가 거른다)
-  // 손목 하향각 (deg): 0 = 위 (pregrasp) · 1 = 내리기 · 2 = 들기. pick-only 의 선 물품은 가파르게 (standing_pitch) —
-  //   35~45° 로 비스듬히 들어가면 손바닥 · 손목이 물체 너머 벽에 닿아 막혔다 (벽 0~2 cm 서 있는 것 39 %)
-  const auto pitch_of = [&](int which, bool lying) {
-    if (pick_only && !lying && which != 2) return teacher.standing_pitch;
-    return which == 0 ? teacher.pregrasp_pitch : which == 1 ? teacher.descend_pitch : teacher.lift_pitch;
-  };
-  // 드는 자세: pick-only 는 쥔 자리에서 몸 쪽으로 lift_pull 당겨 들어 본다 (벽 옆에서 들고 흔들면 물체가 벽에 부딪혀 빠졌다) — 안 풀리면 제자리 위로
-  const auto lift_ik = [&](double x, double y, double z, const std::array<double, 4>& seed) {
-    if (pick_only && teacher.lift_pull > 0.0) {
-      const double rx = x + teacher.shoulder_offset, r = std::max(std::hypot(rx, y), 1e-6), k = std::max(r - teacher.lift_pull, 0.1) / r;
-      if (auto q = expert.ik(k * rx - teacher.shoulder_offset, k * y, z + teacher.lift_dz, teacher.lift_pitch, seed)) return q;
-    }
-    return expert.ik(x, y, z + teacher.lift_dz, teacher.lift_pitch, seed);
-  };
+  // 손목 하향각 (deg, 옛 회차): 0 = 위 (pregrasp) · 1 = 내리기 · 2 = 들기
+  const auto pitch_of = [&](int which, bool) { return which == 0 ? teacher.pregrasp_pitch : which == 1 ? teacher.descend_pitch : teacher.lift_pitch; };
+  const auto lift_ik = [&](double x, double y, double z, const std::array<double, 4>& seed) { return expert.ik(x, y, z + teacher.lift_dz, teacher.lift_pitch, seed); };
   const auto descend_ik_for = [&](double x, double y, double z, bool lying, const std::array<double, 4>& seed) {
     std::optional<std::array<double, 4>> q;
     for (int up = 0; up <= 4 && !q; ++up) q = expert.ik(x, y, z + (lying ? teacher.descend_dz_lying : teacher.descend_dz) + 0.01 * up, pitch_of(1, lying), seed);
@@ -373,7 +359,63 @@ int main(int argc, char** argv) {
     const double top = item.z + item.height - kBaseLinkZ;
     return std::max(std::min(top - teacher.grasp_below_top, center + 0.03), teacher.grasp_min_z);
   };
-  const std::array<double, 4> reach_seed = expert.ik(teacher.reach_x, 0.0, teacher.reach_z, teacher.reach_pitch, teacher.ready).value_or(teacher.ready);
+  // --pick-only: 미션 arm_to 한 번 — 손목 각을 wrist_order 차례로 IK (엔진 moveit_planner 처럼 seed 가 joint1 반대쪽 해를 골랐으면 목표 yaw 를 seed 로 한 번 더,
+  //   tool yaw 가 0.12 rad 넘게 틀리면 다음 각) · 충돌 없는 해 → 엔진 MoveIt 궤적 (plan_trajectory: arm_to 는 cartesian=false 라 관절 공간,
+  //   속도는 MoveGroupGoal.speed 배 — engine.cpp max_joint_speed 0.35 rad/s · max_joint_accel 1.0) 을 행동 주기로 뽑은 관절 목표들
+  struct Move {
+    std::array<double, 4> goal{};
+    std::vector<std::array<double, 4>> path;
+  };
+  const auto plan_move = [&](double x, double y, double z, double prefer, double speed, const std::array<double, 4>& start) -> std::optional<Move> {
+    const double yaw = std::atan2(y, x + srf_recycling_ws::kArmYawX);
+    for (const double pitch : srf_recycling_ws::wrist_order({x, y, z}, prefer, -kBaseLinkZ)) {
+      std::array<double, 4> q{};
+      std::string error;
+      if (!chain->ik({x, y, z}, pitch * kPi / 180.0, start, q, error)) continue;
+      if (std::abs(wrap(chain->tool_yaw(q) - yaw)) > 0.12) {
+        std::array<double, 4> retry = start;
+        retry[0] = yaw;
+        if (!chain->ik({x, y, z}, pitch * kPi / 180.0, retry, q, error) || std::abs(wrap(chain->tool_yaw(q) - yaw)) > 0.12) continue;
+      }
+      // 충돌 (시뮬 팔이 멈추는 것과 같이): 손가락 ↔ 바닥만 빼고 — 미션 쥘 높이 (누운 것 바닥 위 0.8~3 cm) 는 손가락 끝이 바닥에 닿는다
+      //   (미션 MoveIt 은 충돌을 안 보고, 실기 서보 · 시뮬 물리는 바닥을 누르고 선다)
+      const auto contacts = arm_collision.contacts({{"joint1", q[0]}, {"joint2", q[1]}, {"joint3", q[2]}, {"joint4", q[3]}, {"gripper_left_joint", 0.019}, {"gripper_right_joint", 0.019}});
+      if (std::any_of(contacts.begin(), contacts.end(), [](const auto& c) { return !((c.a == "floor" || c.b == "floor") && (c.a.rfind("gripper_", 0) == 0 || c.b.rfind("gripper_", 0) == 0)); })) continue;
+      srf::manipulation::PlanOptions options;
+      options.cartesian = false;
+      options.max_joint_speed = 0.35 * speed;
+      options.max_joint_accel = 1.0 * speed;
+      options.sample_time = 0.05;
+      const auto trajectory = srf::manipulation::plan_trajectory(*chain, start, q, options, error);
+      if (!trajectory || trajectory->points.empty()) continue;
+      Move move{q, {}};
+      const auto& points = trajectory->points;
+      const int n = std::max(1, static_cast<int>(std::ceil(points.back().time / kActionPeriod - 1e-9)));
+      std::size_t j = 0;
+      for (int i = 1; i <= n; ++i) {
+        const double t = std::min(i * kActionPeriod, points.back().time);
+        while (j + 1 < points.size() && points[j + 1].time < t) ++j;
+        std::array<double, 4> p = points[j].position;
+        if (j + 1 < points.size()) {
+          const double s = clampd((t - points[j].time) / std::max(points[j + 1].time - points[j].time, 1e-9), 0.0, 1.0);
+          for (std::size_t k = 0; k < 4; ++k) p[k] += (points[j + 1].position[k] - p[k]) * s;
+        }
+        move.path.push_back(p);
+      }
+      move.path.back() = q;
+      return move;
+    }
+    return std::nullopt;
+  };
+  // 미션이 집을 수 있는 자리인가 (시작 자세에서 위 · 위에서 쥘 자리 둘 다 MoveIt 계획이 나온다)
+  const auto mission_reaches = [&](const std::array<double, 4>& g) {
+    const auto above = plan_move(g[0], g[1], g[2] + pick.pre_grasp_m, g[3], pick.arm_fast, teacher.ready);
+    return above && plan_move(g[0], g[1], g[2], g[3], pick.arm_sweep, above->goal).has_value();
+  };
+  // 쥘 자리 (base_link): 물체 가운데 위 · 미션 쥘 높이 (진실값: 선 것 = 안 누운 것, 높이 = 윗면) · 미션 손목
+  const auto mission_grasp = [&](const RecyclableItem& item, double x, double y) {
+    return std::array<double, 4>{x, y, srf_recycling_ws::grip_height(pick, item.z + item.height, !item.lying) - kBaseLinkZ, item.lying ? pick.wrist_lying_deg : pick.wrist_standing_deg};
+  };
 
   RecyclingWorld world;
   auto* robot = static_cast<WafflePiArm*>(world.add(
@@ -511,7 +553,7 @@ int main(int argc, char** argv) {
 
     enum class Phase { Reach, Approach, Pregrasp, Descend, Close, Lift, Shake, Carry, Done };
     // 팔 뻗기 → (뻗은 채) 다가가기 → 위 → 내리기 → 쥐기 → 들기 → 흔들기 → 뻗은 자세
-    Phase phase = Phase::Reach;
+    Phase phase = pick_only ? Phase::Pregrasp : Phase::Reach;  // pick-only: 미션 집기는 시작 자세에서 바로 위로
     const char* phase_names[] = {"reach", "approach", "pregrasp", "descend", "close", "lift", "shake", "carry", "done"};
     std::array<double, 4> goal = teacher.ready;
     std::array<double, 4> reach = teacher.ready;  // 앞으로 뻗은 자세 (첫 관측에서 IK)
@@ -521,7 +563,13 @@ int main(int argc, char** argv) {
     // 회차마다 관절 최대 변화량을 다르게 (teacher.json 은 0.25 s 당 값 → 이 주기로 환산)
     const double joint_step =
         (teacher.joint_step_min + u(rng) * (teacher.joint_step_max - teacher.joint_step_min)) * kActionPeriod / 0.25;
-    double grip_goal = teacher.grip_open;
+    double grip_goal = pick.grip_open;
+    // 엔진 MoveIt 한 번은 궤적 시간 + 0.5 s (joint_trajectory_controller goal_time_tolerance) 에 끝난다 — 팔이 닿았는지는 안 본다
+    const std::size_t kGoalWait = static_cast<std::size_t>(std::lround(0.5 / kActionPeriod));
+    std::optional<Move> move;          // pick-only: 이 단계의 MoveIt 궤적 (단계에 들어설 때 지금 관절에서 한 번 계획 — 미션 arm_to 처럼)
+    std::size_t move_i = 0;            // 그 궤적에서 다음에 낼 칸
+    std::array<double, 4> grasp_at{};  // pick-only: 쥘 자리 (x, y, z base_link) · 손목 선호 각 — 미션처럼 처음 한 번 잰다
+    bool held_after_close = false;
     std::string reason = "timeout";
     std::string fail_phase;  // stuck·ik 로 끝났을 때 어느 phase 에서였나 (teacher 점검용)
     bool success = false;
@@ -730,19 +778,58 @@ int main(int argc, char** argv) {
       const double standoff = chosen_standoff > 0.0 ? chosen_standoff : teacher.standoff_pick;
       const double tx = item_local[0], ty = item_local[1];
       if (!reach_ready) {
-        if (pick_only) {
-          // 물체 바로 위 높은 곳 (pregrasp + 8 cm) 부터 — 접은 자세에서 pregrasp 로 바로 가면 관절 보간 중 손끝이 낮게 지나가 물체를 쳤다.
-          //   거기도 못 풀면 접은 (주행) 자세 그대로 joint1 만 물체 쪽으로
-          reach = teacher.ready;
-          reach[0] = std::atan2(ty, tx + teacher.shoulder_offset);
-          if (const auto q = expert.ik(tx, ty, grasp_height(item) + teacher.pregrasp_dz + 0.08, teacher.pregrasp_pitch, reach)) reach = *q;
-        } else if (const auto q = expert.ik(teacher.reach_x, 0.0, teacher.reach_z, teacher.reach_pitch, q4)) {
-          reach = *q;
-        }
+        if (!pick_only)
+          if (const auto q = expert.ik(teacher.reach_x, 0.0, teacher.reach_z, teacher.reach_pitch, q4)) reach = *q;
         reach_ready = true;
       }
       double align_metric = -1.0;  // 누운 물품 정렬 진행도 (stuck 판정용)
-      switch (phase) {
+      std::array<double, 4> move_target{commanded[0], commanded[1], commanded[2], commanded[3]};
+      if (pick_only && phase != Phase::Done) {
+        // 미션 MoveIt 집기 (skill_pick_depth 의 스크립트 집기): 위 (z + pre_grasp_m) 로 열고 arm_fast → 내리기 arm_sweep → 관절 그대로 닫기 arm_fast ·
+        //   0.5 s → 쥔 채 위로 arm_sweep × 0.5. 들고 가는 자세는 미션 몫 (VLA 는 쥐면 멈춘다) — 든 자리에서 끝
+        if (!move) {
+          if (phase == Phase::Pregrasp) grasp_at = mission_grasp(item, tx, ty);
+          if (phase == Phase::Close) {
+            move = Move{q4, {q4}};
+          } else {
+            const double speed = phase == Phase::Pregrasp ? pick.arm_fast : phase == Phase::Descend ? pick.arm_sweep : pick.arm_sweep * 0.5;
+            move = plan_move(grasp_at[0], grasp_at[1], grasp_at[2] + (phase == Phase::Descend ? 0.0 : pick.pre_grasp_m), grasp_at[3], speed, q4);
+          }
+          move_i = 0;
+          if (!move) {
+            reason = "ik";
+            fail_phase = phase_names[static_cast<int>(phase)];
+            phase = Phase::Done;
+          }
+        }
+        if (move) {
+          goal = move->goal;
+          move_target = move->path[std::min(move_i, move->path.size() - 1)];
+          ++move_i;
+          if (phase == Phase::Pregrasp) grip_goal = pick.grip_open;
+          if (phase == Phase::Close) grip_goal = pick.grip_closed;  // 들기는 목표 없음 (-1) = 닫힘 그대로
+          a.gripper = grip_goal;
+          if (phase == Phase::Close) {
+            if (!close_seen) close_tcp = {tcp.x, tcp.y, tcp.z, target_truth[0], target_truth[1], target_truth[2]}, close_seen = true;
+            if (move_i >= move->path.size() + 2 * kGoalWait) {  // 닫는 궤적 (제자리) 이 끝나고 + 0.5 s 기다림 (손가락이 꽉 문 뒤 든다)
+              held_after_close = robot->holding();
+              phase = Phase::Lift;
+              move.reset();
+            }
+          } else if (move_i >= move->path.size() + kGoalWait) {
+            if (phase == Phase::Lift) {
+              lifted = goal;
+              success = robot->holding();
+              reason = success ? "ok" : held_after_close ? "lost_on_lift" : "missed";
+              phase = Phase::Done;
+            } else {
+              phase = phase == Phase::Pregrasp ? Phase::Descend : Phase::Close;
+            }
+            move.reset();
+          }
+        }
+      }
+      if (!pick_only) switch (phase) {
         case Phase::Reach:
           goal = reach;
           a.v = a.w = 0.0;
@@ -869,7 +956,7 @@ int main(int argc, char** argv) {
         case Phase::Close:
           if (!close_seen) close_tcp = {tcp.x, tcp.y, tcp.z, target_truth[0], target_truth[1], target_truth[2]}, close_seen = true;
           // 실기 그리퍼처럼 판정: 물체를 누르면 전류가 한도 (~0.6 A) 에 붙고, 빈손으로 끝까지 닫히면 위치 0
-          grip_goal = teacher.grip_close;
+          grip_goal = pick.grip_closed;
           a.gripper = grip_goal;
           if (status.current[4] > 0.5 && robot->holding()) {
             phase = Phase::Lift;
@@ -916,7 +1003,8 @@ int main(int argc, char** argv) {
       if (phase == Phase::Done) a.v = a.w = 0.0;
       // 지난 명령에서 한 걸음 (재 위치에서 걸으면 중력 처짐 ~0.035 rad 가 걸음보다 클 때 팔이 목표 반대로 계속 흘러내렸다 — stuck 의 대부분)
       a.joints = {commanded[0], commanded[1], commanded[2], commanded[3]};
-      step_toward(a.joints, goal, joint_step);
+      if (pick_only) a.joints = move_target;  // MoveIt 궤적 그대로
+      else step_toward(a.joints, goal, joint_step);
 
       // ---- 기록 (state = 로봇이 실기에서도 아는 값, truth = 시뮬만 아는 값 — 학습 입력에 쓰지 않는다) ----
       const double ee[5] = {tcp.x, tcp.y, tcp.z, chain->pitch_down(q4), chain->tool_yaw(q4)};
@@ -974,6 +1062,20 @@ int main(int argc, char** argv) {
       }
       execute(run);
     }
+    if (pick_only && success && vla_url.empty()) {  // 쥠 시험 (기록 안 함 — 시범은 든 자리에서 끝): 든 자리에서 joint1 을 ±shake_amp 로 흔들어 놓치면 실패
+      for (int s = 0; s < 2 * teacher.shake_count; ++s) {
+        std::array<double, 4> g = lifted;
+        g[0] += (s % 2 == 0 ? 1.0 : -1.0) * teacher.shake_amp;
+        for (int t = 0; t < kStuckSteps && !reached(opencr.arm_status().position, g, -1.0); ++t) {
+          Action shake_step{};
+          shake_step.joints = {commanded[0], commanded[1], commanded[2], commanded[3]};
+          step_toward(shake_step.joints, g, 0.35 * pick.arm_sweep * 0.5 * kActionPeriod);
+          shake_step.gripper = pick.grip_closed;
+          execute(shake_step);
+        }
+      }
+      if (!robot->holding()) success = false, reason = "lost_on_shake";
+    }
     if (!vla_url.empty()) {  // VLA: 끝났을 때 쥐고 있고 물체가 바닥에서 떠 있으면 성공
       success = robot->holding() && item.z > 0.03;
       if (success) reason = "ok";
@@ -995,12 +1097,12 @@ int main(int argc, char** argv) {
       for (int t = 0; t < static_cast<int>(carry_s / kActionPeriod); ++t) {
         Action hold{};
         hold.joints = {lifted[0] + 0.3 * std::sin(t * kActionPeriod * 0.8), lifted[1], lifted[2], lifted[3]};
-        hold.gripper = teacher.grip_close;
+        hold.gripper = pick.grip_closed;
         execute(hold);
       }
       Action open{};
       open.joints = {commanded[0], commanded[1], commanded[2], commanded[3]};
-      open.gripper = teacher.grip_open;
+      open.gripper = pick.grip_open;
       for (int t = 0; t < static_cast<int>(1.5 / kActionPeriod); ++t) execute(open);
       if (robot->holding() || item.z > 0.03) success = false, reason = "stuck_on_release";
     }
@@ -1031,7 +1133,7 @@ int main(int argc, char** argv) {
     // ---- 장면 ----
     robot->release_all();
     if (pick_only) {  // 팔을 먼저 접어 둔다 — 지난 회차의 뻗은 팔이 새 자리로 옮긴 뒤 접히며 대상을 쳐 넘어뜨렸다
-      set_arm_now({teacher.ready[0], teacher.ready[1], teacher.ready[2], teacher.ready[3], teacher.grip_open});
+      set_arm_now({teacher.ready[0], teacher.ready[1], teacher.ready[2], teacher.ready[3], pick.grip_open});
       for (int t = 0; t < 150; ++t) world.step(kDt);
     }
     srf_recycling_ws::sim::SceneConfig scene;
@@ -1083,7 +1185,7 @@ int main(int argc, char** argv) {
       }
       // ---- 로봇: 대상이 팔이 닿는 자리 (IK) 에 오게. 어깨 기준 거리 · 좌우 각 · (누운 것) 긴 축 - 방사 방향 각을 고르게 뽑고 안 닿으면 다시 ----
       const double bmax = teacher.pick_bearing_max * kPi / 180.0, amax = teacher.pick_lying_axis_max * kPi / 180.0;
-      const double z = grasp_height(*target);
+      const auto at = [&](double x, double y) { return mission_grasp(*target, x, y); };
       for (int attempt = 0; attempt < 400 && !placed; ++attempt) {
         const double r = teacher.pick_r_min + u(rng) * (teacher.pick_r_max - teacher.pick_r_min);
         const double b = (2 * u(rng) - 1) * bmax;
@@ -1100,7 +1202,7 @@ int main(int argc, char** argv) {
         if (in_body) continue;
         const double c = std::cos(heading), s = std::sin(heading);
         const srf::msgs::Pose2D p{target->pose.x - (c * tx - s * ty), target->pose.y - (s * tx + c * ty), wrap(heading)};
-        if (!free_spot(p) || !target_is_nearest(p) || !graspable(tx, ty, z, target->lying, reach_seed)) continue;
+        if (!free_spot(p) || !target_is_nearest(p) || !mission_reaches(at(tx, ty))) continue;
         placed = true;
         teleport(p);
         const auto gap = item_gap(*target, target->pose.x, target->pose.y);
@@ -1110,7 +1212,7 @@ int main(int argc, char** argv) {
         episode_meta["bearing_deg"] = std::round(b * 180 / kPi);
         episode_meta["lying"] = target->lying;  // 시작 때 (summary 의 lying 은 끝날 때 — 조교가 넘어뜨리면 바뀐다)
         if (target->lying) episode_meta["axis_deg"] = std::round(std::abs(axis) * 180 / kPi);  // 긴 축과 방사 방향 사이 0~90
-        episode_meta["xyz"] = numbers(std::array<double, 3>{tx, ty, z}.data(), 3);
+        episode_meta["xyz"] = numbers(at(tx, ty).data(), 3);
         episode_meta["gap"] = r3(gap.first);
         episode_meta["near"] = gap.second;
         // 면이 어느 쪽인가: 방사 방향 (어깨 → 물체) 과 물체 → 면 사이 0~180° (0 = 물체 너머, 90 = 옆 — 손가락이 닫히는 쪽)
@@ -1131,7 +1233,7 @@ int main(int argc, char** argv) {
     }
     if (!placed) continue;
     // 미션이 lock on 을 넘겨줄 때 팔은 둘러보는 자세 (look_pose = teacher.ready). 접은 자세에서 바로 뻗으면 손가락이 몸에 걸린다
-    set_arm_now({teacher.ready[0], teacher.ready[1], teacher.ready[2], teacher.ready[3], teacher.grip_open});
+    set_arm_now({teacher.ready[0], teacher.ready[1], teacher.ready[2], teacher.ready[3], pick.grip_open});
     for (int t = 0; t < 150; ++t) world.step(kDt);  // 지난 회차 자세에서 팔이 시작 자세로 가고 카메라 첫 프레임이 나올 때까지
 
     run_episode(*target, std::string("pick up the ") + category_word(target->category, rng), u(rng) < dart_ratio);

@@ -122,7 +122,7 @@ MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int ge
       logger().info("MissionManager: [pick depth] 페트 가운데를 YOLO 상자로: 몸 앞 (%.3f, %.3f) (깊이와 %+.1f, %+.1f cm)", pc->x, pc->y, (pc->x - p.x) * 100, (pc->y - p.y) * 100);
       p.x = pc->x, p.y = pc->y;
     }
-  const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
+  const double z = floor_z + grip_height(k, top, standing);
   const double prefer = standing ? k.wrist_standing_deg : k.wrist_lying_deg;
   logger().info("MissionManager: [pick depth] %s 몸 앞 (%.3f, %.3f) 높이 %.3f %s → 손끝 높이 %.3f (바닥 위 %.3f) 손목 %.0f°", name.c_str(), p.x, p.y, top,
                 standing ? "서 있다 (위에서)" : "누웠다", z, z - floor_z, prefer);
@@ -185,7 +185,7 @@ MissionManager::SkillEnd MissionManager::skill_pick_depth(Handle& handle, int ge
         } else {
           logger().warn("MissionManager: [VLA] %s 지금 깊이에 안 잡힌다 — 그대로", name.c_str());
         }
-        const double zz = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
+        const double zz = floor_z + grip_height(k, top, standing);
         if (!grasp_reaches(p.x, p.y, zz, k.pre_grasp_m, standing ? k.wrist_standing_deg : k.wrist_lying_deg, floor_z)) {
           error = "다시 재 보니 IK 가 안 나오는 자리로 밀렸다 (몸 앞 " + std::to_string(static_cast<int>(std::round(p.x * 100))) + ", " + std::to_string(static_cast<int>(std::round(p.y * 100))) + " cm)";
           break;

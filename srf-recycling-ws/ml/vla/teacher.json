@@ -5,8 +5,6 @@
     0.3,
     0.7
   ],
-  "grip_open": 0.0175,
-  "grip_close": -0.01,
   "standoff_pick": 0.24,
   "base_max_v": 0.08,
   "base_min_v": -0.06,

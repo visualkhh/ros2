@@ -1,4 +1,5 @@
 // mission 정책 파일: schema default = 코드 기본값, default.yaml 은 경고 없이 읽힌다, extends · 덮어쓰기 · 순환 · 잘못된 값
+#include "nodes/mission/grasp.hpp"
 #include "nodes/mission/mission_policy.hpp"
 #include "test_framework.hpp"
 
@@ -62,4 +63,26 @@ SRF_TEST(mission_policy_extends_and_errors) {
     threw = true;
   }
   CHECK(threw);
+}
+
+// 미션 MoveIt 집기 계산 (grasp.hpp — 미션 · VLA 조교가 같이 쓴다): 쥘 높이 · 손목 각 차례
+SRF_TEST(mission_grasp_height_and_wrist_order) {
+  using namespace srf_recycling_ws;
+  const MissionPolicy::Pick k;  // standing_grip_below 0.04 · standing_max_z 0.12 · lie_z 0.008 ~ 0.03
+  CHECK_NEAR(0.08, grip_height(k, 0.12, true), 1e-9);    // 윗면 4 cm 아래
+  CHECK_NEAR(0.03, grip_height(k, 0.06, true), 1e-9);    // 낮은 것은 가운데보다 낮게는 안
+  CHECK_NEAR(0.12, grip_height(k, 0.20, true), 1e-9);    // standing_max_z 위로는 안
+  CHECK_NEAR(0.0198, grip_height(k, 0.066, false), 1e-9);  // 누운 것: 높이의 30 %
+  CHECK_NEAR(0.008, grip_height(k, 0.02, false), 1e-9);
+  CHECK_NEAR(0.03, grip_height(k, 0.20, false), 1e-9);
+  const srf::msgs::Point tcp{0.25, 0.0, 0.01};
+  const auto order = wrist_order(tcp, 60.0, -0.01);
+  CHECK(!order.empty() && order.size() <= 4);
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    CHECK(arm_reaches(tcp, order[i] * 3.14159265358979323846 / 180.0, -0.01));
+    if (i > 0) CHECK(std::abs(order[i] - 60.0) >= std::abs(order[i - 1] - 60.0));
+  }
+  const auto far = wrist_order({2.0, 0.0, 0.0}, 88.0, -0.01);  // 안 닿으면 60° 한 번 (그래도 MoveIt 에)
+  CHECK_EQ(1u, far.size());
+  CHECK_NEAR(60.0, far[0], 1e-9);
 }

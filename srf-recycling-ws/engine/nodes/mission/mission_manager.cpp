@@ -100,23 +100,10 @@ std::string prop(const M& m, const std::string& key) {
 
 }  // namespace
 
-// OpenMANIPULATOR-X 기하 (v1 arm_reaches, simulator/robot/arm_ik.hpp 와 같다): 손끝 (base_link) 을 그 pitch (rad, 아래로 +) 로 둘 수 있나
 bool grasp_reaches(double x, double y, double z, double pre, double prefer_deg, double footprint_z) {
   for (double d = std::max(-60.0, prefer_deg - 40.0); d <= 90.0; d += 5.0)
     if (arm_reaches({x, y, z}, d * kPi / 180.0, footprint_z) && arm_reaches({x, y, z + pre}, d * kPi / 180.0, footprint_z)) return true;
   return false;
-}
-
-bool arm_reaches(const srf::msgs::Point& tcp, double pitch, double footprint_z) {
-  const double X = std::hypot(tcp.y, tcp.x + 0.080), Z = tcp.z - footprint_z - 0.1775;
-  const double a = std::hypot(0.024, 0.128), e0 = std::atan2(0.128, 0.024), b = 0.124, c = 0.126;
-  const double wx = X - c * std::cos(pitch), wz = Z + c * std::sin(pitch);
-  const double cosine = (wx * wx + wz * wz - a * a - b * b) / (2 * a * b);
-  if (std::abs(cosine) > 1.0) return false;
-  const double gamma = std::acos(cosine);
-  const double alpha = std::atan2(wz, wx) + std::atan2(b * std::sin(gamma), a + b * std::cos(gamma));
-  const double q2 = e0 - alpha, q3 = gamma - e0, q4 = pitch - q2 - q3;
-  return q2 >= -kPi * 0.57 && q2 <= kPi * 0.5 && q3 >= -kPi * 0.3 && q3 <= kPi * 0.44 && q4 >= -kPi * 0.57 && q4 <= kPi * 0.65;
 }
 
 std::array<srf::msgs::Point, 2> arm_camera_tcp(const std::array<double, 4>& q, const srf::msgs::Point& cam, double footprint_z) {
@@ -1828,14 +1815,7 @@ bool MissionManager::arm_to(Handle& handle, int generation, const srf::msgs::Poi
     footprint_z = tf_buffer_.lookup_transform("base_link", "base_footprint").transform.translation.z;
   } catch (const std::exception&) {
   }
-  // 손목 각: 기구학으로 닿는 것 중 60° (내려다봄 — 팔뚝이 몸 위로 떠서 몸에 덜 닿는다) 에 가까운 차례로 4개까지 (MoveIt 계획이 느리다)
-  std::vector<double> order;
-  for (double pitch = -60.0; pitch <= 90.0; pitch += 5.0) {
-    if (arm_reaches(tcp, pitch * kPi / 180.0, footprint_z)) order.push_back(pitch);
-  }
-  std::sort(order.begin(), order.end(), [&](double a, double b) { return std::abs(a - prefer) < std::abs(b - prefer); });
-  if (order.size() > 4) order.resize(4);
-  if (order.empty()) order = {60.0};  // 기구학으로는 안 닿는다 — 그래도 MoveIt 에 한 번 (모델 차이)
+  const auto order = wrist_order(tcp, prefer, footprint_z);  // 기구학으로 닿는 손목 각을 prefer 에 가까운 차례로 4 개까지 (grasp.hpp)
   const double yaw = std::atan2(tcp.y, tcp.x + kArmYawX);
   for (const double pitch : order) {
     srf::msgs::moveit::MoveGroupGoal goal;

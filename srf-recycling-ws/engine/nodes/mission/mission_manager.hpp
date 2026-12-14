@@ -19,6 +19,7 @@
 
 #include "nodes/detect/perception.hpp"
 #include "nodes/nav/nav_cell_planner.hpp"
+#include "nodes/mission/grasp.hpp"
 #include "nodes/mission/mission_policy.hpp"
 #include "nodes/mission/skills/skills.hpp"
 #include "srf/action.hpp"
@@ -99,11 +100,8 @@ struct SeenObject {
 // with_boxes: 3D 없는 상자도 (화면 자리 cx·cy 만) 넣는다
 std::vector<SeenObject> parse_seen(const srf::Json& seen, bool with_boxes = false);
 // 팔 (joint1~4) 자세에서 카메라 (link5 에서 본 cam) 와 손끝 (그리퍼 사이) 의 base_link 자리 — URDF 기구학
-// 손끝 (base_link) 을 그 pitch (rad, 아래로 +) 로 둘 수 있나 — OpenMANIPULATOR-X 기하
-bool arm_reaches(const srf::msgs::Point& tcp, double pitch, double footprint_z);
 // 쥘 수 있나: 선호 손목 (prefer_deg) 에서 40° 안쪽 (~ 90°) 의 어느 각도로든 위 (z + pre) · 쥐는 높이 (z) 둘 다 IK 가 나온다 — arm_to 가 고르는 것과 같은 기준
 bool grasp_reaches(double x, double y, double z, double pre, double prefer_deg, double footprint_z);
-constexpr double kArmYawX = 0.08;  // joint1 축이 base_link 뒤 0.08 m
 std::array<srf::msgs::Point, 2> arm_camera_tcp(const std::array<double, 4>& q, const srf::msgs::Point& cam, double footprint_z);
 // 그리퍼 축 (손목 → 손끝) 이 at 을 지나고 at 이 카메라 화면 안에 드는 팔 자세 — 손끝이 at 에서 standoff 쯤, 손목 pitch_deg 쪽.
 //   그런 자세가 없으면 (멀다) 카메라 광축이 at 을 지나는 자세. 둘 다 없으면 nullopt

@@ -57,7 +57,7 @@ MissionManager::SkillEnd MissionManager::skill_reorder_depth(Handle& handle, int
     } else {
       logger().warn("MissionManager: [재정렬] 지금 깊이에 %s 가 안 잡힌다 — 마커 값으로", m->name.c_str());
     }
-    const double z = s.floor_z + (s.standing ? std::min(k.standing_max_z_m, std::max(s.top / 2.0, s.top - k.standing_grip_below_m)) : std::clamp(s.top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
+    const double z = s.floor_z + grip_height(k, s.top, s.standing);
     const double pitch = (s.standing ? k.wrist_standing_deg : k.wrist_lying_deg) * kPi / 180.0;
     s.ik = grasp_reaches(s.p.x, s.p.y, z, k.pre_grasp_m, pitch * 180.0 / kPi, s.floor_z);
     return s;

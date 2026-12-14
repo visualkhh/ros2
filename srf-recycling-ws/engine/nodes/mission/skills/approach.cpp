@@ -405,7 +405,7 @@ MissionManager::SkillEnd MissionManager::skill_approach_fine(Handle& handle, int
         logger().info("MissionManager: [3D lockon 접근] 페트 가운데를 YOLO 상자로: 몸 앞 (%.1f, %.1f) cm (깊이와 %+.1f, %+.1f cm)", pc->x * 100, pc->y * 100, (pc->x - b.x) * 100, (pc->y - b.y) * 100);
         b.x = pc->x, b.y = pc->y;
       }
-    const double z = floor_z + (standing ? std::min(k.standing_max_z_m, std::max(top / 2.0, top - k.standing_grip_below_m)) : std::clamp(top * 0.3, k.lie_z_min_m, k.lie_z_max_m));
+    const double z = floor_z + grip_height(k, top, standing);
     const double pitch = (standing ? k.wrist_standing_deg : k.wrist_lying_deg) * kPi / 180.0;
     const bool ik = grasp_reaches(b.x, b.y, z, k.pre_grasp_m, pitch * 180.0 / kPi, floor_z);  // 집기 (arm_to) 와 같이 선호 손목 둘레 각도 다
     // 긴 축 − 그리퍼 방향 (π 주기): 집을 때 그리퍼는 어깨 (joint1) 에서 물체 쪽을 본다 — 몸 방향으로 재면 옆에 있는 물체 (몸 앞 17, 19 cm) 가
