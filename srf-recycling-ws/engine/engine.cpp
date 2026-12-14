@@ -49,6 +49,7 @@
 #include "srf/urdf.hpp"
 
 #include "opencr_srf/opencr_control.hpp"
+#include "opencr_srf/opencr_node.hpp"
 #include "lds03_srf/lds_device.hpp"
 #include "opencr_srf/opencr_device.hpp"
 #include "nodes/status/robot_status.hpp"
@@ -58,9 +59,8 @@
 #include "nodes/nav/nav_cell_planner.hpp"
 #include "nodes/vla/vla_pilot.hpp"
 #include "srf/nodes/resource_monitor.hpp"
-#include "lds03_srf/lds03_sensor.hpp"
-#include "opencr_srf/opencr_imu.hpp"
-#include "realsense_srf/realsense_sensor.hpp"
+#include "lds03_srf/lds03_node.hpp"
+#include "realsense_srf/realsense_node.hpp"
 
 #include "realsense_srf/realsense_camera.hpp"
 
@@ -98,25 +98,32 @@ Engine::Engine(srf::Context& context, opencr_srf::OpenCrDevice& opencr, lds03_sr
     throw std::runtime_error("Engine: URDF를 읽지 못했다: " + options_.urdf_path);
   }
 
-  opencr_.start();
+  // 하드웨어 드라이버 노드: 만들면 장치를 켜고 자기 Sensor · Control 을 context 의 매니저에 붙인다 (실기 · 시뮬 대역 같은 노드)
+  opencr_node_ = std::make_unique<opencr_srf::OpenCrNode>(
+      context_, opencr_, "opencr",
+      std::map<std::string, srf::ParamValue>{{"wheel_radius", options_.wheel_radius},
+                                             {"wheel_separation", options_.wheel_separation},
+                                             {"control_read_period", options_.control_read_period},
+                                             {"control_write_period", options_.control_write_period},
+                                             {"imu_topic", options_.imu_topic},
+                                             {"imu_frame", options_.imu_frame},
+                                             {"imu_period", options_.imu_period}});
   if (lidar_ != nullptr) {
-    lidar_->start();
+    lds_node_ = std::make_unique<lds03_srf::Lds03Node>(
+        context_, *lidar_, "lds03",
+        std::map<std::string, srf::ParamValue>{{"topic", options_.scan_topic},
+                                               {"frame_id", options_.scan_frame},
+                                               {"period", options_.scan_period}});
   }
   if (camera_ != nullptr && options_.enable_camera) {
-    camera_->start();
-  }
-
-  control_ = std::make_unique<opencr_srf::OpenCrControl>(opencr_, options_.wheel_radius, options_.wheel_separation);
-  imu_ = std::make_unique<opencr_srf::OpenCrImu>(context_, opencr_, options_.imu_topic, options_.imu_frame);
-  if (lidar_ != nullptr) {
-    lds_sensor_ = std::make_unique<lds03_srf::Lds03Sensor>(context_, *lidar_, options_.scan_topic,
-                                                options_.scan_frame);
-  }
-  if (camera_ != nullptr && options_.enable_camera) {
-    camera_sensor_ = std::make_unique<realsense_srf::RealSenseSensor>(
-        context_, *camera_, options_.camera_color_topic, options_.camera_depth_topic,
-        options_.camera_color_frame, options_.camera_depth_frame, "diagnostics",
-        options_.camera_depth_period);
+    realsense_node_ = std::make_unique<realsense_srf::RealSenseNode>(
+        context_, *camera_, "realsense",
+        std::map<std::string, srf::ParamValue>{{"color_topic", options_.camera_color_topic},
+                                               {"depth_topic", options_.camera_depth_topic},
+                                               {"color_frame", options_.camera_color_frame},
+                                               {"depth_frame", options_.camera_depth_frame},
+                                               {"period", options_.camera_period},
+                                               {"depth_period", options_.camera_depth_period}});
   }
   if (options_.enable_status) {
     status_ = std::make_unique<RobotStatus>(context_, opencr_, lidar_);
@@ -215,7 +222,7 @@ Engine::Engine(srf::Context& context, opencr_srf::OpenCrDevice& opencr, lds03_sr
         std::map<std::string, srf::ParamValue>{{"lower_limits", arm_lower_limits}, {"upper_limits", arm_upper_limits}});
   }
   controller_manager_ = std::make_unique<srf::control::ControllerManager>(
-      context_, "controller_manager", controller_params, *control_);
+      context_, "controller_manager", controller_params, opencr_node_->control());
 
   ekf_ = std::make_unique<srf::nodes::Ekf>(
       context_, "ekf_filter_node",
@@ -462,20 +469,8 @@ Engine::Engine(srf::Context& context, opencr_srf::OpenCrDevice& opencr, lds03_sr
           {"ignore_topics", std::vector<std::string>{"cmd_vel_recycle"}}});
   }
 
-  sensors_ = std::make_unique<srf::sensor::SensorManager>();
-  sensors_->set_time_source(&context_.time_source());
-  (void)sensors_->add(*imu_, "opencr_imu", options_.imu_period);
-  if (lds_sensor_) {
-    (void)sensors_->add(*lds_sensor_, "lds03_scan", options_.scan_period);
-  }
-  if (camera_sensor_) {
-    (void)sensors_->add(*camera_sensor_, "realsense", options_.camera_period);
-  }
-  controls_ = std::make_unique<srf::control::ControlManager>();
-  controls_->set_time_source(&context_.time_source());
-  (void)controls_->add(*control_, "opencr_control", options_.control_read_period,
-                       options_.control_write_period);
-  controls_->set_control_hook(
+  // 센서 · 제어는 드라이버 노드가 context 의 매니저에 이미 붙였다. 컨트롤러 갱신만 제어 루프에 건다
+  context_.controls().set_control_hook(
       [this](double time, double period) { controller_manager_->update(time, period); },
       options_.control_period);
 }
@@ -492,9 +487,9 @@ bool Engine::start() {
   if (started_) {
     return false;
   }
-  (void)sensors_->start();
-  if (!controls_->start()) {
-    sensors_->stop();
+  (void)context_.sensors().start();
+  if (!context_.controls().start()) {
+    context_.sensors().stop();
     return false;
   }
   started_ = true;
@@ -510,9 +505,9 @@ bool Engine::start() {
   return true;
 }
 
-std::uint64_t Engine::sensor_missed() const { return sensors_ ? sensors_->missed() : 0; }
+std::uint64_t Engine::sensor_missed() const { return context_.sensors().missed(); }
 
-std::uint64_t Engine::control_missed() const { return controls_ ? controls_->missed() : 0; }
+std::uint64_t Engine::control_missed() const { return context_.controls().missed(); }
 
 double Engine::slam_lag() const { return cartographer_ ? cartographer_->scan_lag() : 0.0; }
 
@@ -557,8 +552,8 @@ void Engine::stop() {
   if (!started_) {
     return;
   }
-  controls_->stop();
-  sensors_->stop();
+  context_.controls().stop();
+  context_.sensors().stop();
   if (lidar_ != nullptr) {
     lidar_->stop();
   }

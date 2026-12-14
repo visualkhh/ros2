@@ -40,16 +40,15 @@ class PlannerServer;
 
 namespace opencr_srf {
 class OpenCrDevice;
-class OpenCrControl;
-class OpenCrImu;
+class OpenCrNode;
 }  // namespace opencr_srf
 namespace lds03_srf {
 class LdsDevice;
-class Lds03Sensor;
+class Lds03Node;
 }  // namespace lds03_srf
 namespace realsense_srf {
 class RealSenseCamera;
-class RealSenseSensor;
+class RealSenseNode;
 }  // namespace realsense_srf
 
 namespace srf_default_ws {
@@ -162,10 +161,9 @@ class Engine {
   EngineOptions options_;
   std::string urdf_;
 
-  std::unique_ptr<opencr_srf::OpenCrControl> control_;
-  std::unique_ptr<opencr_srf::OpenCrImu> imu_;
-  std::unique_ptr<lds03_srf::Lds03Sensor> lds_sensor_;
-  std::unique_ptr<realsense_srf::RealSenseSensor> camera_sensor_;
+  std::unique_ptr<opencr_srf::OpenCrNode> opencr_node_;  // 하드웨어 드라이버 노드 (장치 + Sensor · Control 을 매니저에 붙인다)
+  std::unique_ptr<lds03_srf::Lds03Node> lds_node_;
+  std::unique_ptr<realsense_srf::RealSenseNode> realsense_node_;
   std::unique_ptr<RobotStatus> status_;
   std::unique_ptr<LlmInput> llm_;
   std::unique_ptr<VlaNode> vla_;
@@ -174,8 +172,6 @@ class Engine {
   std::unique_ptr<NavBehaviorNode> nav_behavior_;
   std::unique_ptr<GraspDetectorNode> grasp_detector_;
   std::unique_ptr<AiContextNode> ai_context_;
-  std::unique_ptr<srf::sensor::SensorManager> sensors_;
-  std::unique_ptr<srf::control::ControlManager> controls_;
   std::unique_ptr<srf::control::ControllerManager> controller_manager_;
   std::unique_ptr<srf::nodes::Ekf> ekf_;
   std::unique_ptr<srf::moveit::MoveGroup> move_group_;

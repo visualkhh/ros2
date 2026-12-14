@@ -46,16 +46,15 @@ class PlannerServer;
 
 namespace opencr_srf {
 class OpenCrDevice;
-class OpenCrControl;
-class OpenCrImu;
+class OpenCrNode;
 }  // namespace opencr_srf
 namespace lds03_srf {
 class LdsDevice;
-class Lds03Sensor;
+class Lds03Node;
 }  // namespace lds03_srf
 namespace realsense_srf {
 class RealSenseCamera;
-class RealSenseSensor;
+class RealSenseNode;
 }  // namespace realsense_srf
 
 namespace srf_recycling_ws {
@@ -160,10 +159,9 @@ class Engine {
   EngineOptions options_;
   std::string urdf_;
 
-  std::unique_ptr<opencr_srf::OpenCrControl> control_;
-  std::unique_ptr<opencr_srf::OpenCrImu> imu_;
-  std::unique_ptr<lds03_srf::Lds03Sensor> lds_sensor_;
-  std::unique_ptr<realsense_srf::RealSenseSensor> camera_sensor_;
+  std::unique_ptr<opencr_srf::OpenCrNode> opencr_node_;  // 하드웨어 드라이버 노드 (장치 + Sensor · Control 을 매니저에 붙인다)
+  std::unique_ptr<lds03_srf::Lds03Node> lds_node_;
+  std::unique_ptr<realsense_srf::RealSenseNode> realsense_node_;
   std::unique_ptr<RobotStatus> status_;
   std::unique_ptr<DepthProcessor> depth_processor_;  // 손목 RealSense 깊이 가공 (camera/depth/image_rect_raw/process)
   std::unique_ptr<ObjectDetector> object_detector_;  // 카메라 영상 → 검출기 서버 → object_detector/seen
@@ -171,8 +169,6 @@ class Engine {
   std::unique_ptr<VlaPilot> vla_pilot_;  // VLA 집기 (action vla_pick — 정책 pick.vla.enabled 일 때 미션이 부른다)
   std::unique_ptr<MissionManager> mission_manager_;  // 분리수거 미션 (viz 분리수거 탭 명령)
   std::unique_ptr<srf::nodes::ResourceMonitor> resource_monitor_;
-  std::unique_ptr<srf::sensor::SensorManager> sensors_;
-  std::unique_ptr<srf::control::ControlManager> controls_;
   std::unique_ptr<srf::control::ControllerManager> controller_manager_;
   std::unique_ptr<srf::nodes::Ekf> ekf_;
   std::unique_ptr<srf::moveit::MoveItPlanner> moveit_planner_;

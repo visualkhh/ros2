@@ -55,6 +55,8 @@ require_pc() {
 if [ "${SRF_DEFAULT_WS_PULL:-0}" = "1" ]; then
   echo "[build] git pull --ff-only"
   git -C "$root" pull --ff-only
+  # srf · 시뮬레이터 · 드라이버 하위 모듈도 부모가 가리키는 커밋으로 (새로 붙은 하위 모듈은 받아 온다)
+  git -C "$root" submodule update --init srf srf-simulator opencr-srf lds03-srf realsense-srf
 fi
 
 configure_srf() {

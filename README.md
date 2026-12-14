@@ -4,7 +4,7 @@ Raspberry Pi 4 · Ubuntu 26.04 · ROS 2 Lyrical 로봇의 bringup · 운영 도�
 
 | 폴더 | 내용 | 시작 문서 |
 |---|---|---|
-| [srf/](srf/) | **SRF — Simple Robot Framework** (git submodule, [dooboostore-develop/srf](https://github.com/dooboostore-develop/srf)) — C++20 로봇 프레임워크 + 시뮬레이터 + Qt/웹 뷰어 | [srf/README.md](srf/README.md) · [아래 submodule 사용법](#srf-git-submodule) |
+| [srf/](srf/) | **SRF — Simple Robot Framework** (git submodule, [dooboostore-robotics/srf](https://github.com/dooboostore-robotics/srf)) — C++20 로봇 프레임워크 + 시뮬레이터 + Qt/웹 뷰어 | [srf/README.md](srf/README.md) · [아래 submodule 사용법](#srf-git-submodule) |
 | [srf-default-ws/](srf-default-ws/) | SRF로 만든 실기 TurtleBot3 Pi 워크스페이스 — OpenCR/LDS-03 C++ 드라이버 + EKF + 원격 viz (`../srf`를 링크) | [srf-default-ws/README.md](srf-default-ws/README.md) |
 | [docker/](docker/) | SRF용 Ubuntu 26.04 + GCC + CMake + Qt6 + noVNC 컨테이너 | [docker/README.md](docker/README.md) |
 | [documents/](documents/) | 문서 목차 (Pi 세팅 · ROS 설치 · OpenCR · Isaac · 시행착오) | [documents/README.md](documents/README.md) |
@@ -27,7 +27,7 @@ ssh pak 'cd ~/ros2 && ./tools/run-cli base start'         # Pi: 베이스 (바�
 
 ## SRF (git submodule)
 
-`srf/`는 별도 저장소 `git@github.com:dooboostore-develop/srf.git`의 `main` 브랜치를 가리키는 git submodule이다.
+`srf/`는 별도 저장소 `git@github.com:dooboostore-robotics/srf.git`의 `main` 브랜치를 가리키는 git submodule이다.
 `srf-default-ws/`(그리고 앞으로 추가할 `srf-*-ws/`)는 `../srf`를 소스로 링크해 빌드한다.
 ros2 저장소에는 srf의 **커밋 하나(포인터)** 만 기록된다.
 
@@ -76,4 +76,4 @@ git add srf && git commit -m "chore: srf 최신 main" && git push
 ### Pi (pull 전용)
 
 - Pi에 GitHub SSH 키가 없으면 그 Pi에서만 HTTPS로 받게 한다 (srf는 공개 저장소):
-  `git config submodule.srf.url https://github.com/dooboostore-develop/srf.git && git submodule update --init srf`
+  `git config submodule.srf.url https://github.com/dooboostore-robotics/srf.git && git submodule update --init srf`
